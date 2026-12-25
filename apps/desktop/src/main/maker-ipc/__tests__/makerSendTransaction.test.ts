@@ -40,6 +40,7 @@ import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
+import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import {
@@ -3915,7 +3916,11 @@ describe('maker SEND transaction', () => {
       retryUserClientId: 'old-user',
       persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
     });
-    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
+    if (autoResume) {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    } else {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, { retryUserClientId: 'old-user' });
+    }
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -10873,7 +10878,7 @@ describe('inline media continuation', () => {
           },
         });
         if (scenario === 'owner') {
-          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, 'continue');
         } else {
           expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
         }
@@ -10883,6 +10888,42 @@ describe('inline media continuation', () => {
         lanes.forgetNotedChannelSessionsForTest();
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  );
+
+  it('keeps a new attachment on the outgoing desktop follow-up after a media failure', async () => {
+    const prepareUnhealthySession = vi.fn(async () => true);
+    const { deps, session } = createDeps({
+      prepareUnhealthySession, peekPendingHandoff: async () => 'Previous progress',
+    }, createSession({ agentKind: 'acp' }));
+    const image = { type: 'image', path: '/replacement.png' };
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: [{ type: 'text', text: 'Use this instead' }, image],
+    }, undefined, {
+      userInitiatedRecovery: true,
+      persistUserMessage: { clientId: 'new', content: JSON.stringify({ text: 'Use this instead', images: [image] }) },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, 'new', true, 'follow-up');
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    expect(sent).toMatchObject({ content: expect.arrayContaining([image]) });
+    expect(JSON.stringify(sent)).toContain('Previous progress');
+  });
+
+  it.each(['device', 'mobile', 'schedule', 'silent', 'empty'] as const)(
+    'does not treat a %s retry as a desktop media recovery', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'empty' ? '  ' : 'finish report';
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        userInitiatedRecovery: true, retryUserClientId: 'old-user',
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          clientId: 'retry', content, silentInput: scenario === 'silent',
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true);
     },
   );
 
@@ -10902,6 +10943,67 @@ describe('inline media continuation', () => {
       expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
     },
   );
+});
+
+describe('restored cloud model during lazy send', () => {
+  it.each([false, true])('hands off the original task and dispatches one turn (restart=%s)', async restart => {
+    const { session } = createDeps();
+    const row = {
+      status: 'active' as const, source: 'desktop' as const, agentKind: 'codex', providerId: 'provider',
+      agentDeviceId: 'retired', sdkSessionId: 'native' as string | null, model: 'model', permissionMode: 'ask' as const,
+      clearedAt: null, remoteHostId: null, orcaRole: null,
+    };
+    let marker: string | null = null;
+    const registry = () => createAgentHandoffPendingRegistry(async () => marker, async () => { marker = null; });
+    let pending = registry();
+    const findDevice = vi.fn(async () => 'restored');
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() }, readSession: async () => row }),
+      bootstrapSession: async opts => {
+        await recoverCloudModelBeforeStart(opts, {
+          assertCurrent: () => {}, eligible: () => true, selfId: () => 'controller', readRow: async () => ({ ...row }),
+          accessRevision: () => 'current', denied: () => false, reachable: device => device === 'restored',
+          findDevice, checkModel: async () => 8000, readGeneration: id => pending.readGeneration(id),
+          listMessages: async () => ({ messages: [{ role: 'user', content: 'Keep this requirement', createdAt: 1 }], complete: true }),
+          commit: async (_id, handoff, meta) => {
+            expect(meta.restoredModelRoute?.from).toBe(row.agentDeviceId);
+            row.agentDeviceId = meta.restoredModelRoute!.to;
+            row.sdkSessionId = null;
+            marker = handoff;
+            return { updatedAt: 3 };
+          },
+          setPending: (id, text, generation) => pending.set(id, text, generation), publish: vi.fn(),
+        });
+        expect(opts).toMatchObject({ agentDeviceId: 'restored', permissionMode: 'ask' });
+        expect(opts.resumeSessionId).toBeUndefined();
+        expect(opts.vendorOptions?.threadId).toBeUndefined();
+        if (restart && pending === original) throw new Error('interrupted before open');
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      },
+      peekPendingHandoff: id => pending.peek(id), consumePendingHandoff: id => pending.consume(id),
+    });
+    const original = pending;
+    const send = () => createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Next step', {
+      agentKind: 'codex', workingDir: '/repo', model: 'model', providerId: 'provider',
+      agentDeviceId: 'retired', resumeSessionId: 'native', vendorOptions: { threadId: 'native' },
+    }, { persistUserMessage: { clientId: 'next', content: 'Next step', delivery: 'turn' } });
+    if (restart) {
+      await expect(send()).resolves.toMatchObject({ accepted: false, reason: 'LAZY_CREATE_FAILED' });
+      expect(session.send).not.toHaveBeenCalled();
+      expect(marker).toContain('Keep this requirement');
+      pending = registry();
+    }
+    await send();
+    expect(findDevice).toHaveBeenCalledOnce();
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const content = typeof sent === 'string' ? sent : sent.content;
+    expect(content).toContain('Keep this requirement');
+    expect(content).toContain('Next step');
+    expect(deps.createDbMessage).toHaveBeenCalledOnce();
+    expect(await pending.peek('session-1')).toBeNull();
+  });
 });
 
 describe('shared ownership rejection during lazy send', () => {

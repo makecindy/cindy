@@ -1064,6 +1064,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             sessionId: parsed.sessionId,
             requestId: parsed.requestId,
             reason: parsed.reason,
+            ...(typeof parsed.withdrawalReason === 'string' ? { withdrawalReason: parsed.withdrawalReason } : {}),
           });
         } else if (parsed.type === 'plugin_push') {
           const subscriber = {

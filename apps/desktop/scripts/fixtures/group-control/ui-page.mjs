@@ -258,6 +258,39 @@ export default {
       viewport: { width: 800, height: 800 },
       data: { ...base, bubbles: true, wrappedReactions: true },
     },
+    'bubbles-narrow': {
+      about: 'Narrow and ultra-narrow group chat: zero rest-state toolbars, author-row right hover overlay, continued/self corner hover overlay with reaction collision avoidance',
+      viewport: { width: 440, height: 820 },
+      data: {
+        name: 'Cindy反馈交流',
+        sidebar: false,
+        messages: 0,
+        narrowBubbles: true,
+        members: [
+          { botId: 'a', name: 'Aster', actorKind: 'bot', isOwned: true },
+          { botId: 'u-ming', name: 'mingzaily', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-jue', name: 'jue wang', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-zoe', name: 'ZoeS-0928', actorKind: 'human', isOwned: false, external: true },
+        ],
+      },
+    },
+    'bubbles-ultra-narrow': {
+      about: 'Real minimum 216px chat pane (360px min window with 40% expanded sidebar): hover toolbars stay single-row, on top, and inside row/bubble bounds',
+      viewport: { width: 360, height: 820 },
+      data: {
+        name: 'Cindy反馈交流',
+        sidebar: false,
+        paneWidth: 216,
+        messages: 0,
+        narrowBubbles: true,
+        members: [
+          { botId: 'a', name: 'Aster', actorKind: 'bot', isOwned: true },
+          { botId: 'u-ming', name: 'mingzaily', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-jue', name: 'jue wang', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-zoe', name: 'ZoeS-0928', actorKind: 'human', isOwned: false, external: true },
+        ],
+      },
+    },
   },
   async ready(page) {
     await page.locator('textarea, [data-testid="bot-group-timeline"]').first().waitFor();
@@ -1407,6 +1440,114 @@ export default {
       return;
     }
 
+    if (ui.case === 'bubbles-narrow' || ui.case === 'bubbles-ultra-narrow') {
+      await page.locator('[data-bot-group-message-id="nm1"]').waitFor();
+      await page.mouse.move(0, 0);
+      const restOpacities = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-bot-group-message-actions]')].map((el) => ({
+          id: el.closest('[data-bot-group-message-id]')?.getAttribute('data-bot-group-message-id'),
+          opacity: getComputedStyle(el).opacity,
+          inBubble: Boolean(el.closest('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]')),
+        })),
+      );
+      for (const item of restOpacities) {
+        assert.equal(item.opacity, '0', `${item.id} toolbar stays hidden at rest`);
+        assert.equal(item.inBubble, false, `${item.id} toolbar renders outside ChatBubble`);
+      }
+      await ui.capture('rest');
+
+      const inspectHover = async (id, label) => {
+        const row = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.scrollIntoViewIfNeeded();
+        const bubble = row.locator('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]').first();
+        await bubble.hover();
+        await page.waitForFunction(
+          (msgId) => {
+            const el = document.querySelector(`[data-bot-group-message-id="${msgId}"] [data-bot-group-message-actions]`);
+            return el && Number(getComputedStyle(el).opacity) > 0.9;
+          },
+          id,
+        );
+        const geo = await page.evaluate((msgId) => {
+          const r = document.querySelector(`[data-bot-group-message-id="${msgId}"]`);
+          const layout = r.querySelector('.chat-bubble-layout').getBoundingClientRect();
+          const author = r.querySelector('.chat-bubble-author')?.getBoundingClientRect() ?? null;
+          const b = r.querySelector('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+          const barEl = r.querySelector('[data-bot-group-message-actions]');
+          const bar = barEl.getBoundingClientRect();
+          const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+          const react = r.querySelector('[data-message-reactions]')?.getBoundingClientRect() ?? null;
+          const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
+          const overlapReact = react
+            ? !(bar.right <= react.left || bar.left >= react.right || bar.bottom <= react.top || bar.top >= react.bottom)
+            : false;
+          return {
+            narrow: layout.width <= 480,
+            mode: r.querySelector('.chat-bubble-layout')?.dataset.narrowToolbar ?? 'wide',
+            layoutWidth: Math.round(layout.width),
+            hasAuthor: Boolean(author),
+            insideX: bar.left >= timeline.left - 1 && bar.right <= timeline.right + 1,
+            insideRowY: bar.top >= b.top - 1 && bar.bottom <= b.bottom + 1,
+            singleRow: bar.height <= 36,
+            onTop: Boolean(hit && barEl.contains(hit)),
+            barTopRelBubble: Math.round(bar.top - b.top),
+            barBottomRelBubble: Math.round(bar.bottom - b.bottom),
+            barRightRelLayout: Math.round(bar.right - layout.right),
+            overlapReact,
+          };
+        }, id);
+        assert.ok(geo.insideX, `${id} hover toolbar stays within timeline horizontally: ${JSON.stringify(geo)}`);
+        assert.ok(geo.singleRow, `${id} hover toolbar stays single-row: ${JSON.stringify(geo)}`);
+        assert.ok(geo.onTop, `${id} hover toolbar paints on top of sibling rows: ${JSON.stringify(geo)}`);
+        await ui.capture(label);
+        return geo;
+      };
+
+      const gAuthor = await inspectHover('nm1', 'hover-author');
+      if (gAuthor.narrow && gAuthor.mode === 'author') {
+        assert.ok(gAuthor.barTopRelBubble < 0, `nm1 author-row toolbar sits above bubble: ${JSON.stringify(gAuthor)}`);
+      }
+
+      const gCont = await inspectHover('nm2', 'hover-continued');
+      if (gCont.narrow) {
+        assert.ok(gCont.insideRowY, `nm2 continued toolbar stays inside its own bubble vertically: ${JSON.stringify(gCont)}`);
+      }
+
+      const gContReact = await inspectHover('nm3', 'hover-continued-reaction');
+      if (gContReact.narrow) {
+        assert.ok(gContReact.insideRowY, `nm3 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gContReact)}`);
+        assert.equal(gContReact.overlapReact, false, `nm3 toolbar avoids corner reaction badge: ${JSON.stringify(gContReact)}`);
+      }
+      if (ui.case === 'bubbles-ultra-narrow') {
+        assert.equal(gContReact.mode, 'side', `ultra-narrow short continued bubble places compacted toolbar beside bubble: ${JSON.stringify(gContReact)}`);
+        const moreLabel = await ui.t('chat.messageActionBar.moreActions');
+        const moreBtn = page.locator('[data-bot-group-message-id="nm3"] [data-bot-group-message-actions]').getByRole('button', { name: moreLabel, exact: true });
+        await moreBtn.click();
+        const menu = page.locator('[role="menu"]').last();
+        await menu.waitFor();
+        const menuItems = await menu.locator('[role="menuitem"]').allTextContents();
+        assert.ok(menuItems.length >= 4, `ultra-narrow more menu includes folded quote & topic actions: ${JSON.stringify(menuItems)}`);
+        await ui.capture('ultra-narrow-more-menu');
+        await page.keyboard.press('Escape');
+        await moreBtn.evaluate((el) => el.blur());
+      }
+
+      await inspectHover('nm4', 'hover-author-short-reaction');
+      await inspectHover('nm5', 'hover-author-long-reaction');
+
+      const gSelfReact = await inspectHover('nm6', 'hover-self-reaction');
+      if (gSelfReact.narrow) {
+        assert.ok(gSelfReact.insideRowY, `nm6 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gSelfReact)}`);
+        assert.equal(gSelfReact.overlapReact, false, `nm6 toolbar avoids corner reaction badge: ${JSON.stringify(gSelfReact)}`);
+      }
+
+      const gSelf = await inspectHover('nm7', 'hover-self');
+      if (gSelf.narrow) {
+        assert.ok(gSelf.insideRowY, `nm7 self toolbar stays inside its own bubble vertically: ${JSON.stringify(gSelf)}`);
+      }
+      return;
+    }
+
     if (ui.case.startsWith('bubbles')) {
       const answer = page.getByText('Android 更新卡那个 PR', { exact: false });
       await answer.waitFor();
@@ -1428,12 +1569,13 @@ export default {
         const bar = document.querySelector(`${row} [data-bot-group-message-actions]`).getBoundingClientRect();
         const bubble = document.querySelector(`${row} [data-testid="bot-group-bubble"]`).getBoundingClientRect();
         const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
-        const narrow = document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect().width <= 480;
-        return { gap: bar.left - bubble.right, inside: bar.right <= timeline.right, narrow,
-          below: bar.top > bubble.top && bar.left >= bubble.left && bar.right <= bubble.right };
+        const layout = document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect();
+        const narrow = layout.width <= 480;
+        return { gap: bar.left - bubble.right, inside: bar.left >= timeline.left - 1 && bar.right <= timeline.right + 1, narrow,
+          authorHover: bar.top < bubble.top && bar.right <= layout.right + 1 };
       }, row);
-      assert.ok(geometry.narrow ? geometry.below : geometry.gap >= 0 && geometry.gap <= 32,
-        `toolbar stays below narrow content or beside wide content: ${JSON.stringify(geometry)}`);
+      assert.ok(geometry.narrow ? geometry.authorHover : geometry.gap >= 0 && geometry.gap <= 32,
+        `toolbar stays in narrow author header or beside wide content: ${JSON.stringify(geometry)}`);
       assert.ok(geometry.inside, 'toolbar stays inside the timeline');
       assert.ok(await toolbar.isVisible());
       const corners = await page.evaluate(() => ['a2', 'q3'].map((id) => {
@@ -1456,13 +1598,14 @@ export default {
           && Math.abs(id === 'a2' ? badge.right - bubble.right : badge.left - bubble.left) <= 5,
           inside: badge.left >= timeline.left && badge.right <= timeline.right,
           narrow: document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect().width <= 480,
+          hasAuthor: Boolean(document.querySelector(`${row} .chat-bubble-layout > .chat-bubble-author`)),
           toolbarTop: bar.top - bubble.top, stack: reactions.querySelectorAll('button[aria-haspopup="dialog"]').length };
       }));
       for (const c of corners) {
         assert.ok(c.inside, `${c.id} reactions stay inside the timeline`);
         assert.ok(c.corner, `${c.id} reactions touch the outer top corner`);
         assert.deepEqual(c.withReactions, c.withoutReactions, `${c.id} geometry is stable`);
-        assert.ok(c.narrow ? c.toolbarTop > 0 : Math.abs(c.toolbarTop) <= 1,
+        assert.ok(c.narrow ? (c.hasAuthor ? c.toolbarTop < 0 : c.toolbarTop >= 0) : Math.abs(c.toolbarTop) <= 1,
           `${c.id} toolbar follows the available content width (${c.toolbarTop}px)`);
         assert.equal(c.stack, 1, `${c.id} has one stack`);
       }

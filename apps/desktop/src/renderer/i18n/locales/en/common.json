@@ -20,6 +20,15 @@
     "unavailable": "Couldn’t open the setup assistant",
     "manual": "Check that an administrator installed the same version of the Cindy background service in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Not available yet in background service mode: running on another computer",
+      "share": "Not available yet in background service mode: shared models",
+      "shareCrossRegion": "Not available yet in background service mode: shared models from another region",
+      "ssh": "Not available yet in background service mode: SSH remote projects"
+    },
+    "providerGroup": "Not available yet in background service mode: computer groups"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
     "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
@@ -223,7 +232,9 @@
     "connectMessage": "Allow “{{app}}” to use Cindy?",
     "connectDetail": "This app can list models and providers, create its own executions, and supply tools. Native execution can read and write files and run commands with your system user permissions; the working directory does not restrict access. Provider credentials stay in Cindy. Revoke individual connections in Settings → Remote Connections → Local App Connections.",
     "cancel": "Cancel",
-    "allow": "Allow Connection",
+    "allowAlways": "Always Allow",
+    "allowOnce": "Allow Once",
+    "deny": "Deny",
     "revokeMessage": "Revoke all local app connections?",
     "revokeDetail": "All local app connections will stop working and their running sessions will stop. Apps can request a new connection when needed.",
     "clientIdentity": "App-reported ID: {{id}}\nVersion: {{version}}\nThe requesting app supplies its name and ID; Cindy has not verified its publisher.",
@@ -1385,8 +1396,12 @@
   "remoteDesktop": {
     "windowsTitle": "Lock screen control",
     "windowsready": "Enabled for this Cindy process. Restarting Cindy requires administrator authorization again.",
-    "windowsmissing": "Regular desktop access needs no extra permission. To control the lock screen or administrator prompts, approve the request on this PC. Approval expires when Cindy restarts or updates.",
-    "windowsinstallRequired": "Cindy could not find its installation directory. Restart Cindy and try again.",
+    "windowsmissing": "Regular desktop access needs no extra permission. To control the lock screen or administrator prompts, approve the request on this PC.",
+    "windowsstopped": "The service is registered but stopped.",
+    "windowsmismatch": "The registered service does not match this version of Cindy.",
+    "windowsrefused": "The service is running but did not accept the connection.",
+    "windowsinstallRequired": "The lock screen components need to be prepared.",
+    "windowsSessionHint": "Administrator approval lasts only while Cindy is running. Authorize again after restarting or updating Cindy.",
     "windowsunavailable": "Could not verify lock screen control. Check again.",
     "windowsEnable": "Authorize",
     "windowsDisable": "Remove service",
@@ -1430,6 +1445,7 @@
     "disconnectRevokeHint": "It can no longer connect to this machine until you restore it under Settings → Remote Connection.",
     "back": "Back",
     "connect": "Connect",
+    "reconnect": "Reconnect",
     "connecting": "Connecting…",
     "disconnected": "Disconnected",
     "compatibility": "Compatibility mode · lower frame rate",
@@ -3068,9 +3084,15 @@
         },
         "appearance": {
           "label": "Privacy screen appearance",
-          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen.",
+          "hint": "Default shows the illustration, logo, and status. Solid black shows only a black screen. Custom image shows the picture you choose full screen on every display.",
           "default": "Default",
-          "black": "Solid black"
+          "black": "Solid black",
+          "custom": "Custom image",
+          "customHint": "Shown full screen on every display while the privacy screen is showing.",
+          "customPreview": "Custom privacy screen image",
+          "change": "Change image",
+          "clear": "Clear image",
+          "customImageInvalid": "That image couldn't be used. Choose a PNG, JPEG, or WebP image up to 20 MB and 40 megapixels."
         },
         "hintWindows": "Keeps the computer from sleeping when idle. The screen stays on while tasks on this computer are running or about to start. Without tasks, it may still turn off or lock. A privacy screen covers the screen while you’re away, and AI can keep working while it’s unlocked; a key press or click locks it.",
         "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
@@ -3544,6 +3566,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
         "dialogueDirectoryDescription": "For new sessions only. Existing files stay where they are.",
+        "engineRoot": "Claude Code and Codex download folder",
+        "engineRootHint": "Changes apply after restart. Existing files stay in place.",
+        "engineRootUnavailable": "Can’t verify the engine or its folder. Reconnect the drive or change the folder in Settings → About, then restart the app.",
+        "engineRootError": "Can’t use this folder. Choose an empty, writable folder.",
         "projectsRootTitle": "New project location",
         "projectsRootInferred": "Suggested",
         "projectsRootDefault": "Default",
@@ -5715,6 +5741,7 @@
         "manualAdd": "Add a model manually",
         "manualId": "Model ID",
         "saveProvider": "Save provider",
+        "piOnlyHint": "This connection starts with Pi only. After saving, use “{{edit}}” to set up Claude Code or Codex.",
         "removeModel": "Remove model",
         "manualContextWindow": "Context limit (optional)",
         "manualContextWindowHint": "Enter tokens, K, or M based on the model’s actual capacity. Leave blank if unknown.",
@@ -8779,6 +8806,11 @@
         "modelLabel": "Model",
         "effortLabel": "Reasoning Effort",
         "permissionLabel": "Permission mode",
+        "worktreeModeLabel": "Git worktree mode",
+        "worktreeModeOnDemand": "On-demand worktree",
+        "worktreeModeOnDemandHint": "Start read-only and create an isolated Git worktree only when edits or local tools are needed.",
+        "worktreeModeDirect": "Direct in project",
+        "worktreeModeDirectHint": "Skip read-only mode and worktree isolation; run IM sessions directly in the project directory.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -8993,7 +9025,7 @@
           "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
-          "reasonHostOutdated": "The Cindy background service on this cloud computer is too old to update online. Reinstall it once from the web console to enable online updates. Reinstalling wipes the system disk.",
+          "reasonHostOutdated": "The Cindy background service on this cloud computer needs a system reinstall to enable online updates. Reinstalling erases the system disk. Check what the web console can restore and back up important data first.",
           "outcomeUpdated": "Updated to {{version}}.",
           "outcomeAlreadyCurrent": "Already up to date.",
           "outcomeBusy": "A session was running, so it wasn’t updated.",
@@ -9168,6 +9200,7 @@
         },
         "officialHint": "No app setup required — connects directly to your Cindy account.",
         "added": "Added",
+        "wechatOnlyOne": "You can connect one personal WeChat account at a time on this computer. Once connected, go back, open “{{bot}}” and choose a buddy under “{{target}}” to reply.",
         "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {
@@ -11056,6 +11089,11 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Read this AI reply when you click the plugin button.",
+            "append": "Read this AI reply and add content alongside it when you click the plugin button.",
+            "transform": "Read this AI reply and temporarily hide, reorder or replace its displayed content when you click the plugin button."
+          },
           "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
@@ -12113,7 +12151,14 @@
         "saveFailed": "Could not save. The connections may have changed. Choose again from the current list.",
         "keepThis": "Keep this connection",
         "keepThese": "Keep these connections"
-      }
+      },
+      "oauthNotAuthorized": "Not authorized",
+      "oauthNeedsRelogin": "Sign-in required",
+      "oauthAuthorize": "Authorize",
+      "oauthRelogin": "Sign in again",
+      "oauthDisconnect": "Disconnect",
+      "oauthDisconnected": "OAuth authorization removed",
+      "oauthActionFailed": "OAuth authorization failed. Try again."
     },
     "remotePermission": {
       "label": "Permission mode",
@@ -12970,10 +13015,10 @@
       "sessionValueLabel": "Session value {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} credits remaining",
       "planLine": "Plan {{plan}}",
-      "creditsLine": "{{credits}} credits remaining",
-      "balanceAvailable": "Balance available",
-      "balanceDepleted": "Balance depleted",
-      "balanceUnlimited": "Balance Unlimited",
+      "creditsLine": "{{credits}} extra credits left",
+      "balanceAvailable": "Extra credits available",
+      "balanceDepleted": "No extra credits available",
+      "balanceUnlimited": "Unlimited extra credits",
       "resetCreditsAvailableLine": "Available resets: {{count}}",
       "resetCreditEarliestExpiryLine": "Earliest expiry: {{at}}",
       "windowLine": "{{label}} {{remaining}} left ({{used}} used)",
@@ -13786,6 +13831,22 @@
         "disabledWriteGate": "The current state does not allow committing or pushing.",
         "disabledWriteGateWithReasons": "Committing or pushing is temporarily unavailable: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Merge into local branch",
+        "preview": "Preview merge",
+        "confirm": "Fast-forward",
+        "summary": "Commits: {{commits}} · Files: {{files}}",
+        "excluded": "Uncommitted changes are excluded.",
+        "merged": "Merged locally. Nothing pushed. Worktree retained.",
+        "stale": "State changed. Preview again.",
+        "blocked": "Check the branch and permissions, then preview again.",
+        "dirty": "Clean the target working tree first, then preview again.",
+        "operation": "Finish the Git operation first, then preview again.",
+        "diverged": "Branches diverged without conflicts. Rebase or merge manually.",
+        "conflict": "Resolve these conflicts manually before retrying.",
+        "current": "No new commits to merge.",
+        "running": "Wait for the session to finish."
+      },
       "push": {
         "submit": "Push",
         "ready_one": "Push {{count}} local commit.",
@@ -14526,14 +14587,14 @@
     "profile": {
       "title": "Profile",
       "changeAvatar": "Change avatar",
-      "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, or WebP image under 5 MB.",
+      "avatarFailed": "Couldn’t change the avatar. Choose a PNG, JPEG, WebP, or GIF image under 5 MB.",
       "summary": "Self-introduction",
       "summaryPlaceholder": "For example: a novelist who loves serial fiction, has a dry sense of humor, and is fascinated by what makes characters tick.",
       "keepAnimation": "Keep animation",
-      "avatarOriginal": "Saves the full animation without cropping and removes EXIF and XMP metadata.",
+      "avatarOriginal": "Saves the full animation without cropping.",
       "avatarStaticCrop": "Cropping keeps just one frame. Your avatar won’t animate.",
       "avatarAnimationTooLarge": "This animation exceeds 5 MB. You can only crop it to a still image.",
-      "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, or WebP image up to 5 MB.",
+      "avatarSelectionFailed": "Couldn’t read the image. Choose a PNG, JPEG, WebP, or GIF image up to 5 MB.",
       "personality": "Personality & conversation",
       "sourceLength": "{{length}} / {{limit}} UTF-16 units (surrounding whitespace excluded).",
       "sourceExcess": "{{excess}} units over the limit. Shorten the text before saving.",
@@ -15051,6 +15112,13 @@
         "lockTopic": "Lock topic",
         "unlockTopic": "Unlock topic",
         "lockTopicFailed": "Could not update topic lock status.",
+        "topicMoreActions": "Topic actions",
+        "renameTopic": "Rename topic",
+        "renameTopicTitle": "Rename topic",
+        "renameTopicHint": "Only updates the topic display name. Messages, replies, and history stay intact.",
+        "renameTopicPlaceholder": "Enter topic name",
+        "renameTopicEmpty": "Topic name cannot be empty.",
+        "renameTopicFailed": "Could not rename topic.",
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
@@ -15196,7 +15264,9 @@
         "messageDeleteForbidden": "You cannot delete this message.",
         "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
         "topicLocked": "This topic is locked and no longer accepts replies.",
-        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+        "topicRenameForbidden": "Only the topic creator, group owner, or admins can rename this topic.",
+        "topicTitleRequired": "Topic name cannot be empty."
       },
       "organizer": "Organizer",
       "plan": {
@@ -15573,7 +15643,7 @@
           "manageHintOwner": "Replies, organizer, work splits, archive and dissolve",
           "manageHintAdmin": "Replies, organizer, work splits and archive",
           "manageCaption": "Only the owner and admins can see this page.",
-          "hideHint": "Stay in the group, just hide it from your list",
+          "hideHint": "Stay in the group, but remove it from your list on all devices",
           "leaveRowHint": "Your buddies leave with you",
           "leaveRowHintAlone": "You'll stop getting messages and lose access to the history",
           "leaveBlocked": "Transfer ownership before you leave",
@@ -15807,6 +15877,11 @@
         "dissolve": "Dissolve group",
         "dissolveNote": "This cannot be undone. Messaging will stop for everyone, active work will stop, invitations will expire, and the group will be removed from your list. History remains available in Hidden group chats or search.",
         "hide": "Remove from my list",
+        "hideLocally": "Hide on this device",
+        "hideOnAllDevices": "Remove on all devices",
+        "locallyHiddenGroups": "Group chats hidden on this device",
+        "locallyHiddenGroupsEmpty": "No group chats hidden on this device",
+        "hideLocallyFailed": "Couldn’t hide or show this group chat on this device.",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
         "checkingRestore": "The group chat may already be restored. Checking the latest list…",
@@ -17424,7 +17499,10 @@
           "dirUnmapped": "This session's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
           "worktreeRetry": "Could not prepare an isolated worktree. The project is unchanged. Send the request again to retry.",
           "preparingWorktree": "Preparing worktree…",
-          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}'s model is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, pick another model for it, then send the message again.",
+          "companionNoModel": "{{name}} doesn't have a usable model yet, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, choose a model for it, then send the message again.",
+          "companionUnavailable": "The buddy set to reply is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → IM bots and choose again under “When messages arrive”, then send the message again."
         }
       },
       "wecom": {
@@ -18284,11 +18362,14 @@
         "action": "View Billing Options"
       },
       "groupQuota": {
-        "short": "{{amount}} left",
+        "dailyExhausted": "Daily limit reached",
+        "dailyUsed": "Used today / Daily limit",
+        "dailyShared": "Models in this group share the daily quota",
+        "dailyShort": "Today · {{amount}} left",
+        "short": "Month · {{amount}} left",
         "exhausted": "This month’s quota used up",
         "details": "Group quota details",
         "remainingAmount": "{{amount}} remaining",
-        "remainingPercent": "{{percent}} remaining",
         "usedTotal": "Used this month / total",
         "models": "Models in this group",
         "reset": "Resets {{at}}",
@@ -19770,7 +19851,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
-      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing.",
+      "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
@@ -19798,6 +19879,7 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
+      "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",
@@ -22021,6 +22103,14 @@
         "hideProjectTitle": "Hide {{name}} from the project list?",
         "hideProjectDescription": "Files in {{path}} and session history are kept. Use Search to open previous sessions, including archived ones.",
         "hideProjectFailed": "Could not hide the project.",
+        "emptyProjects": "Remove empty local projects",
+        "noProjectTasks": "No sessions",
+        "onlyArchived": "Archived sessions only",
+        "reviewEmpty": "Review selection",
+        "checkingProjects": "Checking sessions…",
+        "noneEmpty": "No empty local projects found.",
+        "emptyEffects": "Removal clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept.",
+        "emptyFailed": "These projects changed or could not be fully removed. Check their settings and try again.",
         "removeFromSidebar": "Remove project from Cindy…",
         "removeFromSidebarConfirmTitle": "Remove {{name}} from Cindy?",
         "removeFromSidebarConfirmDescription": "Active sessions: {{count}}. You can continue them in Conversations.",
@@ -22037,6 +22127,7 @@
         "openInFinder": "Open in Finder",
         "openInExplorer": "Open in File Explorer",
         "openInFileManager": "Open in file manager",
+        "showHiddenProject": "Show this project in the sidebar again?",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
         "search": "Search sessions"
@@ -22472,6 +22563,9 @@
           "reviewRequired": "Review required"
         },
         "checksTotal": "{{count}} total",
+        "cancelled": "Cancelled",
+        "timedOut": "Timed out",
+        "notPassed": "Not passed",
         "failed": "Failed",
         "passed": "Passed",
         "pending": "Pending",
@@ -22629,6 +22723,7 @@
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
+        "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
         "tableMenu": {
           "addRowAbove": "Add row above",
           "addRowBelow": "Add row below",
@@ -24837,6 +24932,7 @@
       "visibilityPublicTitle": "Public",
       "visibilityPublicDesc": "Visible to all users · Default",
       "versionLabel": "Version",
+      "numericVersionHint": "The version in SKILL.md is a number, so trailing zeros may be lost. Check and correct the version before publishing; quote it in SKILL.md to preserve it.",
       "versionFormatHint": "Format: x.y.z (e.g. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Select tags (optional)",
@@ -26295,8 +26391,9 @@
         "description": "Email the following information to {{email}} to request an invoice.",
         "requiredInfo": "Include these details in your email:",
         "emailSubject": "Invoice request for order {{orderId}}",
-        "personalInvoicePolicy": "Invoices for Cindy Personal top-ups are issued in <strong>an individual’s name</strong> by default. You can use your name or “Individual” as the invoice title. If you need an invoice in your company’s name for expense reimbursement, provide <strong>a reimbursement statement bearing the company’s official stamp</strong> and specifying the invoice title.",
-        "invoiceTitleHint": "Instructions: For an individual invoice, enter your name or “Individual”. For an invoice in your company’s name for expense reimbursement, attach a reimbursement statement bearing the company’s official stamp and specifying the invoice title.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, enter the company name and tax ID.",
+        "overseasTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, include the company name, registered address and tax ID if available.",
         "emailBody": "Hello,\n\nI would like to request an invoice for the following order:\n\n────────────────────\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nInvoice amount: {{amount}}\nInvoice title: \n{{invoiceTitleHint}}\n\nContact person: \nPhone number: \nEmail: \n────────────────────\n\nThank you.",
         "sendAction": "Send Invoice Request",
         "emailCopied": "Support email copied",
@@ -26312,6 +26409,8 @@
           "application": "Application",
           "paymentMethod": "Payment method",
           "amount": "Invoice amount",
+          "companyAddress": "Registered address",
+          "taxId": "Tax ID",
           "invoiceTitle": "Invoice title",
           "contact": "Contact person",
           "phone": "Phone number",
@@ -26331,7 +26430,9 @@
           "phoneOptional": "Phone (optional)",
           "phonePlaceholder": "Phone number",
           "holdHint": "Requests are sent to finance 7 days after payment, and the invoice will be emailed once issued.",
-          "companyMailHint": "Send the stamped reimbursement statement and order details to",
+          "companyName": "Company name",
+          "taxIdOptional": "Tax ID (optional)",
+          "domesticInvoiceOnly": "Only standard VAT invoices are available.",
           "submitAction": "Submit Request",
           "submitting": "Submitting…",
           "detailTitle": "Invoice Status",
@@ -26352,7 +26453,7 @@
           },
           "statusHints": {
             "REQUESTED": "Will be submitted to finance 7 days after payment. You can withdraw it before then.",
-            "SENT": "Submitted to finance. The invoice will be emailed to you once issued.",
+            "SENT": "Submitted to finance. The invoice is expected to be issued and sent to the delivery email within 3 business days.",
             "ISSUED": "Your invoice has been issued and sent to the delivery email.",
             "VOID_REQUESTED": "Waiting for finance to void this invoice.",
             "VOIDED": "This invoice has been voided.",
@@ -26366,6 +26467,7 @@
             "numberCopyFailed": "Couldn’t copy the invoice number. Try again."
           },
           "errors": {
+            "taxIdInvalid": "Enter a 15–20 character tax ID using letters and numbers.",
             "titleRequired": "Enter an invoice title.",
             "emailInvalid": "Enter a valid delivery email.",
             "invalidParams": "Check the invoice title and email, then try again.",
@@ -27768,6 +27870,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restore original",
     "settings": "Plugin settings",
     "save": "Save",
     "settingsFailed": "Could not load or save the plugin settings. Reopen this page to try again.",
@@ -27824,7 +27927,11 @@
     "customMcp": "Custom MCP",
     "sourceLabel": "Source",
     "signatureLabel": "Signature",
-    "fullscreen": "Fullscreen"
+    "fullscreen": "Fullscreen",
+    "unauthorized": "The MCP server requires authorization (HTTP 401). Authorize it in Settings.",
+    "httpClientError": "The MCP server rejected the request. Check its URL and settings.",
+    "httpServerError": "The MCP server returned a server error. Try again later.",
+    "networkError": "Could not reach the MCP server. Check the connection and try again."
   },
   "richAnswer": {
     "rejection": {
@@ -28742,6 +28849,10 @@
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
     },
+    "rendererCrashed": {
+      "title": "Cindy’s UI process crashed",
+      "description": "The main window’s UI process crashed, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
@@ -29423,7 +29534,8 @@
     "saveFailed": "Settings were not saved. Try again.",
     "archivedNotice": "Automatically archived idle sessions: {{count}}",
     "undo": "Undo",
-    "undoFailed": "Could not undo. Restore the sessions from Archived."
+    "undoFailed": "Could not undo. Restore the sessions from Archived.",
+    "undoPartial": "Restored {{restored}} of {{total}} sessions. Check Archived for the rest."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29617,7 +29729,7 @@
       "rebootTitle": "Reboot “{{name}}”?",
       "rebootDescription": "Rebooting briefly interrupts running sessions and remote connections. The cloud computer will reconnect automatically once started.",
       "reinstallTitle": "Reinstall OS on “{{name}}”?",
-      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallDescription": "Reinstalling erases the system disk. Even if you choose to keep your data, files outside your home folder and Docker volumes won’t be restored. Back up important data before confirming in the web console.",
       "reinstallAction": "Open console to reinstall"
     },
     "reconnect": {

@@ -1,5 +1,6 @@
 export type SleepAwareMode = 'off' | 'shadow' | 'enforce';
 export type SleepState = 'awake' | 'asleep' | 'waking';
+export type SystemPresence = 'active' | 'locked' | 'asleep';
 type SleepEvent = 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen';
 type TransitionReason = 'suspend' | 'resume' | 'unlock' | 'user-input' | 'stable' | 'clock-fallback' | 'false-wake-reverted';
 
@@ -51,6 +52,7 @@ export interface SleepAwareDeps {
   now(): number;
   monotonicNow?(): number;
   getSystemIdleTime(): number;
+  isScreenLocked?(): boolean;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
 }
@@ -362,6 +364,12 @@ export function createSleepAware(deps: SleepAwareDeps) {
   return {
     getMode: () => mode,
     getState: () => state,
+    getPresence(): SystemPresence {
+      if (state !== 'awake') return 'asleep';
+      let probed: boolean | undefined;
+      try { probed = deps.isScreenLocked?.(); } catch { probed = undefined; }
+      return probed ?? screenLocked ? 'locked' : 'active';
+    },
     getWakeAt: () => confirmedWake?.at,
     getSchedulerWake: () => schedulerWake,
     isSchedulerHeld: () => schedulerWait !== undefined,
@@ -440,6 +448,10 @@ export function remoteWakeNow(): number {
 
 export const observeSleepDecision: ObserveSleepDecision = (decision, fields) =>
   activeSleepAware?.observe(decision, fields);
+
+export function getSystemPresence(): SystemPresence {
+  return activeSleepAware?.getPresence() ?? 'active';
+}
 
 export function isSleepWorkHeld(): boolean {
   return activeSleepAware?.isHeld() ?? false;

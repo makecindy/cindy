@@ -136,6 +136,53 @@ describe('workdir browse remote safety', () => {
     ]);
   });
 
+  it('merges Windows project casings in the doc-mode switcher', () => {
+    const projects = buildDocModeSwitchProjects([
+      session({ id: 'upper', workingDir: 'D:/AI/Project', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      session({ id: 'lower', workingDir: 'd:/ai/project', updatedAt: '2026-06-15T00:00:01.000Z' }),
+    ], 'win32');
+
+    expect(projects).toEqual([
+      {
+        projectKey: 'local:d:/ai/project',
+        displayName: 'project',
+        sessionId: 'lower',
+        activeSessionCount: 2,
+      },
+    ]);
+  });
+
+  it('does not merge Windows project casings in the doc-mode switcher on non-Windows', () => {
+    const projects = buildDocModeSwitchProjects([
+      session({ id: 'upper', workingDir: 'D:/AI/Project', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      session({ id: 'lower', workingDir: 'd:/ai/project', updatedAt: '2026-06-15T00:00:01.000Z' }),
+    ], 'darwin');
+
+    expect(projects).toHaveLength(2);
+  });
+
+  it('uses the remote device platform when merging device project casings', () => {
+    const upper = {
+      ...session({ id: 'studio-upper', workingDir: '//Server/Share/App', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      deviceLinkDeviceId: 'studio',
+    };
+    const lower = {
+      ...session({ id: 'studio-lower', workingDir: '//server/share/app', updatedAt: '2026-06-15T00:00:01.000Z' }),
+      deviceLinkDeviceId: 'studio',
+    };
+    const windowsStudio = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['studio', { platform: 'win32' }]]),
+    };
+    const posixStudio = {
+      localPlatform: 'win32',
+      remotePlatforms: new Map([['studio', { platform: 'linux' }]]),
+    };
+
+    expect(buildDocModeSwitchProjects([upper, lower], windowsStudio)).toHaveLength(1);
+    expect(buildDocModeSwitchProjects([upper, lower], posixStudio)).toHaveLength(2);
+  });
+
   it('includes pinned active sessions when building doc-mode switch projects', () => {
     const projects = buildDocModeSwitchProjects([
       session({

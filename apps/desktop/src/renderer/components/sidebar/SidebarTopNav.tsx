@@ -3,7 +3,6 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -25,7 +24,7 @@ import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
-import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
+import { useAnyGhostUnread, useGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
@@ -192,6 +191,53 @@ function useSidebarNavigationEntries(): {
   return { order, hidden, isVisible, appFor, unseen, markSeen };
 }
 
+function SidebarNavigationMoreAppItem({ app, unseen }: { app: GhostMainViewItem; unseen: boolean }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const openDetailsRef = useRef(false);
+  const unread = useGhostUnread(app.instanceId);
+  const AppIcon = MAIN_VIEW_ICONS[app.icon];
+  const manageLabel = t('settings.ghosts.page.manageAria', { name: app.manifest.name });
+  const ghostId = encodeURIComponent(app.instanceId);
+  return (
+    <DropdownMenuItem
+      onSelect={() => {
+        const openDetails = openDetailsRef.current;
+        openDetailsRef.current = false;
+        if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+        else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
+      }}
+      aria-description={unread ? t('bots.avatarStatus.unread') : undefined}
+      className="group/more-app gap-2.5"
+    >
+      <PluginNavIcon
+        fallback={AppIcon}
+        src={app.navIconDataUrl}
+        staticSrc={app.navIconStaticDataUrl}
+        playbackDurationMs={app.navIconPlaybackDurationMs}
+        size={16}
+        strokeWidth={1.8}
+      />
+      <span className="min-w-0 flex-1 truncate">{app.title}</span>
+      {unread && <AttentionDot size={6} />}
+      {unseen && <NewTag />}
+      <Tip text={manageLabel} side="right">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={manageLabel}
+          onClick={() => {
+            openDetailsRef.current = true;
+          }}
+          className="-mr-1 grid size-6 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] opacity-0 transition-[background-color,color,opacity] duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] group-data-[highlighted]/more-app:opacity-100"
+        >
+          <SlidersHorizontal size={14} aria-hidden="true" />
+        </button>
+      </Tip>
+    </DropdownMenuItem>
+  );
+}
+
 function SidebarNavigationMoreMenu({
   trigger,
   hiddenIds,
@@ -212,8 +258,6 @@ function SidebarNavigationMoreMenu({
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
-  const openDetailsRef = useRef(false);
   const menu = useHoverOpenMenu({
     onOpenChange: (open) => { if (!open && unseen.size > 0) onSeen(); },
     onCloseAutoFocus,
@@ -234,45 +278,7 @@ function SidebarNavigationMoreMenu({
         {hiddenIds.map((id) => {
           const app = appFor(id);
           if (app) {
-            const AppIcon = MAIN_VIEW_ICONS[app.icon];
-            const manageLabel = t('settings.ghosts.page.manageAria', { name: app.manifest.name });
-            const ghostId = encodeURIComponent(app.instanceId);
-            return (
-              <DropdownMenuItem
-                key={id}
-                onSelect={() => {
-                  const openDetails = openDetailsRef.current;
-                  openDetailsRef.current = false;
-                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
-                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
-                }}
-                className="group/more-app gap-2.5"
-              >
-                <PluginNavIcon
-                  fallback={AppIcon}
-                  src={app.navIconDataUrl}
-                  staticSrc={app.navIconStaticDataUrl}
-                  playbackDurationMs={app.navIconPlaybackDurationMs}
-                  size={16}
-                  strokeWidth={1.8}
-                />
-                <span className="min-w-0 flex-1 truncate">{app.title}</span>
-                {unseen.has(id) && <NewTag />}
-                <Tip text={manageLabel} side="right">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={manageLabel}
-                    onClick={() => {
-                      openDetailsRef.current = true;
-                    }}
-                    className="-mr-1 grid size-6 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] opacity-0 transition-[background-color,color,opacity] duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] group-data-[highlighted]/more-app:opacity-100"
-                  >
-                    <SlidersHorizontal size={14} aria-hidden="true" />
-                  </button>
-                </Tip>
-              </DropdownMenuItem>
-            );
+            return <SidebarNavigationMoreAppItem key={id} app={app} unseen={unseen.has(id)} />;
           }
           const action = isBuiltInEntry(id) ? actions[id] : null;
           if (!action) return null;
@@ -509,7 +515,6 @@ export function SidebarTopNav({
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
-  const newTaskHintId = useId();
   const newTaskHint = t('ccAgent.layout.newHint');
 
   useEffect(() => {
@@ -666,7 +671,6 @@ export function SidebarTopNav({
               onContextMenu={newTaskMenu.onContextMenu}
               onKeyDown={newTaskMenu.onKeyDown}
               aria-haspopup="menu"
-              aria-describedby={newTaskHintId}
               aria-description={newTaskHint}
               className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
               {...themeDecorRowProps(false)}
@@ -688,12 +692,6 @@ export function SidebarTopNav({
               ) : null}
             </button>
           </Tip>
-          <p
-            id={newTaskHintId}
-            className="px-3 text-12 leading-[1.35] text-[var(--text-secondary)]"
-          >
-            {newTaskHint}
-          </p>
           {newTaskMenu.contextMenu}
         </>
       )}

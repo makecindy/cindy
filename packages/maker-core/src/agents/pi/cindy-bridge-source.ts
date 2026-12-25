@@ -4843,6 +4843,8 @@ function registerCindyQuestionTool(pi: any): void {
         throw new Error('Provide one to three distinct questions with optional distinct answer choices.');
       }
       if (ctx.hasUI === false || !ctx.ui) throw new Error('Question UI is unavailable in this runtime.');
+      const permission = await ctx.ui.input(PERMISSION_TITLE, JSON.stringify({ toolName: 'cindy:ask_user_question_preflight' }));
+      if (permission !== PERMISSION_ALLOW) throw new Error(permissionDenialReason(permission));
       const answers: Record<string, string> = {};
       let cancelled = false;
       for (const q of questions) {
@@ -5249,6 +5251,28 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
+    && !currentPermissionState().reviewOnly) {
+    pi.on('context_with_system', (event: any) => {
+      const messages = event.messages.map((message: any) => {
+        if (message.role !== 'user' || !Number.isFinite(message.timestamp)) return message;
+        const start = new Date(message.timestamp);
+        const offset = -start.getTimezoneOffset();
+        const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+        const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+        const wallTime = new Date(start.getTime() + offset * 60_000);
+        if (!Number.isFinite(wallTime.getTime())) return message;
+        const local = wallTime.toISOString().slice(0, 19);
+        const time = local + (offset < 0 ? '-' : '+') + hours + ':' + minutes;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return {
+          ...message,
+          content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + time }],
+        };
+      });
+      return { messages };
+    });
+  }
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
   const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
@@ -5385,7 +5409,7 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params

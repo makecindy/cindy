@@ -3,7 +3,7 @@ import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type Agen
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
-import { hasFreshCrossEngineHandoff } from '../localDb/agentHandoffPendingQueries.js';
+import { hasFreshPendingHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
@@ -873,7 +873,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             : currentAgentDeviceId;
         const localProviderId = selectedProviderId
           ?? effectiveSourceIdForModel(runtimeProviders, null, model, currentAgentKind);
-        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberRemoteSelection?.()
+        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberLocalModel?.(runtimeStatus)
           && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId
           && !internalOptions.configStaged && !internalOptions.runtimeSource
           && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey
@@ -1383,7 +1383,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         let rebuildFreshSwitchHandoff = false;
         if (shrinkingWithUnknownUsage && verifiedTargetWindow && !runtimeStatus.remoteHostId &&
             !runtimeStatus.agentDeviceId && !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead)) {
-          rebuildFreshSwitchHandoff = await hasFreshCrossEngineHandoff(
+          rebuildFreshSwitchHandoff = await hasFreshPendingHandoff(
             sessionId,
             runtimeStatus.agentKind,
             Math.max(runtimeStatus.lastTurnEndedAt ?? 0, runtimeStatus.clearedAt ?? 0),
@@ -1454,10 +1454,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         let forceMissingCustomConnectionRebuild = false;
         if (zeroUsageWindowUnverified && !rebuildFreshSwitchHandoff) {
-          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+          const canProbePiLiveUsage =
+            internalOptions.applyingUserSelectionOnSend === true ||
+            internalOptions.source === 'fallback' ||
+            internalOptions.configStaged === true;
+          if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
-              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
@@ -1467,7 +1471,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
+                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 &&
                 shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
               verifiedPiContextTokens = usage.totalTokens;
             }

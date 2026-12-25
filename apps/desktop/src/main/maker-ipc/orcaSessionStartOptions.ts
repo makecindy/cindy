@@ -1,4 +1,5 @@
-import { LOCAL_AGENT_CLIENT, type EngineKind } from '@cindy/maker-core';
+import { ORCA_WORKER_USER_QUESTION_RULE } from '@cindy/maker-shared/session-identity';
+import { LOCAL_AGENT_CLIENT, type Session, type EngineKind } from '@cindy/maker-core';
 import {
   parseOrcaInitialWorkerRef,
   renderOrcaLeadSystemPrompt,
@@ -15,6 +16,7 @@ import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { collabProjectUnavailableReason } from './collabProjectPolicy.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import {
+  clearOrcaMcpHydrated,
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
   readOrcaRoleFromVendorOptions,
@@ -22,6 +24,39 @@ import {
 } from './orcaMcpHydrationCache.js';
 
 type OrcaRole = 'lead' | 'worker';
+
+const workerStartupInstructions = Symbol('orcaWorkerStartupInstructions');
+type WorkerStartupOptions = MakerSessionCreateOpts & {
+  [workerStartupInstructions]?: {
+    prompt?: { start: number; text: string; original: string | undefined };
+    briefing?: { value: string | undefined; original: string | undefined };
+    trustedCaller?: { original: MakerSessionCreateOpts['pluginEngineTrustedCaller'] };
+  };
+};
+
+function startupInstructions(options: WorkerStartupOptions) {
+  return options[workerStartupInstructions] ??= {};
+}
+
+function removeWorkerStartupInstructions(options: WorkerStartupOptions): void {
+  const previous = options[workerStartupInstructions];
+  if (!previous) return;
+  delete options[workerStartupInstructions];
+  const prompt = previous.prompt;
+  const currentPrompt = options.userPrompt;
+  if (prompt && currentPrompt?.startsWith((prompt.original ?? '') + prompt.text)) {
+    options.userPrompt = currentPrompt === (prompt.original ?? '') + prompt.text
+      ? prompt.original
+      : currentPrompt.slice(0, prompt.start) + currentPrompt.slice(prompt.start + prompt.text.length);
+    if (prompt.start === 0 && options.userPrompt?.startsWith('\n\n')) options.userPrompt = options.userPrompt.slice(2);
+  }
+  if (previous.briefing && options.pluginEngineBriefing === previous.briefing.value) {
+    options.pluginEngineBriefing = previous.briefing.original;
+  }
+  if (previous.trustedCaller && options.pluginEngineTrustedCaller === true) {
+    options.pluginEngineTrustedCaller = previous.trustedCaller.original;
+  }
+}
 
 interface OrcaWorkerLink {
   workerId: string;
@@ -53,6 +88,10 @@ export async function synthesizeOrcaVendorOptionsFromDb(
   deps: OrcaSessionStartOptionsDeps = defaultDeps,
 ): Promise<boolean> {
   const existingRole = readOrcaRoleFromVendorOptions(o.vendorOptions);
+  if (deps.getRemoteLead && (o.vendorOptions?.orcaRemoteWorker || o.vendorOptions?.orcaRemoteLead)) {
+    const { orcaRemoteWorker: _worker, orcaRemoteLead: _lead, ...rest } = o.vendorOptions;
+    o.vendorOptions = rest;
+  }
   if (existingRole === 'lead') {
     o.orcaRole ??= 'lead';
     if (typeof o.vendorOptions?.orcaLeadSessionId !== 'string') {
@@ -68,11 +107,11 @@ export async function synthesizeOrcaVendorOptionsFromDb(
   const hasExplicitRole = o.orcaRole === 'lead' || o.orcaRole === 'worker';
   if (hasExplicitRole) {
     knownNonOrcaSessionIds.delete(sessionId);
-  } else if (knownNonOrcaSessionIds.has(sessionId)) {
-    return false;
   }
 
-  const persistedRole = await deps.getSessionRole(sessionId);
+  const persistedRole = !hasExplicitRole && knownNonOrcaSessionIds.has(sessionId)
+    ? null
+    : await deps.getSessionRole(sessionId);
   if (persistedRole === 'lead') {
     o.orcaRole = 'lead';
     o.vendorOptions = {
@@ -86,7 +125,9 @@ export async function synthesizeOrcaVendorOptionsFromDb(
     const link = await deps.getWorkerLink(sessionId);
     if (!link) {
       deps.warn('orca resume: worker link missing for persisted worker session', { sessionId });
-      return false;
+      o.orcaRole = 'worker';
+      o.vendorOptions = { ...o.vendorOptions, orcaRole: 'worker' };
+      return true;
     }
     o.orcaRole = 'worker';
     o.vendorOptions = {
@@ -101,11 +142,15 @@ export async function synthesizeOrcaVendorOptionsFromDb(
   }
   if (!hasExplicitRole) {
     const lead = await deps.getRemoteLead?.(sessionId);
-    if (lead && lead.releasedAt === undefined) {
+    if (lead && lead.releasedAt == null) {
+      knownNonOrcaSessionIds.delete(sessionId);
       o.vendorOptions = { ...(o.vendorOptions ?? {}), orcaRemoteWorker: true, orcaRemoteLead: lead };
       if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId && !o.deviceHosted &&
-          !o.reviewMode && !o.botRuntimeProfile && !o[LOCAL_AGENT_CLIENT])
+          !o.reviewMode && !o.botRuntimeProfile && !o[LOCAL_AGENT_CLIENT]) {
+        const startup = startupInstructions(o);
+        startup.trustedCaller ??= { original: o.pluginEngineTrustedCaller };
         o.pluginEngineTrustedCaller = true;
+      }
       return true;
     }
     knownNonOrcaSessionIds.add(sessionId);
@@ -244,7 +289,15 @@ export function renderOrcaRoleInstructions(o: MakerSessionCreateOpts): string | 
         workflowId: teamId,
         leadSessionId,
       });
+    } else {
+      prompt = ORCA_WORKER_USER_QUESTION_RULE;
     }
+  } else if (vendorOptions.orcaRemoteWorker === true) {
+    prompt = [
+      ORCA_WORKER_USER_QUESTION_RULE,
+      'Use the actual worker_id in your latest Bridge note when calling send_to_lead.',
+      'If the bridge or worker_id is unavailable, or the call fails, state the blocker and question in your final reply for the Lead. Do not claim delivery, poll, or ask the user.',
+    ].join('\n');
   }
   if (prompt && o.agentKind === 'pi') {
     prompt += '\nFor a named Orca tool, inspect its schema once with cindy_mcp_list_tools using both server and tool, then invoke it with cindy_mcp_call_tool.';
@@ -343,6 +396,14 @@ export async function applyLeadVendorOptions(
 export async function prepareAcpRoleBriefingForStart(o: MakerSessionCreateOpts, handoff: AcpLeadBriefingHandoff) {
   delete o.readPluginEngineRoleBriefing;
   if (o.agentKind !== 'acp' || o.reviewMode === true) return;
+  if (o.vendorOptions?.orcaRemoteWorker === true) {
+    const briefing = renderOrcaRoleInstructions(o) ?? undefined;
+    const startup = startupInstructions(o);
+    startup.briefing ??= { value: briefing, original: o.pluginEngineBriefing };
+    startup.briefing.value = briefing;
+    o.pluginEngineBriefing = briefing;
+    return;
+  }
   if (o.vendorOptions?.orcaRole !== 'worker' && o.vendorOptions?.orcaRole !== 'lead') return;
   const briefing = renderOrcaRoleInstructions(o);
   if (!briefing) return;
@@ -378,8 +439,37 @@ export async function applyOrcaInstructions(
     o.vendorOptions = { ...vendor, initialWorker: route };
     prompt = renderOrcaRoleInstructions(o) ?? prompt;
   }
-  o.userPrompt = o.userPrompt ? `${o.userPrompt}\n\n${prompt}` : prompt;
+  const chunk = o.userPrompt ? `\n\n${prompt}` : prompt;
+  if (vendor?.orcaRemoteWorker === true || vendor?.orcaRole === 'worker') {
+    startupInstructions(o).prompt = { start: o.userPrompt?.length ?? 0, text: chunk, original: o.userPrompt };
+  }
+  o.userPrompt = (o.userPrompt ?? '') + chunk;
   return true;
+}
+
+export async function reconcileOrcaRemoteWorkerBeforePublish(
+  sessionId: string,
+  options: MakerSessionCreateOpts,
+  session: Pick<Session, 'setVendorOptions'>,
+  readRemoteLead = defaultDeps.getRemoteLead!,
+): Promise<void> {
+  if (options.vendorOptions?.orcaRemoteWorker !== true) return;
+  const owner = activeOwnerScopeKey();
+  const assertOwner = () => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+      throw new Error('Orca Worker owner changed during startup');
+    }
+  };
+  assertOwner();
+  const lead = await readRemoteLead(sessionId);
+  assertOwner();
+  if (lead && lead.releasedAt == null) return;
+  const patch = { orcaRemoteWorker: false, orcaRemoteLead: null };
+  await session.setVendorOptions(patch);
+  assertOwner();
+  removeWorkerStartupInstructions(options);
+  options.vendorOptions = { ...options.vendorOptions, ...patch };
+  clearOrcaMcpHydrated(sessionId);
 }
 
 export async function preparePersistedOrcaSessionStart(
@@ -388,8 +478,10 @@ export async function preparePersistedOrcaSessionStart(
   deps: OrcaSessionStartOptionsDeps = defaultDeps,
   handoff: AcpLeadBriefingHandoff = acpLeadBriefings,
 ): Promise<boolean> {
+  removeWorkerStartupInstructions(o);
   await synthesizeOrcaVendorOptionsFromDb(sessionId, o, deps);
   const injected = await applyOrcaInstructions(o, deps);
+  if (o.vendorOptions?.orcaRemoteWorker === true) await prepareAcpRoleBriefingForStart(o, handoff);
   if (injected && o.agentKind === 'acp' && o.vendorOptions?.orcaRole === 'lead'
     && !o.agentDeviceId && !o.remoteHostId && !o.deviceHosted && !o.reviewMode
     && !o.readPluginEngineRoleBriefing && handoff.hasPending(sessionId)) {

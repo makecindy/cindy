@@ -5,7 +5,7 @@ import { acceptPluginViewIntent, capturePluginViewIntent } from '@/cindy-brain/p
 import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { isBotGroupSidebarSessionId } from '@/features/bots/botGroupSidebarSession';
-import { findBotProfileForSession } from '@/features/bots/botSessionOwners';
+import { canonicalBotSession, findBotProfileForSession } from '@/features/bots/botSessionOwners';
 import { DetachedBotMenuOwnerContext } from '../botMenuOwnerContext';
 import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
@@ -94,6 +94,11 @@ export function useTabCreationMenu({
   );
   const remoteSessions = useRemoteProjectSessions();
   const session = remoteSessions.find(row => row.id === sessionId) ?? localSession;
+  const canonical = bot && canonicalBotSession(bot);
+  const companionSession = bot?.status === 'active' && !bot.hiddenAt && canonical && canonical.id === sessionId
+    ? { source: 'bot' as const, status: canonical.status, companion: { id: bot.id, role: 'canonical' } }
+    : null;
+  const sideChatSession = session ?? companionSession;
   const [openingSessionId, setOpeningSessionId] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
   const isGroupSession = isBotGroupSidebarSessionId(sessionId);
@@ -103,7 +108,7 @@ export function useTabCreationMenu({
     if (item.kind === 'group-thread-list') return false;
     if (item.kind === 'subagents' && !subagentsAvailable) return false;
     if (item.kind === 'review' && !reviewAvailable) return false;
-    if (item.kind === 'side-chat' && (isBotSession || !canOpenSideChat(session))) return false;
+    if (item.kind === 'side-chat' && (!canOpenSideChat(sideChatSession) || (isBotSession && sideChatSession?.source !== 'bot'))) return false;
     return !isBotSession || !BOT_SECONDARY_KINDS.has(item.kind);
   }).map(item => {
     const busy = item.kind === 'side-chat' && !!sessionId && openingSessionId === sessionId;

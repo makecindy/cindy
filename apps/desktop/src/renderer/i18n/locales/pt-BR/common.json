@@ -20,6 +20,15 @@
     "unavailable": "Não foi possível abrir o assistente",
     "manual": "Verifique se há um terminal disponível e se um administrador instalou a mesma versão do serviço em segundo plano do Cindy em /opt/cindy-host. Também é possível executar {{command}} na pasta de instalação verificada."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Ainda indisponível no modo de serviço em segundo plano: executar em outro computador",
+      "share": "Ainda indisponível no modo de serviço em segundo plano: modelos compartilhados",
+      "shareCrossRegion": "Ainda indisponível no modo de serviço em segundo plano: modelos compartilhados de outra região",
+      "ssh": "Ainda indisponível no modo de serviço em segundo plano: projetos remotos SSH"
+    },
+    "providerGroup": "Ainda indisponível no modo de serviço em segundo plano: grupos de computadores"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Conexão estabelecida com o serviço local da Cindy",
     "SERVICE_HISTORY": "O aplicativo e os dispositivos remotos usam as mesmas tarefas. As tarefas em segundo plano continuam ao fechar o aplicativo. O histórico anterior fica separado. Para vê-lo, desative o serviço de inicialização e abra a Cindy novamente.",
@@ -223,7 +232,9 @@
     "connectMessage": "Permitir que “{{app}}” use o Cindy?",
     "connectDetail": "Este aplicativo pode listar modelos e provedores, criar suas próprias execuções e fornecer ferramentas. A execução nativa pode ler e gravar arquivos e executar comandos com as permissões do seu usuário do sistema; o diretório de trabalho não restringe o acesso. As credenciais dos provedores permanecem no Cindy. Revogue conexões individuais em Configurações → Conexões remotas → Conexões de aplicativos locais.",
     "cancel": "Cancelar",
-    "allow": "Permitir conexão",
+    "allowAlways": "Permitir sempre",
+    "allowOnce": "Permitir uma vez",
+    "deny": "Recusar",
     "revokeMessage": "Revogar todas as conexões de aplicativos locais?",
     "revokeDetail": "Todas as conexões de aplicativos locais deixarão de funcionar e suas tarefas em execução serão interrompidas. Os aplicativos podem solicitar uma nova conexão quando necessário.",
     "clientIdentity": "ID informado pelo aplicativo: {{id}}\nVersão: {{version}}\nO aplicativo solicitante fornece seu nome e ID; o Cindy não verificou seu desenvolvedor.",
@@ -1403,8 +1414,12 @@
   "remoteDesktop": {
     "windowsTitle": "Controle da tela de bloqueio",
     "windowsready": "Ativado para este processo do Cindy. Reiniciar Cindy exige autorização de administrador novamente.",
-    "windowsmissing": "A área de trabalho comum não exige permissão adicional. Para controlar a tela de bloqueio ou os avisos de administrador, autorize neste PC. Repita após reiniciar ou atualizar a Cindy.",
-    "windowsinstallRequired": "Cindy não encontrou seu diretório de instalação. Reinicie Cindy e tente novamente.",
+    "windowsmissing": "A área de trabalho comum não exige permissão adicional. Para controlar a tela de bloqueio ou os avisos de administrador, autorize neste PC.",
+    "windowsstopped": "O serviço está registrado, mas parado.",
+    "windowsmismatch": "O serviço registrado não corresponde a esta versão da Cindy.",
+    "windowsrefused": "O serviço está em execução, mas não aceitou a conexão.",
+    "windowsinstallRequired": "É preciso preparar os componentes da tela de bloqueio.",
+    "windowsSessionHint": "A autorização do administrador vale apenas enquanto a Cindy estiver em execução. Autorize novamente após reiniciar ou atualizar a Cindy.",
     "windowsunavailable": "Não foi possível verificar o controle da tela de bloqueio. Verifique novamente.",
     "windowsEnable": "Autorizar",
     "windowsDisable": "Remover serviço",
@@ -1448,6 +1463,7 @@
     "disconnectRevokeHint": "Ele não poderá mais se conectar a esta máquina até que você restaure o acesso em Configurações → Conexão remota.",
     "back": "Voltar",
     "connect": "Conectar",
+    "reconnect": "Reconectar",
     "connecting": "Conectando…",
     "disconnected": "Desconectado",
     "compatibility": "Modo de compatibilidade · menor taxa de quadros",
@@ -3116,9 +3132,15 @@
         },
         "appearance": {
           "label": "Aparência da tela de privacidade",
-          "hint": "O padrão mostra a ilustração, o logotipo e o status. Preto total mostra apenas uma tela preta.",
+          "hint": "O padrão mostra a ilustração, o logotipo e o status. Preto total mostra apenas uma tela preta. Imagem personalizada mostra a imagem escolhida em tela cheia em todas as telas.",
           "default": "Padrão",
-          "black": "Preto total"
+          "black": "Preto total",
+          "custom": "Imagem personalizada",
+          "customHint": "É exibida em tela cheia em todas as telas enquanto a tela de privacidade está ativa.",
+          "customPreview": "Imagem personalizada da tela de privacidade",
+          "change": "Alterar imagem",
+          "clear": "Limpar imagem",
+          "customImageInvalid": "Não foi possível usar essa imagem. Escolha uma imagem PNG, JPEG ou WebP de até 20 MB e 40.000.000 de pixels."
         },
         "hintWindows": "Impede que o computador entre em suspensão por inatividade. A tela permanece ligada enquanto tarefas deste computador estão em execução ou prestes a começar. Sem tarefas, ela ainda pode desligar ou bloquear. Quando você sai, uma tela de privacidade cobre a tela e a IA pode continuar trabalhando enquanto ela não estiver bloqueada; pressionar uma tecla ou clicar bloqueia.",
         "hintLinux": "O sistema deixa de desligar e bloquear a tela por conta própria. Quando você sai, uma tela de privacidade a cobre para a IA continuar trabalhando; pressionar uma tecla ou clicar bloqueia.",
@@ -3592,6 +3614,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",
         "dialogueDirectoryDescription": "Apenas para novas tarefas. Os arquivos existentes permanecem onde estão.",
+        "engineRoot": "Pasta de download do Claude Code e do Codex",
+        "engineRootHint": "As alterações entram em vigor após reiniciar. Os arquivos existentes não são movidos.",
+        "engineRootUnavailable": "Não foi possível verificar o mecanismo ou a pasta. Reconecte a unidade ou altere a pasta em Configurações → Sobre e reinicie o aplicativo.",
+        "engineRootError": "Não é possível usar esta pasta. Escolha uma pasta vazia com permissão de gravação.",
         "projectsRootTitle": "Local de novos projetos",
         "projectsRootInferred": "Sugerido",
         "projectsRootDefault": "Padrão",
@@ -5792,6 +5818,7 @@
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
         "saveProvider": "Salvar provedor",
+        "piOnlyHint": "Esta conexão começa sendo usada apenas pelo Pi. Depois de salvar, use “{{edit}}” para configurar o Claude Code ou o Codex.",
         "removeModel": "Remover modelo",
         "manualContextWindow": "Limite de contexto (opcional)",
         "manualContextWindowHint": "Informe tokens, K ou M conforme a capacidade real do modelo. Deixe em branco se não souber.",
@@ -8869,6 +8896,11 @@
         "modelLabel": "Modelo",
         "effortLabel": "Esforço de raciocínio",
         "permissionLabel": "Modo de permissão",
+        "worktreeModeLabel": "Modo de worktree Git",
+        "worktreeModeOnDemand": "Worktree sob demanda",
+        "worktreeModeOnDemandHint": "Inicia em somente leitura e cria um worktree Git isolado apenas quando forem necessárias edições ou ferramentas locais.",
+        "worktreeModeDirect": "Direto no projeto",
+        "worktreeModeDirectHint": "Ignora o modo somente leitura e o isolamento de worktree; executa tarefas de IM diretamente no diretório do projeto.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9085,7 +9117,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para atualizá-lo.",
           "reasonReleaseUnavailable": "A nova versão não está disponível no momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
-          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é antigo demais para ser atualizado online. Reinstale uma vez pelo console web para ativar as atualizações online. Reinstalar apaga o disco do sistema.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem precisa de uma reinstalação do sistema para permitir atualizações online. Isso apaga o disco do sistema. Confira no console web o que pode ser restaurado e faça uma cópia dos dados importantes antes de continuar.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, então não foi atualizado.",
@@ -9261,6 +9293,7 @@
         },
         "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy.",
         "added": "Adicionado",
+        "wechatOnlyOne": "Você só pode conectar uma conta pessoal do WeChat por vez neste computador. Depois de conectar, volte, abra “{{bot}}” e escolha um amigo para responder em “{{target}}”.",
         "personalOnlyOne": "Por enquanto, cada app conecta só um bot seu. Para adicionar mais, adicione a um amigo em Plataformas de mensagens."
       },
       "rows": {
@@ -11163,6 +11196,11 @@
         "uiHost": "Fornecer interfaces e ações do host no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Ler esta resposta da IA ao clicar no botão do plugin.",
+            "append": "Ler esta resposta da IA e adicionar conteúdo ao lado do original ao clicar no botão do plugin.",
+            "transform": "Ler esta resposta da IA e ocultar, reordenar ou substituir temporariamente o conteúdo exibido ao clicar no botão do plugin."
+          },
           "composerPet": "Exibir um bichinho acima do campo de texto. Ele recebe os movimentos relativos do ponteiro na conversa, a atividade de digitação, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com “{{name}}”",
@@ -12222,7 +12260,14 @@
         "saveFailed": "Não foi possível salvar. As conexões podem ter mudado. Escolha novamente na lista atual.",
         "keepThis": "Manter esta conexão",
         "keepThese": "Manter estas conexões"
-      }
+      },
+      "oauthNotAuthorized": "Não autorizado",
+      "oauthNeedsRelogin": "É necessário entrar novamente",
+      "oauthAuthorize": "Autorizar",
+      "oauthRelogin": "Entrar novamente",
+      "oauthDisconnect": "Desconectar",
+      "oauthDisconnected": "Autorização OAuth removida",
+      "oauthActionFailed": "A autorização OAuth falhou. Tente novamente."
     },
     "remotePermission": {
       "label": "Modo de permissão",
@@ -13079,10 +13124,10 @@
       "sessionValueLabel": "Valor da tarefa {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} créditos restantes",
       "planLine": "Plano {{plan}}",
-      "creditsLine": "{{credits}} créditos restantes",
-      "balanceAvailable": "Saldo disponível",
-      "balanceDepleted": "Saldo esgotado",
-      "balanceUnlimited": "Saldo ilimitado",
+      "creditsLine": "{{credits}} créditos extras restantes",
+      "balanceAvailable": "Créditos extras disponíveis",
+      "balanceDepleted": "Nenhum crédito extra disponível",
+      "balanceUnlimited": "Créditos extras ilimitados",
       "resetCreditsAvailableLine": "Redefinições disponíveis: {{count}}",
       "resetCreditEarliestExpiryLine": "Primeiro vencimento: {{at}}",
       "windowLine": "{{label}} {{remaining}} restantes ({{used}} usados)",
@@ -13897,6 +13942,22 @@
         "disabledWriteGate": "O estado atual não permite fazer commit ou enviar.",
         "disabledWriteGateWithReasons": "Fazer commit ou enviar está temporariamente indisponível: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Mesclar na branch local",
+        "preview": "Prévia",
+        "confirm": "Confirmar avanço rápido",
+        "summary": "Commits: {{commits}} · Arquivos: {{files}}",
+        "excluded": "Alterações sem commit serão excluídas da mesclagem.",
+        "merged": "Mesclagem local concluída. Nenhum push. Árvore de trabalho mantida.",
+        "stale": "O estado mudou. Atualize a prévia.",
+        "blocked": "Verifique a branch e as permissões e atualize a prévia.",
+        "dirty": "Limpe a árvore de destino e atualize a prévia.",
+        "operation": "Conclua a operação Git e atualize a prévia.",
+        "diverged": "As branches divergiram sem conflitos. Faça rebase ou mescle manualmente.",
+        "conflict": "Resolva estes conflitos manualmente antes de tentar novamente.",
+        "current": "Nenhum commit novo.",
+        "running": "Aguarde o fim da tarefa."
+      },
       "push": {
         "submit": "Enviar",
         "ready_one": "Enviar {{count}} commit local.",
@@ -14654,14 +14715,14 @@
     "profile": {
       "title": "Perfil",
       "changeAvatar": "Alterar avatar",
-      "avatarFailed": "Não foi possível alterar o avatar. Escolha uma imagem PNG, JPEG ou WebP com menos de 5 MB.",
+      "avatarFailed": "Não foi possível alterar o avatar. Escolha uma imagem PNG, JPEG, WebP ou GIF com menos de 5 MB.",
       "summary": "Apresentação pessoal",
       "summaryPlaceholder": "Por exemplo: um romancista que adora ficção em série, tem um humor seco e é fascinado pelo que motiva os personagens.",
       "keepAnimation": "Manter animação",
-      "avatarOriginal": "A animação completa será salva sem recorte e sem os metadados EXIF e XMP.",
+      "avatarOriginal": "A animação completa será salva sem recorte.",
       "avatarStaticCrop": "O recorte mantém só um quadro e o avatar fica sem animação.",
       "avatarAnimationTooLarge": "A animação excede 5 MB. Só é possível recortar uma imagem estática.",
-      "avatarSelectionFailed": "Não foi possível ler a imagem. Escolha uma imagem PNG, JPEG ou WebP de até 5 MB.",
+      "avatarSelectionFailed": "Não foi possível ler a imagem. Escolha uma imagem PNG, JPEG, WebP ou GIF de até 5 MB.",
       "personality": "Personalidade e conversa",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sem espaços no início e no fim).",
       "sourceExcess": "O limite foi excedido em {{excess}} unidades. Encurte o texto antes de salvar.",
@@ -15185,6 +15246,13 @@
         "lockTopic": "Bloquear tópico",
         "unlockTopic": "Desbloquear tópico",
         "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+        "topicMoreActions": "Ações do tópico",
+        "renameTopic": "Renomear tópico",
+        "renameTopicTitle": "Renomear tópico",
+        "renameTopicHint": "Atualiza apenas o nome exibido do tópico. Mensagens, respostas e histórico permanecem intactos.",
+        "renameTopicPlaceholder": "Digite o nome do tópico",
+        "renameTopicEmpty": "O nome do tópico não pode ficar vazio.",
+        "renameTopicFailed": "Não foi possível renomear o tópico.",
         "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
         "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
         "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens aparecem como tópicos",
@@ -15330,7 +15398,9 @@
         "messageDeleteForbidden": "Você não pode excluir esta mensagem.",
         "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo para enviar novamente.",
         "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
-        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos.",
+        "topicRenameForbidden": "Apenas o criador do tópico, o dono do grupo ou admins podem renomear este tópico.",
+        "topicTitleRequired": "O nome do tópico não pode ficar vazio."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15702,7 +15772,7 @@
           "manageHintOwner": "Respostas, organizador, divisão do trabalho, arquivamento e dissolução",
           "manageHintAdmin": "Respostas, organizador, divisão do trabalho e arquivamento",
           "manageCaption": "Só o proprietário e os administradores podem ver esta página.",
-          "hideHint": "Continue no grupo, apenas oculte-o da sua lista",
+          "hideHint": "Continue no grupo, mas remova-o da sua lista em todos os dispositivos",
           "leaveRowHint": "Seus amigos saem com você",
           "leaveRowHintAlone": "Você deixará de receber mensagens e perderá o acesso ao histórico",
           "leaveBlocked": "Transfira a propriedade antes de sair",
@@ -15953,6 +16023,11 @@
         "dissolve": "Dissolver grupo",
         "dissolveNote": "Esta ação não pode ser desfeita. As mensagens e o trabalho em andamento serão interrompidos para todos, os convites expirarão e o grupo sairá da sua lista. O histórico continua acessível em grupos ocultos ou na busca.",
         "hide": "Remover da minha lista",
+        "hideLocally": "Ocultar neste dispositivo",
+        "hideOnAllDevices": "Remover em todos os dispositivos",
+        "locallyHiddenGroups": "Conversas em grupo ocultas neste dispositivo",
+        "locallyHiddenGroupsEmpty": "Nenhuma conversa em grupo oculta neste dispositivo",
+        "hideLocallyFailed": "Não foi possível ocultar ou mostrar a conversa em grupo neste dispositivo.",
         "hiddenGroups": "Conversas em grupo ocultas",
         "hiddenGroupsEmpty": "Nenhuma conversa em grupo oculta",
         "checkingRestore": "O chat em grupo pode já ter sido restaurado. Verificando a lista atual…",
@@ -17595,7 +17670,10 @@
           "dirUnmapped": "O diretório desta tarefa não pertence mais a nenhum projeto, então esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e depois envie-a novamente.",
           "worktreeRetry": "Não foi possível preparar um espaço de trabalho isolado. O projeto permanece intacto. Reenvie a solicitação para tentar novamente.",
           "preparingWorktree": "Preparando Worktree…",
-          "preparingWorktreeProgress": "Preparando Worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparando Worktree ({{percent}}%)…",
+          "companionModelUnavailable": "O modelo de {{name}} está indisponível no momento, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Provedores → Roteamento inteligente, escolha outro modelo e envie a mensagem novamente.",
+          "companionNoModel": "{{name}} ainda não tem um modelo disponível, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Provedores → Roteamento inteligente, escolha um modelo e envie a mensagem novamente.",
+          "companionUnavailable": "O amigo definido para responder está indisponível no momento, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Bots de mensagens, escolha novamente em “Ao receber mensagens” e envie a mensagem novamente."
         }
       },
       "wecom": {
@@ -18460,11 +18538,14 @@
         "action": "Ver opções de cobrança"
       },
       "groupQuota": {
-        "short": "Restam {{amount}}",
+        "dailyExhausted": "Limite diário atingido",
+        "dailyUsed": "Uso de hoje / Limite diário",
+        "dailyShared": "Os modelos do grupo compartilham a cota diária",
+        "dailyShort": "Hoje restam {{amount}}",
+        "short": "Este mês restam {{amount}}",
         "exhausted": "Cota mensal esgotada",
         "details": "Detalhes da cota do grupo",
         "remainingAmount": "Restam {{amount}}",
-        "remainingPercent": "Restam {{percent}}",
         "usedTotal": "Usado neste mês / total",
         "models": "Modelos deste grupo",
         "reset": "Renova em {{at}}",
@@ -19933,7 +20014,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Configurações → Provedores de modelos → Roteamento inteligente no computador principal. Depois, tente enviar a mensagem original novamente.",
-      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente.",
+      "companionDefaultModelHint": "{{message}} Se você acabou de alterar o modelo padrão dos amigos, pode voltar ao anterior em Provedores → Roteamento inteligente. Se a troca continuar falhando, abra as configurações dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico da conversa e as mensagens pendentes são mantidos, e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e envie novamente.",
       "companionRequestTooLarge": "Esta conversa com seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
       "requestStillTooLarge": "A solicitação ainda excede o limite de tamanho após compactação ou reconstrução. Nada foi reenviado; reduza a mensagem ou remova anexos grandes antes de tentar novamente.",
       "compactAndRecoverCompanion": "Compactar e retomar amigo",
@@ -19961,6 +20042,7 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "piModelUnavailable": "O modelo selecionado não está no catálogo de modelos do Pi no momento. Escolha outro modelo e tente novamente.",
       "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "imageOmitted": "A imagem “{{name}}” foi ignorada porque está danificada. Seu texto foi mantido. Envie outra imagem se necessário.",
@@ -22262,6 +22344,14 @@
         "hideProjectTitle": "Ocultar {{name}} da lista de projetos?",
         "hideProjectDescription": "Os arquivos em {{path}} e o histórico de tarefas serão mantidos. Use a busca para abrir tarefas anteriores, inclusive as arquivadas.",
         "hideProjectFailed": "Não foi possível ocultar o projeto.",
+        "emptyProjects": "Remover projetos locais vazios",
+        "noProjectTasks": "Sem tarefas",
+        "onlyArchived": "Apenas tarefas arquivadas",
+        "reviewEmpty": "Revisar seleção",
+        "checkingProjects": "Verificando tarefas…",
+        "noneEmpty": "Nenhum projeto local vazio.",
+        "emptyEffects": "O apelido, o ícone, a fixação e a entrada nas pastas recentes de cada projeto selecionado serão removidos. Tarefas e arquivos serão mantidos.",
+        "emptyFailed": "Estes projetos mudaram ou não foram totalmente removidos. Confira as configurações e tente novamente.",
         "removeFromSidebar": "Remover projeto do Cindy…",
         "removeFromSidebarConfirmTitle": "Remover {{name}} do Cindy?",
         "removeFromSidebarConfirmDescription": "Tarefas ativas: {{count}}. Você poderá continuar em Conversas.",
@@ -22278,6 +22368,7 @@
         "openInFinder": "Abrir no Finder",
         "openInExplorer": "Abrir no Explorador de Arquivos",
         "openInFileManager": "Abrir no gerenciador de arquivos",
+        "showHiddenProject": "Mostrar este projeto novamente na barra lateral?",
         "newInDirectory": "Nova tarefa neste diretório",
         "copyDeepLink": "Copiar link do projeto",
         "search": "Pesquisar tarefas"
@@ -22739,6 +22830,9 @@
           "reviewRequired": "Revisão necessária"
         },
         "checksTotal": "{{count}} no total",
+        "cancelled": "Cancelado",
+        "timedOut": "Tempo esgotado",
+        "notPassed": "Sem aprovação",
         "failed": "Falhas",
         "passed": "Aprovadas",
         "pending": "Pendentes",
@@ -22898,6 +22992,7 @@
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
+        "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
         "tableMenu": {
           "addRowAbove": "Adicionar linha acima",
           "addRowBelow": "Adicionar linha abaixo",
@@ -25123,6 +25218,7 @@
       "visibilityPublicTitle": "Público",
       "visibilityPublicDesc": "Visível para todos os usuários · Padrão",
       "versionLabel": "Versão",
+      "numericVersionHint": "A versão em SKILL.md é um número, então zeros finais podem ser perdidos. Confira e corrija a versão antes de publicar; use aspas em SKILL.md para preservá-la.",
       "versionFormatHint": "Formato: x.y.z (ex.: 1.0.1)",
       "categoryLabel": "Etiquetas",
       "categoryPlaceholder": "Selecione etiquetas (opcional)",
@@ -26594,8 +26690,9 @@
         "description": "Envie as informações abaixo para {{email}} para solicitar uma nota fiscal.",
         "requiredInfo": "Inclua estes dados no seu e-mail:",
         "emailSubject": "Solicitação de nota fiscal para o pedido {{orderId}}",
-        "personalInvoicePolicy": "As notas fiscais de recargas do Cindy Personal são emitidas <strong>em nome de uma pessoa física</strong> por padrão. Você pode usar seu nome ou “Pessoa física” como nome do destinatário da nota. Se precisar de uma nota fiscal em nome da sua empresa para reembolso de despesas, forneça <strong>uma declaração de reembolso com o carimbo oficial da empresa</strong> e especificando o nome do destinatário da nota.",
-        "invoiceTitleHint": "Instruções: Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal em nome da sua empresa para reembolso de despesas, anexe uma declaração de reembolso com o carimbo oficial da empresa e especificando o nome do destinatário da nota.",
+        "personalApplication": "Cindy Pessoal",
+        "invoiceTitleHint": "Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal de empresa, informe a razão social e o número de identificação fiscal.",
+        "overseasTitleHint": "Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal de empresa, informe a razão social, o endereço registrado e o número de identificação fiscal, se houver.",
         "emailBody": "Olá,\n\nGostaria de solicitar uma nota fiscal para o seguinte pedido:\n\n────────────────────\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor da nota fiscal: {{amount}}\nNome do destinatário da nota: \n{{invoiceTitleHint}}\n\nPessoa de contato: \nTelefone: \nE-mail: \n────────────────────\n\nAgradeço.",
         "sendAction": "Enviar solicitação de nota fiscal",
         "emailCopied": "E-mail de suporte copiado",
@@ -26611,6 +26708,8 @@
           "application": "Aplicativo",
           "paymentMethod": "Forma de pagamento",
           "amount": "Valor da nota fiscal",
+          "companyAddress": "Endereço registrado",
+          "taxId": "Número de identificação fiscal",
           "invoiceTitle": "Nome do destinatário da nota",
           "contact": "Pessoa de contato",
           "phone": "Telefone",
@@ -26630,7 +26729,9 @@
           "phoneOptional": "Telefone (opcional)",
           "phonePlaceholder": "Número de telefone",
           "holdHint": "A solicitação é enviada ao financeiro 7 dias após o pagamento e a nota fiscal será enviada por e-mail assim que emitida.",
-          "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados do pedido para",
+          "companyName": "Razão social",
+          "taxIdOptional": "Número de identificação fiscal (opcional)",
+          "domesticInvoiceOnly": "Apenas notas fiscais comuns de IVA estão disponíveis.",
           "submitAction": "Enviar solicitação",
           "submitting": "Enviando…",
           "detailTitle": "Status da nota fiscal",
@@ -26651,7 +26752,7 @@
           },
           "statusHints": {
             "REQUESTED": "Será enviada ao financeiro 7 dias após o pagamento. Você pode retirá-la antes disso.",
-            "SENT": "Enviada ao financeiro. A nota será enviada por e-mail assim que emitida.",
+            "SENT": "A solicitação foi enviada ao financeiro. A previsão é que a nota fiscal seja emitida e enviada ao e-mail informado em até 3 dias úteis.",
             "ISSUED": "Sua nota fiscal foi emitida e enviada ao e-mail informado.",
             "VOID_REQUESTED": "Aguardando cancelamento pelo financeiro.",
             "VOIDED": "Esta nota fiscal foi cancelada.",
@@ -26665,6 +26766,7 @@
             "numberCopyFailed": "Não foi possível copiar o número da nota"
           },
           "errors": {
+            "taxIdInvalid": "Informe um número de identificação fiscal com 15 a 20 letras ou dígitos.",
             "titleRequired": "Informe o titular da nota fiscal.",
             "emailInvalid": "Informe um e-mail válido.",
             "invalidParams": "Verifique o titular e o e-mail e tente novamente.",
@@ -28079,6 +28181,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restaurar original",
     "settings": "Configurações de plugins",
     "save": "Salvar",
     "settingsFailed": "Não foi possível carregar ou salvar as configurações do plugin. Abra esta página novamente.",
@@ -28135,7 +28238,11 @@
     "customMcp": "MCP personalizado",
     "sourceLabel": "Origem",
     "signatureLabel": "Assinatura",
-    "fullscreen": "Tela cheia"
+    "fullscreen": "Tela cheia",
+    "unauthorized": "O servidor MCP exige autorização (HTTP 401). Autorize-o nas Configurações.",
+    "httpClientError": "O servidor MCP recusou a solicitação. Verifique a URL e as configurações.",
+    "httpServerError": "O servidor MCP retornou um erro do servidor. Tente novamente mais tarde.",
+    "networkError": "Não foi possível alcançar o servidor MCP. Verifique a conexão e tente novamente."
   },
   "richAnswer": {
     "rejection": {
@@ -29081,6 +29188,10 @@
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
     },
+    "rendererCrashed": {
+      "title": "O processo da interface do Cindy falhou",
+      "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registros relevantes (trecho, possivelmente incompleto)",
@@ -29781,7 +29892,8 @@
     "saveFailed": "As configurações não foram salvas. Tente novamente.",
     "archivedNotice": "Tarefas inativas arquivadas automaticamente: {{count}}",
     "undo": "Desfazer",
-    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas."
+    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas.",
+    "undoPartial": "{{restored}} de {{total}} tarefas restauradas. Veja o restante nas tarefas arquivadas."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29976,7 +30088,7 @@
       "rebootTitle": "Reiniciar “{{name}}”?",
       "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O computador na nuvem reconectará automaticamente.",
       "reinstallTitle": "Reinstalar o sistema em “{{name}}”?",
-      "reinstallDescription": "Reinstalar apaga o disco do sistema e restaura a imagem inicial. Continue para confirmar no console web.",
+      "reinstallDescription": "A reinstalação apaga o disco do sistema. Mesmo se você optar por manter os dados, os arquivos fora da sua pasta pessoal e os volumes do Docker não serão restaurados. Faça uma cópia dos dados importantes antes de confirmar no console web.",
       "reinstallAction": "Abrir console para reinstalar"
     },
     "reconnect": {

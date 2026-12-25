@@ -3636,6 +3636,33 @@ describe('team favorites', () => {
   });
 });
 
+it.each([
+  { source: 'the merged source route the Lead follows', lead: { modelGroup: 'src:merged-anthropic' },
+    member: { modelGroup: 'src:merged-anthropic', modelGroupOrigin: 'lead' as const }, routed: true },
+  { source: 'a single source outside every merged route', lead: {}, member: {}, routed: false },
+])('badges the new-task Lead and a new member by $source', ({ lead, member, routed }) => {
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+    leadSource={{ agent: 'claude-code', providerId: 'anthropic', modelId: 'claude-opus-5-5', ...lead }}
+    firstMemberValues={{ agent: 'claude-code', providerSource: 'anthropic', model: 'claude-opus-5-5', ...member }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const leadMark = within(document.querySelector<HTMLElement>('.worker-team-lead')!).getByRole('img', { name: 'Claude Code' });
+  const memberCard = document.querySelector<HTMLElement>('[data-team-member-id]')!;
+  const memberMark = memberCard.querySelector<HTMLElement>('[data-worker-model-source-mark]')!;
+  for (const mark of [leadMark, memberMark]) {
+    expect(mark.querySelector('[data-model-icon="anthropic"]')).toBeTruthy();
+    expect(!!mark.querySelector('[data-route-source-mark]')).toBe(routed);
+  }
+});
+
+it('keeps a member that follows its companion model free of any source badge', () => {
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+    leadSource={{ agent: 'claude-code', providerId: 'anthropic', modelId: 'claude-opus-5-5', modelGroup: 'src:merged-anthropic' }}
+    firstMemberValues={{ selectedBotKey: 'local:bot', modelSelectionChosen: false, modelGroup: null }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const memberCard = document.querySelector<HTMLElement>('[data-team-member-id]')!;
+  expect(memberCard.querySelector('[data-worker-model-source-mark]')).toBeNull();
+  expect(memberCard.textContent).toContain('orca.teamView.companionModel');
+});
 it('shows the provider of the lead, an existing member and a new member with their remote and route badges', () => {
   const existing: WorkerTeamExistingMember = {
     id: 'routed', name: 'Routed reviewer', executionDeviceId: null, agent: 'claude-code',

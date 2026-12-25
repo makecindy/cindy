@@ -2414,6 +2414,7 @@ describe('new-connection identification', () => {
         models: [{ id: 'private-image', name: 'Private image', mode: 'image_generation' }],
       } } },
     }} />);
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.advanced.label' }));
     const images = screen.getByLabelText('settings.providers.custom.fields.openaiImages');
     expect((images as HTMLInputElement).checked).toBe(false);
@@ -2671,6 +2672,130 @@ describe('new-connection identification', () => {
     expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
     expect(customProviderMocks.createCustomProvider.mock.calls[0][0].runtimes.pi.models).toEqual([expect.objectContaining({ id: 'correct-model' })]);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('describes the Pi-only scope on the save button for an unrecognized endpoint', async () => {
+    await openIdentification(preset, 'https://custom.example/v1');
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(hint.id).not.toBe('');
+  });
+  it('shows the Pi scope only after declining a matched preset', async () => {
+    await openIdentification();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.keepCustom' }));
+    expect(screen.getByText('settings.providers.connection.piOnlyHint')).toBeTruthy();
+  });
+  it('keeps a model added by hand while detection is pending and describes the save button once detection settles without a preset', async () => {
+    vi.useFakeTimers();
+    const detection = Promise.withResolvers<{ candidates: string[]; reason: string; catalog: { ok: true; models: { id: string; name: string }[] } }>();
+    const detectProvider = vi.fn((_request: unknown) => detection.promise);
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [preset] })),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [] })),
+      detectProvider,
+    });
+    render(<ProviderConnectionDialog focusAgent="pi" onDetected={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: 'https://custom.example/v1' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'fake-key' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(detectProvider.mock.calls.filter(args => !(args[0] as { cancel?: boolean })?.cancel)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'hand-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(screen.getByText('hand-model')).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    expect(save.getAttribute('aria-describedby')).toBeNull();
+
+    await act(async () => {
+      detection.resolve({ candidates: [], reason: 'insufficient_evidence', catalog: { ok: true, models: [{ id: 'listed-model', name: 'Listed' }] } });
+    });
+    expect(screen.getByText('hand-model')).toBeTruthy();
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(hint.id).not.toBe('');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(detectProvider.mock.calls.filter(args => !(args[0] as { cancel?: boolean })?.cancel)).toHaveLength(1);
+  });
+  it.each(['pending', 'matched'] as const)('describes direct Pi saving while provider identification is %s', async phase => {
+    const { onDetected, fetchProviderModels } = await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);
+    if (phase === 'pending') {
+      fetchProviderModels.mockImplementationOnce(() => new Promise(() => {}));
+      fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'corrected' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(screen.getByText('settings.providers.detection.pending')).toBeTruthy();
+    } else {
+      expect(screen.getByRole('button', { name: 'settings.providers.detection.configure' })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'hand-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    const name = screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder');
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    fireEvent.change(name, { target: { value: '  ' } });
+    expect(save.getAttribute('aria-describedby')).toBeNull();
+    fireEvent.change(name, { target: { value: 'My custom' } });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(hint.id).not.toBe('');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    fireEvent.click(save);
+    await act(async () => {});
+    expect(onDetected).not.toHaveBeenCalled();
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const config = customProviderMocks.createCustomProvider.mock.calls[0][0];
+    expect(Object.keys(config.runtimes)).toEqual(['pi']);
+    expect(config.runtimes.pi.models).toEqual([expect.objectContaining({ id: 'hand-model' })]);
+  });
+  it('does not label an existing connection or a draft with an independent engine as Pi only', async () => {
+    const pi = { baseUrl: 'https://custom.example/v1', models: [{ id: 'chat', name: 'Chat' }] };
+    const initial = { id: 'saved', name: 'Saved', runtimes: { pi } };
+    const edit = render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    edit.unmount();
+    render(<ProviderConnectionDialog onDetected={vi.fn()} onSaved={vi.fn()} onClose={vi.fn()} draft={{
+      preset, agent: 'pi', apiKey: '', config: {
+        ...initial, runtimes: { pi, codex: { ...pi, baseUrl: 'https://other.example/v1' } },
+      },
+    }} />);
+    await act(async () => {});
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+  });
+  it('keeps the Pi-only notice when returning from a matched preset whose other engines share Pi', async () => {
+    vi.useFakeTimers();
+    const available = BUNDLED_CATALOG.presets!.find((candidate) => candidate.id === 'deepseek')!;
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [available] })),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [] })),
+    });
+    const onDetected = vi.fn();
+    render(<ProviderConnectionDialog focusAgent="pi" onDetected={onDetected} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'DeepSeek' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: 'https://api.deepseek.com' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'fake-key' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'deepseek-chat' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.configure' }));
+    await act(async () => {});
+    expect(onDetected).toHaveBeenCalledOnce();
+    const draft = onDetected.mock.calls[0][0];
+    expect(Object.keys(draft.config.runtimes).sort()).toEqual(['claude-code', 'codex', 'pi']);
+    cleanup();
+
+    render(<ProviderConnectionDialog focusAgent="pi" draft={draft} onDetected={vi.fn()} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    fireEvent.click(save);
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    expect(Object.keys(customProviderMocks.createCustomProvider.mock.calls[0][0].runtimes)).toEqual(['pi']);
   });
   it('uses the HTML add layout and saves only Pi for the shared custom connection', async () => {
     await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);
