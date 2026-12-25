@@ -129,4 +129,33 @@ describe('on-demand text preview', () => {
     abort.abort();
     await expect(searchTextPages(pages, 'z', { signal: abort.signal })).rejects.toThrow('SEARCH_ABORTED');
   });
+
+  it('matches searches that cross wrapped row boundaries and maps each hit to the row holding its start', async () => {
+    const line = 'A'.repeat(4095) + 'XY' + 'b'.repeat(4096) + 'XY';
+    const { file } = fixture(line + '\n');
+    const pages = await openTextPages(file);
+    expect(textPageRows(pages.first).map(row => row.text.length)).toEqual([4096, 4096, 3, 0]);
+    expect(await searchTextPages(pages, 'xy')).toEqual({
+      matches: [{ page: 0, row: 0 }, { page: 0, row: 2 }],
+      truncated: false,
+    });
+    expect(await searchTextPages(pages, 'Y')).toEqual({
+      matches: [{ page: 0, row: 1 }, { page: 0, row: 2 }],
+      truncated: false,
+    });
+    expect(await searchTextPages(pages, 'AX')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+    expect(await searchTextPages(pages, 'xy', { limit: 1 })).toEqual({
+      matches: [{ page: 0, row: 0 }],
+      truncated: true,
+    });
+  });
+
+  it('accounts for the earlier split point when a high surrogate sits on the row boundary', async () => {
+    const line = 'A'.repeat(4095) + '😃XY';
+    const { file } = fixture(line + '\n');
+    const pages = await openTextPages(file);
+    expect(textPageRows(pages.first).map(row => row.text.length)).toEqual([4095, 4, 0]);
+    expect(await searchTextPages(pages, '😃X')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+    expect(await searchTextPages(pages, 'A😃')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+  });
 });

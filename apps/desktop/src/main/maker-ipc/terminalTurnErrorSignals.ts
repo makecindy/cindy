@@ -19,6 +19,7 @@ export function readTerminalTurnErrorSignals(
               reason?: unknown;
               sdkError?: unknown;
               errorStatus?: unknown;
+              unreadableMedia?: unknown;
               pendingToolCount?: unknown;
               reconnectHandoff?: unknown;
               toolLoop?: unknown;
@@ -45,6 +46,7 @@ export function readTerminalTurnErrorSignals(
         ...(typeof errData?.sdkError === 'string' ? { sdkError: errData.sdkError } : {}),
         ...(typeof errData?.reason === 'string' ? { reason: errData.reason } : {}),
         ...(typeof errData?.errorStatus === 'number' ? { errorStatus: errData.errorStatus } : {}),
+        ...(errData?.unreadableMedia === true ? { unreadableMedia: true } : {}),
         ...(errData?.reason === 'codex_reconnect_stalled' &&
           typeof errData.pendingToolCount === 'number' &&
           Number.isSafeInteger(errData.pendingToolCount) && errData.pendingToolCount > 0
