@@ -30,6 +30,7 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_feishu_bot::get_message',
   'cindy_group_history::search',
   'cindy_group_history::get_images',
+  'cindy_group_history::get_files',
   'cindy::list_tools',
   'cindy_orca::list_tools',
 ]);

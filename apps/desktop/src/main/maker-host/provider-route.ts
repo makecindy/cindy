@@ -288,6 +288,52 @@ function hasHeader(headers: Record<string, string> | undefined, expectedName: st
   return Object.keys(headers ?? {}).some((name) => name.toLowerCase() === expectedName);
 }
 
+function hasNonEmptyHeader(
+  headers: Readonly<Record<string, string>> | undefined,
+  expectedName: string,
+): boolean {
+  let matched: string | undefined;
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (name.toLowerCase() === expectedName) matched = value;
+  }
+  return typeof matched === 'string' && matched.trim().length > 0;
+}
+
+function setHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key];
+  }
+  headers[name] = value;
+}
+
+function mergeHeadersCaseInsensitive(
+  base: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...base };
+  for (const [name, value] of Object.entries(overrides)) {
+    setHeaderCaseInsensitive(merged, name, value);
+  }
+  return merged;
+}
+
+function addUnoverriddenCodexAccountHeaderDeletes(
+  headerDelete: Set<string>,
+  headers: Readonly<Record<string, string>> | undefined,
+  options?: { preserveOriginator?: boolean },
+): void {
+  for (const name of CODEX_ACCOUNT_HEADERS) {
+    if (name === 'originator' && options?.preserveOriginator) continue;
+    if (hasNonEmptyHeader(headers, name)) continue;
+    headerDelete.add(name);
+  }
+}
+
 export function buildRouteDecision(...args: Parameters<typeof buildRouteDecisionBase>): RoutingDecision | null {
   const decision = buildRouteDecisionBase(...args);
   if (decision && !decision.localHandler) {
@@ -323,12 +369,14 @@ function buildRouteDecisionBase(
   if (routing.disabled) return disabledProviderRouteDecision();
   switch (routing.authStrategy) {
     case 'none': {
+      const headerOverride = withoutClientAuthHeaders(routing.headerOverride);
       const headerDelete = new Set([
         ...(routing.headerDelete ?? []),
         ...CLIENT_AUTH_HEADERS,
-        ...(agent === 'codex' ? CODEX_ACCOUNT_HEADERS : []),
       ]);
-      const headerOverride = withoutClientAuthHeaders(routing.headerOverride);
+      if (agent === 'codex') {
+        addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headerOverride);
+      }
       return {
         upstreamOverride: routing.upstream,
         ...(Object.keys(headerOverride).length > 0 ? { headerOverride } : {}),
@@ -348,7 +396,7 @@ function buildRouteDecisionBase(
       }
       const del = new Set(routing.headerDelete ?? []);
       if (agent === 'claude-code' || agent === 'pi') del.add('x-api-key');
-      if (agent === 'codex') for (const h of CODEX_ACCOUNT_HEADERS) del.add(h);
+      if (agent === 'codex') addUnoverriddenCodexAccountHeaderDeletes(del, headerOverride);
       if (del.size > 0) decision.headerDelete = [...del];
       return decision;
     }
@@ -404,14 +452,17 @@ function buildRouteDecisionBase(
         }
       }
       const forceCindyOriginator = agent === 'codex' && routing.forceCindyCodexOriginator === true;
-      if (forceCindyOriginator) headerOverride.originator = CINDY_CODEX_ORIGINATOR;
+      if (forceCindyOriginator) {
+        setHeaderCaseInsensitive(headerOverride, 'originator', CINDY_CODEX_ORIGINATOR);
+      }
       const decision: RoutingDecision = {};
       if (Object.keys(headerOverride).length > 0) decision.headerOverride = headerOverride;
       if (routing.upstream) decision.upstreamOverride = routing.upstream;
       const headerDelete = new Set(routing.headerDelete ?? []);
-      if (agent === 'codex') for (const name of CODEX_ACCOUNT_HEADERS) {
-        if (name === 'originator' && forceCindyOriginator) continue;
-        headerDelete.add(name);
+      if (agent === 'codex') {
+        addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headerOverride, {
+          preserveOriginator: forceCindyOriginator,
+        });
       }
       if (headerDelete.size > 0) decision.headerDelete = [...headerDelete];
       return decision.headerOverride || decision.upstreamOverride || decision.headerDelete
@@ -670,9 +721,18 @@ export function buildLocalHandlerHeaders(
     route.routing.authStrategy === 'api-key-header' ||
     route.routing.authStrategy === 'oauth-token' ||
     route.routing.authStrategy === 'provider-oauth-header';
-  const headers: Record<string, string> = withProviderAppAttribution(route.routing.upstream, hostManagedAuth
-    ? withoutClientAuthHeaders(route.routing.headerOverride)
-    : { ...(route.routing.headerOverride ?? {}) }, {}, route.routing.headerDelete);
+  const initialHeaders = mergeHeadersCaseInsensitive(
+    {},
+    hostManagedAuth
+      ? withoutClientAuthHeaders(route.routing.headerOverride)
+      : (route.routing.headerOverride ?? {}),
+  );
+  let headers: Record<string, string> = withProviderAppAttribution(
+    route.routing.upstream,
+    initialHeaders,
+    {},
+    route.routing.headerDelete,
+  );
   const headerDelete = new Set(route.routing.headerDelete ?? []);
   switch (route.routing.authStrategy) {
     case 'none':
@@ -681,19 +741,25 @@ export function buildLocalHandlerHeaders(
     case 'api-key-header':
       {
         const decision = buildRouteDecision(route.routing, null, agent, route.apiKey);
-        Object.assign(headers, decision?.headerOverride ?? {});
+        headers = mergeHeadersCaseInsensitive(headers, decision?.headerOverride ?? {});
         for (const name of decision?.headerDelete ?? []) headerDelete.add(name);
       }
       break;
     case 'oauth-token':
     case 'provider-oauth-header':
-      headers.authorization = `Bearer ${route.oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`;
+      setHeaderCaseInsensitive(headers, 'authorization', `Bearer ${route.oauthToken || MISSING_PROVIDER_OAUTH_TOKEN}`);
       break;
     case 'gateway-key':
     case 'oauth-passthrough':
       break;
   }
-  if (agent === 'codex') for (const name of CODEX_ACCOUNT_HEADERS) headerDelete.add(name);
+  if (agent === 'codex') {
+    addUnoverriddenCodexAccountHeaderDeletes(headerDelete, headers, {
+      preserveOriginator:
+        route.routing.authStrategy === 'api-key-header'
+        && route.routing.forceCindyCodexOriginator === true,
+    });
+  }
   const normalizedDelete = new Set([...headerDelete].map((name) => name.toLowerCase()));
   for (const name of Object.keys(headers)) {
     if (normalizedDelete.has(name.toLowerCase())) delete headers[name];

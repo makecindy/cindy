@@ -36,6 +36,7 @@ import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { insertSessionLinkIntoComposer } from '@/lib/composerActionsBus';
 import { MarkdownRenderer, readMessageBlocks } from './MarkdownRenderer';
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { MessageActionContext, PluginMessageBody, PluginMessageSurface } from '@/cindy-brain/PluginMessageSurface';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
@@ -253,11 +254,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const messageBody = useRef<HTMLDivElement>(null);
   const allowMessageAction = pluginUi.messageAccess && !isStreaming && showActionBar && !ghostRenderCard &&
     !isRemote && !sharedGuest && !remoteDeviceId && !ghostReplyPending;
+  const richReply = !isStreaming && (allowMessageAction || !!messageSnapshot) && hasRichAnswer(content);
+  const syntaxSnapshot = useMemo(() => {
+    if (isStreaming || richReply) return;
+    return messageSnapshot ?? (allowMessageAction && canReuseSyntax(displayContent) ? {} : undefined);
+  }, [isStreaming, richReply, messageSnapshot, allowMessageAction, displayContent]);
   const surface = useMemo(() => allowMessageAction && currentSessionId && messageClientId
     ? new PluginMessageSurface(currentSessionId, messageClientId, displayContent,
-      () => readMessageBlocks(displayContent, allowPrivilegedLinks), !hasRichAnswer(content),
+      () => readMessageBlocks(displayContent, allowPrivilegedLinks, syntaxSnapshot), !richReply,
       () => visibleReadingBlock(messageBody.current)?.dispatchEvent(new CustomEvent(CARD_EXPAND_TOGGLE_EVENT, { bubbles: true })))
-    : null, [allowMessageAction, currentSessionId, messageClientId, displayContent, allowPrivilegedLinks, content]);
+    : null, [allowMessageAction, currentSessionId, messageClientId, displayContent, allowPrivilegedLinks, syntaxSnapshot, richReply]);
   const streamFadeKey = messageClientId
     ? `${currentSessionId ?? ''}\u0000${messageClientId}`
     : undefined;
@@ -347,7 +353,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             />
           ) : (
             <MarkdownRenderer
-              messageSnapshot={!isStreaming && messageSnapshot && !hasRichAnswer(content) ? messageSnapshot : undefined}
+              messageSnapshot={syntaxSnapshot}
               renderRichAnswers
               workingDir={workingDir}
               content={displayContent}

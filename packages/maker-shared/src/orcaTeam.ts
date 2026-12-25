@@ -1,4 +1,5 @@
 import { readOrcaWorkerModelIdentity, type OrcaRemoteWorkerAgentKind } from '@cindy/device-link/orca-remote-worker';
+import { unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
 
 export const ORCA_PREDEFINED_WORKER_ROLES = ['reviewer', 'developer', 'tester'] as const;
 
@@ -456,7 +457,7 @@ export function orcaDispatchToolFromCall(name: string, input: unknown): { tool: 
   const prefix = ['mcp__cindy_orca__', 'mcp:cindy_orca:'].find(prefix => name.startsWith(prefix));
   if (!prefix) return;
   const direct = name.slice(prefix.length);
-  const envelope = direct === 'call_tool' ? receiptRecord(input) : undefined;
+  const envelope = direct === 'call_tool' ? unwrapOrcaCallToolEnvelope(receiptRecord(input)) : undefined;
   const tool = ORCA_DISPATCH_TOOLS.find(candidate => candidate === (direct === 'call_tool' ? envelope?.name : direct));
   if (tool) return { tool, input: direct === 'call_tool' ? envelope?.args : input };
 }
