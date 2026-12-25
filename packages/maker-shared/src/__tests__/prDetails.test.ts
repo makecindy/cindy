@@ -15,6 +15,7 @@ import {
   prCheckElapsedMs,
   prChecksInFlight,
   prCommentSummary,
+  prDetailCheckCounts,
   prDetailKinds,
   prDetailRequestArgs,
   prDetailsSignature,
@@ -101,13 +102,42 @@ describe('normalizePrChecks', () => {
     ]);
   });
 
+  it('keeps both checks from #23134 without inferring a timeout or a dependency from elapsed time or name', () => {
+    const url = 'https://github.com/acme/app/actions/runs/50810711148/job/';
+    const host = 'Host regressions (windows-latest, 3/8)';
+    const checks = normalizePrChecks(ref, [
+      run(host, 'COMPLETED', 'CANCELLED', {
+        startedAt: '2026-12-21T13:32:55Z', completedAt: '2026-12-21T13:53:01Z', detailsUrl: url + '156808813160',
+      }),
+      run('verify', 'COMPLETED', 'FAILURE', { detailsUrl: url + '156860243667' }),
+    ]);
+    expect(checks.map(({ name, state, url }) => [name, state, url])).toEqual([
+      ['CI / ' + host, 'cancelled', url + '156808813160'],
+      ['CI / verify', 'failed', url + '156860243667'],
+    ]);
+  });
+
+  it('keeps an explicit timeout on the latest attempt and a same-name failure in another workflow', () => {
+    const attempt = (id: number, workflow: number, conclusion: string) =>
+      run('verify', 'COMPLETED', conclusion, {
+        databaseId: id,
+        checkSuite: { databaseId: id, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflow } } },
+      });
+    const checks = normalizePrChecks(ref, [
+      attempt(1, 10, 'CANCELLED'), attempt(2, 10, 'TIMED_OUT'), attempt(3, 11, 'FAILURE'),
+    ]);
+    expect(checks.map(({ id, state }) => [id, state])).toEqual([
+      ['run-verify-2', 'timedOut'], ['run-verify-3', 'failed'],
+    ]);
+  });
+
   it.each([
     ['COMPLETED', 'SUCCESS', 'passed'],
     ['COMPLETED', 'NEUTRAL', 'skipped'],
     ['COMPLETED', 'SKIPPED', 'skipped'],
     ['COMPLETED', 'FAILURE', 'failed'],
-    ['COMPLETED', 'CANCELLED', 'failed'],
-    ['COMPLETED', 'TIMED_OUT', 'failed'],
+    ['COMPLETED', 'CANCELLED', 'cancelled'],
+    ['COMPLETED', 'TIMED_OUT', 'timedOut'],
     ['COMPLETED', 'ACTION_REQUIRED', 'failed'],
     ['COMPLETED', 'STARTUP_FAILURE', 'failed'],
     ['COMPLETED', 'STALE', 'failed'],
@@ -115,7 +145,7 @@ describe('normalizePrChecks', () => {
     ['QUEUED', null, 'queued'],
     ['WAITING', null, 'queued'],
     ['PENDING', null, 'queued'],
-  ])('%s / %s 归为 %s，与卡片计数同一口径', (status, conclusion, state) => {
+  ])('%s / %s 归为 %s', (status, conclusion, state) => {
     expect(normalizePrChecks(ref, [run('check', status, conclusion)])[0]!.state).toBe(state);
   });
 
@@ -245,6 +275,31 @@ describe('readPrDetailRows', () => {
 });
 
 describe('readPrDetails', () => {
+  it('only discounts superseded runs, never missing or malformed rows', async () => {
+    const attempt = (databaseId: number, conclusion: string) => run('verify', 'COMPLETED', conclusion, {
+      databaseId,
+      checkSuite: { databaseId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 7 } } },
+    });
+    const attempts = [attempt(1, 'CANCELLED'), attempt(2, 'SUCCESS')];
+    const read = (items: unknown[]) => readPrDetails(ref, ['checks'], async () => ({ ok: true, items, has_more: false }));
+    const details = await read(attempts);
+    const summary = { total: 3, failed: 2, passed: 1, skipped: 0, pending: 0 };
+    expect(prDetailCheckCounts(details, summary)).toMatchObject({ total: 3, failed: 2 });
+    expect(prDetailCheckCounts(await read([...attempts, null]), summary)).toMatchObject({ total: 3, failed: 2 });
+    expect(prDetailCheckCounts(details, { ...summary, total: 2, failed: 1 })).toEqual({ total: 1, failed: 0 });
+    expect(prDetailCheckCounts(details, { ...summary, total: 1, failed: 0 })).toEqual({ total: 1, failed: 0 });
+  });
+
+  it('counts only failed, cancelled and timed out rows when complete', async () => {
+    const items = ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'SUCCESS', 'SKIPPED'].map(state =>
+      run(state, 'COMPLETED', state));
+    items.push(run('lint', 'IN_PROGRESS', null), run('build', 'QUEUED', null));
+    const details = await readPrDetails(ref, ['checks'], async () => ({ ok: true, items, has_more: false }));
+    expect(prDetailCheckCounts(details, null)).toEqual({ total: 7, failed: 3 });
+    expect(prDetailCheckCounts(details, { total: 7, passed: 7, failed: 0, pending: 0, skipped: 0 }))
+      .toEqual({ total: 7, failed: 3 });
+  });
+
   it('每类一次读取，某类失败只让该类未知；只有第一页带 refresh', async () => {
     const calls: Array<Record<string, unknown>> = [];
     const details = await readPrDetails(
@@ -366,6 +421,33 @@ describe('prCheckElapsedMs / prChecksInFlight', () => {
 });
 
 describe('PrDetailsCache through repeated panel opens', () => {
+  it('refreshes expired outcomes for a rerun with unchanged totals and isolates a new head', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new PrDetailsCache();
+      const status = ok({ checks: { total: 1, failed: 1, passed: 0, skipped: 0, pending: 0 } });
+      let conclusion = 'CANCELLED';
+      const read = () => cache.read('device', ref, status, async args => ({
+        ok: true, head_sha: 'head-1', has_more: false,
+        items: args.kind === 'checks' ? [run('verify', 'COMPLETED', conclusion)] : [],
+      }));
+      expect((await read()).checks?.[0]?.state).toBe('cancelled');
+      conclusion = 'TIMED_OUT';
+      vi.advanceTimersByTime(60_000);
+      expect((await read()).checks?.[0]?.state).toBe('timedOut');
+      conclusion = 'SUCCESS';
+      vi.advanceTimersByTime(60_000);
+      expect(prDetailCheckCounts(await read(), status.checks)).toEqual({ total: 1, failed: 0 });
+      const next = await cache.read('device', ref, { ...status, headSha: 'head-2' }, async () => ({
+        ok: true, head_sha: 'head-1', items: [run('verify', 'COMPLETED', 'FAILURE')],
+      }));
+      expect(next.checks).toBeNull();
+      expect(status.checks?.failed).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('旧宿主给出多于汇总的检查时保留汇总，避免旧运行混入', async () => {
     const cache = new PrDetailsCache();
     const status = ok({ checks: { total: 1, failed: 0, pending: 0, passed: 1, skipped: 0 } });

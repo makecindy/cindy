@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
   "usageOnlyDevice": "仅 {{name}}",
   "usagePlans": "套餐余量",
+  "usageSummary": "汇总",
+  "usageAllSubscriptions": "全部订阅",
+  "usagePageNext": "下一页",
+  "usagePageFirst": "回到第一页",
+  "usagePageProgress": "第 {{page}} 页，共 {{count}} 页",
   "usageBudget": "本期预算剩余",
   "usageWaiting": "连上电脑后，这里会显示套餐余量和今日用量",
   "usageUpdateDesktop": "更新电脑上的 Cindy 后即可查看用量",
@@ -1044,6 +1049,13 @@
     },
     "child": {
       "openA11y": "打开自动化生成的任务 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "加载更早的任务",
+      "loading": "正在加载更早的任务…",
+      "retry": "加载失败，点此重试",
+      "update": "如需加载更早的任务，请更新电脑端。",
+      "moreOnDevice": "这台电脑上还有更早的任务"
     },
     "viewAllRuns": "查看全部 {{count}} 次运行"
   },

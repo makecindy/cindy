@@ -23,6 +23,7 @@ import {
 } from '../agent/wave4/providerShareReshareLocalCore.js';
 import { createShareWriteAuthority, type ShareWriteAuthoritySources } from '../agent/wave4/providerShareWriteAuthorityCore.js';
 import { createHostProviderShareGuestLocal, type HostProviderShareGuestLocalDeps } from './provider-share-guest-local.js';
+import { bindHostShareGuestReceive, createGuestReceiptNetwork } from './provider-share-guest-receive.js';
 import { createHostGuestShareReads, type HostGuestShareReadsDeps } from './provider-share-guest-read.js';
 import { createHostShareLifecycle, type HostShareLifecycleSources } from './provider-share-lifecycle.js';
 import { createHostProviderShareLocalPolicy, type HostProviderShareLocalPolicyDeps } from './provider-share-local-policy.js';
@@ -42,11 +43,12 @@ export const HOST_PROVIDER_SHARE_COMMAND_NOTES = {
   groupPorts: 'group 给 D4 的分组运行时：receivedShares、shareDirectory 每次调用都钉住当时的代次（代次换了抛 PRECONDITION_FAILED「Provider share scope changed」，state() 返回 unavailable）；shareChanged 在分组配置变化后让可用性重新分类。分组侧转分享执行者（清理、移出失效成员、记录共享主机，含 kick）由 assembly/provider-group-reshare.ts 提供，第 7 单接入；notifyShareCatalogChanged 和执行授权仍归 6b/6c（D5），第 7 单原样传入。',
 } as const;
 
-type AuthorityInputs = Pick<ShareWriteAuthoritySources, 'lease' | 'leaseProfile'>;
+type AuthorityInputs = Pick<ShareWriteAuthoritySources, 'lease' | 'leaseProfile' | 'deliveryScope'>;
 
 export interface HostProviderShareCommandDeps {
   lifecycle: Omit<HostShareLifecycleSources, 'startReceived'>;
   authority: AuthorityInputs;
+  guestNetwork?: ReturnType<typeof createGuestReceiptNetwork>;
   ownerView?: Omit<HostProviderShareOwnerLocalDeps, 'captureOwner' | 'assertCurrent'>;
   agentNet?: NonNullable<HostProviderShareOwnerWriteDeps['agentNet']>;
   ownerWrite?: Omit<HostProviderShareOwnerWriteDeps,
@@ -84,6 +86,17 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     return () => { management(); grant.check(); };
   };
   const writable = () => authority.assertCurrent();
+  const guestNetwork = deps.guestNetwork ?? createGuestReceiptNetwork(lists.serverApi);
+  const guestRequest = deps.guestRequest && createHostProviderShareGuestLocal({
+    ...deps.guestRequest,
+    receivedShares: access.receivedShares,
+    serverApi: guestNetwork.serverApi,
+    endpoint: lists.endpoint,
+    encryptedSharing: lists.encryptedSharing,
+    holdGeneration: owned.profileHoldGeneration,
+    writable,
+    assertCurrent,
+  });
 
   const ports: ProviderShareLocalPorts = {
     ...(deps.ownerView ? { 'owner-view': createHostProviderShareOwnerLocal({ ...deps.ownerView, captureOwner, assertCurrent }) } : {}),
@@ -95,25 +108,30 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
       }),
     } : {}),
     ...(deps.policy ? { policy: createHostProviderShareLocalPolicy({ ...deps.policy, captureOwner, assertCurrent }) } : {}),
-    ...(deps.guestRequest ? {
-      'guest-request': createHostProviderShareGuestLocal({
-        ...deps.guestRequest,
-        receivedShares: access.receivedShares,
-        serverApi: lists.serverApi,
-        endpoint: lists.endpoint,
-        encryptedSharing: lists.encryptedSharing,
-        holdGeneration: owned.profileHoldGeneration,
-        writable,
-        assertCurrent,
-      }),
-    } : {}),
+    ...(guestRequest ? { 'guest-request': guestRequest } : {}),
     ...(deps.reshare ? { reshare: createProviderShareReshareLocal({ ...deps.reshare, assertCurrent }) } : {}),
     ...(deps.quota ? { quota: createProviderShareQuotaAccountLocal({ ...deps.quota, assertCurrent }) } : {}),
     ...(deps.guestRead ? {
       'guest-read': createHostGuestShareReads({ ...deps.guestRead, receivedShares: access.receivedShares, writable, assertCurrent }),
     } : {}),
   };
-  const local = pinShareLocal(composeHostShareLocal(ports), () => authority.capture());
+  let stopped = false;
+  const pin = () => authority.capture();
+  const local = pinShareLocal(composeHostShareLocal(ports), pin);
+  const guestReceive = bindHostShareGuestReceive(guestRequest && {
+    local: controller => pinShareLocal(guestRequest.receive(controller), pin),
+    receipts: guestNetwork.receipts,
+    captureReceipt() {
+      const grant = pin();
+      const hold = owned.profileHoldGeneration();
+      return () => {
+        if (stopped || !authority.receiptScoped || owned.profileHoldGeneration() === hold) return false;
+        grant.receipt();
+        return true;
+      };
+    },
+    ownerStamp: lists.ownerPushStamp,
+  });
 
   const availabilityDeps = deps.availability;
   const agentNet = deps.agentNet;
@@ -164,13 +182,14 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     lifecycle.onRuntimeChanged(restartSync),
   ];
 
-  let stopped = false;
   return {
     lifecycle: guestLifecycle,
     reconnect: { open: reconnect.open },
     access,
     authority,
+    ownerStamp: lists.ownerPushStamp,
     local,
+    guestReceive,
     routes: Object.freeze(Object.keys(ports)),
     owner: { capture: captureOwner, assertCurrent },
     availability: {

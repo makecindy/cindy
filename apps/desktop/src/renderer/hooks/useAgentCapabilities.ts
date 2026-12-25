@@ -12,6 +12,7 @@ import {
   isModelCatalogTransportProbeStampCurrent,
   type ModelCatalogLinkShape,
 } from '@/lib/invokeModelCatalog';
+import { isRemoteAgentDeviceSource } from '../../shared/providerShare';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry, readProviderMetadataContinuity } from '@cindy/device-link';
@@ -114,9 +115,14 @@ export function canExposeWritableDirsChange(options: {
 export type CompactChannel = 'claude-input' | 'compact-session';
 
 export function resolveManualCompactChannel(
-  agentKind: AgentKind | null | undefined,
+  agentKind: AgentKind | 'acp' | null | undefined,
   capabilities: Pick<AgentCapabilities, 'manualCompact'> | null | undefined,
+  pluginSource?: { remoteHostId?: string | null; agentDeviceId?: string | null },
 ): CompactChannel | null {
+  if (pluginSource) {
+    const { remoteHostId, agentDeviceId } = pluginSource;
+    return !remoteHostId && (!agentDeviceId || isRemoteAgentDeviceSource(agentDeviceId)) ? 'compact-session' : null;
+  }
   if (agentKind === 'claude-code') return 'claude-input';
   if (capabilities?.manualCompact?.supported) return 'compact-session';
   return null;

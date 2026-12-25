@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Atualize o Cindy em: {{names}}",
   "usageOnlyDevice": "Somente {{name}}",
   "usagePlans": "Cotas disponíveis",
+  "usageSummary": "Resumo",
+  "usageAllSubscriptions": "Todas as assinaturas",
+  "usagePageNext": "Próxima página",
+  "usagePageFirst": "Voltar à primeira página",
+  "usagePageProgress": "Página {{page}} de {{count}}",
   "usageBudget": "Orçamento restante do período",
   "usageWaiting": "As cotas e o uso de hoje aparecem assim que seu computador se conectar",
   "usageUpdateDesktop": "Atualize o Cindy no seu computador para ver o uso",
@@ -1052,6 +1057,13 @@
     },
     "child": {
       "openA11y": "Abrir tarefa de automação {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Carregar tarefas anteriores",
+      "loading": "Carregando tarefas anteriores…",
+      "retry": "Não foi possível carregar as tarefas. Toque para tentar novamente",
+      "update": "Se precisar carregar tarefas anteriores, atualize o Cindy no computador.",
+      "moreOnDevice": "Há tarefas anteriores neste computador"
     },
     "viewAllRuns": "Ver todas as {{count}} execuções"
   },

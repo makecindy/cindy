@@ -5,8 +5,9 @@ import { collectScheduleChanges, scheduleChangesSent } from '../test-support/sch
 import type { OwnDecisionModel } from '../../../desktop/src/main/cindy-evaluate/ownModelsCore.js';
 import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
 import { hostGatewayMediaBilling } from '../agent/gateway-media-billing.js';
+import { collectTodaySpendPushes } from '../test-support/today-spend-pushes.js';
 import { createHostPluginEvaluation, HOST_EVALUATION_UNSUPPORTED } from './pluginCindyEvaluateCore.js';
-import { decider, embedModel, reranker, textModelFixture } from './pluginCindyTextModels.fixture.js';
+import { decider, embedModel, ownerA, reranker, textModelFixture } from './pluginCindyTextModels.fixture.js';
 
 const question = { ask: { type: 'noul', instructions: 'Is it a request?' } };
 const decide = { kind: 'decisions', model: decider, questions: question, state: 'Send me the weekly report', callId: 'call-1' };
@@ -73,6 +74,15 @@ test('decisions through the gateway are billed to the task that asked for them',
   assert.deepEqual(f.gw.bodies[0], { model: decider, questions: question, state: 'Send me the weekly report' });
   assert.equal(f.a.sessionCost('task-1'), 0.03);
   assert.equal(f.a.charged(), 0.03);
+});
+
+test('a paid plugin decision refreshes today\'s spend once for its account', async t => {
+  const f = await textModelFixture(t);
+  const pushes = collectTodaySpendPushes(cleanup => t.after(cleanup));
+  assert.equal((await f.send(decide)).ok, true);
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].ownerStamp?.dataOwnerId, ownerA);
+  assert.equal(pushes[0].payload.money.amount, f.a.charged());
 });
 
 test('rerank through the gateway returns ordered results and bills the task', async t => {
@@ -229,6 +239,81 @@ test('a rejected gateway key is reported, redacted from the message and not retr
 const own = (id: string, executionMode: 'native' | 'llm_simulated'): OwnDecisionModel => ({
   id, provider_id: 'openai', name: id, source: 'own', subscription: executionMode === 'native', agentKind: 'codex',
   execution_mode: executionMode, capabilities: { images: executionMode === 'native', box: false, max_questions: 8 },
+});
+
+test('an approved plugin lists and selects a configured System One model through the local /v1/systemone route without gateway billing', async t => {
+  const f = await textModelFixture(t, { systemOne: {} });
+  const listed = await f.send({ kind: 'list_models', api: 'decisions' });
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.deepEqual((listed.models as Array<Record<string, unknown>>).find(model => model.model === 'system-one-local'), {
+    model: 'system-one-local', providerId: 'local-system-one', name: 'System One · Local System One',
+    source: 'own', subscription: false, execution_mode: 'native',
+    capabilities: { images: true, box: false, max_questions: 400 },
+  });
+  const result = await f.send({
+    kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one', callId: 'call-1',
+    questions: {
+      ask: { type: 'noul', instructions: 'Request?', criteria: { true: 'asks for action', false: 'just chat' } },
+      kind: { type: 'choice', instructions: 'Kind', criteria: { refund: 'Refund', other: 'Other' } },
+      urgency: { type: 'score', instructions: 'Urgency', criteria: ['low', 'normal', 'high'] },
+    },
+    state: 'Please refund order 42',
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.model, 'system-one-local');
+  assert.equal(result.source, 'own');
+  assert.equal(result.estimatedCost, null);
+  assert.deepEqual(result.answers, {
+    ask: { type: 'noul', noul: 0.86 },
+    kind: { type: 'choice', choice: 'refund', confidence: 0.9, probabilities: { refund: 0.9, other: 0.1 } },
+    urgency: { type: 'score', score: 1.75, confidence: 0.8, probabilities: { 0: 0, 1: 0.25, 2: 0.75 },
+      legend: { 0: 'low', 1: 'normal', 2: 'high' } },
+  });
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.deepEqual(f.gw.auths, ['Bearer fixture-system-one-key']);
+  assert.equal(f.gw.bodies[0]?.model, 'system-one-local');
+  assert.equal(f.gw.bodies[0]?.input, 'Please refund order 42');
+  assert.equal(f.a.charged(), 0);
+});
+
+test('a no-auth System One model sends no stored or configured Authorization header', async t => {
+  const f = await textModelFixture(t, { systemOne: { auth: 'none', key: 'stale-configured-key', storedKey: 'stale-stored-key' } });
+  const result = await f.send({
+    kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one', callId: 'call-1',
+    questions: question, state: 'Please refund order 42',
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(result.answers, { ask: { type: 'noul', noul: 0.86 } });
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.deepEqual(f.gw.auths, ['']);
+  assert.deepEqual(f.keyReads, []);
+  assert.equal(f.a.charged(), 0);
+});
+
+test('a plugin without decisions approval cannot list or call a System One model', async t => {
+  const f = await textModelFixture(t, { approved: [], systemOne: {} });
+  for (const payload of [
+    { kind: 'list_models', api: 'decisions' },
+    { kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one',
+      questions: question, state: 'Please refund order 42' },
+  ]) {
+    const result = await f.send(payload);
+    assert.equal(result.errorCode, 'PERMISSION_DENIED', JSON.stringify(payload));
+  }
+  assert.deepEqual(f.gw.posts, []);
+});
+
+test('a System One error response is reported without replaying or charging the gateway', async t => {
+  const f = await textModelFixture(t, { systemOne: {} });
+  f.gw.status = 403;
+  const result = await f.send({ kind: 'decisions', model: 'system-one-local', providerId: 'local-system-one',
+    questions: question, state: 'Please refund order 42' });
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 'MODEL_NOT_AUTHORIZED');
+  assert.equal(result.outcomeKnown, true);
+  assert.doesNotMatch(String(result.message), /fixture-gateway-key/);
+  assert.deepEqual(f.gw.posts, ['/v1/systemone']);
+  assert.equal(f.a.charged(), 0);
 });
 
 function ownModelService() {
