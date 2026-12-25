@@ -442,7 +442,7 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     expect(layoutRef.current?.sidebarWidth).toBe(240);
     expect(state.setItemCalls).toHaveLength(0);
 
-    act(() => state.pan.handlers.onEnd({ translationX: -(350 - (SIDEBAR_COLLAPSE_THRESHOLD - 10)) }));
+    act(() => state.pan.handlers.onEnd({ translationX: -(350 - (SIDEBAR_COLLAPSE_THRESHOLD - 10)) }, true));
     act(() => state.pan.handlers.onFinalize({}, true));
     expect(layoutRef.current?.sidebarCollapsed).toBe(true);
     expect(layoutRef.current?.sidebarWidth).toBe(0);
@@ -779,14 +779,14 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     expect(state.pan.config.enabled).toBe(false);
     expect(state.setItemCalls).toHaveLength(0);
 
-    act(() => activeHandlers.onEnd({ translationX: -(350 - (SIDEBAR_COLLAPSE_THRESHOLD - 10)) }));
+    act(() => activeHandlers.onEnd({ translationX: -(350 - (SIDEBAR_COLLAPSE_THRESHOLD - 10)) }, true));
     act(() => activeHandlers.onFinalize({}, true));
     expect(layoutRef.current?.sidebarCollapsed).toBe(false);
     expect(widthPrefRef.current?.width).toBe(350);
     expect(state.setItemCalls).toHaveLength(0);
 
     act(() => state.pan.handlers.onStart());
-    act(() => state.pan.handlers.onEnd({ translationX: -300 }));
+    act(() => state.pan.handlers.onEnd({ translationX: -300 }, true));
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
@@ -830,7 +830,7 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
 
     act(() => state.pan.handlers.onStart());
     act(() => state.pan.handlers.onUpdate({ translationX: -30 }));
-    act(() => state.pan.handlers.onEnd({ translationX: -30 }));
+    act(() => state.pan.handlers.onEnd({ translationX: -30 }, true));
     act(() => state.pan.handlers.onFinalize({}, true));
     expect(layoutRef.current?.sidebarWidth).toBe(320);
     expect(layoutRef.current?.sidebarCollapsed).toBe(false);
@@ -974,13 +974,15 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
 
 
   it.each([
-    ['collapse', 'during'],
-    ['collapse', 'after'],
-    ['cancel', 'during'],
-    ['cancel', 'after'],
-    ['commit', 'during'],
-    ['commit', 'after'],
-  ] as const)('preserves the saved width on divider %s when hydration completes %s the drag', async (outcome, timing) => {
+    ['collapse', 'during', -180],
+    ['collapse', 'after', -180],
+    ['cancel', 'during', -180],
+    ['cancel', 'after', -180],
+    ['cancel', 'during', 35],
+    ['cancel', 'after', 35],
+    ['commit', 'during', 35],
+    ['commit', 'after', 35],
+  ] as const)('handles divider %s with hydration %s a %i dp drag', async (outcome, timing, delta) => {
     vi.stubEnv('EXPO_OS', 'android');
     const key = 'cindy.mobile.session-sidebar.v1';
     const stored = { width: 316, collapsed: false };
@@ -1007,10 +1009,9 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     await vi.waitFor(() => expect(waiting).toBe(true));
     expect(layoutRef.current?.sidebarWidth).toBe(280);
     const handlers = state.pan.handlers;
-    const delta = outcome === 'commit' ? 35 : -180;
     act(() => handlers.onStart());
     act(() => handlers.onUpdate({ translationX: delta }));
-    const duringWidth = outcome === 'commit' ? 315 : 240;
+    const duringWidth = delta === 35 ? 315 : 240;
     expect(layoutRef.current?.sidebarWidth).toBe(duringWidth);
     expect(state.setItemCalls).toHaveLength(0);
     const finishHydration = async () => {
@@ -1023,12 +1024,9 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
       await finishHydration();
       expect(layoutRef.current?.sidebarWidth).toBe(duringWidth);
     }
-    if (outcome === 'cancel') {
-      act(() => handlers.onFinalize({}, false));
-    } else {
-      act(() => handlers.onEnd({ translationX: delta }));
-      act(() => handlers.onFinalize({}, true));
-    }
+    const successful = outcome !== 'cancel';
+    act(() => handlers.onEnd({ translationX: delta }, successful));
+    act(() => handlers.onFinalize({}, successful));
     if (timing === 'after') await finishHydration();
     if (outcome === 'collapse') {
       expect(layoutRef.current?.sidebarCollapsed).toBe(true);
@@ -1037,9 +1035,13 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
       expect(layoutRef.current?.sidebarWidth).toBe(316);
       await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify(stored)));
     } else if (outcome === 'cancel') {
+      expect(layoutRef.current?.sidebarCollapsed).toBe(false);
       expect(layoutRef.current?.sidebarWidth).toBe(316);
+      await act(async () => root.render(<ResidentHomeListProvider key="reopened"><Scene /></ResidentHomeListProvider>));
       expect(state.setItemCalls).toHaveLength(0);
       expect(state.storage.get(key)).toBe(JSON.stringify(stored));
+      expect(layoutRef.current?.sidebarWidth).toBe(316);
+      expect(layoutRef.current?.sidebarCollapsed).toBe(false);
     } else {
       expect(layoutRef.current?.sidebarWidth).toBe(315);
       await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify({ width: 315, collapsed: false })));

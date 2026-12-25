@@ -110,6 +110,17 @@ describe('session context read projection', () => {
     expect(projectSessionContextWindow(legacy, () => null)).toBe(legacy);
   });
 
+  it('does not fill a shared route from the local namesake when rereading a session', () => {
+    const shared = { ...session, agentDeviceId: 'share:team', contextWindow: 0 };
+    const shareCatalog = { providers: [provider('openai', { ...model, contextWindow: 1_000_000 })] };
+    const read = (row: typeof shared & { contextWindowRuntime?: number; remoteHostId?: string }) =>
+      projectSessionContextWindow(row, route => resolveSessionContextWindow(catalog, route));
+    expect(resolveSessionContextWindow(shareCatalog, shared)).toBe(1_000_000);
+    expect(read(shared)).toEqual(shared);
+    expect(read({ ...shared, contextWindow: 400_000, contextWindowRuntime: 400_000 }).contextWindow).toBe(400_000);
+    expect(read({ ...shared, remoteHostId: 'ssh' }).contextWindow).toBe(272_000);
+  });
+
   it('uses the actual provider, preserving explicit long-window overrides', () => {
     const routes = {
       providers: [provider('openai'), provider('custom', { ...model, contextWindow: 872_000 })],

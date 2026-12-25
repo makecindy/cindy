@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
+
+import { onLines } from './lines';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LINE_CHARS = 500;
@@ -75,9 +76,8 @@ export async function piGrep(
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
-    const reader = readline.createInterface({ input: child.stdout });
     let stopped = false;
-    reader.on('line', (raw) => {
+    onLines(child.stdout, (raw) => {
       if (stopped) return;
       let event: RgEvent;
       try {
@@ -114,18 +114,15 @@ export async function piGrep(
           limitReached = true;
           stopped = true;
           child.kill();
+          return false;
         }
       }
-    });
+    }).catch(reject);
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr += chunk.toString();
     });
-    child.on('error', (error) => {
-      reader.close();
-      reject(error);
-    });
+    child.on('error', reject);
     child.on('close', (code) => {
-      reader.close();
       if (!limitReached && code !== 0 && code !== 1) {
         reject(new Error(stderr.trim() || `ripgrep exited with code ${String(code)}`));
         return;

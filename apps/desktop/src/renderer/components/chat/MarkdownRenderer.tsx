@@ -262,8 +262,9 @@ export function normalizeMarkdownRendererContent(
   const normalized = normalizeMathDelimiters(content, { preserveLineCount });
   return preserveLineCount ? normalized : normalizeDisplayMathFences(normalized);
 }
-export function readMessageBlocks(source: string, privileged: boolean): PluginMessageBlock[] {
-  const processor = unified().use(remarkParse).use(privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS);
+export function readMessageBlocks(source: string, privileged: boolean, messageSnapshot?: object): PluginMessageBlock[] {
+  const plugins = privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+  const processor = unified().use(remarkParse).use(messageSnapshot ? withMessageSnapshot(plugins, messageSnapshot) : plugins);
   const blocks: PluginMessageBlock[] = [];
   for (const part of splitRichAnswer(source)) {
     if (part.kind !== 'markdown') continue;
