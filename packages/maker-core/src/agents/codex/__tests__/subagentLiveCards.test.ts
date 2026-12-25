@@ -102,6 +102,43 @@ describe('createSubagentLiveCardTracker', () => {
     expect(completed?.subagentTranscript).toMatchObject([{ childId: 'child', toolName: 'exec', toolPhase: 'end', content: '42' }]);
   });
 
+  it('keeps dynamic tool result text in the child transcript', () => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card-dynamic', 'child'));
+    tracker.handleDescendantNotification('child', 'item/started', {
+      item: {
+        id: 'dyn-1',
+        type: 'dynamicToolCall',
+        namespace: 'cindy',
+        tool: 'ask_user_question',
+        arguments: { questions: [] },
+        status: 'inProgress',
+        contentItems: [],
+      },
+    });
+    const completed = tracker.handleDescendantNotification('child', 'item/completed', {
+      item: {
+        id: 'dyn-1',
+        type: 'dynamicToolCall',
+        namespace: 'cindy',
+        tool: 'ask_user_question',
+        arguments: { questions: [] },
+        status: 'completed',
+        success: false,
+        contentItems: [{ type: 'inputText', text: 'User questions are only available to the root agent.' }],
+      },
+    });
+    expect(completed?.subagentTranscript).toMatchObject([
+      {
+        childId: 'child',
+        role: 'tool',
+        toolName: 'ask_user_question',
+        toolPhase: 'end',
+        content: 'User questions are only available to the root agent.',
+      },
+    ]);
+  });
+
   it('aggregates tokens / tool uses / duration onto the spawn card taskId', () => {
     let clock = 1_000;
     const tracker = createSubagentLiveCardTracker({ now: () => clock });
