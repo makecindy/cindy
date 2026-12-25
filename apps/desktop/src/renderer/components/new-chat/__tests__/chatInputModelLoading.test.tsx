@@ -2491,20 +2491,22 @@ it('preserves pending editor input when the removed project references are clear
 it.each(['metadata', 'disabled'] as const)('retains screenshot submission until %s is ready', async gate => {
   const key = `screenshot-wait-${gate}`;
   const onSend = vi.fn().mockResolvedValue(true);
-  const inputProps = { ...props, sessionId: key, draftKey: key, onSend,
-    attachmentState: { ...attachments, hasAttachments: true, attachments: [{
-      id: 'shot', name: 'shot.png', path: 'clipboard://shot', ext: '.png',
-      size: 16, category: 'image' as const, url: 'image:shot', mimeType: 'image/png',
-    }] },
+  const shot = {
+    id: 'shot', name: 'shot.png', path: 'clipboard://shot', ext: '.png',
+    size: 16, category: 'image' as const, url: 'image:shot', mimeType: 'image/png',
   };
+  const inputProps = { ...props, draftKey: key, onSend };
   const loaded = { initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const };
   const view = render(<ChatInput {...inputProps} {...(gate === 'disabled' ? loaded : {})} disabled={gate === 'disabled'} />);
   await waitFor(() => expect(h.editor).not.toBeNull());
-  await act(async () => { h.editor!.commands.setContent('<p>Explain screenshot</p>'); });
   vi.useFakeTimers();
   try {
     await act(async () => {
-      requestComposerSubmit({ storageKey: key, attachmentUrl: 'image:shot' });
+      requestComposerSubmit({
+        storageKey: key,
+        payload: { text: 'Explain screenshot', attachments: [shot] },
+        onUnsent: vi.fn(),
+      });
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(onSend).not.toHaveBeenCalled();
@@ -2516,6 +2518,153 @@ it.each(['metadata', 'disabled'] as const)('retains screenshot submission until 
     expect(peekComposerSubmitRequest(key)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(onSend).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    takeComposerSubmitRequest(key);
+    clearDraft(key);
+    vi.useRealTimers();
+  }
+});
+
+it.each(['success', 'returned-false', 'rejected', 'account-changed'] as const)(
+  'sends self-contained screenshot payload without clearing or overwriting composer draft (%s)',
+  async (outcome) => {
+    const key = `screenshot-payload-${outcome}`;
+    h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+    const pdfAttachment = {
+      id: 'mobile-pdf',
+      name: 'report.pdf',
+      path: '/tmp/report.pdf.bin',
+      ext: '.pdf',
+      size: 128,
+      category: 'pdf' as const,
+      mimeType: 'application/pdf',
+    };
+    const shotAttachment = {
+      id: 'shot-payload',
+      name: 'shot.png',
+      path: 'clipboard://shot-payload',
+      ext: '.png',
+      size: 16,
+      category: 'image' as const,
+      url: 'image:shot-payload',
+      mimeType: 'image/png',
+    };
+    const clearFiles = vi.fn();
+    const onUnsent = vi.fn();
+    const owner = getDataOwnerGeneration();
+    const onSend =
+      outcome === 'rejected'
+        ? vi.fn().mockRejectedValue(new Error('send failed'))
+        : outcome === 'account-changed'
+        ? vi.fn().mockImplementation(async () => setDataOwnerGeneration('screenshot-other-owner', owner.generation + 1))
+        : vi.fn().mockResolvedValue(outcome === 'success');
+    const loaded = {
+      initialModel: 'gpt-6-astra',
+      initialProviderId: 'openai',
+      initialEffort: 'medium' as const,
+    };
+    saveComposerDraft(key, {
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'original user draft' }] }] },
+      attachments: [pdfAttachment],
+    });
+    const inputProps = {
+      ...props,
+      deviceLinkDeviceId: null,
+      sessionId: undefined,
+      draftKey: key,
+      onSend,
+      ...loaded,
+      attachmentState: {
+        ...attachments,
+        hasAttachments: true,
+        attachments: [pdfAttachment],
+        clearFiles,
+      },
+    };
+    const view = render(<ChatInput {...inputProps} disabled />);
+    await waitFor(() => expect(h.editor?.getText()).toContain('original user draft'));
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        requestComposerSubmit({
+          storageKey: key,
+          payload: { text: 'Translate this screenshot', attachments: [shotAttachment] },
+          onUnsent,
+        });
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(onSend).not.toHaveBeenCalled();
+      await act(async () => {
+        h.editor!.commands.setContent('<p>edited while waiting</p>');
+      });
+      view.rerender(<ChatInput {...inputProps} disabled={false} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend.mock.calls[0][0]).toBe('Translate this screenshot');
+      expect(onSend.mock.calls[0][4]).toEqual([shotAttachment]);
+      expect(onSend.mock.calls[0][6]).toMatchObject({ preserveComposerDraft: true });
+      expect(onUnsent).toHaveBeenCalledTimes(outcome === 'success' ? 0 : 1);
+      expect(clearFiles).not.toHaveBeenCalled();
+      expect(h.editor!.getText()).toContain('edited while waiting');
+      expect(JSON.stringify(getComposerDraft(key)?.text)).toContain('edited while waiting');
+      expect(getComposerDraft(key)?.attachments.map((file) => file.id)).toEqual(['mobile-pdf']);
+      expect(peekComposerSubmitRequest(key)).toBeNull();
+    } finally {
+      view.unmount();
+      takeComposerSubmitRequest(key);
+      clearDraft(key);
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('sends self-contained screenshot payload even when the composer draft is completely empty', async () => {
+  const key = 'screenshot-payload-empty-composer';
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  const shotAttachment = {
+    id: 'shot-empty',
+    name: 'shot.png',
+    path: 'clipboard://shot-empty',
+    ext: '.png',
+    size: 16,
+    category: 'image' as const,
+    url: 'image:shot-empty',
+    mimeType: 'image/png',
+  };
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = render(
+    <ChatInput
+      {...props}
+      deviceLinkDeviceId={null}
+      sessionId={undefined}
+      draftKey={key}
+      onSend={onSend}
+      initialModel="gpt-6-astra"
+      initialProviderId="openai"
+      initialEffort="medium"
+      attachmentState={{ ...attachments, hasAttachments: false, attachments: [] }}
+    />,
+  );
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      requestComposerSubmit({
+        storageKey: key,
+        payload: { text: 'Extract text from screenshot', attachments: [shotAttachment] },
+        onUnsent: vi.fn(),
+      });
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toBe('Extract text from screenshot');
+    expect(onSend.mock.calls[0][4]).toEqual([shotAttachment]);
+    expect(onSend.mock.calls[0][6]).toMatchObject({ preserveComposerDraft: true });
+    expect(peekComposerSubmitRequest(key)).toBeNull();
   } finally {
     view.unmount();
     takeComposerSubmitRequest(key);

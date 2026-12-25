@@ -23,7 +23,7 @@ import { applyScreenshotComposeRequest } from '../screenshotTaskHandoff';
 import { registerComposerTarget } from '../composerScreenshot';
 import { resolveScreenshotTranslationLanguage } from '../../../../shared/screenshotTranslation';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
-import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import { peekComposerSubmitRequest, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import {
   beginPendingCreatedTaskWorkspace,
   endPendingCreatedTaskWorkspace,
@@ -115,30 +115,39 @@ describe('screenshot draft restoration', () => {
     clearDraft(NEW_MAKER_DRAFT_KEY);
     vi.unstubAllGlobals();
   });
-  it('retains the original draft across consecutive quick actions', async () => {
+  it('keeps the original draft and returns a replaced quick action to it', async () => {
     vi.useFakeTimers();
     drafts.current = original;
     applyScreenshotComposeRequest(request('a'), vi.fn(), '/');
+    expect(drafts.current).toEqual(original);
+    expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)?.payload?.attachments.map((file) => file.url)).toEqual(['image:a']);
     applyScreenshotComposeRequest(request('b'), vi.fn(), '/');
     await vi.advanceTimersByTimeAsync(500);
-    drafts.current = undefined;
-    await vi.advanceTimersByTimeAsync(500);
-    expect(JSON.stringify(drafts.current)).toContain('my original draft');
+    expect(JSON.stringify(drafts.current?.text)).toContain('my original draft');
+    expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:a']);
+    const submit = takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+    expect(submit?.payload?.attachments.map((file) => file.url)).toEqual(['image:b']);
   });
-  it('merges the original with text entered after a successful send', async () => {
+  it('adds an expired quick action to the latest draft without restoring stale content', async () => {
     vi.useFakeTimers();
     drafts.current = original;
     applyScreenshotComposeRequest(request('c'), vi.fn(), '/');
-    drafts.current = {
+    const edited: ComposerDraft = {
       text: {
         type: 'doc',
         content: [{ type: 'paragraph', content: [{ type: 'text', text: 'new typing' }] }],
       },
       attachments: [],
     };
-    await vi.advanceTimersByTimeAsync(500);
-    expect(JSON.stringify(drafts.current)).toContain('my original draft');
-    expect(JSON.stringify(drafts.current)).toContain('new typing');
+    drafts.current = edited;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(drafts.current).toEqual(edited);
+    await vi.advanceTimersByTimeAsync(20_000);
+    const text = JSON.stringify(drafts.current?.text);
+    expect(text).toContain('new typing');
+    expect(text).toContain('Detect the languages in this screenshot');
+    expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:c']);
+    expect(JSON.stringify(drafts.current)).not.toContain('my original draft');
   });
   it('preserves ask attachments alongside an outstanding automatic action', async () => {
     vi.useFakeTimers();
@@ -158,7 +167,7 @@ describe('screenshot draft restoration', () => {
     expect(drafts.current).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1', focusAtEnd: true });
     expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:ask-intent']);
   });
-  it.each(['generation', 'account', 'discard'] as const)('preserves recovery boundaries after %s', async (change) => {
+  it.each(['generation', 'account', 'discard'] as const)('preserves owner and discard boundaries after %s', async (change) => {
     drafts.current = original;
     applyScreenshotComposeRequest(request('recovery'), vi.fn(), '/');
     if (change === 'account') {
@@ -168,16 +177,23 @@ describe('screenshot draft restoration', () => {
     } else if (change === 'discard') discardDraft(NEW_MAKER_DRAFT_KEY);
     else {
       setDataOwnerGeneration('owner-a', 2);
-      clearDraft(NEW_MAKER_DRAFT_KEY);
     }
     await vi.advanceTimersByTimeAsync(500);
     if (change === 'account') {
+      expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
       expect(drafts.current).toEqual({ text: null, attachments: [] });
       clearDraft(NEW_MAKER_DRAFT_KEY);
       setComposerDraftOwner('owner-a');
+    } else if (change === 'generation') {
+      expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
     }
-    if (change === 'discard') expect(drafts.current).toBeUndefined();
-    else expect(JSON.stringify(drafts.current)).toContain('my original draft');
+    if (change === 'discard') {
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(drafts.current).toBeUndefined();
+    } else {
+      expect(JSON.stringify(drafts.current)).toContain('my original draft');
+      expect(drafts.current?.attachments.map((file) => file.url)).toEqual(['image:recovery']);
+    }
   });
   it('drops a taken screenshot delivered after the renderer owner changes', () => {
     drafts.current = original;
@@ -196,13 +212,14 @@ describe('screenshot draft restoration', () => {
     await i18n.changeLanguage(locale);
     i18n.resolvedLanguage = locale;
     applyScreenshotComposeRequest({ ...request('language'), translationLanguage: target }, vi.fn(), '/');
-    const text = JSON.stringify(drafts.current?.text);
+    const submit = takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+    const text = submit?.payload?.text;
     const tag = target === 'zh-TW' ? 'zh-Hant' : target ?? locale;
     expect(text).toContain(new Intl.DisplayNames([locale], { type: 'language' }).of(tag));
     expect(text).toContain('mixed-language');
     expect(text).not.toContain('{{language}}');
-    expect(drafts.current?.attachments[0].url).toBe('image:language');
-    expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)?.attachmentUrl).toBe('image:language');
+    expect(submit?.payload?.attachments[0].url).toBe('image:language');
+    expect(drafts.current).toBeUndefined();
     await i18n.changeLanguage('en');
   });
   it.each([
@@ -213,8 +230,11 @@ describe('screenshot draft restoration', () => {
     await i18n.changeLanguage(locale);
     i18n.resolvedLanguage = locale;
     applyScreenshotComposeRequest(request('expanded-language'), vi.fn(), '/');
-    expect(JSON.stringify(drafts.current?.text)).not.toContain('{{language}}');
-    expect(takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)?.attachmentUrl).toBe('image:expanded-language');
+    const submit = takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
+    expect(submit?.payload?.text).toBeTruthy();
+    expect(submit?.payload?.text).not.toContain('{{language}}');
+    expect(submit?.payload.attachments.map((file) => file.url)).toEqual(['image:expanded-language']);
+    expect(drafts.current).toBeUndefined();
     await i18n.changeLanguage('en');
   });
 
@@ -323,8 +343,9 @@ describe('screenshot draft restoration', () => {
     const navigate = vi.fn();
     try {
       applyScreenshotComposeRequest(request('remote-shot', 'translate'), navigate, '/settings');
-      expect(getDraft(remoteKey)?.attachments.map((file) => file.url)).toEqual(['image:remote-shot']);
-      expect(takeComposerSubmitRequest(remoteKey)?.attachmentUrl).toBe('image:remote-shot');
+      expect(getDraft(remoteKey)).toBeUndefined();
+      const submit = takeComposerSubmitRequest(remoteKey);
+      expect(submit?.payload?.attachments.map((file) => file.url)).toEqual(['image:remote-shot']);
       expect(navigate).toHaveBeenCalledWith('/cc-agent/new', {
         state: { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true },
       });
