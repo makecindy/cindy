@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { PanResponder, StyleSheet, View } from 'react-native';
 import { runOnJS } from 'react-native-reanimated';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
+import { subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { Gesture } from '@/platform/gestureHandler';
 import { useTranslation } from 'react-i18next';
 import { spacing } from '@/theme/tokens';
@@ -120,6 +121,13 @@ export function useSessionPaneDivider({
   useEffect(() => {
     if (!active) drag.cancel();
   }, [active, drag]);
+  useEffect(() => {
+    if (!dragging) return;
+    const subscription = subscribeAppForegroundState(state => {
+      if (state === 'inactive' || state === 'background') drag.cancel();
+    });
+    return () => subscription.remove();
+  }, [drag, dragging]);
   const gesture = useMemo(() => Gesture.Pan().enabled(active)
     .hitSlop(getLeft ? { top: -band.top, bottom: -band.bottom }
       : { left: -Math.max(0, band.left - PANE_DIVIDER_BAND / 2), width: PANE_DIVIDER_BAND, top: -band.top, bottom: -band.bottom })
