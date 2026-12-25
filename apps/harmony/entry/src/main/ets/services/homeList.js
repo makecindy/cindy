@@ -101,6 +101,7 @@ export function homeTask(row, signal, schedule) {
     ...(schedule?.latestRunAt ? { scheduleLatestRunAt: schedule.latestRunAt } : {}),
     ...(schedule?.unreadRunIds?.length ? { scheduleUnreadRunIds: schedule.unreadRunIds } : {}),
     ...(schedule?.allStopped ? { scheduleStopped: true } : {}),
+    ...(schedule?.autoRuns?.length ? { autoRuns: schedule.autoRuns } : {}),
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
     ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
     ...(row.lastTurnInboxPolicy === 'silent' || row.lastTurnInboxPolicy === 'notify' ? { lastTurnInboxPolicy: row.lastTurnInboxPolicy } : {}),
@@ -389,7 +390,7 @@ export function inboxGroups(rows, now) {
       waiting: waiting(row), running: row.running === true, unread: unread(row),
       following: row.followingSchedule === true, teammate: row.teammate,
       projectMuted: row.projectMuted === true, turnInboxPolicy: row.turnInboxPolicy,
-      autoRunStartedAtMs: row.autoRunStartedAtMs,
+      autoRunStartedAtMs: row.autoRunStartedAtMs, autoRuns: row.autoRuns,
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }

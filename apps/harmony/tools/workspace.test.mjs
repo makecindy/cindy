@@ -4746,6 +4746,63 @@ test('keep a home result in Pending at the same place while an automatic follow-
   assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
 });
 
+test('hold a home result in Working until its next automatic run is overdue', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-hold');
+  const host = 'mac-auto-hold';
+  const delivered = Date.parse('2026-12-24T12:00:00.000Z');
+  const nextFireAt = delivered + 5 * 60_000;
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.directoryReady = true;
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: host, title: 'Mac' }];
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = {
+    openLink: async () => ({ capabilities: [] }),
+    closeLink() {},
+    async invoke(_host, { channel, args }, _timeout, options) {
+      options?.beforeDispatch?.();
+      if (channel === 'local-db:sessions:list') {
+        const rows = [{
+          id: 'held', title: 'Watched task', status: 'active', workingDir: '/repo', inboxHandledAt: null,
+          lastActivityAt: new Date(delivered).toISOString(), userSendAt: new Date(delivered - 60_000).toISOString(),
+          createdAt: new Date(delivered - 3_600_000).toISOString(), updatedAt: new Date(delivered).toISOString(),
+        }];
+        return { ok: true, result: rows.filter(row => args[1] === 'all' || row.status === args[1]).slice(0, args[0]) };
+      }
+      if (channel === 'maker:list-active') {
+        return { ok: true, result: { format: 'active-sessions-v2', sessions: [] } };
+      }
+      if (channel === 'maker:schedule:list') {
+        return { ok: true, result: [{
+          id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held',
+          cronExpr: '*/5 * * * *', manual: false, recurring: true, nextFireAt, summaryOnly: true,
+        }] };
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        return { ok: true, result: { runs: [{
+          scheduleId: 'watch', scheduleName: 'Watch', scheduleStatus: 'active', nextFireAt,
+          runId: 'r-1', sessionId: 'held', status: 'success', firedAt: delivered, readAt: null,
+        }] } };
+      }
+      if (channel === 'sidebar-settings:get-project-aliases') {
+        return { ok: true, result: { aliases: [], mutedProjects: [], platform: 'darwin', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } } };
+      }
+      return { ok: true, result: [] };
+    },
+  };
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await until(() => app.state.homeIndex.find(row => row.id === 'held')?.scheduleNextFireAt === nextFireAt);
+  const ids = (key, now) => inboxGroups(app.state.homeIndex, now).find(section => section.key === key).rows.map(row => row.id);
+  assert.deepEqual(ids('inbox-working', delivered), ['held']);
+  assert.deepEqual(ids('inbox-inbox', delivered), []);
+  assert.deepEqual(ids('inbox-working', delivered + 6 * 60_000), []);
+  assert.deepEqual(ids('inbox-inbox', delivered + 6 * 60_000), ['held']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });

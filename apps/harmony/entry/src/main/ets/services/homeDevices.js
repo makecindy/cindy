@@ -30,17 +30,20 @@ function scheduleIndex(bindings, snapshot) {
     unreadRunIds: Array.isArray(info.unreadRunIds) ? info.unreadRunIds : [],
     allStopped: info.allSchedulesStopped === true,
     following: info.hasActiveFollowUp === true,
+    autoRuns: info.autoRuns,
     running: info.running === true,
     unreadCount: info.unreadCount || 0,
     hasUnreadFailedRun: info.hasUnreadFailedRun === true,
   }]));
 }
 
+const sameAutoRuns = (a, b) => (a?.length || 0) === (b?.length || 0) &&
+  (a || []).every((run, index) => run.scheduleId === b[index]?.scheduleId && run.nextFireAt === b[index]?.nextFireAt);
 const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   a.scheduleId === b.scheduleId && a.scheduleName === b.scheduleName &&
   a.scheduleStatus === b.scheduleStatus && a.nextFireAt === b.nextFireAt &&
   a.latestRunAt === b.latestRunAt && a.allStopped === b.allStopped &&
-  a.following === b.following && a.running === b.running &&
+  a.following === b.following && sameAutoRuns(a.autoRuns, b.autoRuns) && a.running === b.running &&
   a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun &&
   (a.unreadRunIds?.length || 0) === (b.unreadRunIds?.length || 0) &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
