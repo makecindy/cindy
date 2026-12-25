@@ -1,9 +1,12 @@
 import { join } from 'node:path';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { readOnlyMarketSources } from '../../../desktop/src/main/plugin-market/sources/index.js';
 import { MarketSourceStore } from '../../../desktop/src/main/plugin-market/sources/store.js';
+import { marketPackageReads } from '../../../desktop/src/main/plugin-market/stage5MarketShareCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { customMarketReleaseId, parseCustomMarketPluginId } from '../../../desktop/src/shared/pluginMarket.js';
 import { createHostMarketAccess, type SetupMarketLifecycle } from '../agent/wave4/marketInstallRuntimeCore.js';
-import { hostSetupPluginPorts, type HostSetupPluginPorts } from '../agent/wave4/setupTransferPluginsCore.js';
+import { hostSetupPluginPorts, type HostSetupPluginPorts, type SetupTransferCustomPlugin } from '../agent/wave4/setupTransferPluginsCore.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { createModelMarketEndpointReader } from '../auth/endpoints.mjs';
 import type { createHostPluginRuntime } from '../plugins/runtime.js';
@@ -53,6 +56,35 @@ export function hostSetupTransferPlugins(s: SetupTransferPluginServices, assertC
   const market = () => access ??= createHostMarketAccess({
     layout, serverApi, get account() { return s.account ?? account; }, get currentSessionToken() { return s.currentSessionToken ?? null; },
   }, readEndpoint(), () => signal, live, write);
+  const custom = async (pluginIds: readonly string[]): Promise<SetupTransferCustomPlugin[]> => {
+    const requests = pluginIds.flatMap(pluginId => {
+      const ref = parseCustomMarketPluginId(pluginId);
+      return ref ? [{ pluginId, ...ref }] : [];
+    });
+    if (!requests.length) return [];
+    live();
+    const sources = readOnlyMarketSources(runtime.root('plugin-market'), live, root => marketPackageReads(root, live));
+    const found: SetupTransferCustomPlugin[] = [];
+    for (const [marketName, entries] of Map.groupBy(requests, entry => entry.marketName)) {
+      live();
+      if (!sources.getConfig(marketName)) continue;
+      await sources.withDiscoveredSource(marketName, async ({ result }) => {
+        live();
+        if (!result.ok) {
+          hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: result.code });
+          return;
+        }
+        for (const entry of entries) {
+          const plugin = result.marketplace.plugins.find(candidate => candidate.ghostId === entry.ghostId);
+          if (!plugin) continue;
+          found.push({ pluginId: entry.pluginId, releaseId: customMarketReleaseId(marketName, plugin.ghostId, plugin.version),
+            version: plugin.version, manifest: plugin.manifest });
+        }
+      });
+    }
+    live();
+    return found;
+  };
   return hostSetupPluginPorts({
     owner() {
       const { mode } = getActiveAppSession();
@@ -61,6 +93,7 @@ export function hostSetupTransferPlugins(s: SetupTransferPluginServices, assertC
     },
     resolve: targets => market().api.resolve(targets),
     detail: pluginId => market().api.detail(pluginId, { usage: 'none' }),
+    custom,
     roster() {
       live();
       return runtime.manager.listReadOnly();
