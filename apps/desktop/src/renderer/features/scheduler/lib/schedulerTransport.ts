@@ -93,16 +93,18 @@ export function createScheduleOnDevice(
 
 const REMOTE_CLEARABLE_KEYS = [
   'targetSessionId', 'modelGroup', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort',
+  'preRunHook', 'scriptConfig',
 ] as const;
 
 export function updateScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
   patch: UpdateScheduleInput,
-  initial?: Pick<Schedule, (typeof REMOTE_CLEARABLE_KEYS)[number] | 'fastMode'>,
+  initial?: Pick<Schedule, (typeof REMOTE_CLEARABLE_KEYS)[number] | 'fastMode' | 'agentDeviceId'>,
 ): Promise<Schedule> {
-  const clearAgentDevice = patch.modelAgentDeviceId === '' && patch.agentDeviceId === undefined
-    && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') && (!patch.targetSessionId || patch.persistentSession);
+  const clearAgentDevice = patch.agentDeviceId === undefined && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId')
+    && ((patch.modelAgentDeviceId === '' && (!patch.targetSessionId || patch.persistentSession))
+      || (patch.executionMode === 'script' && initial?.agentDeviceId !== undefined));
   const clears = REMOTE_CLEARABLE_KEYS.filter((key) =>
     Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined
     && (initial ? initial[key] !== undefined : key === 'targetSessionId' || key === 'modelGroup'));

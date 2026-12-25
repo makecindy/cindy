@@ -1083,6 +1083,47 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     }
   });
 
+  it('persists remote clears of the pre-run script, script config and legacy agent device', async () => {
+    const h = createStorageHarness();
+    const scheduler = new Scheduler({ storage: h.storage, runner: { fire: vi.fn() } });
+    const operations = createScheduleOperations({
+      withScheduler: (run) => run({ scheduler, storage: h.storage }),
+      isRemoteInvoke: () => true,
+      hookPathDeps: { resolveSessionWorkDir: async () => undefined, stabilizeCommand: async ({ command }) => command },
+      broadcast: vi.fn(),
+      warn: vi.fn(),
+    });
+    const send = (args: unknown[]) => {
+      const [id, wire] = JSON.parse(JSON.stringify(args));
+      return operations['maker:schedule:update'](id, wire);
+    };
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke: (_d: string, _c: string, args: unknown[]) => send(args) } } });
+    try {
+      const saved = await h.storage.insert(baseSchedule({
+        workingDir: '/repo', model: 'saved-model', agentDeviceId: 'studio',
+        preRunHook: { command: 'node check.mjs', timeoutMs: 5_000 },
+      }));
+      await send([saved.id, { name: 'Older client' }]);
+      expect(await h.storage.get(saved.id)).toMatchObject({ name: 'Older client', preRunHook: saved.preRunHook });
+
+      await updateScheduleOnDevice('fixture-host', saved.id, { preRunHook: undefined }, saved);
+      expect(h.sqlite.prepare('SELECT pre_run_hook_command, pre_run_hook_timeout_ms FROM schedules WHERE id = ?').get(saved.id))
+        .toEqual({ pre_run_hook_command: null, pre_run_hook_timeout_ms: null });
+
+      const scripted = await updateScheduleOnDevice('fixture-host', saved.id, {
+        executionMode: 'script', scriptConfig: { command: 'node job.mjs', capabilities: [] }, agentDeviceId: undefined,
+      }, saved);
+      expect(scripted).toMatchObject({ executionMode: 'script', agentDeviceId: undefined });
+
+      await updateScheduleOnDevice('fixture-host', saved.id, { executionMode: 'agent', scriptConfig: undefined }, scripted);
+      expect(h.sqlite.prepare('SELECT execution_mode, script_config FROM schedules WHERE id = ?').get(saved.id))
+        .toEqual({ execution_mode: 'agent', script_config: null });
+    } finally {
+      vi.unstubAllGlobals();
+      h.close();
+    }
+  });
+
   it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
     const groups = new Set(['daily']);
     const queries: { query: string; params: unknown[] }[] = [];

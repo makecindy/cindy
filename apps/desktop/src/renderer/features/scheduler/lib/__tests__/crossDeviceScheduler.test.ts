@@ -276,6 +276,62 @@ describe('schedulerTransport', () => {
     for (const key of modelKeys) expect(wireOf()).not.toHaveProperty(key, null);
   });
 
+  const hooked: Schedule = {
+    ...concreteModel, id: 'rs-hook', targetSessionId: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined,
+    preRunHook: { command: 'node check.mjs', timeoutMs: 5_000 },
+  };
+
+  it.each(['disable', 'plugin'] as const)('clears the remote pre-run script when the real form chooses %s', async (choice) => {
+    const { result } = renderHook(() => useScheduleForm(hooked));
+    act(() => {
+      if (choice === 'disable') result.current.setField('preRunHookEnabled', false);
+      else {
+        result.current.setField('preRunSource', 'plugin');
+        result.current.setField('preRunPluginId', 'gate');
+      }
+    });
+    await updateScheduleOnDevice('dev-a', hooked.id, result.current.toInput(), hooked);
+    expect(wireOf()).toHaveProperty('preRunHook', null);
+  });
+
+  it('keeps the remote pre-run script when only renaming', async () => {
+    const { result } = renderHook(() => useScheduleForm(hooked));
+    act(() => { result.current.setField('name', 'Renamed'); });
+    await updateScheduleOnDevice('dev-a', hooked.id, result.current.toInput(), hooked);
+    expect(wireOf()).toMatchObject({ name: 'Renamed', preRunHook: hooked.preRunHook });
+  });
+
+  it('clears the remote script config when the real form switches back to running an agent', async () => {
+    const scripted: Schedule = {
+      ...hooked, preRunHook: undefined, executionMode: 'script', workspaceKind: 'project', workingDir: '/repo',
+      scriptConfig: { command: 'node job.mjs', capabilities: [] },
+    };
+    const { result } = renderHook(() => useScheduleForm(scripted));
+    act(() => { result.current.setField('executionMode', 'agent'); });
+    await updateScheduleOnDevice('dev-a', scripted.id, result.current.toInput(), scripted);
+    expect(wireOf()).toMatchObject({ executionMode: 'agent', scriptConfig: null });
+  });
+
+  it('clears a legacy remote agent device when the real form switches to script only', async () => {
+    const placed: Schedule = {
+      ...hooked, agentDeviceId: 'studio', workspaceKind: 'project', workingDir: '/repo',
+    };
+    const { result } = renderHook(() => useScheduleForm(placed));
+    act(() => {
+      result.current.setField('executionMode', 'script');
+      result.current.setField('scriptCommand', 'node job.mjs');
+    });
+    await updateScheduleOnDevice('dev-a', placed.id, result.current.toInput(), placed);
+    expect(wireOf()).toMatchObject({ executionMode: 'script', agentDeviceId: null });
+  });
+
+  it('never sends clears for fields the remote peer did not return', async () => {
+    const opened: Schedule = { ...hooked, preRunHook: undefined };
+    const { result } = renderHook(() => useScheduleForm(opened));
+    await updateScheduleOnDevice('dev-a', opened.id, result.current.toInput(), opened);
+    for (const key of ['preRunHook', 'scriptConfig', 'agentDeviceId']) expect(wireOf()).not.toHaveProperty(key);
+  });
+
   it('routes remote calls over deviceLink.invoke with summaryOnly and full CRUD channels', async () => {
     invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:schedule:list') return [{ id: 'rs1' }];
