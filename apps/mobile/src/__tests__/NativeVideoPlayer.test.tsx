@@ -27,6 +27,7 @@ function createPlayer() {
     bufferedPosition: -1,
     pause: vi.fn(),
     play: vi.fn(),
+    replay: vi.fn(),
     addListener(event: string, listener: Listener) {
       if (!listeners.has(event)) listeners.set(event, new Set());
       listeners.get(event)!.add(listener);
@@ -345,7 +346,7 @@ describe('NativeVideoPlayer', () => {
     act(() => vi.advanceTimersByTime(10000));
     if (mode === 'loading') {
       expect(h.health).toHaveBeenCalledExactlyOnceWith({
-        code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame_held', phase: 'unwatched',
+        code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame', phase: 'unwatched',
       });
     }
     else expect(h.health).not.toHaveBeenCalled();
@@ -453,7 +454,7 @@ describe('NativeVideoPlayer', () => {
     expect(h.health).not.toHaveBeenCalled();
     act(() => vi.advanceTimersByTime(4000));
     expect(h.health).toHaveBeenCalledExactlyOnceWith({
-      code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'no_frame_held', phase: 'unwatched',
+      code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'no_frame', phase: 'unwatched',
     });
   });
 
@@ -477,11 +478,11 @@ describe('NativeVideoPlayer', () => {
   const slow = (action: string, phase: string) => ({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action, phase });
 
   it.each([
-    ['nothing forwarded yet', 'a', 1000, [], true, 'frame_held', 'none'],
-    ['only the prepared opening bytes forwarded', 'b', 1000, [[0, 99]], false, 'no_frame_held', 'opening'],
-    ['bytes past the opening forwarded', 'c', 10 * MB, [[0, 99], [100, 199]], true, 'frame_held', 'beyond'],
-    ['every byte forwarded', 'd', 1000, [[0, 99], [100, 999]], false, 'no_frame_held', 'complete'],
-    ['a gap in the forwarded bytes', 'e', 1000, [[0, 99], [500, 599]], false, 'no_frame_held', 'gap'],
+    ['nothing forwarded yet', 'a', 1000, [], true, 'frame', 'none'],
+    ['only the prepared opening bytes forwarded', 'b', 1000, [[0, 99]], false, 'no_frame', 'opening'],
+    ['bytes past the opening forwarded', 'c', 10 * MB, [[0, 99], [100, 199]], true, 'frame', 'beyond'],
+    ['every byte forwarded', 'd', 1000, [[0, 99], [100, 999]], false, 'no_frame', 'complete'],
+    ['a gap in the forwarded bytes', 'e', 1000, [[0, 99], [500, 599]], false, 'no_frame', 'gap'],
   ] as const)('tells how far forwarding got while it was watched (%s)', (_name, letter, size, ranges, frame, action, phase) => {
     const { report, finish } = stalledStart(letter);
     if (frame) h.frame();
@@ -490,14 +491,14 @@ describe('NativeVideoPlayer', () => {
     expect(h.health).toHaveBeenCalledExactlyOnceWith(slow(action, phase));
   });
 
-  it('marks a started but still motionless video as sent once watching ended', () => {
+  it('tells when watching ended because the start check let playback begin', () => {
     const { player, report, finish } = stalledStart('f');
     report(0, 99);
     report(100, 299);
     h.frame();
     expect(player.play).toHaveBeenCalledOnce();
     finish();
-    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('frame_sent', 'ended'));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('frame', 'ended'));
   });
 
   it('does not tell how far forwarding got when bytes moved before the start was watched', () => {
@@ -505,7 +506,7 @@ describe('NativeVideoPlayer', () => {
     report(0, 99);
     expect(show(true, { autoPlay: true })).toBe(player);
     finish();
-    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame_held', 'unknown'));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame', 'unknown'));
   });
 
   it('does not tell how far forwarding got for a player rebuilt on the same stream', () => {
@@ -518,11 +519,11 @@ describe('NativeVideoPlayer', () => {
     act(() => rebuilt.emit('statusChange', { status: 'loading' }));
     reportPeerPlaybackRange(url, 0, 99, 1000, 100);
     finish();
-    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame_held', 'unknown'));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame', 'unknown'));
   });
 
   it.each([[true, 'unknown'], [false, 'unwatched']] as const)(
-    'does not claim playback was requested or bytes are missing after the video was hidden and shown again (reporting: %s)', (reporting, phase) => {
+    'does not tell how far forwarding got after the video was hidden and shown again (reporting: %s)', (reporting, phase) => {
     const url = 'http://127.0.0.1:5678/' + (reporting ? 'u' : 'v').repeat(43);
     const unmark = reporting ? markPeerPlaybackReporting(url) : () => {};
     try {
@@ -538,15 +539,38 @@ describe('NativeVideoPlayer', () => {
       act(() => vi.advanceTimersByTime(10000));
       expect(player.play).toHaveBeenCalledOnce();
     } finally { unmark(); }
-    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame_none', phase));
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame', phase));
   });
 
-  it('counts a play pressed on the preview controls while the start is still loading', () => {
-    const { player, finish } = stalledStart('i', { autoPlay: true, preview: { onControlsVisible: vi.fn() } });
-    act(() => container.querySelector<HTMLElement>('[aria-label="message.richAnswer.playVideo"]')!.click());
+  it('does not claim playback was sent after the app went to the background and came back', () => {
+    const { player, finish } = stalledStart('j');
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
     expect(player.play).toHaveBeenCalledOnce();
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => vi.advanceTimersByTime(6000));
+    h.appState = 'background';
+    h.lifecycle.forEach(listener => listener('background'));
+    act(() => vi.advanceTimersByTime(30000));
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
     finish();
-    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame_sent', 'none'));
+    expect(player.play).toHaveBeenCalledOnce();
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame', 'none'));
+  });
+
+  it('does not claim playback is still waiting after the preview restarts a video from its end', () => {
+    const { player, report, finish } = stalledStart('k', { autoPlay: true, preview: { onControlsVisible: vi.fn() } });
+    report(0, 99);
+    player.currentTime = 10;
+    act(() => player.emit('timeUpdate', { currentTime: 10 }));
+    report(900, 999);
+    act(() => container.querySelector<HTMLElement>('[aria-label="message.richAnswer.playVideo"]')!.click());
+    expect(player.replay).toHaveBeenCalledOnce();
+    player.currentTime = 0;
+    act(() => player.emit('timeUpdate', { currentTime: 0 }));
+    finish();
+    expect(player.play).not.toHaveBeenCalled();
+    expect(h.health).toHaveBeenCalledExactlyOnceWith(slow('no_frame', 'gap'));
   });
 
   it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {

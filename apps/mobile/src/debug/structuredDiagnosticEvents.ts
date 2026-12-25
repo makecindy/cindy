@@ -465,7 +465,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | { code: 'MOBILE_LINK_TIMEOUT'; durationMs: number }
   | {
     code: 'MOBILE_VIDEO_START_SLOW'; durationMs: number;
-    action: `${'frame' | 'no_frame'}_${'held' | 'sent' | 'none'}`;
+    action: 'frame' | 'no_frame';
     phase: PeerPlaybackStage;
   };
 

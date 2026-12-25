@@ -82,7 +82,6 @@ export function NativeVideoPlayer({
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
-  const playIssued = useRef(false);
   const playRequested = useRef(false);
   const fullscreen = useRef(false);
   const slowStart = useRef(onSlowStart);
@@ -92,7 +91,6 @@ export function NativeVideoPlayer({
   useLayoutEffect(() => { displayed.current = false; }, [player]);
   useLayoutEffect(() => {
     pendingPlay.current = autoPlay;
-    playIssued.current = false;
     playRequested.current = autoPlay;
   }, [autoPlay, player]);
   useLayoutEffect(() => {
@@ -105,7 +103,6 @@ export function NativeVideoPlayer({
       try {
         if (pendingPlay.current) {
           pendingPlay.current = false;
-          playIssued.current = true;
           player.play();
         }
       } finally {
@@ -126,7 +123,7 @@ export function NativeVideoPlayer({
         recordMobileHealth({
           code: "MOBILE_VIDEO_START_SLOW",
           durationMs,
-          action: `${displayed.current ? "frame" : "no_frame"}_${playIssued.current ? "sent" : pendingPlay.current ? "held" : "none"}`,
+          action: displayed.current ? "frame" : "no_frame",
           phase: start?.stage() ?? "unwatched",
         });
       }
@@ -158,13 +155,9 @@ export function NativeVideoPlayer({
     status: player.status,
   });
   useEffect(() => {
-    if (!visible) {
-      pendingPlay.current = false;
-      playIssued.current = false;
-    }
+    if (!visible) pendingPlay.current = false;
     if (pendingPlay.current && visible && status === 'readyToPlay') {
       pendingPlay.current = false;
-      playIssued.current = true;
       player.play();
     }
   }, [autoPlay, player, status, visible]);
@@ -234,8 +227,7 @@ export function NativeVideoPlayer({
         style={StyleSheet.absoluteFill}
       />
       {preview && visible ? <VideoPreviewControls {...preview} player={player}
-        onPlay={() => { playRequested.current = true; playIssued.current = true; checkStart.current?.(); }}
-        onPause={() => { playIssued.current = false; }}
+        onPlay={() => { playRequested.current = true; checkStart.current?.(); }}
         fullscreen={() => setSystemFullscreen(true)} /> : null}
       {visible && buffering ? (
         <View
