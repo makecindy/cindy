@@ -17350,7 +17350,10 @@
           "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。",
           "worktreeRetry": "独立 worktree 准备失败，项目未修改。可重新发送请求再试。",
           "preparingWorktree": "正在准备 worktree…",
-          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它换一个模型，再发一次。",
+          "companionNoModel": "{{name}} 还没有可用的模型，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它选一个模型，再发一次。",
+          "companionUnavailable": "负责回复的伙伴当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → IM 机器人」里重新选择「收到消息后」交给谁，再发一次。"
         }
       },
       "wecom": {

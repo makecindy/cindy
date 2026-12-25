@@ -17440,7 +17440,10 @@
           "dirUnmapped": "This session's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
           "worktreeRetry": "Could not prepare an isolated worktree. The project is unchanged. Send the request again to retry.",
           "preparingWorktree": "Preparing worktree…",
-          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}'s model is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, pick another model for it, then send the message again.",
+          "companionNoModel": "{{name}} doesn't have a usable model yet, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, choose a model for it, then send the message again.",
+          "companionUnavailable": "The buddy set to reply is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → IM bots and choose again under “When messages arrive”, then send the message again."
         }
       },
       "wecom": {

@@ -17611,7 +17611,10 @@
           "dirUnmapped": "O diretório desta tarefa já não pertence a nenhum projeto, pelo que esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e, depois, envie-a novamente.",
           "worktreeRetry": "Não foi possível preparar um espaço de trabalho isolado. O projeto permanece intacto. Reenvie o pedido para tentar novamente.",
           "preparingWorktree": "A preparar Worktree…",
-          "preparingWorktreeProgress": "A preparar Worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "A preparar Worktree ({{percent}}%)…",
+          "companionModelUnavailable": "O modelo de {{name}} está indisponível de momento, pelo que esta mensagem não foi processada. No {{appName}}, aceda a Definições → Fornecedores → Roteamento inteligente, escolha outro modelo e envie a mensagem novamente.",
+          "companionNoModel": "{{name}} ainda não tem um modelo disponível, pelo que esta mensagem não foi processada. No {{appName}}, aceda a Definições → Fornecedores → Roteamento inteligente, escolha um modelo e envie a mensagem novamente.",
+          "companionUnavailable": "O amigo definido para responder está indisponível de momento, pelo que esta mensagem não foi processada. No {{appName}}, aceda a Definições → Bots de mensagens, escolha novamente em “Ao receber mensagens” e envie a mensagem novamente."
         }
       },
       "wecom": {

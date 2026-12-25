@@ -17350,7 +17350,10 @@
           "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
           "worktreeRetry": "독립 작업 공간을 준비하지 못했습니다. 프로젝트는 변경되지 않았습니다. 다시 시도하려면 요청을 다시 보내세요.",
           "preparingWorktree": "worktree 준비 중…",
-          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
+          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}의 모델을 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 다른 모델을 선택한 뒤 다시 보내세요.",
+          "companionNoModel": "{{name}}에게 아직 사용할 수 있는 모델이 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 모델을 선택한 뒤 다시 보내세요.",
+          "companionUnavailable": "답장을 맡은 동반자를 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → IM 봇」에서 「메시지를 받으면」을 다시 선택한 뒤 다시 보내세요."
         }
       },
       "wecom": {

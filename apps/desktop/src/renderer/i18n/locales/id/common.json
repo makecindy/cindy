@@ -17419,7 +17419,10 @@
           "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
           "worktreeRetry": "Gagal menyiapkan ruang kerja terisolasi. Proyek tidak berubah. Kirim ulang permintaan untuk mencoba lagi.",
           "preparingWorktree": "Menyiapkan worktree…",
-          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…",
+          "companionModelUnavailable": "Model {{name}} sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih model lain, lalu kirim pesan sekali lagi.",
+          "companionNoModel": "{{name}} belum punya model yang bisa dipakai, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih sebuah model, lalu kirim pesan sekali lagi.",
+          "companionUnavailable": "Rekan yang ditugaskan membalas sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Bot IM, pilih ulang di “Siapa yang membalas”, lalu kirim pesan sekali lagi."
         }
       },
       "wecom": {

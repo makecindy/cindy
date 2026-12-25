@@ -25,7 +25,8 @@ import {
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
-import { imText } from '../../im/shared/imText';
+import { imText, imTextIn } from '../../im/shared/imText';
+import { CompanionDispatchFailure } from '../companionDispatchFailure';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
@@ -40,6 +41,9 @@ import {
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
   HOOK_FEATURE_TURN_REOPEN,
+  makeTaskDispatch,
+  parseHookMessage,
+  serializeHookMessage,
   type HookMessage,
   type TaskDispatchPayload,
 } from '@cindy/slack-hook-protocol';
@@ -7137,6 +7141,99 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('官方渠道交给伙伴但伙伴不能接活', () => {
+  const MODEL_KEY = 'imBot.text.hook.dispatch.companionModelUnavailable';
+  const companionPayload = (provider: string, source: Record<string, unknown> = {}) =>
+    provider === 'telegram'
+      ? telegramDispatch({ source: { im: 'telegram', triggerMessageId: '55', ...source } })
+      : dispatch({ externalKey: `${provider}:dm:principal`, source: { im: provider, ...source } });
+  const fromWire = (payload: TaskDispatchPayload): TaskDispatchPayload => {
+    const parsed = parseHookMessage(serializeHookMessage(makeTaskDispatch(payload)));
+    if (!parsed.ok || parsed.message.type !== 'task.dispatch') throw new Error('dispatch frame rejected');
+    return parsed.message.payload;
+  };
+  function companionDispatcher(provider: string, failure: unknown, terminalLedger?: HookRequestLedger) {
+    const fake = fakeRunner();
+    const resolver = vi.fn(async () => { throw failure; });
+    const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
+    const dispatcher = createHookDispatcher({ getConnection: () => config, bindings: memoryBindings(),
+      runner: fake.runner, resolveCompanionTarget: resolver, terminalLedger, log: noopLog });
+    return { dispatcher, fake, resolver, connectionId: config.id };
+  }
+
+  it.each(['slack', 'telegram', 'feishu', 'discord'])(
+    '%s 先受理再以绑定用户的语言说明原因, 不带模型与会话标识',
+    async (provider) => {
+      const { dispatcher, fake, connectionId } = companionDispatcher(provider,
+        new CompanionDispatchFailure('model-unavailable', 'Nova', new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"')));
+      const out = collector();
+      dispatcher.handleDispatch(connectionId, fromWire(companionPayload(provider, { ownerLocale: 'ja' })), out.send);
+      await tick(30);
+      expect(fake.calls).toHaveLength(0);
+      expect(out.sent.map(m => m.type).filter(t => t !== 'msg.op')).toEqual(['task.ack', 'turn.end']);
+      expect(out.last('task.ack')?.payload).toEqual({
+        requestId: 'req-1', result: 'accepted', reason: null, sessionId: 'companion-unavailable:req-1', queuePosition: null,
+      });
+      const end = out.last('turn.end')?.payload;
+      expect(end).toMatchObject({ requestId: 'req-1', sessionId: null, status: 'error', finalText: '' });
+      expect(end?.errorMessage).toBe(imTextIn('ja', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toBe(imTextIn('zh-CN', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toMatch(/byok-example|model-a|companion-unavailable/);
+      dispatcher.dispose();
+    },
+  );
+
+  it.each([
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: undefined, key: MODEL_KEY },
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'tlh', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 42, key: 'imBot.text.hook.dispatch.companionUnavailable' },
+  ] as const)('$reason: 缺少或认不出 ownerLocale 时用主进程语言', async ({ reason, name, ownerLocale, key }) => {
+    const { dispatcher, connectionId } = companionDispatcher('slack', new CompanionDispatchFailure(reason, name));
+    const out = collector();
+    const wire = ownerLocale === undefined ? companionPayload('slack') : companionPayload('slack', { ownerLocale });
+    dispatcher.handleDispatch(connectionId, fromWire(wire), out.send);
+    await tick(30);
+    expect(out.last('turn.end')?.payload.errorMessage).toBe(imTextIn('zh-CN', key, { name }));
+    dispatcher.dispose();
+  });
+
+  it.each([
+    { provider: 'x', failure: new CompanionDispatchFailure('model-unavailable', 'Nova') },
+    { provider: 'slack', failure: new Error('Companion workspace is unavailable') },
+  ])('$provider 上的 $failure.message 仍拒单 invalid', async ({ provider, failure }) => {
+    const { dispatcher, connectionId } = companionDispatcher(provider, failure);
+    const out = collector();
+    dispatcher.handleDispatch(connectionId, companionPayload(provider), out.send);
+    await tick(30);
+    expect(out.sent.map(m => m.type)).toEqual(['task.ack']);
+    expect(out.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'invalid', sessionId: null });
+    dispatcher.dispose();
+  });
+
+  it('Telegram 表情从受理收尾为失败, 同一请求重投只回放终态', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const first = companionDispatcher('telegram', new CompanionDispatchFailure('no-model', 'Nova'), terminalLedger);
+    const out = collector();
+    first.dispatcher.onConnected(first.connectionId, out.send, [HOOK_FEATURE_MESSAGE_OPS]);
+    first.dispatcher.setEmojiReactionsMode('minimal');
+    first.dispatcher.handleDispatch(first.connectionId, companionPayload('telegram'), out.send);
+    await tick(30);
+    expect(reactionEmojis(out.sent)).toEqual(['👀', '👎']);
+    expect(terminalLedger.records).toHaveLength(1);
+    expect(terminalLedger.records[0]).toMatchObject({ ack: { result: 'accepted' }, turnEnd: { status: 'error' }, delivery: 'sent' });
+    first.dispatcher.dispose();
+
+    const second = companionDispatcher('telegram', new Error('must not resolve again'), terminalLedger);
+    const replay = collector();
+    second.dispatcher.handleDispatch(second.connectionId, companionPayload('telegram'), replay.send);
+    await tick(30);
+    expect(second.resolver).not.toHaveBeenCalled();
+    expect(replay.sent.map(m => m.type)).toEqual(['task.ack', 'turn.end']);
+    expect(replay.last('turn.end')?.payload).toEqual(out.last('turn.end')?.payload);
+    second.dispatcher.dispose();
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
