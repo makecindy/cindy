@@ -146,6 +146,10 @@ export function isTeamEnableRunBlocking(run: TeamEnableRun) {
     && current.members.some(({ progress }) => progress.status === 'uncertain'));
 }
 
+export function createdTeamWorkerIds(run: TeamEnableRun): string[] {
+  return run.queue.getSnapshot().members.flatMap(({ progress }) => progress.status === 'created' ? [progress.workerId] : []);
+}
+
 export function isTeamEnableRunForSession(run: TeamEnableRun, sessionId: string, deviceId: string | null | undefined = getStickySessionDeviceId(sessionId)) {
   return (run.leadDeviceId ?? null) === (deviceId ?? null)
     && (run.sourceSessionId === sessionId || run.queue.getSnapshot().leadSessionId === sessionId);
@@ -458,6 +462,18 @@ export const orcaTeamEnableRuns = {
   },
   getAppendedAssignmentReceipts(run: TeamEnableRun): AppendedAssignmentReceipts {
     return runState.get(run)?.appendedAssignmentReceipts ?? emptyAssignmentReceipts;
+  },
+  isCleanlyFinished(run: TeamEnableRun): boolean {
+    const state = runState.get(run);
+    const current = run.queue.getSnapshot();
+    if (!state || state.teamEnded || current.status !== 'finished' || !current.leadSessionId || current.members.length === 0) return false;
+    return current.members.every(({ progress }, index) => {
+      if (progress.status !== 'created' || progress.leadSessionId !== current.leadSessionId) return false;
+      if (!run.members[index]?.form.initialTask?.trim()) return true;
+      const receipt = index === 0 ? state.firstAssignmentReceipt : state.appendedAssignmentReceipts.get(progress.workerSessionId);
+      const outcome = progress.dispatchOutcome;
+      return progress.dispatched === true || receipt !== undefined || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
+    });
   },
   view(run: TeamEnableRun, viewId: string) {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });
