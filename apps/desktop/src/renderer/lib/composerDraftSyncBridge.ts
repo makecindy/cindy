@@ -223,6 +223,8 @@ function toAttachedFile(
     mimeType: att.mimeType,
     ...(displayUrl ? { url: displayUrl } : {}),
     ...(att.originalName ? { originalName: att.originalName } : {}),
+    ...(att.cacheUrlShared ? { cacheUrlShared: true } : {}),
+    ...(att.stagedPathShared ? { stagedPathShared: true } : {}),
     ...(remoteDeviceId
       ? {
           remoteTargetDeviceId: remoteDeviceId,
@@ -280,6 +282,8 @@ function toHostAttachmentInput(
     ...(mediaUrl ? { mediaUrl } : {}),
     ...(stagedPath ? { stagedPath } : {}),
     ...(file.originalName ? { originalName: file.originalName } : {}),
+    ...(file.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+    ...(file.stagedPathShared ? { stagedPathShared: true as const } : {}),
   };
 }
 

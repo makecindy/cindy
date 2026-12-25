@@ -371,11 +371,12 @@ async function privatizeSharedAttachment(
       url: f.url,
       sessionId,
     });
+    const preservedName = f.originalName || f.name || meta.name;
     return {
       ...f,
       url: meta.url,
-      name: meta.name,
-      originalName: meta.name,
+      name: preservedName,
+      originalName: preservedName,
       ext: meta.ext,
       mimeType: meta.mimeType,
       size: meta.size,
