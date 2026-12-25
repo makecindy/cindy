@@ -129,7 +129,13 @@ async function getPiExtraSpawnConfig(
   sessionCtx?: PiExtraSpawnConfigContext,
 ): Promise<PiExtraSpawnConfig | null> {
   const observedShutdownEpoch = shutdownEpoch;
-  await ports.ensureMcpProvidersReady?.();
+  let activeProviders = providers;
+  try {
+    await ports.ensureMcpProvidersReady?.();
+  } catch {
+    logger.warn('pi MCP custom provider readiness check failed; continuing with builtin providers only');
+    activeProviders = providers.filter(provider => !(provider instanceof CustomMcpProvider));
+  }
   if (environmentShuttingDown || observedShutdownEpoch !== shutdownEpoch) return null;
   const previewOnly = sessionCtx?.previewOnly === true;
   const vendorOptions = previewOnly
@@ -138,9 +144,9 @@ async function getPiExtraSpawnConfig(
       ? (sessionCtx.vendorOptions ??= {})
       : {};
   vendorOptions[RUNTIME_MCP_NAMES_KEY] = [];
-  const started = await ensureBridge(providers, logger);
+  const started = await ensureBridge(activeProviders, logger);
   if (!started) return null;
-  if (started.retired) return getPiExtraSpawnConfig(providers, logger, sessionCtx);
+  if (started.retired) return getPiExtraSpawnConfig(activeProviders, logger, sessionCtx);
   started.refs += 1;
 
   const { bridge, serverNames, serverDisplayNames, remoteServers, mcpEnv } = started;
@@ -182,7 +188,7 @@ async function getPiExtraSpawnConfig(
       ) return false;
       if (
         server.name === SLACK_MCP_SERVER_NAME
-        && !isSlackSessionEnabled(providers, 'pi', {
+        && !isSlackSessionEnabled(activeProviders, 'pi', {
           workingDir: sessionCtx?.workingDir,
           vendorOptions: sessionCtx?.vendorOptions,
         })

@@ -185,6 +185,7 @@ import { unpinMobileBotGroup } from './teammatePinStore';
 import { homeNavigationOwner } from './useHomeMode';
 import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
+import { RenameTopicModal } from './RenameTopicModal';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
 import { BotGroupEmojiPickerSheet, BotGroupReactionBar, type BotGroupReactor } from './BotGroupReactions';
 import {
@@ -1255,8 +1256,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const captured = currentHideScope;
     const pinOwner = homeNavigationOwner(user);
     try {
-      if (!await showConfirm({ title: t('groupChat.lifecycle.hide'), message: t('groupChat.lifecycle.hideNote'),
-        cancelLabel: t('devices.common.cancel'), confirmLabel: t('groupChat.lifecycle.hide'), destructive: true }) || hideScope.current !== captured) return;
+      if (!await showConfirm({ title: t('groupChat.lifecycle.hideOnAllDevices'), message: t('groupChat.lifecycle.hideNote'),
+        cancelLabel: t('devices.common.cancel'), confirmLabel: t('groupChat.lifecycle.hideOnAllDevices'), destructive: true }) || hideScope.current !== captured) return;
       await chat.act('hide');
       if (pinOwner) void unpinMobileBotGroup(pinOwner, groupId);
       leaveCurrentChat(captured);
@@ -1394,6 +1395,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const rootDeleted = Boolean(threadRootMessage?.deleted);
   const rootLocked = Boolean(threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked);
   const topicLockAvailable = chat.server || group?.supportsTopicLockManagement === true;
+  const topicRenameAvailable = chat.server || group?.supportsTopicRenameManagement === true;
+  const [renameTopicTarget, setRenameTopicTarget] = useState<BotGroupMessageView | null>(null);
+  const [renamingTopic, setRenamingTopic] = useState(false);
 
   const composerSlowmodeScope: BotGroupSlowmodeScope = !threadRootId && topicMode ? 'topic_post' : 'message';
   const composerSlowmodeSeconds = group ? activeBotGroupSlowmodeSeconds({
@@ -1426,6 +1430,27 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
     })();
   }, [chat, report, topicLockAvailable]);
+
+  const openRenameTopic = useCallback((message: BotGroupMessageView) => {
+    if (!topicRenameAvailable || !message.canRenameTopic) return;
+    setRenameTopicTarget(message);
+  }, [topicRenameAvailable]);
+
+  const confirmRenameTopic = useCallback((nextTitle: string) => {
+    const target = renameTopicTarget;
+    if (!target || !topicRenameAvailable || renamingTopic) return;
+    setRenamingTopic(true);
+    void (async () => {
+      try {
+        await chat.act('renameTopic', { messageId: target.id, title: nextTitle });
+        setRenameTopicTarget(null);
+      } catch (error) {
+        report(error, 'groupChat.thread.renameTopicFailed');
+      } finally {
+        setRenamingTopic(false);
+      }
+    })();
+  }, [chat, renameTopicTarget, renamingTopic, report, topicRenameAvailable]);
 
   const deleteMessage = useCallback((message: BotGroupMessageView) => {
     if (!chat.server || !message.canDelete) return;
@@ -1600,9 +1625,39 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       </View>
     </HomeHeaderGlassButton>
   ) : undefined;
-  const threadFollow = threadRootId && chat.followThread ? <BotGroupThreadFollow nativeHeader={nativeHeader || systemBack}
-    following={chat.threadMeta?.following} online={chat.online}
-    onChange={chat.followThread} onError={error => report(error, 'groupChat.thread.followFailed')} /> : undefined;
+  const threadHeaderTitle = threadRootMessage && !threadRootMessage.deleted && threadRootMessage.title
+    ? threadRootMessage.title
+    : t('groupChat.thread.title');
+  const canRenameThreadRoot = Boolean(
+    threadRootId
+    && threadRootMessage
+    && !threadRootMessage.deleted
+    && threadRootMessage.canRenameTopic
+    && topicRenameAvailable
+    && !group?.archived
+    && !group?.dissolvedAt,
+  );
+  const canLockThreadRoot = Boolean(
+    threadRootId
+    && threadRootMessage
+    && !threadRootMessage.deleted
+    && threadRootMessage.canLock
+    && topicLockAvailable
+    && !group?.archived
+    && !group?.dissolvedAt,
+  );
+  const threadFollow = threadRootId && (chat.followThread || canRenameThreadRoot || canLockThreadRoot)
+    ? <BotGroupThreadFollow
+      nativeHeader={nativeHeader || systemBack}
+      following={chat.threadMeta?.following}
+      online={chat.online}
+      onChange={chat.followThread}
+      onError={error => report(error, 'groupChat.thread.followFailed')}
+      onRenameTopic={canRenameThreadRoot && threadRootMessage ? () => openRenameTopic(threadRootMessage) : undefined}
+      onToggleLockTopic={canLockThreadRoot && threadRootMessage ? () => toggleLockTopic(threadRootMessage) : undefined}
+      topicLocked={rootLocked}
+    />
+    : undefined;
   const header = imageSelectionActive ? <View style={styles.shareHeader}>
     <Stack.Screen options={{ headerShown: false }} />
     <ShareSelectAllButton busy={imageShareBusy} shareableIds={shareableIds} />
@@ -1613,13 +1668,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       <Stack.Toolbar.Button icon="ellipsis" accessibilityLabel={t('groupChat.settings.open')} disabled={!group} onPress={() => setSettings(true)} />
     </Stack.Toolbar>}
     <ChatIdentityHeader testIDPrefix="botGroup" showBack={false} mark={null} additionalAccessory={mentionsButton}
-      title={threadRootId ? t('groupChat.thread.title') : title} titleBadge={externalBadge} subtitle={threadRootId ? title : memberLine}
+      title={threadRootId ? threadHeaderTitle : title} titleBadge={externalBadge} subtitle={threadRootId ? title : memberLine}
       identityLabel={[title, externalLabel, memberLine].filter(Boolean).join(', ')} onBack={leave}
       controlsReady={!!group} onOpenIdentity={direct || threadRootId ? undefined : () => setSettings(true)} />
   </> : <><ChatIdentityHeader testIDPrefix="botGroup" settingsTestID="botGroup.settingsButton" routeOwnsBackdrop nativeHeader={nativeHeader} sidebarToggle={sidebarToggle}
     mark={threadRootId ? null : peer ? <BotGroupAvatar deviceId={deviceId} identity={identityFor(peer.botId, peer.name)} size={CHAT_HEADER_MARK_SIZE} online={chat.online} /> : <BotGroupDuoAvatar deviceId={deviceId} members={headerMembers} online={chat.online} variant="header"
       working={group?.round.status === 'running'} picture={{ name: title, url: group?.avatarUrl ?? null }} />}
-    title={threadRootId ? t('groupChat.thread.title') : title}
+    title={threadRootId ? threadHeaderTitle : title}
     titleBadge={externalBadge}
     additionalAccessory={mentionsButton}
     accessory={threadRootId ? (nativeHeader ? undefined : threadFollow) : threadsButton}
@@ -1831,7 +1886,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         copy={t(errorCopyKey)}>
         <View style={styles.emptyActions}>
           <MainWindowActionButton action={{ label: t('shared.back'), onPress: leave, testID: 'botGroup.leave' }} />
-          {!failed && !threadRootId ? <MainWindowActionButton action={{ label: t('groupChat.lifecycle.hide'), onPress: () => void removeFromList(), testID: 'botGroup.hide' }} /> : null}
+          {!failed && !threadRootId ? <MainWindowActionButton action={{ label: t('groupChat.lifecycle.hideOnAllDevices'), onPress: () => void removeFromList(), testID: 'botGroup.hide' }} /> : null}
           {failed ? <MainWindowActionButton action={{ label: t('devices.resources.retry'), tone: 'primary', onPress: chat.reload, testID: 'botGroup.retry' }} /> : null}
         </View>
       </MainWindowEmptyState>
@@ -1923,6 +1978,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain && !topicMode ? shareToMain : undefined,
+      onRenameTopic: topicRenameAvailable && !group.archived && !group.dissolvedAt ? openRenameTopic : undefined,
       onToggleLockTopic: topicLockAvailable && !group.archived && !group.dissolvedAt ? toggleLockTopic : undefined,
       onDeleteMessage: chat.server && !group.archived && !group.dissolvedAt ? deleteMessage : undefined,
       onReact: !deviceId && chat.server && !direct ? react : undefined,
@@ -2235,6 +2291,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         onClose={() => setInlineFailures(null)}
       />
       <MessagePayloadModal payload={diagramAvailable && focused && foreground && diagram?.owner === viewportOwner ? diagram.payload : null} onClose={closeDiagram} />
+      <RenameTopicModal
+        visible={renameTopicTarget !== null}
+        initialTitle={renameTopicTarget?.title}
+        saving={renamingTopic}
+        onCancel={() => { if (!renamingTopic) setRenameTopicTarget(null); }}
+        onConfirm={confirmRenameTopic}
+      />
   </View></RichContentContext.Provider>;
 }
 
@@ -2546,7 +2609,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
-  onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
+  onOpenTopic, onRevealShare, onShare, onRenameTopic, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
@@ -2581,6 +2644,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onOpenTopic?: (rootId: string, messageId?: string) => void;
   onRevealShare?: (messageId: string | null) => void;
   onShare?: (messageId: string) => void;
+  onRenameTopic?: (message: BotGroupMessageView) => void;
   onToggleLockTopic?: (message: BotGroupMessageView) => void;
   onDeleteMessage?: (message: BotGroupMessageView) => void;
   onReact?: (messageId: string, emoji: string, present: boolean) => void;
@@ -2857,6 +2921,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           onShare: onShare && !isRoot && message.threadRootId ? () => onShare(message.id) : undefined,
           onReveal: revealShare,
           onShareImage: onShareImage && (!message.threadShare || message.threadShare.status === 'available') ? () => onShareImage(message.id) : undefined,
+          onRenameTopic: onRenameTopic && message.canRenameTopic ? () => onRenameTopic(message) : undefined,
           onToggleLock: onToggleLockTopic && message.canLock ? () => onToggleLockTopic(message) : undefined,
           onDelete: onDeleteMessage && message.canDelete ? () => onDeleteMessage(message) : undefined,
         });
