@@ -157,6 +157,23 @@ describe('severe JS stall monitor lifecycle', () => {
   });
 });
 
+it('omits long task time when the runtime cannot measure it', () => {
+  let now = 0;
+  let tick!: () => void;
+  const reportHealth = vi.fn();
+  const stop = startSevereJsStallMonitor(vi.fn(), {
+    now: () => now,
+    getAppState: () => 'active',
+    subscribeAppState: () => ({ remove: vi.fn() }),
+    setInterval(callback) { tick = callback; return 1; },
+    clearInterval: vi.fn(),
+  }, { reportHealth });
+  for (const ms of [3300, 2100, 2200]) { now += ms; tick(); }
+  expect(reportHealth).toHaveBeenCalledExactlyOnceWith({ code: 'JS_STALL_BURST', durationMs: 2300, stallCount: 3,
+    foregroundElapsedMs: 7600, frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 });
+  stop();
+});
+
 it('detects repeated foreground stalls below five seconds, isolating suspends and limiting reports', () => {
   let now = 0;
   const report = vi.fn();

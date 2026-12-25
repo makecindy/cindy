@@ -40,6 +40,12 @@
 
 - 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
 - 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
+- `JS_STALL_BURST` 另带四项用时，取自最长的那次卡顿，用来缩小排查范围。因字段数上限，它不带 `heapSizeMiBTotal`、`externalMiBTotal`、`gcCount` 和 `storeSubscriberCount`：
+  - `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。接近 `durationMs` 说明这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。接近 0 说明没有长任务占着，要查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起，或短任务连续占用。系统不支持时不带这个字段。
+  - `frameHandleMs` 是分发设备连接消息的用时，不含解码，也不含请求结果返回后的后续处理。
+  - `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时，不含 React 渲染。
+  - `cryptoMs` 是设备连接签名和验签的用时。
+  - 后三项互不重叠，统计的是两次心跳之间的整段时间，短任务也算，所以不能用 `longTaskMs` 减去它们来推算其他工作的用时。`longTaskMs` 高而三项都低，只说明耗时在没有单独计时的地方，例如 React 渲染。
 - 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
 
 #### 订阅确认在等什么

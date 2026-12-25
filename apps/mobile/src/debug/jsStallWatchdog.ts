@@ -112,7 +112,7 @@ export const SEVERE_JS_STALL_COOLDOWN_MS = 60_000;
 export type RuntimeHealthSignal = { code: 'JS_STALL_BURST'; durationMs: number; stallCount: number; foregroundElapsedMs: number } & Partial<StallWork>;
 
 export function createSevereJsStallMonitor(deps: {
-  takeWork?(): StallWork | undefined;
+  takeWork?(overdueFrom: number, tickAt: number): StallWork | undefined;
   reportHealth?(signal: RuntimeHealthSignal): void;
   now(): number;
   wallNow?(): number;
@@ -160,7 +160,7 @@ export function createSevereJsStallMonitor(deps: {
       const clockSkewMs = (wall - prevWallAt) - (now - prevTickAt);
       prevTickAt = now;
       prevWallAt = wall;
-      const work = deps.takeWork?.();
+      const work = deps.takeWork?.(now - stalledMs, now);
       if (!deps.isActive() || classifyJsStallGap(stalledMs, clockSkewMs) === 'suspend-suspect') {
         resetWindow(now);
         return;
@@ -181,7 +181,7 @@ export function startSevereJsStallMonitor(
 ): () => void {
   let work: ReturnType<typeof startStallWork> | undefined;
   const monitor = createSevereJsStallMonitor({
-    takeWork: () => work?.take(),
+    takeWork: (overdueFrom, tickAt) => work?.take(overdueFrom, tickAt),
     ...health,
     now: deps.now,
     wallNow: deps.wallNow,
