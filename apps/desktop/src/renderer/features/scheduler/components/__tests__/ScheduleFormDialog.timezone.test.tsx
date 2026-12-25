@@ -243,6 +243,35 @@ describe('ScheduleFormDialog timezone defaults and searchable selector', () => {
     );
   });
 
+  it.each(['istanbul', 'Istanbul', 'İstanbul', 'ıstanbul', 'I\u0307stanbul'])(
+    'finds and selects Istanbul for the Turkish or IANA spelling %s', async (query) => {
+      mockSystemTimezone('Europe/Istanbul');
+      const onSubmit = vi.fn(async () => {});
+      render(
+        <ScheduleFormDialog
+          open
+          initial={makeSchedule({ timezone: 'America/Chicago' })}
+          onOpenChange={() => {}}
+          onSubmit={onSubmit}
+        />,
+      );
+
+      fireEvent.click(getTimezoneTrigger());
+      const search = screen.getByPlaceholderText('scheduler.editor.timezone.searchPlaceholder');
+      fireEvent.change(search, { target: { value: query } });
+
+      const listbox = screen.getByRole('listbox', { name: 'scheduler.editor.fields.timezone' });
+      fireEvent.click(within(listbox).getByRole('option', { name: /Europe\/Istanbul/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ timezone: 'Europe/Istanbul' }),
+        true,
+      );
+    },
+  );
+
   it('keeps local timezone when creating from a built-in template without timezone', async () => {
     mockSystemTimezone('America/New_York');
     const onSubmit = vi.fn(async () => {});
