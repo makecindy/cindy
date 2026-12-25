@@ -546,6 +546,13 @@ export const ImageLightbox = memo(function ImageLightbox({
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);
 
+  const handleResumeUsed = useCallback((image: MobileMessageGalleryImage) => {
+    setResolveMap((prev) => {
+      const current = prev[image.url];
+      return current?.startAt ? { ...prev, [image.url]: { ...current, startAt: undefined } } : prev;
+    });
+  }, []);
+
   const playOriginalVideo = useCallback((image: MobileMessageGalleryImage) => {
     originalVideosRef.current.add(image.url);
     smallerVideosRef.current.get(image.url)?.request.abort();
@@ -910,6 +917,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               insetBottom={chromeBottom}
               insetTop={chromeTop}
               onPlayOriginal={playOriginalVideo}
+              onResumeUsed={handleResumeUsed}
               onRetry={handleRetryPage}
               onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
@@ -2027,6 +2035,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom,
   insetTop,
   onPlayOriginal,
+  onResumeUsed,
   onRetry,
   onSlowStart,
   onSourceUnavailable,
@@ -2044,6 +2053,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom: number;
   insetTop: number;
   onPlayOriginal(image: MobileMessageGalleryImage): void;
+  onResumeUsed(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
   onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
@@ -2090,6 +2100,11 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     }
   }, [active, protectLocalFile, retainSource, uri]);
   const smallerVideo = !!resolveState?.media?.playbackPreview;
+  // 播放中换流畅版的续播位置只用一次：播放器接手后就清掉，翻页走开再回来重新挂载时不能再跳回旧的卡顿位置。
+  const resumeAt = resolveState?.startAt;
+  useEffect(() => {
+    if (active && uri && resumeAt) onResumeUsed(image);
+  }, [active, image, onResumeUsed, resumeAt, uri]);
   const handleNativeError = useCallback(() => {
     if (smallerVideo) onPlayOriginal(image);
     else if (uri) setNativeFailedUri(uri);
@@ -2145,7 +2160,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         style={StyleSheet.absoluteFill}
         preview={{ onControlsVisible }}
         autoPlay={resolveState?.autoPlay}
-        startAt={resolveState?.startAt}
+        startAt={resumeAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"

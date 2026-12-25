@@ -397,6 +397,28 @@ describe('NativeVideoPlayer', () => {
     },
   );
 
+  it('starts counting a mid-play stall again when the app comes back to the foreground', () => {
+    const slow = vi.fn();
+    const player = render({ url: 'http://127.0.0.1:5678/' + 's'.repeat(43), visible: true, autoPlay: true, onSlowStart: slow });
+    player.duration = 90;
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    act(() => { player.playing = true; player.emit('playingChange', { isPlaying: true }); });
+    player.currentTime = 41.5;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => { player.playing = false; player.emit('playingChange', { isPlaying: false }); });
+    h.appState = 'inactive';
+    act(() => h.lifecycle.forEach(listener => listener('inactive')));
+    act(() => vi.advanceTimersByTime(5000));
+    expect(slow).not.toHaveBeenCalled();
+    h.appState = 'active';
+    act(() => h.lifecycle.forEach(listener => listener('active')));
+    act(() => vi.advanceTimersByTime(2900));
+    expect(slow).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(200));
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(slow.mock.calls[0][0].startAt()).toBe(41.5);
+  });
+
   it('opens a replacement video at the position where the previous one got stuck', () => {
     expect(render({ visible: true, autoPlay: true, startAt: 41.5 }).currentTime).toBe(41.5);
     h.players.length = 0;

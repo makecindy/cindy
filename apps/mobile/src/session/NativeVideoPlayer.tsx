@@ -199,10 +199,20 @@ export function NativeVideoPlayer({
     if (!visible || !localStream || Platform.OS !== "ios" || status !== "loading") return;
     const stalled = () => active.current && interrupted.current && !fullscreen.current && AppState.currentState === "active"
       && player.status === "loading" && !player.playing && player.currentTime > 0;
-    const timer = setTimeout(() => {
-      if (stalled()) requestSmaller({ needed: stalled, playRequested: () => true, startAt: () => player.currentTime });
-    }, STALLED_PLAYBACK_MS);
-    return () => clearTimeout(timer);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (stalled()) requestSmaller({ needed: stalled, playRequested: () => true, startAt: () => player.currentTime });
+      }, STALLED_PLAYBACK_MS);
+    };
+    // 只累计前台时间：退到后台就停表，回到前台再从头计时，避免后台里错过检查后一直卡着。
+    if (AppState.currentState === "active") arm();
+    const lifecycle = AppState.addEventListener("change", next => {
+      clearTimeout(timer);
+      if (next === "active") arm();
+    });
+    return () => { clearTimeout(timer); lifecycle.remove(); };
   }, [localStream, player, requestSmaller, status, visible]);
   const [buffering, setBuffering] = useState(false);
   const [progress, setProgress] = useState<BufferProgress | null>(null);

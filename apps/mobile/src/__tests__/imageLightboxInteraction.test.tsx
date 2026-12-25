@@ -42,6 +42,7 @@ type Animation = {
 };
 type Value = { value: number; animation?: Animation };
 const runtime = vi.hoisted(() => ({
+  resumes: [] as Array<{ url: string; startAt: number }>,
   nodes: new Map<string, any>(),
   values: [] as Value[],
   immediate: false,
@@ -143,6 +144,7 @@ vi.mock("react-native", async () => {
 vi.mock("@/session/NativeVideoPlayer", async () => ({
   NativeVideoPlayer: (props: any) => {
     runtime.nodes.set(props.testID ?? "NativeVideoPlayer", props);
+    if (props.startAt) runtime.resumes.push({ url: props.url, startAt: props.startAt });
     return null;
   },
 }));
@@ -267,6 +269,7 @@ const activePosition = () => {
 };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  runtime.resumes.length = 0;
   runtime.nodes.clear();
   runtime.values = [];
   runtime.immediate = false;
@@ -1785,6 +1788,33 @@ describe("image viewer actions", () => {
     expect(runtime.nodes.get('message.imageLightboxVideoPlayer').url).toBe('http://127.0.0.1:12345/new');
   });
 
+  it('applies the resume position of a mid-play switch only once, not after swiping away and back', async () => {
+    const ios = vi.spyOn(Platform, 'OS', 'get').mockReturnValue('ios');
+    const url = 'xdt-video://cache/resume-once.mp4';
+    const video = { key: 'resume', title: 'resume.mp4', url,
+      payload: { kind: 'media', media: { kind: 'video', url, previewable: false } } } as ImageLightboxProps['images'][number];
+    const next = 'https://example.org/next.jpg';
+    const images = [video, { ...video, key: 'next', url: next,
+      payload: { ...video.payload, media: { kind: 'image' as const, url: next, previewable: true } } }];
+    const media = (name: string, extra = {}) => ({ url: 'https://cdn.invalid/' + name, previewable: true, mimeType: 'video/mp4',
+      ossKey: '', size: 1, expiresAt: '2099-01-01T00:00:00Z', closeUnusedStream: vi.fn(), ...extra });
+    const small = media('small.mp4', { playbackPreview: 'mobile' });
+    const resolve = vi.fn(async (request: { thumbnail?: boolean; adaptivePlayback?: unknown }) => {
+      if (request.thumbnail) throw new Error('no thumb');
+      return request.adaptivePlayback === 'stalled' ? small : media('original.mp4');
+    });
+    await act(async () => { mount({ images, initialUrl: url, onResolveRemoteMedia: resolve as never }); });
+    const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
+    await act(async () => { player().onSlowStart({ needed: () => true, playRequested: () => true, startAt: () => 41.5 }); });
+    expect(runtime.resumes).toEqual([{ url: small.url, startAt: 41.5 }]);
+    const go = (x: number) => runtime.nodes.get('FlatList').onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } });
+    await act(async () => { go(400); });
+    await act(async () => { go(0); });
+    expect(player()).toMatchObject({ url: small.url, startAt: undefined });
+    expect(runtime.resumes).toEqual([{ url: small.url, startAt: 41.5 }]);
+    ios.mockRestore();
+  });
+
   it('reopens a closed video using normal cache validation after leaving the page', async () => {
     const url = 'xdt-video://cache/closed.mp4';
     const video = { key: 'closed', title: 'closed.mp4', url,
@@ -2424,11 +2454,15 @@ describe("chrome toggle, loading and video pages", () => {
       expect(player().url).toContain('original.mp4');
       expect(small.closeUnusedStream).toHaveBeenCalledTimes(mode === 'opaque' ? 0 : 1);
       await act(async () => { await player().onSlowStart({ ...slow, needed: () => true }); });
-      if (mode === 'caught up') expect(player()).toMatchObject({ url: small.url, startAt: 41.5 });
+      if (mode === 'caught up') {
+        expect(player().url).toBe(small.url);
+        expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
+      }
       else expect(asked()).toBe(0);
       return;
     }
-    expect(player()).toMatchObject({ url: small.url, autoPlay: true, startAt: 41.5 });
+    expect(player()).toMatchObject({ url: small.url, autoPlay: true });
+    expect(runtime.resumes).toContainEqual({ url: small.url, startAt: 41.5 });
     expect([...open]).toEqual(['small.mp4']);
     expect((await runtime.nodes.get('message.videoDownload').resolveOriginal(new AbortController().signal)).url).toContain('original.mp4');
     open.clear();
