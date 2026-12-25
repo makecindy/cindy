@@ -2845,7 +2845,18 @@
         "importWriteError": "Impossible d'enregistrer le thème. Vérifiez l'espace disque et les autorisations.",
         "importInternalError": "Impossible de lire ou de traiter le fichier. Essayez de le sélectionner à nouveau.",
         "openDirFailed": "Impossible d'ouvrir le dossier : {{error}}",
-        "refreshed": "Thèmes locaux actualisés"
+        "refreshed": "Thèmes locaux actualisés",
+        "installed": "Thèmes importés",
+        "installedNote": "Supprimez les thèmes un par un. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet ne sont supprimés qu’après le dernier thème de ce paquet.",
+        "remove": "Supprimer {{name}} ({{type}})",
+        "removeConfirm": "Supprimer {{name}} ({{type}}) ?",
+        "removeDetail": "Seul ce thème est supprimé. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet sont supprimés lorsqu’il n’en reste aucun.",
+        "removeConfirmAction": "Supprimer le thème",
+        "removeSuccess": "{{name}} ({{type}}) supprimé",
+        "removeFailed": "Impossible de supprimer {{name}} ({{type}}). Vérifiez les autorisations du dossier des thèmes puis réessayez.",
+        "removeNotFound": "{{name}} ({{type}}) n’est plus installé. La liste a été actualisée.",
+        "removeBusy": "Une autre modification de thème est en cours. Réessayez dans un instant.",
+        "removeInvalid": "Ce thème ne peut pas être supprimé ici."
       },
       "font": {
         "reset": "Réinitialiser",
@@ -6661,6 +6672,27 @@
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
+        },
+        "history": {
+          "title": "Exécutions récentes",
+          "empty": "Aucune exécution pour le moment",
+          "period": "Début : {{start}} ; fin : {{end}}",
+          "triggers": {
+            "manual": "Manuelle",
+            "scheduled": "Planifiée"
+          },
+          "outcomes": {
+            "idle": "Aucune modification nécessaire",
+            "updated": "Mis à jour",
+            "error": "Échec"
+          },
+          "reasons": {
+            "usageLimited": "La limite d’utilisation du modèle est atteinte. Réessayez plus tard ou choisissez un autre modèle.",
+            "timeout": "L’exécution a pris trop de temps et a été arrêtée. Réessayez plus tard.",
+            "notReady": "Cindy n’était pas encore prête. Réessayez dans un instant.",
+            "noModel": "Aucun modèle n’était disponible. Vérifiez les réglages des modèles, puis réessayez.",
+            "failed": "Le nettoyage n’a pas abouti. Réessayez plus tard."
+          }
         }
       }
     },

@@ -2845,7 +2845,18 @@
         "importWriteError": "No se pudo guardar el tema. Revisa el espacio en disco y los permisos.",
         "importInternalError": "El archivo no se pudo leer ni procesar. Intenta seleccionarlo de nuevo.",
         "openDirFailed": "No se pudo abrir la carpeta: {{error}}",
-        "refreshed": "Temas locales actualizados"
+        "refreshed": "Temas locales actualizados",
+        "installed": "Temas importados",
+        "installedNote": "Elimina los temas de uno en uno. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran solo cuando no queda ningún tema de él.",
+        "remove": "Quitar {{name}} ({{type}})",
+        "removeConfirm": "¿Quitar {{name}} ({{type}})?",
+        "removeDetail": "Solo se quita este tema. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran cuando no queda ninguno de ese paquete.",
+        "removeConfirmAction": "Quitar tema",
+        "removeSuccess": "Se quitó {{name}} ({{type}})",
+        "removeFailed": "No se pudo quitar {{name}} ({{type}}). Revisa los permisos de la carpeta de temas e inténtalo de nuevo.",
+        "removeNotFound": "{{name}} ({{type}}) ya no está instalado. La lista se ha actualizado.",
+        "removeBusy": "Hay otro cambio de tema en curso. Inténtalo de nuevo en un momento.",
+        "removeInvalid": "Este tema no se puede quitar desde aquí."
       },
       "font": {
         "reset": "Restablecer los valores predeterminados",
@@ -6661,6 +6672,27 @@
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
+        },
+        "history": {
+          "title": "Ejecuciones recientes",
+          "empty": "Aún no hay ejecuciones",
+          "period": "Inicio: {{start}}; fin: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Programada"
+          },
+          "outcomes": {
+            "idle": "Sin cambios necesarios",
+            "updated": "Actualizado",
+            "error": "Error"
+          },
+          "reasons": {
+            "usageLimited": "Se alcanzó el límite de uso del modelo. Inténtalo más tarde o elige otro modelo.",
+            "timeout": "La ejecución tardó demasiado y se detuvo. Inténtalo más tarde.",
+            "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
+            "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
+            "failed": "La limpieza no se completó. Inténtalo más tarde."
+          }
         }
       }
     },

@@ -2759,7 +2759,18 @@
         "importWriteError": "主題無法儲存，請查磁碟空間與權柄",
         "importInternalError": "此卷無法讀取或處理，請重擇之",
         "openDirFailed": "啟目錄未成：{{error}}",
-        "refreshed": "此機主題已重整"
+        "refreshed": "此機主題已重整",
+        "installed": "已納之題",
+        "installedNote": "每題可獨去；同包他題仍存，待其包無餘題方清包檔。",
+        "remove": "去 {{name}}（{{type}}）",
+        "removeConfirm": "去 {{name}}（{{type}}）乎？",
+        "removeDetail": "所去者僅此一題。同包他題仍可用；此包無餘題時，並清其包檔。",
+        "removeConfirmAction": "去此題",
+        "removeSuccess": "已去 {{name}}（{{type}}）",
+        "removeFailed": "未能去 {{name}}（{{type}}），請察題目錄之權而後試",
+        "removeNotFound": "{{name}}（{{type}}）已不在所納之列，已重整其目",
+        "removeBusy": "別有題務方行，少頃再試",
+        "removeInvalid": "此題不可於此去之"
       },
       "font": {
         "reset": "復預設",
@@ -6520,6 +6531,27 @@
           "idle": "諸憶錄技藝皆已清整，無須更易",
           "skipped": "暫無待理之伴",
           "failed": "理輯未成"
+        },
+        "history": {
+          "title": "近次理輯之錄",
+          "empty": "尚無所錄",
+          "period": "始於 {{start}}，終於 {{end}}",
+          "triggers": {
+            "manual": "手啟",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "無須更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已盡。請稍後再試，或易他模型。",
+            "timeout": "歷時過久，已止。請稍後再試。",
+            "notReady": "Cindy 尚未備妥，請稍後再試。",
+            "noModel": "無可用之模型。請察模型設定而後再試。",
+            "failed": "理輯未竟，請稍後再試。"
+          }
         }
       }
     },
