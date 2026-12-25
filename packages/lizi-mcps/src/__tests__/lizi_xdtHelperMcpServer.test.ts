@@ -2266,10 +2266,17 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
       const guideTarget = { providerId: 'relay', agent: 'pi', modelId: 'new-image' };
       await call('manage_media_guide', { target: guideTarget, change: { action: 'get' } });
       expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: { action: 'get' } }, expect.any(AbortSignal));
+      for (const expectedRevision of [null, '']) {
+        expect((await call('manage_media_guide', { target: guideTarget, change: { action: 'clear', expectedRevision } })).isError).toBe(true);
+      }
+      const clearChange = { action: 'clear', expectedRevision: 'revision-1' };
+      expect((await call('manage_media_guide', { target: guideTarget, change: clearChange })).isError).not.toBe(true);
+      expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: clearChange }, expect.any(AbortSignal));
       restricted = true;
       expect(parsePayload(await call('configure_model_connection', { change: { action: 'presets' } })).ok).toBe(false);
       expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: { action: 'save', guide: {}, expectedRevision: null } })).ok).toBe(false);
-      expect(models).toHaveBeenCalledTimes(3);
+      expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: clearChange })).ok).toBe(false);
+      expect(models).toHaveBeenCalledTimes(4);
       expect(parsePayload(await call('update_app_settings', { section: 'appearance', patch: { uiSize: 17 } })).ok).toBe(false);
       expect(settings).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }

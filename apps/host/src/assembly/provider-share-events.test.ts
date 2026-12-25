@@ -314,25 +314,36 @@ test('detaching stops every event and a second attach is refused', t => {
   assert.deepEqual(f.world.published, []);
 });
 
-test('the share event and roster shells stay dormant: no production importer, channel or timer', () => {
+test('the Host share shells stay dormant and the desktop share half enters only through bootstrap', () => {
   const apps = path.join(import.meta.dirname, '..', '..', '..');
-  const mine = [
+  const sources = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
+    .map(file => path.join(app, 'src', file))
+    .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|__tests__/.test(file)))
+    .map(file => ({ file, text: fs.readFileSync(path.join(apps, file), 'utf8') }));
+  const users = (pattern: RegExp) => sources.filter(source => pattern.test(source.text)).map(source => source.file);
+  const outside = (pattern: RegExp, allowed: readonly string[]) => users(pattern).filter(file => !allowed.includes(file));
+  const hostShells = [
     path.join('host', 'src', 'assembly', 'provider-share-events.ts'),
+    path.join('host', 'src', 'assembly', 'provider-share-guest-joint.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareEventsCore.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
-    path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowPushCore.ts'),
-    path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareRosterSaveCore.ts'),
-    path.join('desktop', 'src', 'main', 'host-window-adapters', 'providerShareWindowDispatchCore.ts'),
   ];
-  const users = ['host', 'desktop'].flatMap(app => fs.readdirSync(path.join(apps, app, 'src'), { recursive: true }).map(String)
-    .map(file => path.join(app, 'src', file))
-    .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|__tests__/.test(file) &&
-      /provider-share-events|providerShare(?:Events|Roster|RosterSave|WindowPush|WindowDispatch)Core|createHostProviderShareEvents|createProviderShareWindowPush|createProviderShareWindowDispatch|saveProviderShareRoster/
-        .test(fs.readFileSync(path.join(apps, file), 'utf8'))));
-  assert.deepEqual(users.filter(file => !mine.includes(file)), []);
-  assert.equal(users.length, mine.length);
-  for (const file of mine) {
-    const text = fs.readFileSync(path.join(apps, file), 'utf8');
+  assert.deepEqual(outside(/provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/, hostShells), []);
+  const adapters = path.join('desktop', 'src', 'main', 'host-window-adapters');
+  const desktopCores = ['providerShareWindowPushCore.ts', 'providerShareRosterSaveCore.ts', 'providerShareWindowDispatchCore.ts',
+    'providerShareHostProxyCore.ts', 'providerShareCutoverCore.ts'].map(file => path.join(adapters, file));
+  const desktopBindings = ['providerShareHostProxy.desktop.ts', 'providerShareCutover.desktop.ts'].map(file => path.join(adapters, file));
+  const bootstrap = path.join('desktop', 'src', 'main', 'bootstrap-electron.ts');
+  const desktopHalf = /providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)(?:Core|\.desktop)|saveProviderShareRoster|createProviderShareWindow(?:Push|Dispatch)|createProviderShare(?:HostProxy|Cutover|DesktopCutover)/;
+  assert.deepEqual(outside(desktopHalf, [...desktopCores, ...desktopBindings, bootstrap, ...hostShells]), []);
+  assert.ok(users(desktopHalf).includes(bootstrap));
+  const entry = sources.find(source => source.file === bootstrap)!.text;
+  assert.equal(entry.match(/createProviderShareDesktopCutover\(/g)?.length, 1);
+  assert.doesNotMatch(entry, /providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)Core|saveProviderShareRoster|createProviderShareWindow(?:Push|Dispatch)|createProviderShareHostProxy/);
+  const built = entry.indexOf('const providerShare = createProviderShareDesktopCutover(');
+  assert.ok(built > 0 && built < entry.indexOf('const hostClientIpcInstalled = hostClientMode && installHostClientMode();'));
+  for (const file of [...hostShells, ...desktopCores]) {
+    const text = sources.find(source => source.file === file)!.text;
     assert.doesNotMatch(text, /set(?:Interval|Timeout)\(|hostIpcEntries|ipcMain|from 'electron'/, file);
   }
 });

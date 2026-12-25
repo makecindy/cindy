@@ -238,7 +238,7 @@ import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.j
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
 import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
-import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { parseSessionCreatedBy, resolveDispatchGroupOrigin } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { groupReplyFollowPort } from '../maker-ipc/groupReplyFollows.desktop.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
@@ -555,7 +555,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invoke: deps.invokeRemote,
       })
     : null;
-  const remoteHandoffSender = async (dispatcherSessionId: string | undefined) => {
+  const remoteHandoffSender = async (dispatcherSessionId: string | undefined, purpose?: 'create') => {
     if (!dispatcherSessionId) {
       const plugin = getPluginHostToolCaller();
       if (!plugin) throw new Error('NO_SESSION_CONTEXT');
@@ -568,7 +568,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
         : Promise.resolve([]),
       dbClient
-        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+        ? dbClient.drizzle.select({ botId: botSessionLinks.botId, botName: botProfiles.displayName, role: botSessionLinks.role })
           .from(botSessionLinks)
           .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
           .where(and(
@@ -584,14 +584,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     const inheritedOrigin = parseSessionCreatedBy(row?.createdBySession ?? null);
     const botId = botRow?.botId ?? undefined;
     const botName = botId ? (botRow?.botName || botId) : undefined;
-    const sourceGroup = botId ? undefined : readGroupToolSource(dispatcherSessionId);
-    const groupId = botId ? undefined : (sourceGroup?.groupId ?? inheritedOrigin?.groupId);
-    const groupName = groupId ? (sourceGroup?.name ?? inheritedOrigin?.groupName) : undefined;
+    const sourceGroup = !botId || purpose === 'create' ? readGroupToolSource(dispatcherSessionId) : undefined;
     return {
       sessionId: dispatcherSessionId,
       ...(row?.title ? { title: row.title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
-      ...(groupId ? { groupId, ...(groupName ? { groupName } : {}) } : {}),
+      ...(botRow?.role === 'group' ? { sessionRole: 'group' as const } : {}),
+      ...resolveDispatchGroupOrigin(botId, sourceGroup, inheritedOrigin),
       ...(messageClientId ? { messageClientId } : {}),
     };
   };
@@ -2363,7 +2362,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           let recordCreation: Awaited<ReturnType<typeof captureBotCreatedTaskResponsibility>> = null;
           const openedByPlugin = captureRemotePluginTaskOpener(dispatcherSessionId);
           const create = () => remoteSessionHandoff({ deviceId: device, sessionId: id }, {
-            message, sender: () => remoteHandoffSender(dispatcherSessionId),
+            message, sender: () => remoteHandoffSender(dispatcherSessionId, 'create'),
             ...(silent === true ? { silent: true } : {}),
             create: async () => {
               if (isSessionSharedTaskActive(dispatcherSessionId)) throw new Error('Shared tasks cannot create remote tasks');
@@ -2789,7 +2788,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const guard = async () => {
             await assertCurrent();
             if (input.operation === 'set' || input.operation === 'provider' || input.operation === 'connection' ||
-                (input.operation === 'mediaGuide' && input.change.action === 'save') ||
+                (input.operation === 'mediaGuide' && (input.change.action === 'save' || input.change.action === 'clear')) ||
                 (input.operation === 'customRoutes' && input.change.action !== 'list' && input.change.action !== 'get')) await assertTaskActionCurrent();
           };
           return manageAppModels(input, guard, async (name, endpoints, lifetime) => {

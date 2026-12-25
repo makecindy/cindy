@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getBootMessageClientId: vi.fn<() => string | null>(),
   getVisibleMergedRemoteSessions: vi.fn<() => Array<Record<string, unknown>>>(),
   getSessionFor: vi.fn(),
+  getLocalSession: vi.fn(),
   navigate: vi.fn(),
   addSessionDetail: vi.fn(),
   resolveSessionRoute: vi.fn(),
@@ -26,8 +27,20 @@ const mocks = vi.hoisted(() => ({
   assignmentListeners: new Set<() => void>(),
 }));
 
+vi.mock('@/features/bots/botStore', () => ({
+  getBotProfiles: () => [],
+  ensureBotProfilesLoaded: async () => [{
+    id: 'buddy',
+    sessions: [
+      { id: 'main', role: 'canonical' },
+      { id: 'topic', role: 'thread', status: 'active', threadRoot: { rootClientId: 'root', rootSessionId: 'main' } },
+    ],
+  }],
+}));
+
 vi.mock('@/lib/sessionService', async (original) => ({
   ...await original<typeof import('@/lib/sessionService')>(),
+  get: mocks.getLocalSession,
   resolveReferences: async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }],
 }));
 vi.mock('react-router-dom', () => ({
@@ -129,6 +142,22 @@ describe('SecondaryWindowBootGate', () => {
     cleanup();
     localStorage.clear();
     setDataOwnerGeneration(null);
+  });
+
+  it('restores the local thread and reply when a new window has no cached buddies', async () => {
+    mocks.getBootSessionId.mockReturnValue('topic');
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.getBootMessageClientId.mockReturnValue('reply-2');
+    mocks.getLocalSession.mockResolvedValueOnce({ id: 'topic', source: 'bot', status: 'active' });
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/topic');
+    render(<SecondaryWindowBootGate />);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/buddy/session/main?thread=topic', {
+      replace: true,
+      state: { searchJump: {
+        kind: 'conversation-search', sessionId: 'topic', messageId: 'reply-2',
+        messageIdKind: 'clientId', messageClientId: 'reply-2',
+      } },
+    }));
   });
 
   it('opens /cc-agent/new directly and preserves generic workspace and device inheritance state', async () => {

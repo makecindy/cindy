@@ -253,6 +253,7 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       origin.displayText ?? null,
       origin.groupThread ?? null,
       origin.groupRequest ?? null,
+      origin.groupReplyUnavailable === true ? true : null,
       origin.pluginReply ?? null,
       ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
     ];
