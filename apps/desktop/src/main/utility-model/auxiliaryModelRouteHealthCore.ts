@@ -278,11 +278,11 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   }
 
   function recoverTestedAuxiliaryRoutes(refs: readonly string[]): void {
+    const state = scopedRoutes();
     for (const ref of refs) {
-      const latest = currentRoute(ref)?.latest;
-      if (latest && (latest.status === 'isolated' || latest.status === 'warning')) {
-        observe(latest.providerId, latest.model, undefined, false, latest.sessionId, ref);
-      }
+      const latest = state.get(ref)?.latest;
+      state.delete(ref);
+      if (latest) broadcast?.(MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, { ...latest, removed: true });
     }
   }
 

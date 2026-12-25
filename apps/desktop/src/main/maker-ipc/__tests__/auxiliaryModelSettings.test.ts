@@ -4,6 +4,8 @@ import { ipcMain } from 'electron';
 import { notifyAppSettingsChanged } from '../../app-settings/changes.js';
 import { getDesktopSelectableCatalog } from '../../maker-host/createDesktopProviderService.js';
 import { readAuxiliaryModelSettings, readAuxiliaryModelSettingsState, writeAuxiliaryModelSettingsPatch } from '../../utility-model/auxiliary-model-settings-store.js';
+import * as routeRefs from '../../utility-model/auxiliaryRouteRefs.js';
+import { readAuxiliaryModelHealth } from '../../utility-model/auxiliaryModelHealthService.js';
 import { reportAuxiliaryChainOutcome } from '../../utility-model/auxiliaryChainOutcomeSink.js';
 import { hasOneshotProviderCredential } from '../../utility-model/oneshotProviderUsability.js';
 import { MAKER_INVOKE } from '../channels.js';
@@ -131,6 +133,41 @@ describe('auxiliary model settings IPC helpers', () => {
     requestText.mockReset();
     writeSettings.mockReset();
   });
+  it.each([PIN, 'route:group'])('clears a runtime outage only after %s is tested, saved and effective', async (selection) => {
+    const expand = vi.spyOn(routeRefs, 'expandAuxiliaryRouteRef').mockReturnValue([PIN, PROFILE]);
+    const store = vi.mocked(readAuxiliaryModelSettings);
+    const notify = vi.mocked(notifyAppSettingsChanged);
+    store.mockReturnValue({ models: [selection] });
+    requestText.mockResolvedValue({ ok: true, text: 'New title', providerId: 'openrouter', model: 'openai/gpt-5-mini', transport: 'litellm-chat-completions' });
+    const save = () => saveAuxiliaryModelSettings({ models: [selection] }, new Set([selection]));
+    try {
+      registerAuxiliaryModelSettingsIpc();
+      for (let i = 0; i < 3; i++) reportAuxiliaryChainOutcome('failed');
+      expect(readAuxiliaryModelHealth()).toMatchObject({ status: 'unavailable', kind: 'runtime' });
+      notify.mockClear();
+
+      await expect(testAuxiliaryModelSettings({ models: [selection] }, new Set([selection]))).resolves.toMatchObject({ ok: true });
+      expect(readAuxiliaryModelHealth().status).toBe('unavailable');
+
+      writeSettings.mockRejectedValueOnce(new Error('write failed'));
+      await expect(save()).rejects.toThrow('write failed');
+      expect(readAuxiliaryModelHealth().status).toBe('unavailable');
+      expect(notify).not.toHaveBeenCalled();
+
+      writeSettings.mockResolvedValueOnce(true);
+      await expect(save()).resolves.toMatchObject({ ok: true });
+      expect(readAuxiliaryModelHealth()).toEqual({ status: 'ok' });
+      expect(notify).toHaveBeenCalledExactlyOnceWith('auxiliary-model-health');
+      reportAuxiliaryChainOutcome('failed');
+      expect(readAuxiliaryModelHealth().status).toBe('ok');
+    } finally {
+      reportAuxiliaryChainOutcome('success');
+      notify.mockClear();
+      expand.mockRestore();
+      store.mockReset();
+    }
+  });
+
   it('announces recovery when saving a usable replacement for a missing model', async () => {
     const missing = 'cat:missing:codex:old-model';
     const store = vi.mocked(readAuxiliaryModelSettings);

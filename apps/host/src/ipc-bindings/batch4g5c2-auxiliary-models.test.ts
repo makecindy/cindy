@@ -316,8 +316,8 @@ test('the window tests, saves and reads the chain through the Host, which writes
   assert.deepEqual(h.events.filter(event => event.outcome === 'result_mismatch'), []);
 });
 
-for (const reader of ['a request', 'the auto-review fallback'] as const) {
-test(`the one health tracker sees every one-shot outcome and the window gets its pushes (edit read by ${reader})`, { timeout: TEST_TIMEOUT_MS }, async t => {
+for (const reader of ['a request', 'the auto-review fallback', 'a retest and save'] as const) {
+test(`the one health tracker sees every one-shot outcome and the window gets its pushes (recovery via ${reader})`, { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   const [first] = await h.pins();
   await h.invoke('maker:auxiliary-model-settings:set', { models: [first] });
@@ -338,6 +338,21 @@ test(`the one health tracker sees every one-shot outcome and the window gets its
   assert.ok(h.pushes.some(push => push.channel === 'maker:auxiliary-model-health' && push.payload.model === 'fixture/first'));
   assert.ok(h.pushes.some(push => push.channel === 'app-settings:changed' && push.payload.section === 'auxiliary-model-health'
     && push.payload.ownerStamp.dataOwnerId === getActiveDataOwnerPushStamp().dataOwnerId));
+
+  if (reader === 'a retest and save') {
+    const save = () => h.invoke('maker:auxiliary-model-settings:set', { models: [first] });
+    await save();
+    assert.equal((await h.invoke<AuxiliaryModelHealth>('maker:auxiliary-model-health:get')).status, 'unavailable');
+    h.gateway.set(async () => ({ status: 200 }));
+    const start = h.pushes.length;
+    await save();
+    assert.deepEqual(await h.invoke('maker:auxiliary-model-health:get'), { status: 'ok' });
+    assert.deepEqual(await h.invoke('maker:auxiliary-model-route-health:get'), []);
+    const updates = h.pushes.slice(start);
+    assert.ok(updates.some(push => push.channel === 'app-settings:changed' && push.payload.section === 'auxiliary-model-health'));
+    assert.ok(updates.some(push => push.channel === 'maker:auxiliary-model-health' && push.payload.removed && !push.payload.conversationOnly));
+    return;
+  }
 
   const [, second] = await h.pins();
   fs.writeFileSync(h.settingsFile, JSON.stringify({ models: [second] }));

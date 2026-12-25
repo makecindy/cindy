@@ -207,6 +207,11 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     return result;
   }
 
+  function connectionTestRef(ref: string) {
+    const routeId = auxiliaryRouteRefId(ref);
+    return routeId === null ? ref : ports.expandRouteRef(routeId)[0];
+  }
+
   async function testAuxiliaryModelSettings(
     rawPatch: unknown,
     allowedPins: ReadonlySet<string>,
@@ -215,6 +220,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
       maker?: Parameters<RequestUtilityText>[0];
       requestText?: RequestUtilityText;
       stillCurrent?: () => boolean;
+      onTested?: (ref: string) => void;
     },
   ): Promise<AuxiliaryModelSettingsTestResult> {
     const owner = ports.ownerScopeKey();
@@ -224,10 +230,9 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     const maker = deps?.maker ?? (await ports.getMaker());
     const models = patch.models ?? [];
     for (const ref of models) {
-      const routeId = auxiliaryRouteRefId(ref);
-      const expanded = routeId !== null ? ports.expandRouteRef(routeId) : null;
-      if (expanded && expanded.length === 0) return { ok: false, model: ref, reason: 'model_unavailable' };
-      const parsed = parseAuxiliaryModelRef(expanded ? expanded[0]! : ref);
+      const target = connectionTestRef(ref);
+      if (!target) return { ok: false, model: ref, reason: 'model_unavailable' };
+      const parsed = parseAuxiliaryModelRef(target);
       if (!parsed || !current()) return { ok: false, model: ref, reason: 'request_failed' };
       if (parsed.kind === 'catalog' && parsed.route.agentDeviceId) return { ok: false, model: ref, reason: 'unsupported_transport' };
       const route = parsed.kind === 'profile' ? { pinnedProfileId: parsed.id } : parsed.route;
@@ -247,6 +252,7 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
         if (!current()) throwIpcError('INVALID_PARAMS', 'Session or settings changed');
         return { ok: false, model: ref, reason, ...trustedHttpError(attempt) };
       }
+      deps?.onTested?.(target);
     }
     return { ok: true, tested: models };
   }
@@ -265,8 +271,13 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     const revision = ++latestSave;
     const models = patch.models ?? [];
     const routesCurrent = ports.captureRoutes(models);
+    const tested: string[] = [];
     if (models.length > 0) {
-      const test = await testAuxiliaryModelSettings(rawPatch, allowedPins, persistedPins, { ...deps, stillCurrent: () => revision === latestSave && routesCurrent() });
+      const test = await testAuxiliaryModelSettings(rawPatch, allowedPins, persistedPins, {
+        ...deps,
+        stillCurrent: () => revision === latestSave && routesCurrent(),
+        onTested: ref => tested.push(ref),
+      });
       if (!test.ok) return test;
     }
     const assertCurrent = () => {
@@ -279,8 +290,10 @@ export function createAuxiliaryModelSettings(ports: AuxiliaryModelSettingsPorts)
     await ports.writeSettingsPatch(patch, assertCurrent);
     if (ports.ownerScopeKey() === owner && !ports.isSessionBoundaryPending()) {
       const effective = ports.getEffectiveChain();
-      if (effective.source === 'custom' && JSON.stringify(effective.refs) === JSON.stringify(models)) {
-        ports.recoverTestedRoutes(models);
+      if (tested.length && effective.source === 'custom' && revision === latestSave
+        && JSON.stringify(ports.readSettings().models) === JSON.stringify(models)
+        && tested.every((ref, i) => effective.refs.includes(ref) && connectionTestRef(models[i]!) === ref)) {
+        ports.recoverTestedRoutes(tested);
       }
       ports.retainRoutes(effective, true);
     }
