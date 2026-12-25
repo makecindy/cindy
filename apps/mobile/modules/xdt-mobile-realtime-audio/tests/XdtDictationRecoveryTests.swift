@@ -214,6 +214,71 @@ final class XdtDictationRecoveryTests: XCTestCase {
     )
   }
 
+  func testVoiceCallRecoveryRejectsEngineStartedWithoutVoiceProcessing() {
+    var state = XdtDictationRecoveryState(maxConfigRecoveryAttempts: 2)
+    let reason = XdtDictationRecoveryState.routeConfigChangedReason
+
+    XCTAssertEqual(
+      state.handleEngineConfigurationChange(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        matchesCurrentEngine: true,
+        engineIsRunning: false
+      ),
+      .recoverVoiceCall(reason: reason)
+    )
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .proceed
+    )
+    state.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+
+    XCTAssertFalse(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        voiceProcessingActive: false,
+        allowCarRouteFallback: false
+      )
+    )
+    XCTAssertTrue(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        voiceProcessingActive: true,
+        allowCarRouteFallback: false
+      )
+    )
+    XCTAssertTrue(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        voiceProcessingActive: false,
+        allowCarRouteFallback: true
+      )
+    )
+    XCTAssertFalse(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: false,
+        voiceProcessingActive: true,
+        allowCarRouteFallback: false
+      )
+    )
+    XCTAssertFalse(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: false,
+        ownedVoiceProcessing: true,
+        voiceProcessingActive: true,
+        allowCarRouteFallback: false
+      )
+    )
+  }
+
   func testVoiceCallEngineConfigurationChangeAfterAudioFailsWithoutRecovery() {
     var state = XdtDictationRecoveryState(maxConfigRecoveryAttempts: 2)
     _ = state.recordDeliveredChunk(effectiveIndex: state.chunkIndexBase)

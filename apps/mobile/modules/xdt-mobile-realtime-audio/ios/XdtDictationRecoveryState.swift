@@ -114,6 +114,18 @@ struct XdtDictationRecoveryState {
     return .proceed
   }
 
+  func canContinueVoiceCallRecovery(
+    isCapturing: Bool,
+    ownedVoiceProcessing: Bool,
+    voiceProcessingActive: Bool,
+    allowCarRouteFallback: Bool
+  ) -> Bool {
+    guard isCapturing, ownedVoiceProcessing else {
+      return false
+    }
+    return voiceProcessingActive || allowCarRouteFallback
+  }
+
   func handleEngineConfigurationChange(
     isCapturing: Bool,
     ownedVoiceProcessing: Bool,
