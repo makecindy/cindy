@@ -1353,7 +1353,7 @@ export function PeerFileTransport() {
                       .catch(() => {});
                   }
                   const raw = await awaitUpload(sent);
-                  check();
+                  if (request.op !== "finish") check();
                   const response = JSON.parse(String(raw));
                   if (!response.ok) throw new Error("FILE_PEER_UPLOAD");
                   return response.result;
@@ -1367,6 +1367,10 @@ export function PeerFileTransport() {
                     }
                   : undefined,
                 active.streamAttachments === true,
+                () => {
+                  if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
+                  options?.assertCurrent?.();
+                },
               );
               const ms = Date.now() - transferStartedAt;
               mobileDebugLog("debug", "files", "peer attachment uploaded", {

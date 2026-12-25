@@ -6,7 +6,7 @@ import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/porta
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
-import { createDirectRuntimeBridge, parseFilePeerRequest, readDeviceFile } from "@cindy/device-link";
+import { createDirectRuntimeBridge, parseFilePeerRequest, parsePeerAttachmentRef, readDeviceFile } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
@@ -1933,6 +1933,127 @@ it.each(["relay-switch", "user-abort"] as const)(
       expect(offers()).toHaveLength(0);
     } finally {
       offStream();
+    }
+  },
+);
+
+it.each(["stream", "webrtc"] as const)(
+  "keeps a peer attachment whose finish was accepted before a peer link reset (%s)",
+  async (transport) => {
+    setMobileAuthOwner("alice");
+    setActiveSelfHostedRelay(null);
+    const offStream = transport === "stream"
+      ? installPeerStreamTransport(
+          (device) => device === "device",
+          () => "direct",
+        )
+      : undefined;
+    const failure = Object.assign(new Error("AGENT_NET_NETWORK_ERROR"), {
+      status: 0,
+      code: "AGENT_NET_NETWORK_ERROR",
+    });
+    const cloudUpload = vi.fn(async () => { throw failure; });
+    const offMedia = transport === "stream"
+      ? installMobileAgentNetMedia({
+          available: (device) => device === "device",
+          requiresEncryption: () => true,
+          upload: cloudUpload,
+        })
+      : undefined;
+    const legacy = vi.fn();
+    state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+    const ticket = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const ops: string[] = [];
+    const cancelled: string[] = [];
+    let finishAccepted = false;
+    const handleRequest = (req: any) => {
+      if (!req) return { ok: true };
+      ops.push(req.op);
+      if (req.op === "begin") return { ticket };
+      if (req.op === "write") return { ok: true };
+      if (req.op === "finish") {
+        finishAccepted = true;
+        resetMobilePeer("device");
+        return { ok: true };
+      }
+      if (req.op === "cancel") {
+        cancelled.push(req.ticket);
+        return { ok: true };
+      }
+      return { ok: true };
+    };
+    if (transport === "stream") {
+      state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.action === "caps") {
+          return {
+            version: 1,
+            streaming: true,
+            attachments: true,
+            streamAttachments: true,
+            streamTransport: true,
+            idleMs: 300_000,
+            sessionBound: true,
+          };
+        }
+        if (request.action === "stream-open") {
+          return { connection: "dddddddd-1111-4111-8111-111111111111" };
+        }
+        if (request.action === "stream-rpc") {
+          const parsed = JSON.parse(request.payload);
+          return JSON.stringify({
+            ok: true,
+            result: handleRequest(parsed.args?.[0]?.request),
+          });
+        }
+        return { ok: true };
+      });
+    } else {
+      state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+        if (request.action === "caps") {
+          return {
+            version: 1,
+            streaming: true,
+            attachments: true,
+            idleMs: 300_000,
+            sessionBound: true,
+          };
+        }
+        if (request.action === "offer") {
+          return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+        }
+        if (request.action === "close") return { ok: true };
+        return { ok: true };
+      });
+      state.invokeHandler = (rpc) => {
+        const req = rpc.args?.[0]?.request;
+        return handleRequest(req);
+      };
+    }
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: "report.pdf", size: 4, mimeType: "application/pdf" },
+        "file:///cache/report.pdf",
+        {
+          deviceId: "device",
+          token: "unit-unused-token",
+          deps: {
+            apiFetch: legacy,
+            readFileChunk: async (_uri, _position, length) =>
+              Buffer.alloc(length, 0x78).toString("base64"),
+          },
+        },
+      );
+      expect(finishAccepted).toBe(true);
+      expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe(ticket);
+      expect(ops).toEqual(["begin", "write", "finish"]);
+      expect(cancelled).toEqual([]);
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      state.invokeHandler = null;
+      offMedia?.();
+      offStream?.();
+      setActiveSelfHostedRelay(null);
     }
   },
 );
