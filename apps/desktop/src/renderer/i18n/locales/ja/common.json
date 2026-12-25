@@ -24751,6 +24751,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "すべてのユーザーに公開 · デフォルト",
       "versionLabel": "バージョン",
+      "numericVersionHint": "SKILL.md のバージョンは数値のため、末尾のゼロが失われる場合があります。公開前にバージョンを確認して修正してください。SKILL.md で引用符を付けると元の値を保持できます。",
       "versionFormatHint": "形式：x.y.z（例：1.0.1）",
       "categoryLabel": "タグ",
       "categoryPlaceholder": "タグを選択（任意）",

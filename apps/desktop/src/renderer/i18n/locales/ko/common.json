@@ -24751,6 +24751,7 @@
       "visibilityPublicTitle": "공개",
       "visibilityPublicDesc": "모든 사용자에게 공개 · 기본값",
       "versionLabel": "버전",
+      "numericVersionHint": "SKILL.md의 버전이 숫자이므로 끝의 0이 사라질 수 있습니다. 게시 전에 버전을 확인하고 수정하세요. SKILL.md에서 따옴표로 감싸면 원래 값이 유지됩니다.",
       "versionFormatHint": "형식: x.y.z (예: 1.0.1)",
       "categoryLabel": "태그",
       "categoryPlaceholder": "태그 선택 (선택 사항)",

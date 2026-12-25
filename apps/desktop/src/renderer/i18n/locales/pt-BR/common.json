@@ -25179,6 +25179,7 @@
       "visibilityPublicTitle": "Público",
       "visibilityPublicDesc": "Visível para todos os usuários · Padrão",
       "versionLabel": "Versão",
+      "numericVersionHint": "A versão em SKILL.md é um número, então zeros finais podem ser perdidos. Confira e corrija a versão antes de publicar; use aspas em SKILL.md para preservá-la.",
       "versionFormatHint": "Formato: x.y.z (ex.: 1.0.1)",
       "categoryLabel": "Etiquetas",
       "categoryPlaceholder": "Selecione etiquetas (opcional)",

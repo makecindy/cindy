@@ -24751,6 +24751,7 @@
       "visibilityPublicTitle": "公开",
       "visibilityPublicDesc": "所有用户可见 · 默认",
       "versionLabel": "版本号",
+      "numericVersionHint": "SKILL.md 中的版本号是数字，末尾的零可能丢失。发布前请核对并修正版本号；在 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z（例如 1.0.1）",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请选择标签（可选）",

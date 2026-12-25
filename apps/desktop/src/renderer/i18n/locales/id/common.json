@@ -24852,6 +24852,7 @@
       "visibilityPublicTitle": "Publik",
       "visibilityPublicDesc": "Terlihat oleh semua pengguna · Default",
       "versionLabel": "Nomor versi",
+      "numericVersionHint": "Versi di SKILL.md berupa angka, sehingga nol di akhir dapat hilang. Periksa dan perbaiki versi sebelum menerbitkan; gunakan tanda kutip di SKILL.md untuk mempertahankannya.",
       "versionFormatHint": "Format: x.y.z (mis. 1.0.1)",
       "categoryLabel": "Tag",
       "categoryPlaceholder": "Pilih tag (opsional)",
