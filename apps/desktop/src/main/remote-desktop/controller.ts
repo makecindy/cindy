@@ -888,13 +888,17 @@ export class RemoteDesktopController {
       if (!waiting) return Promise.resolve();
       if (this.stoppingReason !== 'remote-force-stop') return waiting;
       this.deferLeaseStop(active);
-      return waiting
+      const deferred = waiting
         .catch(() => {})
         .then(() => {
           this.deferredLeaseStops.delete(active.lease);
           if (!this.hasActiveLease(active)) return;
           return this.stopLease(active, lockScreen, reason);
         });
+      void deferred.catch((error) => {
+        log.warn('Deferred remote desktop lease stop failed', error);
+      });
+      return deferred;
     }
     if (!this.hasActiveLease(active)) return Promise.resolve();
     if (this.leases.size === 1) {
@@ -939,6 +943,7 @@ export class RemoteDesktopController {
       if (this.hasControllingLease()) {
         this.deps.stopInput(active.lease, active.display.id);
         this.stopClipboardSync(active);
+        if (!otherDeferredLease) this.deferredSafetyNeedsRestore = false;
       } else {
         this.clipboardTransfer.reset();
         this.deps.files?.reset();
@@ -1021,7 +1026,7 @@ export class RemoteDesktopController {
       }
       if (!this.deferredStopPromise) {
         const waiting = this.stopping;
-        this.deferredStopPromise = waiting
+        const deferred = waiting
           .catch(() => {})
           .then(() => {
             const deferredReason = this.deferredStopReason ?? reason;
@@ -1035,6 +1040,10 @@ export class RemoteDesktopController {
           .finally(() => {
             this.deferredStopPromise = null;
           });
+        this.deferredStopPromise = deferred;
+        void deferred.catch((error) => {
+          log.warn('Deferred remote desktop stop failed', error);
+        });
       }
       return this.deferredStopPromise;
     }
