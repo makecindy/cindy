@@ -36,6 +36,11 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'git-review/ipc.ts',
+    channel: /^git-review:(preview-local-merge|local-merge)$/,
+    reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
+  },
+  {
     owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
     kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
     channel: /^orca:suggest-worker-labels$/,

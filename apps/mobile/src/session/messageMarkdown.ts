@@ -195,11 +195,20 @@ export function parseMobileMarkdownDocument(
   const lines = normalized.split('\n');
   const blocks: MobileMarkdownBlock[] = [];
   const ranges: MobileMarkdownBlockRange[] = [];
-  const previousParagraphs = new Map<number, ParagraphInlineSnapshot>();
-  options?.previous?.blocks.forEach((block, index) => {
-    const snapshot = paragraphInlineSnapshots.get(block);
-    if (snapshot) previousParagraphs.set(options!.previous!.ranges[index].startLine, snapshot);
-  });
+  let previousParagraphs: Map<number, ParagraphInlineSnapshot> | undefined;
+  const previousParagraphSnapshot = (startLine: number): ParagraphInlineSnapshot | undefined => {
+    if (!previousParagraphs) {
+      previousParagraphs = new Map();
+      const previous = options?.previous;
+      if (previous) {
+        for (let index = Math.max(0, blockIndexOffset); index < previous.blocks.length; index += 1) {
+          const snapshot = paragraphInlineSnapshots.get(previous.blocks[index]);
+          if (snapshot) previousParagraphs.set(previous.ranges[index].startLine, snapshot);
+        }
+      }
+    }
+    return previousParagraphs.get(startLine);
+  };
   let reusedInlineUtf16Length = 0;
   const listIndents = [...(options?.listIndents ?? [])];
   const checkpoints: MobileMarkdownParseCheckpoint[] = [{
@@ -262,7 +271,7 @@ export function parseMobileMarkdownDocument(
     if (imageOnlyParagraph) {
       inlines = imageOnlyParagraph;
     } else if (!paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
-      const previous = previousParagraphs.get(lineNumber(paragraphStart));
+      const previous = previousParagraphSnapshot(lineNumber(paragraphStart));
       const retained = previous && text.startsWith(previous.source) ? previous : undefined;
       const from = retained?.safeOffset ?? 0;
       const safeOffset = safeParagraphInlineEnd(text, from);
@@ -747,9 +756,9 @@ function compactQuotedTextRun(
     if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
     length += mobileMarkdownTextRunMarker(block).length;
     for (const inline of block.inlines) {
-      if (inline.type === 'image') return;
-      length += inline.text.length;
-      if (length > maxLength || /[\r\u2028\u2029]/.test(inline.text)) return;
+      const text = inline.type === 'image' ? mobileMarkdownImageAltChipText(inline.alt) : inline.text;
+      length += text.length;
+      if (length > maxLength || /[\r\u2028\u2029]/.test(text)) return;
     }
     run.push(block);
   }
@@ -828,7 +837,18 @@ export function groupMobileMarkdownSelectableBlocks(
         index = end;
         continue;
       }
-      for (; index < end; index += 1) appendBlock(blocks[index]!);
+      for (; index < end; index += 1) {
+        const current = blocks[index]!;
+        if (current.type === 'blockquote' && current.inlines.length > maxTextRunInlineFragments) {
+          const compactQuote = compactQuotedTextRun([current], options, maxTextRunUtf16Length);
+          if (compactQuote) {
+            flushRun();
+            groups.push(compactQuote);
+            continue;
+          }
+        }
+        appendBlock(current);
+      }
       continue;
     }
     appendBlock(block);

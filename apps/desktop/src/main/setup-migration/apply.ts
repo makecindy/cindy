@@ -16,6 +16,7 @@ import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConse
 import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import type { SetupPreviewSkill } from './setupLocalSkillPortsCore.js';
 import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
@@ -57,7 +58,7 @@ export interface SetupApplyDeps {
   windowPrompt: GhostInstallConsentPrompt;
   installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
   setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
-  findSkill(name: string): Promise<{
+  findSkill(name: string, wanted?: SetupPreviewSkill): Promise<{
     absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
   } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
@@ -230,7 +231,7 @@ export async function applySetupPlan(
         skillResults[idx] = await run(
           item.key,
           async () => {
-            const local = await deps.findSkill(item.name);
+            const local = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
             await execution?.check();
             deps.assertCurrent();
             if (local) {
