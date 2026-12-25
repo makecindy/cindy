@@ -4749,6 +4749,41 @@ describe('multi-display concurrent leases', () => {
     ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it('reuses a successful forceStop lock result for a waiter after a replacement lease starts', async () => {
+    const h = harness();
+    let releaseMute!: () => void;
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = vi.fn(() => new Promise<void>((resolve) => { releaseMute = resolve; }));
+    const oldLease = await h.controller.request('phone', {
+      op: 'start', displayId: '1', control: true, lockOnExit: true,
+    }) as RemoteDesktopLease;
+    await h.controller.request('phone', { op: 'hostMute', lease: oldLease.lease, enabled: true });
+
+    let entered!: () => void;
+    let releaseLock!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((resolve) => { releaseLock = resolve; });
+    });
+    const first = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    const second = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    releaseLock();
+    await vi.waitFor(() => expect(h.controller.activeLeases).toEqual([]));
+    (h.controller as unknown as { safetyRestoring: Promise<void> | null }).safetyRestoring = null;
+    const replacement = await h.controller.request('new-peer', {
+      op: 'start', displayId: '1', control: true,
+    }) as RemoteDesktopLease;
+    releaseMute();
+
+    await expect(first).resolves.toMatchObject({ stopped: 1, locked: true });
+    await expect(second).resolves.toMatchObject({ stopped: 1, locked: true });
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    await expect(h.controller.request('new-peer', { op: 'heartbeat', lease: replacement.lease }))
+      .resolves.toMatchObject({ controlling: true });
+  });
+
   it('propagates a failed ordinary lock to every concurrent stop request', async () => {
     const h = harness();
     let entered!: () => void;

@@ -509,6 +509,10 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     }
   }
 
+  function cancelTokens(tokens: ReadonlySet<StartToken>): void {
+    for (const token of tokens) token.cancelled = true;
+  }
+
   async function route(
     peer: string,
     value: unknown,
@@ -592,6 +596,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       let locked = false;
       const embeddedBeforePeer = deps.embeddedPeer();
       const service = deps.getStandbyService();
+      const forceStopStarts = new Set(
+        [...activeStarts].filter((token) => !targetPeer || token.peer === targetPeer),
+      );
       let daemonBefore = service?.isDesktopStandby ? activeDaemonSession(service) : null;
       if (!daemonBefore && service?.isDesktopStandby) {
         daemonBefore = await resolveActiveDaemonSession(service).catch(() => null);
@@ -694,7 +701,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (wantLock && !locked) {
         throw embeddedLockFailure.error ?? daemonLockFailure.error ?? new Error('DESKTOP_LOCK_UNAVAILABLE');
       }
-      if (wantLock) cancel(targetPeer);
+      if (wantLock) cancelTokens(forceStopStarts);
 
       if (!embeddedLockedByForce) {
         await stopEmbedded(stopPayload);

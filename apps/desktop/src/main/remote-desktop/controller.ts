@@ -1923,7 +1923,15 @@ export class RemoteDesktopController {
         if (this.stopping) {
           const previousStoppingMode = this.stoppingMode;
           this.forceStopCancelledCover = true;
-          await this.stopping.catch(() => {});
+          let stoppingError: unknown;
+          try {
+            await this.stopping;
+          } catch (error) {
+            stoppingError = error;
+          }
+          if (stoppingError && request.lockScreen === true && previousStoppingMode === 'remote-force-stop') {
+            throw stoppingError;
+          }
           if (request.lockScreen === true && previousStoppingMode !== 'remote-force-stop' && this.stoppingLocked) {
             for (const item of matched) this.markUserStopped(item.peer, item.lease);
           }
@@ -1934,10 +1942,8 @@ export class RemoteDesktopController {
               if (covers.size === 0) this.coveredExits.delete(item.peer);
             }
           }
-          if (this.leases.size > 0) {
-            if (request.lockScreen === true && previousStoppingMode === 'remote-force-stop') {
-              throw new Error('DESKTOP_LOCK_UNAVAILABLE');
-            }
+          const matchedStillActive = matched.some((item) => this.hasActiveLease(item));
+          if (matchedStillActive) {
             await this.stop(targetPeer, false, 'remote-force-stop');
           }
           if (request.lockScreen === true && !this.stoppingLocked) {
