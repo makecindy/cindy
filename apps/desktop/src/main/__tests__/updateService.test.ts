@@ -6,6 +6,7 @@ import path from 'node:path';
 import { TEST_CDN_BASE_URL as CDN_EXTERNAL_BASE_URL } from '../../test/vitest/clientEndpointsFixture';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion';
 import { ENDPOINT_MANIFEST_BASE_URL } from '../../shared/endpoints';
+import type { AgentAppUpdateDeps } from '../agent-app-update/agentAppUpdateService';
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -778,6 +779,64 @@ describe('agent-facing managed app update check', () => {
     fetchManifest.mockResolvedValueOnce(null);
     expect(await service.checkAppUpdateForAgent({ refreshChannel: true })).toMatchObject({ status: 'manifest_failed' });
     expect(download).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes a staged version before the Agent card and still blocks a release published during confirmation', async () => {
+    const { createAgentAppUpdateService } = await import('../agent-app-update/agentAppUpdateService');
+    readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
+    download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, 'update');
+      return { path: targetPath, size: 123 };
+    });
+    const service = await freshUpdateService('darwin');
+    const apply = vi.fn(service.applyConfirmedAppUpdateForAgent);
+    const waitForCallerTurnToEnd = vi.fn(async () => undefined);
+    const addMarker = vi.fn();
+    const requestHostPermission = vi.fn<AgentAppUpdateDeps['requestHostPermission']>(async () => {
+      fetchManifest.mockResolvedValue(updateManifest('0.0.67'));
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    const agentUpdate = createAgentAppUpdateService({
+      appVersion: () => '0.0.64',
+      platform: 'darwin',
+      supportsUnattendedInstall: () => true,
+      pid: 100,
+      now: () => 1_000,
+      check: service.checkAppUpdateForAgent,
+      apply,
+      readAutoUpdate: () => false,
+      writeAutoUpdate: (enabled) => enabled,
+      resolveCaller: () => 'owner',
+      countOtherRunningTasks: () => 0,
+      hasBackgroundWork: async () => false,
+      requestHostPermission,
+      waitForCallerTurnToEnd,
+      captureOwner: () => ({ ownerId: 'owner-a' }),
+      isOwnerCurrent: () => true,
+      marker: { list: () => [], add: addMarker, remove: vi.fn() },
+      notify: async () => 'written',
+      compareVersions: () => 'same',
+      translate: (key) => key,
+    });
+    try {
+      expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
+      fetchManifest.mockResolvedValue(updateManifest('0.0.66'));
+
+      await expect(agentUpdate.install({ sessionId: 'task-1', sessionInstanceId: 'instance-1' }))
+        .resolves.toMatchObject({ status: 'started', targetVersion: '0.0.66' });
+      expect(requestHostPermission).toHaveBeenCalledOnce();
+      expect(requestHostPermission.mock.calls[0]![2].input).toEqual({ from: '0.0.64', to: '0.0.66' });
+      expect(apply).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: '0.0.66' }));
+      await expect(apply.mock.results[0]!.value).resolves.toMatchObject({
+        status: 'failed', errorCode: 'version_changed', stagedVersion: '0.0.67',
+      });
+      expect(waitForCallerTurnToEnd).not.toHaveBeenCalled();
+      expect(addMarker).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      service.stopUpdateService();
+    }
   });
 
   it('returns manual_download and rejects remote install when a same-version staged hotfix is withdrawn from the manifest', async () => {
