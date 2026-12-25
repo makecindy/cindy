@@ -835,9 +835,15 @@ interface ParsedShard {
   body: string;
 }
 
+function yamlDateToText(value: unknown): unknown {
+  return value instanceof Date ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : value;
+}
+
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
   const parsed = matter(raw);
-  const data = parsed.data as Partial<MemoryFrontmatter>;
+  const data: Partial<MemoryFrontmatter> = Object.fromEntries(
+    Object.entries(parsed.data).map(([key, value]) => [key, yamlDateToText(value)]),
+  );
   if (!data.title || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
