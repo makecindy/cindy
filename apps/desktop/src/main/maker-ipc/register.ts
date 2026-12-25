@@ -15802,8 +15802,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row) return {};
       let dispatcherGroupThread: MessageSourceGroupThread | undefined;
       let dispatcherGroupReplyUnavailable: true | undefined;
-      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
-        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+      const parsed = row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        ? parseBotGroupThreadRouteKey(row.botRouteKey) : null;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        && (parsed !== null || row.botRouteKey?.includes(':thread:') === true)) {
         const sourceGroup = readGroupToolSource(sessionId);
         if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
           try {
