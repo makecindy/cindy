@@ -1052,6 +1052,7 @@ export class RemoteDesktopController {
       }
       if (!this.deferredStopPromise) {
         const waiting = this.stopping;
+        const deferredTargets = [...this.leases.values()];
         const deferred = waiting
           .catch(() => {})
           .then(() => {
@@ -1061,6 +1062,7 @@ export class RemoteDesktopController {
             this.deferredStopReason = null;
             this.deferredStopPeer = undefined;
             this.deferredStopLockScreen = false;
+            if (!deferredTargets.some((item) => this.hasActiveLease(item))) return;
             return this.stop(deferredPeer, deferredLockScreen, deferredReason);
           })
           .finally(() => {

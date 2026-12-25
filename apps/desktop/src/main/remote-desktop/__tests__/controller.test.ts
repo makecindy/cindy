@@ -4671,6 +4671,47 @@ describe('multi-display concurrent leases', () => {
     ).resolves.toMatchObject({ controlling: true });
   });
 
+  it.each(['stopByUser', 'signalingLost', 'stopDisplay'] as const)(
+    'does not apply a completed deferred stop to a replacement lease after %s',
+    async (operation) => {
+      const h = harness();
+      let releaseMute!: () => void;
+      h.deps.hostMute = vi.fn(async () => {});
+      h.deps.stopHostMute = vi.fn(() => new Promise<void>((resolve) => { releaseMute = resolve; }));
+      const oldLease = await h.controller.request('phone', {
+        op: 'start', displayId: '1', control: true, lockOnExit: true,
+      }) as RemoteDesktopLease;
+      await h.controller.request('phone', { op: 'hostMute', lease: oldLease.lease, enabled: true });
+      let entered!: () => void;
+      let releaseLock!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+      h.deps.lockScreen = vi.fn(async () => {
+        entered();
+        return new Promise<void>((resolve) => { releaseLock = resolve; });
+      });
+      const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+      await enteredPromise;
+      if (operation === 'stopByUser') h.controller.stopByUser();
+      else if (operation === 'signalingLost') h.controller.signalingLost();
+      else h.controller.stopDisplay('1', 'display-changed');
+      releaseLock();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(h.controller.activeLeases).toEqual([]);
+      (h.controller as unknown as { safetyRestoring: Promise<void> | null }).safetyRestoring = null;
+      const replacementPromise = h.controller.request('new-peer', {
+        op: 'start', displayId: '1', control: true,
+      }) as Promise<RemoteDesktopLease>;
+      const replacement = await replacementPromise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      releaseMute();
+      await expect(forceStop).resolves.toMatchObject({ stopped: 1, locked: true });
+      await expect(h.controller.request('new-peer', { op: 'heartbeat', lease: replacement.lease }))
+        .resolves.toMatchObject({ controlling: true });
+      expect(h.controller.hasLease(replacement.lease)).toBe(true);
+      expect(h.deps.lockScreen).toHaveBeenCalledOnce();
+    },
+  );
+
   it('preserves the session when concurrent forceStop lock attempts fail', async () => {
     const h = harness();
     let rejectFirst!: (error: Error) => void;
