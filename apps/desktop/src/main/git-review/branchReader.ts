@@ -615,26 +615,6 @@ function rawDiffIsBinary(raw: string): boolean {
   return /\nBinary files .+ differ\n?/.test(raw) || /\nGIT binary patch\n/.test(raw);
 }
 
-export async function indexTreeDiffs(
-  repoRoot: string,
-  changes: readonly BranchChange[],
-  diffs: readonly FileDiff[],
-): Promise<Map<string, FileDiff>> {
-  const byPath = new Map(diffs.map(diff => [diff.path, diff]));
-  const gitlinks = diffs.filter(diff => diff.mode.old === '160000' || diff.mode.new === '160000');
-  if (!gitlinks.length) return byPath;
-  const { stdout } = await runGit(['config', '--get', 'diff.submodule'], { cwd: repoRoot, allowedExitCodes: [0, 1] });
-  if (!['diff', 'log'].includes(stdout.trim())) return byPath;
-  const hasChildren = (path: string) => changes.some(change =>
-    change.path.startsWith(path + '/') || change.oldPath?.startsWith(path + '/'),
-  );
-  for (const { path, oldPath } of gitlinks) {
-    if (hasChildren(path) || (oldPath && hasChildren(oldPath))) continue;
-    byPath.delete(path);
-  }
-  return byPath;
-}
-
 export async function readBranchDiff(
   scope: ReviewScope,
   requestedBaseRef?: string | null,
@@ -688,7 +668,7 @@ export async function readBranchDiff(
       idPrefix: comparison.baseRef,
       kind: 'text',
     });
-    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
+    parsedByPath = new Map(parsed.map(diff => [diff.path, diff]));
   } catch {
     parsedByPath = new Map();
   }

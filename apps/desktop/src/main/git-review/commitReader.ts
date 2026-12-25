@@ -1,6 +1,6 @@
 import { runGit, GitRunError } from './gitRunner.js';
 import { IGNORE_WHITESPACE_PATCH_ARGS, parseGitDiff, parseGitDiffs } from './diffParser.js';
-import { indexTreeDiffs, isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
+import { isSafeBranchBaseRef, listBranchBaseCandidates, pickDefaultBranchBaseCandidate } from './branchReader.js';
 import {
   buildCappedDiffData,
   CAPPED_DIFF_HARD_FILE_COUNT_GUARD,
@@ -348,7 +348,7 @@ export async function readCommitDiff(
       source: 'commit',
       kind: 'text',
     });
-    parsedByPath = await indexTreeDiffs(scope.repoRoot, changes, parsed);
+    parsedByPath = new Map(parsed.map(diff => [diff.path, diff]));
   } catch {
     parsedByPath = new Map();
   }
