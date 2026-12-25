@@ -18,7 +18,9 @@ import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
-import { hasUncreatedHostSession } from '@/session/durableOutbox';
+import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -730,6 +732,7 @@ function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
     resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
+    sendVoiceBubble: (_transcript: string, run: (clientId?: string) => Promise<unknown>) => { void run('voice-bubble'); },
     outboxSessionAliveRef, sessionId: 'here', navigation,
   };
   const handle = pageCallback('handleHoldToTalkAction', bindings);
@@ -760,10 +763,33 @@ it('preserves edits made while a released voice message is finishing on both scr
   expect(holdToTalkCreatePendingRef.current).toBeNull();
 });
 
+it('sends released words together with their polished text on both screens', () => {
+  const lateRefinement = { submittedText: '语音', refinedText: Promise.resolve('润色后的语音') };
+  const action = { type: 'send', text: '语音', lateRefinement };
+  const existing = mountVoiceOverlayEdit('ios');
+  existing.handle(action);
+  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('a语音b'), lateRefinement, clientId: 'voice-bubble',
+  });
+
+  const attachmentsRef = { current: [] };
+  const holdToTalkCreatePendingRef = { current: null };
+  pageCallback('newHoldToTalkAction', {
+    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
+    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    firstMessageRef: { current: '' },
+    holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
+      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+  })(action);
+  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', transcript: '语音', lateRefinement });
+});
+
 it('sends an unchanged original draft when a minimized recording heard no speech', () => {
   const composer = mountVoiceOverlayEdit('ios');
   composer.handle({ type: 'send', text: '' });
-  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({ documentOverride: textComposerDocument('ab') });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('ab'), clientId: 'voice-bubble',
+  });
 
   composer.sendLatest.mockClear();
   composer.applyTypedComposerChange(textComposerDocument('new draft'));
@@ -1076,6 +1102,16 @@ it('applies the final dictation document without focusing and keeps the remember
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
+it('moves the caret past an appended quote without focusing the web editor', () => {
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }] };
+  act(() => ref.current?.applyDocumentAndSetSelectionToEnd(document, { focus: false }));
+  expect(page.document).toEqual(document);
+  expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([false, { nodeIndex: 2, offset: 0 }]);
+  expect(page.focus).not.toHaveBeenCalled();
+});
+
 it('restores a hidden dictation draft without focusing or losing its saved insertion end', () => {
   const { ref, page, send } = mount(true);
   send({ type: 'ready' });
@@ -1257,6 +1293,54 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   expect(dismiss).toHaveBeenCalledOnce();
   finishPreparation();
   await running;
+});
+
+it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
+  const noop = () => undefined;
+  const ref = <T,>(current: T) => ({ current });
+  const persistNewSessionCreationDraft = vi.fn(async ({ record }: { record: DurableOutboxRecord }) => record);
+  const replaceCreatedSessionRoute = vi.fn();
+  const setError = vi.fn();
+  const createMessageSession = pageCallback('createMessageSession', {
+    ...voiceDictationBindings(), AbortController, setError, persistNewSessionCreationDraft, replaceCreatedSessionRoute,
+    buildOutboxItem, trackLateVoiceRefinement, retractSubmittedDialogueCreation: noop, newSessionErrorFromSubmit: String,
+    leaveForeignOutboxRecovery: () => false, creatingRef: ref(false), mainCheckoutBusyRef: ref(false),
+    voicePermissionRequestInFlightRef: ref(false), voiceStartupInFlightRef: ref(false), voiceStopInFlightRef: ref(false),
+    voiceRecordingActiveRef: ref(false), voiceIsProcessing: false, voiceState: 'idle',
+    selectedDeviceId: 'd1', selectedDeviceName: 'Mac', selectedDeviceRef: ref('d1'), runtimePendingRef: ref(false),
+    pluginEnginePick: null, remoteAgentPick: null, effectiveModelGroupId: null, activeDraftSourceRouteId: null,
+    activeAttachedSourceRouteId: null, implicitMobileSourceRouteSelection: noop, hostModelGroupsPayload: null, sourcePinned: false,
+    planModeCapability: false, planModeDraftOn: false, collabDraft: null, deviceProvidersRef: ref({ ready: false }),
+    getCachedDeviceProviders: () => null,
+    draft: { agentKind: 'claude', model: '', permissionMode: 'ask', workspaceKind: 'dialogue', workingDir: '' },
+    prepareWorktreeCreateIntent: () => ({ applicable: false, enabled: false, eligibility: { status: 'ineligible' } }),
+    setCreateStartedAt: noop, setCreating: noop, setCreatePhase: noop, setComposerVoiceHoldArmed: noop, setCollabDraft: noop,
+    firstMessageRef: ref('spoken words'), firstMessageInputRef: ref(null), Keyboard: { dismiss: noop },
+    auth: { user: { id: 'u1' } }, getMobileAuthOwner: () => ({ accountKey: 'a1' }),
+    captureNewSessionOwner: () => ({ isCurrentOwner: () => true, worktreeAccountId: 'u1' }),
+    applyPluginEnginePick: (value: unknown) => value, applyRemoteAgentPick: (value: unknown) => value,
+    getSelfHostedRelayRouteGeneration: () => 1, createMobileMakerTransport: () => ({}), invoke: noop,
+    flushRecoveredDraft: async () => undefined, waitForPastePlaceholdersSettled: async () => undefined,
+    navigation: { isFocused: () => true }, router: {}, outboxRecoveryRef: ref(null), attachmentsRef: ref([]), attachmentPreviews: {},
+    getUploadPreview: () => [], validateNewSessionDraft: () => null, saveNewSessionPreferences: async () => undefined,
+    deviceDisplayName: () => 'Mac', createNewSessionId: () => 'new-task', createOutboxClientId: () => 'new-task-message',
+    holdNewSessionCreationDraft: () => noop, incomingShareSlotOrder: () => [], extractMobileSessionReferences: () => [],
+    handoffNewSessionAttachments: (_begin: unknown, _signal: unknown, save: (sources: unknown[]) => unknown) => save([]),
+    beginOutboxAttachmentHandoff: noop, getUploadedSource: noop, releaseUploadedSources: noop,
+    sessionFromCreateResult: () => ({}), outboxItemAttachments: () => [],
+    remoteSessionStore: { getSessionDeviceId: noop, upsertDeviceSession: noop }, noteLocalSend: noop,
+    beginNewSessionBackgroundDelivery: () => noop, holdBackgroundConnection: noop, newSessionDraftSyncPaused: true,
+    voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
+  });
+  const refinedText = Promise.resolve('Polished words');
+  await createMessageSession({ submittedText: 'spoken words', refinedText }, 'voice-bubble');
+  expect(setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(replaceCreatedSessionRoute).toHaveBeenCalledOnce();
+  const saved = persistNewSessionCreationDraft.mock.calls[0]![0].record;
+  expect(saved.creation?.draft.firstMessage).toBe('spoken words');
+  expect(lateVoiceRefinementPatch(saved)).toMatchObject({
+    item: { clientId: 'voice-bubble', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
+  });
 });
 
 it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {

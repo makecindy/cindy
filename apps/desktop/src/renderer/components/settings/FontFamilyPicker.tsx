@@ -5,6 +5,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import hljs from 'highlight.js/lib/core';
 import typescript from 'highlight.js/lib/languages/typescript';
 
+import type { AppearanceFontResource } from '@/../shared/pluginAppearance';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
@@ -25,6 +26,7 @@ interface FontFamilyPickerProps {
   'data-setting-id'?: string;
   ariaLabel: string;
   value: string;
+  resource?: AppearanceFontResource;
   presets: FontPreset[];
   previewSample: string;
   previewLanguage?: string;
@@ -40,6 +42,7 @@ export function FontFamilyPicker({
   'data-setting-id': settingId,
   ariaLabel,
   value,
+  resource,
   presets,
   previewSample,
   previewLanguage,
@@ -48,16 +51,22 @@ export function FontFamilyPicker({
 }: FontFamilyPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [customValue, setCustomValue] = useState(value);
+  const assetName = resource && 'themeId' in resource.source && resource.family === unquoteFontFamily(value)
+    ? resource.reference.slice('asset:'.length)
+    : undefined;
+  const [customValue, setCustomValue] = useState(assetName ?? value);
   const [previewFamily, setPreviewFamily] = useState<string | null>(null);
 
   useEffect(() => {
-    setCustomValue(value);
-  }, [value]);
+    setCustomValue(assetName ?? value);
+  }, [assetName, value]);
 
   useEffect(() => {
-    if (!open) setPreviewFamily(null);
-  }, [open]);
+    if (!open) {
+      setPreviewFamily(null);
+      if (assetName) setCustomValue(assetName);
+    }
+  }, [assetName, open]);
 
   const presetOptions = useMemo<FontOption[]>(
     () =>
@@ -74,8 +83,8 @@ export function FontFamilyPicker({
     const preset = presetOptions.find((option) => option.family === normalized);
     if (preset) return preset.label;
     if (!normalized) return t('settings.appearance.font.defaultPreset');
-    return unquoteFontFamily(normalized);
-  }, [presetOptions, t, value]);
+    return assetName ?? unquoteFontFamily(normalized);
+  }, [assetName, presetOptions, t, value]);
 
   const handleSelect = (family: string) => {
     onChange(family);
@@ -88,7 +97,9 @@ export function FontFamilyPicker({
   };
 
   const activePreviewFamily = buildPreviewFamily(previewFamily ?? value);
-  const customPreview = customValue.trim() || value.trim();
+  const customPreview = assetName
+    ? (customValue.trim() === assetName ? '' : customValue.trim())
+    : customValue.trim() || value.trim();
   const highlightedPreviewHtml = useMemo(() => {
     if (!previewLanguage) return null;
     try {

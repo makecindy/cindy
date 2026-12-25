@@ -24,6 +24,7 @@ import {
   applyRemoteSessionActivity,
   clearRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { SessionStatusIcon } from '../SessionStatusIcon';
 import {
   queueOfflineInboxComplete,
   queueOfflineSessionArchive,
@@ -46,6 +47,12 @@ function render(element: ReactElement) {
   return renderDom(element, { wrapper: Tooltip.Provider });
 }
 
+async function flushScheduledFrame(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  });
+}
+
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   dropdownMenuOpen: false,
@@ -54,6 +61,7 @@ const mocks = vi.hoisted(() => ({
   runningDetailBySession: new Map<string, string>(),
   pendingPluginSetupSessionIds: new Set<string>(),
   attentionKindBySession: new Map<string, 'done' | 'awaiting' | 'error'>(),
+  queuedInputSessionIds: new Set<string>(),
   ensureInitialMessages: vi.fn(),
   translate: undefined as ((key: string, options?: Record<string, unknown>) => string) | undefined,
 }));
@@ -167,7 +175,7 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
     ensureInitialMessages: mocks.ensureInitialMessages,
     subscribeAll: () => () => {},
-    hasQueuedInput: () => false,
+    hasQueuedInput: (sessionId: string) => mocks.queuedInputSessionIds.has(sessionId),
     hasPendingIssueConfirm: () => false,
     getRunningSnapshot: () =>
       new Map(
@@ -298,6 +306,7 @@ describe('SessionCard visual cases', () => {
     mocks.runningDetailBySession.clear();
     mocks.pendingPluginSetupSessionIds.clear();
     mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
     mocks.ensureInitialMessages.mockReset();
     mocks.translate = undefined;
   });
@@ -400,7 +409,7 @@ describe('SessionCard visual cases', () => {
     },
   );
 
-  it('scrolls a text row into nearest view only when it becomes active', () => {
+  it('scrolls a text row into nearest view only when it becomes active', async () => {
     const props = {
       session: sessionCardVisualCases[0].session,
       isActive: false,
@@ -418,6 +427,7 @@ describe('SessionCard visual cases', () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(createElement(SessionItem, { ...props, isActive: true }));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', behavior: 'smooth' });
     expect(scrollIntoView.mock.contexts).toEqual([row]);
 
@@ -453,13 +463,14 @@ describe('SessionCard visual cases', () => {
     const sidebar = (pinned: boolean, place: Place) => createElement(Sidebar, { pinned, place });
     const scrollIntoView = vi.mocked(HTMLElement.prototype.scrollIntoView);
     const view = render(sidebar(true, 'pinned'));
-    await Promise.resolve();
+    await flushScheduledFrame();
     scrollIntoView.mockClear();
 
     view.rerender(sidebar(false, 'main'));
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     view.rerender(sidebar(true, 'pinned'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
     scrollIntoView.mockClear();
@@ -472,6 +483,7 @@ describe('SessionCard visual cases', () => {
 
     view.rerender(sidebar(false, 'none'));
     view.rerender(sidebar(false, 'main'));
+    await flushScheduledFrame();
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
@@ -1468,7 +1480,7 @@ describe('SessionCard visual cases', () => {
     expect(container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
   });
 
-  it('keeps the attention dot on the status icon in card mode', () => {
+  it('moves the attention dot from the status icon to the pinned card bottom bar', () => {
     const visualCase = sessionCardVisualCases.find((item) => item.id === 'attention-dot');
     if (!visualCase) throw new Error('Missing attention visual case');
     mocks.attentionKindBySession.set(visualCase.session.id, 'done');
@@ -1489,12 +1501,17 @@ describe('SessionCard visual cases', () => {
       }),
     );
 
-    expect(container.querySelector('[data-sidebar-right-status]')).toBeNull();
+    const indicator = container.querySelector('[data-sidebar-right-status="done"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.parentElement?.className ?? '')).toContain('mt-1.5 flex items-center');
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-done)',
+    );
     expect(
       Array.from(container.querySelectorAll('span')).some((node) =>
         node.className.includes('bg-[var(--card-status-done)]'),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
   it.each(['list', 'text'] as const)('shows a %s row being continued after restart as waiting, never red', async (variant) => {
     const i18n = createInstance();
@@ -2007,7 +2024,11 @@ describe('SessionCard visual cases', () => {
           expect(ring?.getAttribute('data-size')).toBe(variant === 'card' ? 'sm' : null);
           expect(runningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
           if (variant === 'card') {
-            expect(runningView.container.querySelector('.lucide-loader-circle')).toBeNull();
+            const rightStatus = runningView.container.querySelector('[data-sidebar-right-status="running"]');
+            expect(rightStatus?.querySelector('.lucide-loader-circle')).not.toBeNull();
+            expect(runningView.container.querySelector('.lucide-loader-circle')?.closest('[data-sidebar-right-status="running"]'))
+              .toBe(rightStatus);
+            expect(ring?.getAttribute('data-sidebar-right-status')).toBeNull();
           }
           runningView.unmount();
 
@@ -2076,5 +2097,419 @@ describe('SessionCard visual cases', () => {
         expect(readInactive.track).not.toContain('font-semibold');
       },
     );
+  });
+});
+
+describe('pinned card attention dot accessible name', () => {
+  const base = sessionCardVisualCases.find((item) => item.id === 'attention-dot')!.session;
+  const pinned: Session = { ...base, pinnedAt: '2026-01-01T00:00:00.000Z' };
+  const names = {
+    done: 'ccAgent.sidebar.status.done',
+    awaiting: 'ccAgent.sidebar.status.needsAttention',
+    error: 'ccAgent.sidebar.status.error',
+  } as const;
+  const kinds = ['done', 'awaiting', 'error'] as const;
+  const draw = (variant: 'list' | 'card', session: Session, attention: boolean, isRunning = false) =>
+    render(createElement(SessionCard, {
+      session, variant, isActive: false, isRunning, isAttached: false,
+      hasAttentionNotification: attention, isSelected: false,
+      onClick: vi.fn(), onAction: vi.fn(), onRename: vi.fn(), onTogglePin: vi.fn(), projectOptions: [],
+    }));
+  const exposedNames = () => kinds.flatMap((kind) => [
+    ...screen.queryAllByText(names[kind]).filter((node) => !node.closest('[aria-hidden="true"]')),
+    ...screen.queryAllByLabelText(names[kind]),
+  ].map(() => kind));
+
+  beforeEach(() => { mocks.attentionKindBySession.clear(); mocks.translate = undefined; });
+  afterEach(cleanup);
+
+  it.each(kinds)('names the %s dot once, matching the list row', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    draw('list', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    cleanup();
+    draw('card', pinned, true);
+    expect(exposedNames()).toEqual([kind]);
+    expect(screen.queryAllByRole('button', { name: new RegExp(names[kind].replace(/\./g, '\\.')) })).toHaveLength(1);
+  });
+
+  it('shows only the running state while the pinned task is running and unread-done', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    const card = draw('card', pinned, true, true);
+    expect(exposedNames()).toEqual([]);
+    const running = card.container.querySelectorAll('[data-sidebar-right-status="running"]');
+    expect(running).toHaveLength(1);
+    expect(running[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(screen.queryByLabelText(names.done)).toBeNull();
+  });
+
+  it('shows an interrupted pinned task as failed rather than completed', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'done');
+    const session: Session = {
+      ...pinned, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const card = draw('card', session, true);
+    expect(exposedNames()).toEqual(['error']);
+    const indicator = card.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(card.container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+  });
+
+  it('adds no state name to a pinned card without a dot', () => {
+    draw('card', pinned, false);
+    expect(exposedNames()).toEqual([]);
+  });
+
+  const page = (phase: 'running' | 'needs-interaction' | 'completed' | 'error'): Session => ({
+    ...pinned, source: 'plugin-page', pluginPageActivityPhase: phase,
+  });
+  const awaitingRows = (count: number) => screen.queryAllByRole('button', {
+    name: (name) => name.split(names.awaiting).length - 1 === count,
+  });
+
+  it.each(kinds)('shows and announces the current plugin page wait once when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    const card = draw('card', page('needs-interaction'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicators[0]?.getAttribute('aria-hidden')).toBe('true');
+    expect((indicators[0]?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-awaiting)',
+    );
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+    expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
+  });
+
+  it('shows only the running indicator when a pinned plugin page retries after an unread error', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'error');
+    const card = draw('card', page('running'), true);
+    const indicators = card.container.querySelectorAll('[data-sidebar-right-status]');
+    expect(indicators).toHaveLength(1);
+    expect(indicators[0]?.getAttribute('data-sidebar-right-status')).toBe('running');
+    expect(indicators[0]?.getAttribute('aria-label')).toBe('ccAgent.sidebar.status.running');
+    expect(exposedNames()).toEqual([]);
+  });
+
+  it('keeps the dot name beside a specific plugin page wait', () => {
+    mocks.attentionKindBySession.set(pinned.id, 'awaiting');
+    mocks.pendingPluginSetupSessionIds.add(pinned.id);
+    draw('card', page('needs-interaction'), true);
+    expect(screen.getByText('等待插件设置')).toBeTruthy();
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(screen.getByLabelText(names.awaiting)).toBeTruthy();
+  });
+
+  it.each([['completed', 'done'], ['error', 'error']] as const)(
+    'keeps the %s plugin page dot name',
+    (phase, kind) => {
+      mocks.attentionKindBySession.set(pinned.id, kind);
+      draw('card', page(phase), true);
+      expect(exposedNames()).toEqual([kind]);
+    },
+  );
+
+  it.each(kinds)('names the %s dot only in the pinned section for an unpinned child', (kind) => {
+    mocks.attentionKindBySession.set(base.id, kind);
+    const session = { ...base, pinnedAt: null };
+    for (const pinnedRow of [false, true]) {
+      const card = renderCase('attention-dot', { variant: 'card', session, pinnedRow });
+      if (pinnedRow) {
+        const indicator = card.container.querySelector(`[data-sidebar-right-status="${kind}"]`);
+        expect(indicator).not.toBeNull();
+        expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+          `var(--card-status-${kind})`,
+        );
+        expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).toBeNull();
+      } else {
+        expect(card.container.querySelector(`[class*="bg-[var(--card-status-${kind})]"]`)).not.toBeNull();
+        expect(card.container.querySelector('[data-sidebar-right-status]')).toBeNull();
+      }
+      expect(exposedNames()).toEqual(pinnedRow ? [kind] : []);
+      expect(screen.queryAllByRole('button', { name: (name) => name.includes(names[kind]) })).toHaveLength(pinnedRow ? 1 : 0);
+      cleanup();
+    }
+  });
+
+  it('shows interruption over a stale completion as failed for the pinned project child', () => {
+    const session: Session = {
+      ...base, pinnedAt: null, status: 'active', activeTurnStartedAt: 1000, lastTurnEndedAt: 500, interruptedTurnStartedAt: 1000,
+    };
+    const props = { variant: 'card' as const, session, pinnedRow: true };
+    const first = renderCase('attention-dot', { ...props, hasAttentionNotification: false });
+    const firstIndicator = first.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(firstIndicator).not.toBeNull();
+    expect((firstIndicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(exposedNames()).toEqual(['error']);
+    cleanup();
+    mocks.attentionKindBySession.set(base.id, 'done');
+    const card = renderCase('attention-dot', props);
+    const indicator = card.container.querySelector('[data-sidebar-right-status="error"]');
+    expect(indicator).not.toBeNull();
+    expect((indicator?.firstElementChild as HTMLElement | null)?.style.backgroundColor).toBe(
+      'var(--card-status-error)',
+    );
+    expect(card.container.querySelector('[data-sidebar-right-status="done"]')).toBeNull();
+    expect(exposedNames()).toEqual(['error']);
+  });
+
+  it('leaves unpinned cards and the shared rail icon unchanged', () => {
+    mocks.attentionKindBySession.set(base.id, 'error');
+    draw('card', { ...base, pinnedAt: null }, true);
+    expect(exposedNames()).toEqual([]);
+    cleanup();
+    render(createElement(SessionStatusIcon, {
+      session: pinned, isRunning: false, isAttached: false, hasAttentionNotification: true, isActive: false,
+    }));
+    expect(exposedNames()).toEqual([]);
+  });
+});
+
+describe('pinned card bottom-bar status indicator', () => {
+  const base = sessionCardVisualCases.find((item) => item.id === 'attention-dot')!.session;
+  const statuses = ['done', 'awaiting', 'error', 'running', 'queued', 'auto-continue'] as const;
+  type StatusKind = (typeof statuses)[number];
+  const labels: Record<StatusKind, string> = {
+    done: 'ccAgent.sidebar.status.done',
+    awaiting: 'ccAgent.sidebar.status.needsAttention',
+    error: 'ccAgent.sidebar.status.error',
+    running: 'ccAgent.sidebar.status.running',
+    queued: 'newChat.pendingQueue.queued',
+    'auto-continue': 'ccAgent.sidebar.status.autoContinuePending',
+  };
+  const dotColors: Partial<Record<StatusKind, string>> = {
+    done: 'var(--card-status-done)',
+    awaiting: 'var(--card-status-awaiting)',
+    error: 'var(--card-status-error)',
+  };
+
+  const renderPinnedStatus = (
+    kind: StatusKind,
+    { isActive = false, isSelected = false, theme = 'light' as 'light' | 'dark' } = {},
+  ) => {
+    mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.dataset.theme = theme;
+    const session: Session = {
+      ...base,
+      id: `pinned-status-${kind}`,
+      title: `置顶状态 ${kind}`,
+      pinnedAt: '2026-01-01T00:00:00.000Z',
+    };
+    let hasAttentionNotification = false;
+    let isRunning = false;
+    if (kind === 'done' || kind === 'awaiting' || kind === 'error') {
+      mocks.attentionKindBySession.set(session.id, kind);
+      hasAttentionNotification = true;
+    } else if (kind === 'running') {
+      isRunning = true;
+    } else if (kind === 'queued') {
+      mocks.queuedInputSessionIds.add(session.id);
+    } else {
+      Object.assign(session, {
+        status: 'active' as const,
+        autoContinuePending: true,
+        activeTurnStartedAt: 1000,
+        lastTurnEndedAt: 500,
+        interruptedTurnStartedAt: null,
+      });
+    }
+    return render(
+      createElement(SessionCard, {
+        variant: 'card',
+        session,
+        isActive,
+        isSelected,
+        isRunning,
+        isAttached: false,
+        hasAttentionNotification,
+        onClick: vi.fn(),
+        onAction: vi.fn(),
+        onRename: vi.fn(),
+        onTogglePin: vi.fn(),
+        projectOptions: [],
+      }),
+    );
+  };
+
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  beforeEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: vi.fn(),
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    mocks.attentionKindBySession.clear();
+    mocks.queuedInputSessionIds.clear();
+    document.documentElement.classList.remove('dark');
+    delete document.documentElement.dataset.theme;
+    if (originalScrollIntoView) {
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+    } else {
+      delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it.each(statuses.flatMap((kind) => (['light', 'dark'] as const).map((theme) => [kind, theme] as const)))(
+    'keeps the %s status in the bottom bar in %s theme, with no duplicate dot on the left icon',
+    (kind, theme) => {
+      for (const state of [
+        { isActive: false, isSelected: false },
+        { isActive: true, isSelected: true },
+      ]) {
+        const view = renderPinnedStatus(kind, { theme, ...state });
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const indicator = card.querySelector<HTMLElement>(`[data-sidebar-right-status="${kind}"]`);
+        expect(indicator).not.toBeNull();
+        expect(indicator!.getAttribute('role')).toBe('img');
+        expect(indicator!.getAttribute('aria-label')).toBe(labels[kind]);
+        if (state.isSelected) {
+          expect(card.className).toContain('ring-1');
+        }
+
+        const bottomRow = indicator!.parentElement as HTMLElement;
+        expect(bottomRow.className).toContain('mt-1.5 flex items-center');
+        expect(bottomRow.lastElementChild).toBe(indicator);
+        expect(indicator!.closest('.peer\\/card-actions')).toBeNull();
+        expect(indicator!.className).toContain('shrink-0');
+        if (state.isActive) {
+          expect(bottomRow.className).toContain('text-sidebar-item-active-foreground');
+        }
+
+        const time = card.querySelector('time');
+        if (time) {
+          const meta = time.closest<HTMLElement>('[class*="ml-auto"]')!;
+          expect(meta.parentElement).toBe(bottomRow);
+          expect(indicator!.previousElementSibling).toBe(meta);
+        }
+
+        const leftIconSlot = bottomRow.firstElementChild as HTMLElement;
+        expect(leftIconSlot.querySelector('[data-sidebar-right-status]')).toBeNull();
+        const dotColor = dotColors[kind];
+        if (dotColor) {
+          expect(leftIconSlot.querySelector(`[class*="bg-[var(${dotColor})]"]`)).toBeNull();
+          expect(indicator!.querySelector(`[class*="bg-[var(${dotColor})]"]`)).toBeNull();
+          const dot = indicator!.firstElementChild as HTMLElement;
+          expect(dot.style.backgroundColor).toBe(dotColor);
+        } else {
+          const glyph = kind === 'running' ? indicator! : indicator!.querySelector('svg');
+          expect(glyph?.getAttribute('class')).toContain(
+            state.isActive ? 'text-sidebar-item-active-foreground' : 'text-sidebar-action-icon',
+          );
+          expect(card.querySelectorAll(`[data-sidebar-right-status="${kind}"]`)).toHaveLength(1);
+        }
+        view.unmount();
+      }
+    },
+  );
+
+  it('keeps the status visible when time is hidden or many task info fields are checked, and lets meta truncate', () => {
+    withTaskInfoFields([], () => {
+      const view = renderPinnedStatus('done');
+      const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+      const indicator = card.querySelector<HTMLElement>('[data-sidebar-right-status="done"]');
+      expect(indicator).not.toBeNull();
+      expect(card.querySelector('time')).toBeNull();
+      expect(indicator!.className).toContain('ml-auto');
+      expect(indicator!.className).toContain('shrink-0');
+      view.unmount();
+    });
+
+    withTaskInfoFields(
+      ['time', 'tokens', 'cost', 'pr', 'worktree', 'project', 'projectName', 'harness', 'automation', 'teammate', 'remote'],
+      () => {
+        const view = renderPinnedStatus('awaiting');
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const indicator = card.querySelector<HTMLElement>('[data-sidebar-right-status="awaiting"]');
+        expect(indicator).not.toBeNull();
+        const meta = card.querySelector('time')!.closest<HTMLElement>('[class*="ml-auto"]')!;
+        expect(meta).not.toBeNull();
+        expect(meta.className).toContain('min-w-0');
+        expect(meta.className).not.toContain('shrink-0');
+        expect(meta.parentElement).toBe(indicator!.parentElement);
+        expect(meta.nextElementSibling).toBe(indicator);
+        expect(indicator!.className).toContain('shrink-0');
+        expect(indicator!.className).not.toContain('ml-auto');
+        view.unmount();
+      },
+    );
+  });
+
+  it('keeps the bottom bar on one fixed height budget for idle and every status so mixed rows align', () => {
+    withTaskInfoFields([], () => {
+      const kinds = ['idle', ...statuses] as const;
+      const budgets = kinds.map((kind) => {
+        mocks.attentionKindBySession.clear();
+        mocks.queuedInputSessionIds.clear();
+        const session: Session = {
+          ...base,
+          id: `pinned-height-${kind}`,
+          title: '同一长度标题',
+          pinnedAt: '2026-01-01T00:00:00.000Z',
+        };
+        let hasAttentionNotification = false;
+        let isRunning = false;
+        if (kind === 'done' || kind === 'awaiting' || kind === 'error') {
+          mocks.attentionKindBySession.set(session.id, kind);
+          hasAttentionNotification = true;
+        } else if (kind === 'running') {
+          isRunning = true;
+        } else if (kind === 'queued') {
+          mocks.queuedInputSessionIds.add(session.id);
+        } else if (kind === 'auto-continue') {
+          Object.assign(session, {
+            status: 'active' as const,
+            autoContinuePending: true,
+            activeTurnStartedAt: 1000,
+            lastTurnEndedAt: 500,
+            interruptedTurnStartedAt: null,
+          });
+        }
+        const view = render(
+          createElement(SessionCard, {
+            variant: 'card',
+            session,
+            pinnedRow: true,
+            isActive: false,
+            isSelected: false,
+            isRunning,
+            isAttached: false,
+            hasAttentionNotification,
+            onClick: vi.fn(),
+            onAction: vi.fn(),
+            onRename: vi.fn(),
+            onTogglePin: vi.fn(),
+            projectOptions: [],
+          }),
+        );
+        const card = view.container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        const preview = card.querySelector('p')!;
+        const bottomBar = preview.nextElementSibling as HTMLElement;
+        const indicator = bottomBar.querySelector<HTMLElement>('[data-sidebar-right-status]');
+        expect(indicator === null).toBe(kind === 'idle');
+        const budget = {
+          preview: `${preview.className}|${preview.getAttribute('style') ?? ''}`,
+          bottomBar: bottomBar.className,
+          fixedHeight: /(?:^|\s)h-4(?:\s|$)/.test(bottomBar.className),
+        };
+        view.unmount();
+        return { kind, budget };
+      });
+
+      for (const { kind, budget } of budgets) {
+        expect(budget.preview, kind).toBe(budgets[0].budget.preview);
+        expect(budget.bottomBar, kind).toBe(budgets[0].budget.bottomBar);
+        expect(budget.fixedHeight, kind).toBe(true);
+      }
+    });
   });
 });

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
@@ -29,27 +29,54 @@ function git(cwd: string, ...args: string[]) {
     '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+const escapeGitConfigValue = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+let gitSeedTemplate: { root: string; bare: string } | null = null;
+after(() => {
+  if (gitSeedTemplate) {
+    fs.rmSync(gitSeedTemplate.root, { recursive: true, force: true });
+    gitSeedTemplate = null;
+  }
+});
+
+function ensureGitSeedTemplate() {
+  if (gitSeedTemplate) return gitSeedTemplate;
+  const seedRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'git-review-source-seed-')));
+  const seedRepo = path.join(seedRoot, 'repo');
+  const seedBare = path.join(seedRoot, 'remote.git');
+  const seedOther = path.join(seedRoot, 'other.git');
+  fs.mkdirSync(seedRepo, { recursive: true });
+  git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedOther);
+  git(seedRepo, 'init', '-q', '-b', 'main');
+  git(seedRepo, 'config', 'core.autocrlf', 'false');
+  fs.writeFileSync(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
+  git(seedRepo, 'add', '-A');
+  git(seedRepo, 'commit', '-qm', 'seed');
+  git(seedRepo, 'remote', 'add', 'origin', seedBare);
+  git(seedRepo, 'push', '-qu', 'origin', 'main');
+  git(seedRepo, 'push', '-q', seedOther, 'main');
+  gitSeedTemplate = { root: seedRoot, bare: seedBare };
+  return gitSeedTemplate;
+}
+
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
+  const seed = ensureGitSeedTemplate();
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'git-review-source-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.cpSync(seed.root, root, { recursive: true });
   const dir = (name: string) => { const at = path.join(root, name); fs.mkdirSync(at, { recursive: true }); return at; };
   const profile = dir('profile');
   configureUserDataDir(profile);
   configureAppDataDir(dir('app-data'));
-  const repo = dir('repo');
+  const repo = path.join(root, 'repo');
   const bare = path.join(root, 'remote.git');
   const other = path.join(root, 'other.git');
-  git(root, 'init', '--bare', '-q', '-b', 'main', bare);
-  git(root, 'init', '--bare', '-q', '-b', 'main', other);
-  git(repo, 'init', '-q', '-b', 'main');
-  git(repo, 'config', 'core.autocrlf', 'false');
-  fs.writeFileSync(path.join(repo, 'guide.md'), '# Guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
-  git(repo, 'add', '-A');
-  git(repo, 'commit', '-qm', 'seed');
-  git(repo, 'remote', 'add', 'origin', bare);
-  git(repo, 'push', '-qu', 'origin', 'main');
-  git(repo, 'push', '-q', other, 'main');
+  const configPath = path.join(repo, '.git', 'config');
+  fs.writeFileSync(
+    configPath,
+    fs.readFileSync(configPath, 'utf8').replaceAll(escapeGitConfigValue(seed.bare), escapeGitConfigValue(bare)),
+  );
 
   configureHostOwner({ userDataDir: profile, ownerId: 'synthetic-a' });
   t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));

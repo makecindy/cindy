@@ -1,8 +1,10 @@
 import { installResponseGuard } from './response-guard.js';
-import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
-import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
+import { collectRecoverableBody, reserveAttachmentTransferDisk, type RecoverableBodyDiagnostics } from './oversized-attachments.js';
+import { countInlineRequestImages, mergeRequestSizeBudgets, readRequestSizeControlDiagnostics, requestSizeBudgetAfterRejection, requestSizeModelFamily, summarizeInlineRequestImages, withParsedBodyHint, type ImageRouteInfo, type InlineImageSourceStats, type RequestSizeBudget, type RequestSizeControlDiagnostics, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
+import { sha256HexChunked } from './incremental-hash.js';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type ClientRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -26,9 +28,13 @@ import {
   type OutboundProxyAgent,
   type OutboundProxyTarget,
 } from './outbound-proxy.js';
+import {
+  decodeZstdJsonRequest, encodedRequestLimit, isZstdEncoded, REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES, tryAcquireDecodingSlot,
+} from './request-body-decoding.js';
 import { Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 import { describeUpstreamRequestFailure } from './upstream-failure.js';
-import { stripNonAnthropicFields, stripToolUseProviderSpecificFields } from './transform.js';
+import { stripNonAnthropicFields, stripToolUseProviderSpecificFields, stripUnparsedToolInput } from './transform.js';
+import { createUnparsedToolInputStreamSanitizer } from './unparsed-tool-input-stream.js';
 import {
   collectToolUseIdsForResponseRewrite,
   ToolUseIdDedupeRewriter,
@@ -57,6 +63,55 @@ const DEFAULT_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
 const MAX_REQUEST_INGRESS_BYTES = 64 * 1024 * 1024;
 
 const REQUEST_TOO_LARGE_DRAIN_TIMEOUT_MS = 10 * 1000;
+
+type RequestSizeRecoveryStage = 'receive' | 'decode' | 'temp_readback' | 'json_parse' | 'media_scan' | 'rewrite' | 'serialize' | 'output_too_large';
+
+interface RequestSizeRecoveryDiagnostics {
+  encodedBytes?: number;
+  receivedBytes?: number;
+  receivedSha256?: string | null;
+  tempReadBytes?: number | null;
+  tempSha256?: string | null;
+  tempMatchesReceived?: boolean;
+  decodedBytes?: number | null;
+  decodedSha256?: string | null;
+  processedBytes?: number | null;
+  processedSha256?: string | null;
+  rawJsonParseable?: boolean;
+  stage?: RequestSizeRecoveryStage;
+  firstFailureStage?: RequestSizeRecoveryStage | null;
+  bytes?: number | null;
+}
+
+function errorTypeName(error: unknown): string {
+  return error instanceof TypeError ? 'TypeError'
+    : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
+    : error instanceof Error ? 'Error' : typeof error;
+}
+
+async function digestFile(filePath: string, signal?: AbortSignal): Promise<{ bytes: number; sha256: string }> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of createReadStream(filePath)) {
+    signal?.throwIfAborted();
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    bytes += buffer.length;
+    hash.update(buffer);
+  }
+  return { bytes, sha256: hash.digest('hex') };
+}
+
+function diagnosticsFromControl(control: RequestSizeControlDiagnostics | undefined): Partial<RequestSizeRecoveryDiagnostics> {
+  if (!control) return {};
+  return {
+    ...(control.stage ? { stage: control.stage } : {}),
+    firstFailureStage: control.firstFailureStage,
+    ...(control.rawJsonParseable !== null ? { rawJsonParseable: control.rawJsonParseable } : {}),
+    processedBytes: control.processedBytes,
+    processedSha256: control.processedSha256,
+    bytes: control.processedBytes,
+  };
+}
 
 const UPSTREAM_SOCKET_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -654,6 +709,7 @@ function respondRequestTooLarge(opts: {
   anthropicRequestErrors?: boolean;
   reason?: 'request_body_too_large' | 'attachment_recovery_storage_exhausted'
     | 'attachment_recovery_unavailable' | 'recovered_body_too_large';
+  diagnostics?: RequestSizeRecoveryDiagnostics;
 }): void {
   const { req, res, logger } = opts;
   const storageExhausted = opts.reason === 'attachment_recovery_storage_exhausted';
@@ -664,6 +720,7 @@ function respondRequestTooLarge(opts: {
     threadId: selectedHeaderValue(opts.headers, DEFAULT_THREAD_ID_HEADERS) || undefined,
     limitBytes: opts.limitBytes,
     declaredBytes: opts.declaredBytes ?? undefined,
+    ...(opts.diagnostics ?? {}),
     receivedBytes: opts.receivedBytes,
   });
   const payload = Buffer.from(JSON.stringify({
@@ -882,6 +939,14 @@ function forward(
   const queryIndex = routedPath.indexOf('?');
   const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
   const routedQuery = queryIndex === -1 ? '' : routedPath.slice(queryIndex + 1);
+  const sanitizeToolInputStream = requestDeclaredStream && /(?:^|\/)messages\/?$/.test(routedPathname);
+  if (sanitizeToolInputStream) {
+    if (actualHeaders === headers) actualHeaders = { ...headers };
+    for (const key of Object.keys(actualHeaders)) {
+      if (key.toLowerCase() === 'accept-encoding') delete actualHeaders[key];
+    }
+    actualHeaders['accept-encoding'] = 'identity';
+  }
   const upstreamBasePath =
     routedPathname === '/v1' || routedPathname.startsWith('/v1/')
       ? actualTarget.basePath.replace(/\/v1$/, '')
@@ -1509,8 +1574,11 @@ function forward(
     const STREAM_GATE_PENDING_CAP_BYTES = 64 * 1024;
     const STREAM_GATE_INFERRED_EVENT_CAP_BYTES = 8 * 1024 * 1024;
     const SSE_EVENT_MARKER_RE = /(^|\r?\n)(event|data):/;
-    const SSE_PREFIX_RE = /^\uFEFF?(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
-    const SSE_DATA_FIELD_RE = /(?:^\uFEFF?|\r?\n)data:/;
+    const SSE_PREFIX_RE = /^(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
+    const SSE_DATA_FIELD_RE = /(?:^|\r?\n)data:/;
+    const streamGateDecoder = gateStreamValidity && !isCompressed && (isSse || canInferSse)
+      ? new TextDecoder()
+      : null;
     let streamGateCommitted = false;
     const pendingChunks: Buffer[] = [];
     let pendingBytes = 0;
@@ -1548,13 +1616,19 @@ function forward(
           return;
         }
       }
+      let toolInputSanitizer: Transform | null = null;
+      if (sanitizeToolInputStream && status >= 200 && status < 300 && (isSse || canInferSse) && !isCompressed) {
+        toolInputSanitizer = createUnparsedToolInputStreamSanitizer();
+        delete respHeaders['content-length'];
+        toolInputSanitizer.on('error', (err) => failStreamingResponse('error', err));
+      }
       if (responseBodyTransform) {
         delete respHeaders['content-length'];
         responseBodyTransform.on('error', (err) => failStreamingResponse('error', err));
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
-      const responseTransforms = [responseBodyTransform, toolUseIdRewrite]
+      const responseTransforms = [responseBodyTransform, toolInputSanitizer, toolUseIdRewrite]
         .filter((value): value is Transform => value !== null);
       for (const transform of responseTransforms) {
         pendingResponseTransforms.add(transform);
@@ -1659,9 +1733,9 @@ function forward(
       if (!streamGateCommitted) {
         pendingChunks.push(chunk);
         pendingBytes += chunk.length;
+        if (streamGateDecoder) pendingText += streamGateDecoder.decode(chunk, { stream: true });
         if (!isSse) {
           if (canInferSse) {
-            pendingText += chunk.toString('utf8');
             const hasSsePrefix = pendingText.startsWith('event:')
               || pendingText.startsWith('data:')
               || SSE_PREFIX_RE.test(pendingText);
@@ -1718,7 +1792,6 @@ function forward(
           commitStreamResponse();
           return;
         }
-        pendingText += chunk.toString('utf8');
         if (SSE_EVENT_MARKER_RE.test(pendingText)) {
           commitStreamResponse();
         } else if (pendingBytes > STREAM_GATE_PENDING_CAP_BYTES) {
@@ -1884,8 +1957,6 @@ function requestModelHint(body: Buffer): { model?: string } {
   return model === undefined ? {} : { model };
 }
 
-const REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES = 8 * 1024 * 1024;
-
 export interface ReplaySourceStoreOptions {
   readSpoolFile?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer>;
   removeSpoolDir?: (dir: string) => Promise<void>;
@@ -1989,6 +2060,11 @@ export class ReplaySourceStore {
       if (!this.spool) this.registry.delete(this);
       this.finishOp();
     }
+  }
+
+  async spillOrDiscard(outBody: Buffer): Promise<void> {
+    await this.spillIfLarge(outBody);
+    if (this.memoryBuf && this.memoryBuf.length > REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES) this.memoryBuf = undefined;
   }
 
   async read(signal?: AbortSignal): Promise<Buffer | undefined> {
@@ -2117,7 +2193,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return cachedTarget;
     };
   })();
-  const transforms = opts.transformRequest ?? [stripToolUseProviderSpecificFields, stripNonAnthropicFields];
+  const transforms = opts.transformRequest ?? [stripUnparsedToolInput, stripToolUseProviderSpecificFields, stripNonAnthropicFields];
   const logger = opts.logger ?? {};
   const host = opts.host ?? '127.0.0.1';
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
@@ -2352,6 +2428,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     sizeIdentity: { key: string; route: ImageRouteInfo; format: WireFormat } | undefined;
     sizeControlEnabled: boolean;
     recoverOversized: OversizedRecoveryFn;
+    decodedAtIngress?: boolean;
   }
 
   const prepareInboundRequest = async (
@@ -2380,12 +2457,17 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return null;
     }
     const requestCtx: RequestTransformCtx = { reqId, method, url, headers };
-    const logRequestSizeSkip = (reason: string, body: Buffer, error?: unknown) => {
+    const logRequestSizeSkip = (
+      reason: string,
+      body: Buffer,
+      error?: unknown,
+      imageStats?: InlineImageSourceStats,
+      diagnostics?: RequestSizeRecoveryDiagnostics,
+    ) => {
       logger.info?.('request size control skipped', {
-        reqId, reason, originalBytes: body.length, imageCount: countInlineRequestImages(body),
-        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
-          : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
-          : error instanceof Error ? 'Error' : typeof error }),
+        reqId, reason, originalBytes: body.length, ...(imageStats ?? summarizeInlineRequestImages(body)),
+        ...(error === undefined ? {} : { errorType: errorTypeName(error) }),
+        ...(diagnostics ?? {}),
       });
     };
     const threadId = selectedHeaderValue(headers, STABLE_THREAD_ID_HEADERS) ?? '';
@@ -2402,7 +2484,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       parsed: unknown,
       format: WireFormat,
       signal: AbortSignal,
-      options?: { parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
+      options?: { propagateControlErrors?: boolean; parsedBody?: unknown; spoolSource?: { filePath: string; bytes: number } },
     ) => {
       if (!requestSizeController) return null;
       const route = requestSizeController.route?.(requestCtx, parsed) ?? {};
@@ -2415,35 +2497,346 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       }
       const learned = sizeControlEnabled ? getLearnedRequestSizeRoute(sizeIdentity.key) : undefined;
       return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
-        route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
+        route, signal, allowRemoval: sizeControlEnabled,
+        context: options?.propagateControlErrors ? { ...requestCtx, propagateControlErrors: true } : requestCtx,
         ...learned, ...(learned ? { reason: 'learned' } : {}),
       }));
     };
     let sizeControlledAtIngress = false;
+    let decodedAtIngress = false;
     let ingressParsedBody: unknown;
+    let receiveDiagnostics: RecoverableBodyDiagnostics | undefined;
+    let latestRecoveryDiagnostics: RequestSizeRecoveryDiagnostics | undefined;
+    const recordRecoveryDiagnostics = (diagnostics: RequestSizeRecoveryDiagnostics) => {
+      latestRecoveryDiagnostics = diagnostics;
+      return diagnostics;
+    };
+    const recoverZstdRequest = async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
+      let currentStage: RequestSizeRecoveryStage = 'decode';
+      const baseDiagnostics: RequestSizeRecoveryDiagnostics = {
+        encodedBytes: body.bytes,
+        receivedBytes: body.bytes,
+        receivedSha256: body.receivedSha256 ?? null,
+        tempReadBytes: null,
+        tempSha256: null,
+        tempMatchesReceived: false,
+        decodedBytes: null,
+        decodedSha256: null,
+        processedBytes: null,
+        processedSha256: null,
+        rawJsonParseable: false,
+        stage: currentStage,
+        firstFailureStage: null,
+        bytes: null,
+      };
+      const skip = (reason: string, errorType: string | undefined, patch: Partial<RequestSizeRecoveryDiagnostics>) => {
+        const diagnostics = { ...baseDiagnostics, ...patch };
+        recordRecoveryDiagnostics(diagnostics);
+        logger.info?.('request size control skipped', {
+          reqId, reason, originalBytes: body.bytes, imageCount: 0,
+          ...(errorType ? { errorType } : {}),
+          ...diagnostics,
+        });
+        return null;
+      };
+      const releaseSlot = tryAcquireDecodingSlot();
+      if (!releaseSlot) return skip('encoded-busy', undefined, { stage: 'decode', firstFailureStage: null, rawJsonParseable: false });
+      let retained = false;
+      try {
+        currentStage = 'temp_readback';
+        Object.assign(baseDiagnostics, { stage: currentStage });
+        let temp: { bytes: number; sha256: string };
+        try {
+          temp = await digestFile(body.filePath, body.signal);
+        } catch (error) {
+          return skip('error', errorTypeName(error), { stage: 'temp_readback', firstFailureStage: 'temp_readback', rawJsonParseable: false });
+        }
+        const tempMatchesReceived = baseDiagnostics.receivedSha256 !== null
+          && temp.bytes === body.bytes && temp.sha256 === baseDiagnostics.receivedSha256;
+        Object.assign(baseDiagnostics, { tempReadBytes: temp.bytes, tempSha256: temp.sha256, tempMatchesReceived });
+        if (!tempMatchesReceived) {
+          return skip('error', 'Error', { stage: 'temp_readback', firstFailureStage: 'temp_readback', rawJsonParseable: false });
+        }
+        currentStage = 'decode';
+        Object.assign(baseDiagnostics, { stage: currentStage });
+        const decoded = await decodeZstdJsonRequest({
+          headers, filePath: body.filePath, bytes: body.bytes, maxBodyBytes, signal: body.signal,
+          onInvalidJson: async (raw, parseable) => {
+            currentStage = 'json_parse';
+            baseDiagnostics.decodedBytes = raw.length;
+            baseDiagnostics.decodedSha256 = await sha256HexChunked(raw);
+            baseDiagnostics.rawJsonParseable = parseable;
+          },
+        });
+        if (typeof decoded === 'string') {
+          return skip(decoded, undefined, { stage: currentStage, firstFailureStage: currentStage });
+        }
+        Object.assign(baseDiagnostics, {
+          decodedBytes: decoded.body.length,
+          decodedSha256: await sha256HexChunked(decoded.body),
+          rawJsonParseable: true,
+          stage: 'json_parse',
+        });
+        currentStage = 'json_parse';
+        const format = requestSizeController!.format?.(requestCtx, decoded.parsed);
+        if (!format) return skip('format-unknown', undefined, { stage: 'json_parse', firstFailureStage: null, rawJsonParseable: true });
+        currentStage = 'rewrite';
+        Object.assign(baseDiagnostics, { stage: currentStage });
+        let controlled;
+        try {
+          controlled = await controlRequestBody(decoded.body, decoded.parsed, format, body.signal, {
+            propagateControlErrors: true,
+            parsedBody: decoded.parsed,
+          });
+        } catch (error) {
+          const control = readRequestSizeControlDiagnostics(error);
+          const failureStage: RequestSizeRecoveryStage = control?.firstFailureStage ?? 'rewrite';
+          return skip('error', errorTypeName(error), {
+            ...diagnosticsFromControl(control),
+            stage: control?.stage ?? failureStage,
+            firstFailureStage: failureStage,
+            rawJsonParseable: control?.rawJsonParseable ?? (failureStage === 'json_parse' ? false : true),
+            processedBytes: control?.processedBytes ?? null,
+            processedSha256: control?.processedSha256 ?? null,
+            bytes: control?.processedBytes ?? null,
+          });
+        }
+        if (!controlled) {
+          return skip('unchanged', undefined, { stage: 'rewrite', firstFailureStage: null, rawJsonParseable: true });
+        }
+        if (controlled.body.length > maxBodyBytes) {
+          const processedSha256 = controlled.diagnostics?.processedSha256 ?? await sha256HexChunked(controlled.body);
+          const diagnostics: RequestSizeRecoveryDiagnostics = {
+            ...baseDiagnostics,
+            ...diagnosticsFromControl(controlled.diagnostics),
+            stage: 'output_too_large',
+            firstFailureStage: 'output_too_large',
+            rawJsonParseable: controlled.diagnostics?.rawJsonParseable ?? true,
+            processedBytes: controlled.body.length,
+            processedSha256,
+            bytes: controlled.body.length,
+          };
+          recordRecoveryDiagnostics(diagnostics);
+          logger.info?.('request size control skipped', {
+            reqId, reason: 'error', originalBytes: body.bytes, imageCount: controlled.imageCount,
+            errorType: 'RangeError', ...diagnostics,
+          });
+          return controlled.body;
+        }
+        await replayStore.spillOrDiscard(controlled.body);
+        retained = true;
+        delete headers['content-encoding'];
+        decodedAtIngress = true;
+        sizeControlledAtIngress = true;
+        ingressParsedBody = controlled.parsedBody;
+        const control = controlled.diagnostics;
+        const processedBytes = control?.processedBytes ?? controlled.bytes;
+        const processedSha256 = control?.processedSha256 ?? await sha256HexChunked(controlled.body);
+        const applied: RequestSizeRecoveryDiagnostics = {
+          ...baseDiagnostics,
+          ...diagnosticsFromControl(control),
+          stage: control?.stage ?? 'serialize',
+          firstFailureStage: null,
+          rawJsonParseable: control?.rawJsonParseable ?? true,
+          processedBytes,
+          processedSha256,
+          bytes: controlled.bytes,
+        };
+        recordRecoveryDiagnostics(applied);
+        logger.info?.('request size control applied to decoded body', {
+          reqId, encodedBytes: body.bytes, originalBytes: controlled.originalBytes, bytes: controlled.bytes,
+          removedImages: controlled.removedImages, reason: controlled.reason,
+          ...applied,
+        });
+        return controlled.body;
+      } catch (error) {
+        return skip('error', errorTypeName(error), {
+          stage: currentStage,
+          firstFailureStage: currentStage,
+          rawJsonParseable: currentStage === 'decode' ? false : baseDiagnostics.rawJsonParseable ?? false,
+          processedBytes: null,
+          processedSha256: null,
+          bytes: null,
+        });
+      } finally {
+        if (!retained) void replayStore.release();
+        releaseSlot();
+      }
+    };
     const ingressRecovery = sizeControlEnabled && requestSizeController
       ? async (body: import('./oversized-attachments.js').OversizedBody): Promise<Buffer | null> => {
         let raw: Buffer | undefined;
+        const baseDiagnostics: RequestSizeRecoveryDiagnostics = {
+          receivedBytes: body.bytes,
+          receivedSha256: body.receivedSha256 ?? null,
+          tempReadBytes: null,
+          tempSha256: null,
+          tempMatchesReceived: false,
+          decodedBytes: null,
+          decodedSha256: null,
+          processedBytes: null,
+          processedSha256: null,
+          rawJsonParseable: false,
+          stage: isZstdEncoded(headers) ? 'decode' : 'temp_readback',
+          firstFailureStage: null,
+          bytes: null,
+        };
+        let currentStage: RequestSizeRecoveryStage = isZstdEncoded(headers) ? 'decode' : 'temp_readback';
         try {
+          if (isZstdEncoded(headers)) return await recoverZstdRequest(body);
+          currentStage = 'temp_readback';
           raw = await readFile(body.filePath);
-          const parsedHint = requestModelHint(raw);
-          const format = requestSizeController.format?.(requestCtx, parsedHint);
-          if (!format) { logRequestSizeSkip('format-unknown', raw); return null; }
-          const controlled = await controlRequestBody(raw, parsedHint, format, body.signal, {
-            spoolSource: { filePath: body.filePath, bytes: body.bytes },
+          const tempBytes = raw.length;
+          const tempSha256 = await sha256HexChunked(raw);
+          const tempMatchesReceived = baseDiagnostics.receivedSha256 !== null
+            && tempBytes === body.bytes && tempSha256 === baseDiagnostics.receivedSha256;
+          Object.assign(baseDiagnostics, {
+            tempReadBytes: tempBytes,
+            tempSha256,
+            tempMatchesReceived,
+            decodedBytes: tempBytes,
+            decodedSha256: tempSha256,
+            stage: 'temp_readback',
           });
-          if (!controlled) return null;
+          if (!tempMatchesReceived) {
+            const failed: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: 'temp_readback',
+              firstFailureStage: 'temp_readback',
+              rawJsonParseable: false,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(failed);
+            logRequestSizeSkip('error', raw, undefined, undefined, failed);
+            return null;
+          }
+          currentStage = 'json_parse';
+          Object.assign(baseDiagnostics, { stage: currentStage });
+          let parsedHint: { model?: string };
+          try {
+            parsedHint = requestModelHint(raw);
+          } catch (error) {
+            const failed: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: 'json_parse',
+              firstFailureStage: 'json_parse',
+              rawJsonParseable: false,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(failed);
+            logRequestSizeSkip('error', raw, error, undefined, failed);
+            return null;
+          }
+          const format = requestSizeController.format?.(requestCtx, parsedHint);
+          if (!format) {
+            const skipped: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: 'json_parse',
+              firstFailureStage: null,
+              rawJsonParseable: true,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(skipped);
+            logRequestSizeSkip('format-unknown', raw, undefined, undefined, skipped);
+            return null;
+          }
+          currentStage = 'rewrite';
+          Object.assign(baseDiagnostics, { stage: currentStage });
+          let controlled;
+          try {
+            controlled = await controlRequestBody(raw, parsedHint, format, body.signal, {
+              propagateControlErrors: true,
+              spoolSource: { filePath: body.filePath, bytes: body.bytes },
+            });
+          } catch (error) {
+            const control = readRequestSizeControlDiagnostics(error);
+            const failureStage: RequestSizeRecoveryStage = control?.firstFailureStage ?? 'rewrite';
+            const failed: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              ...diagnosticsFromControl(control),
+              stage: control?.stage ?? failureStage,
+              firstFailureStage: failureStage,
+              rawJsonParseable: control?.rawJsonParseable ?? (failureStage === 'json_parse' ? false : true),
+              processedBytes: control?.processedBytes ?? null,
+              processedSha256: control?.processedSha256 ?? null,
+              bytes: control?.processedBytes ?? null,
+            };
+            recordRecoveryDiagnostics(failed);
+            logRequestSizeSkip('error', raw, error, undefined, failed);
+            return null;
+          }
+          if (!controlled) {
+            const skipped: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: 'rewrite',
+              firstFailureStage: null,
+              rawJsonParseable: true,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(skipped);
+            logRequestSizeSkip('unchanged', raw, undefined, undefined, skipped);
+            return null;
+          }
+          const control = controlled.diagnostics;
+          const processedBytes = control?.processedBytes ?? controlled.bytes;
+          const processedSha256 = control?.processedSha256 ?? await sha256HexChunked(controlled.body);
+          const applied: RequestSizeRecoveryDiagnostics = {
+            ...baseDiagnostics,
+            ...diagnosticsFromControl(control),
+            stage: control?.stage ?? 'serialize',
+            firstFailureStage: null,
+            rawJsonParseable: control?.rawJsonParseable ?? true,
+            processedBytes,
+            processedSha256,
+            bytes: controlled.bytes,
+          };
+          recordRecoveryDiagnostics(applied);
           await replayStore.adoptSpoolFile(body.filePath, body.bytes, raw);
           sizeControlledAtIngress = true;
           ingressParsedBody = controlled.parsedBody;
           logger.info?.('request size control applied from disk spool', {
             reqId, originalBytes: controlled.originalBytes, bytes: controlled.bytes,
             removedImages: controlled.removedImages, reason: controlled.reason,
+            ...applied,
           });
           return controlled.body;
         } catch (error) {
-          if (raw) logRequestSizeSkip('error', raw, error);
-          else logger.info?.('request size control skipped', { reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0, errorType: 'Error' });
+          if (raw) {
+            const failed: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: currentStage,
+              firstFailureStage: baseDiagnostics.firstFailureStage ?? currentStage,
+              rawJsonParseable: currentStage === 'json_parse' ? false : baseDiagnostics.rawJsonParseable ?? false,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(failed);
+            logRequestSizeSkip('error', raw, error, undefined, failed);
+          } else {
+            const failed: RequestSizeRecoveryDiagnostics = {
+              ...baseDiagnostics,
+              stage: currentStage,
+              firstFailureStage: currentStage,
+              rawJsonParseable: false,
+              processedBytes: null,
+              processedSha256: null,
+              bytes: null,
+            };
+            recordRecoveryDiagnostics(failed);
+            logger.info?.('request size control skipped', {
+              reqId, reason: 'error', originalBytes: body.bytes, imageCount: 0,
+              errorType: errorTypeName(error), ...failed,
+            });
+          }
           return null;
         }
       }
@@ -2552,7 +2945,9 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
 
     const declaredBytes = Number(req.headers['content-length'] ?? '');
-    if (!ingressRecovery && Number.isFinite(declaredBytes) && declaredBytes > requestIngressBytes) {
+    const encodedInputLimit = ingressRecovery && isZstdEncoded(headers) ? encodedRequestLimit(maxBodyBytes) : undefined;
+    const declaredLimit = ingressRecovery ? encodedInputLimit : requestIngressBytes;
+    if (declaredLimit !== undefined && Number.isFinite(declaredBytes) && declaredBytes > declaredLimit) {
       respondRequestTooLarge({
         req, res, logger, reqId, method, url, headers,
         limitBytes: maxBodyBytes,
@@ -2574,19 +2969,41 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               const recovered = await ingressRecovery!(body);
               if (recovered) logger.info?.('oversized attachments preserved outside request', {
                 reqId, originalBytes: body.bytes, recoveredBytes: recovered.length,
+                ...(latestRecoveryDiagnostics ?? {}),
               });
               return recovered;
             } catch (error) {
               if (error instanceof Error && error.message === 'RECOVERY_STORAGE_EXHAUSTED') throw error;
-              logger.warn?.('oversized attachment recovery failed', { reqId });
+              logger.warn?.('oversized attachment recovery failed', {
+                reqId, errorType: errorTypeName(error), ...(latestRecoveryDiagnostics ?? {}),
+              });
               return null;
             }
-          }, recoveryAbort.signal)
+          }, recoveryAbort.signal, encodedInputLimit, diagnostics => {
+            receiveDiagnostics = diagnostics;
+          })
         : await collectRequestBody(req, requestIngressBytes);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'REQUEST_TOO_LARGE' || msg === 'RECOVERY_STORAGE_EXHAUSTED') {
         const recoveryReason = (err as { recoveryReason?: string }).recoveryReason;
+        const diagnostics: RequestSizeRecoveryDiagnostics | undefined = latestRecoveryDiagnostics
+          ? { ...latestRecoveryDiagnostics }
+          : receiveDiagnostics ? {
+            receivedBytes: receiveDiagnostics.receivedBytes,
+            receivedSha256: receiveDiagnostics.receivedSha256,
+            tempReadBytes: null,
+            tempSha256: null,
+            tempMatchesReceived: false,
+            decodedBytes: null,
+            decodedSha256: null,
+            processedBytes: null,
+            processedSha256: null,
+            rawJsonParseable: false,
+            stage: 'receive',
+            firstFailureStage: 'receive',
+            bytes: null,
+          } : undefined;
         respondRequestTooLarge({
           req, res, logger, reqId, method, url, headers,
           limitBytes: maxBodyBytes,
@@ -2596,6 +3013,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               ? recoveryReason : 'request_body_too_large',
           declaredBytes: null,
           receivedBytes: (err as { receivedBytes?: number }).receivedBytes ?? 0,
+          diagnostics,
         });
         return null;
       }
@@ -2658,6 +3076,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       const format = sizeParsed === undefined ? null : requestSizeController.format?.(requestCtx, sizeParsed);
       if (format) {
         const sizeStartedAt = Date.now();
+        const preControlImageStats = summarizeInlineRequestImages(rawBody, format);
         try {
           const controlled = await controlRequestBody(rawBody, sizeParsed, format, recoveryAbort.signal, {
             parsedBody: sizeParsed,
@@ -2674,6 +3093,11 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
               removedImages: controlled.removedImages,
               reason: controlled.reason,
               elapsedMs: Date.now() - sizeStartedAt,
+              ...preControlImageStats,
+            });
+          } else if (preControlImageStats.imageCount > 0) {
+            logger.info?.('request size control skipped', {
+              reqId, reason: 'unchanged', originalBytes: rawBody.length, ...preControlImageStats,
             });
           }
         } catch (error) {
@@ -2684,7 +3108,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
             res.end(JSON.stringify({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } }));
             return null;
           }
-          logRequestSizeSkip('error', rawBody, error);
+          logRequestSizeSkip('error', rawBody, error, preControlImageStats);
         }
       } else logRequestSizeSkip('format-unknown', rawBody);
     }
@@ -2887,13 +3311,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     }
     const requestDeclaredStream =
       isRecord(parsedForRewrite) && parsedForRewrite.stream === true;
-    const requestedIds = collectToolUseIdsForResponseRewrite(parsedForRewrite);
     const isKimiRequest =
       decision?.compatibilityProfiles !== undefined
         ? decision.compatibilityProfiles.includes('kimi-tool-ids-v1')
         : isRecord(parsedForRewrite) && typeof parsedForRewrite.model === 'string'
         ? /(^|[/_-])(kimi|k3(?:\.\d+)?)([/_-]|$)/i.test(parsedForRewrite.model)
         : false;
+    const requestedIds = collectToolUseIdsForResponseRewrite(parsedForRewrite, { isKimiRequest });
 
     let responseToolUseIds: Set<string> | null = null;
     if (threadId) {
@@ -2961,6 +3385,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      decodedAtIngress,
     };
   };
 
@@ -2989,6 +3414,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       sizeIdentity,
       sizeControlEnabled,
       recoverOversized,
+      decodedAtIngress,
     } = prepared;
     const { reqId } = requestCtx;
 
@@ -3058,7 +3484,18 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         const restored = await requestSizeController.retry?.(body, error, requestCtx, signal);
         return restored && restored.length <= maxBodyBytes ? restored : null;
       }
-      const source = (await replayStore.read(signal)) ?? body;
+      const releaseSlot = decodedAtIngress ? tryAcquireDecodingSlot() : undefined;
+      if (releaseSlot === null) return null;
+      try {
+        return await recoverSizeFromSource(body, error, signal);
+      } finally {
+        releaseSlot?.();
+      }
+    };
+    const recoverSizeFromSource = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
+      if (!requestSizeController) return null;
+      const replaySource = await replayStore.read(signal);
+      const source = replaySource ?? body;
       const parsed = requestModelHint(source);
       const format = sizeIdentity?.format ?? requestSizeController.format?.(requestCtx, parsed);
       if (!format) return null;
@@ -3072,6 +3509,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       try {
         if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
         else {
+          if (!replaySource && decodedAtIngress) return null;
           const controlled = await requestSizeController.control(source, format, {
             route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
           });

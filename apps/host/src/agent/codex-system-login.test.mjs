@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import { configureHostOwner } from './claude-auth.mjs';
 import { createCodexLocalCliAuth } from './runtime.ts';
 import { createHostCodexSystemLogin } from './codex-system-login.ts';
+import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { commitHostCodexDisconnectBoundary, invalidateHostCodexLogin } from './codex-invalidation.ts';
 import {
   CODEX_USER_DISCONNECT_REASON,
@@ -372,7 +373,7 @@ import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
+import { createHostGroupStorage } from '../assembly/provider-group-storage.ts';
 import { createXaiAuthInvalidationHost } from '../../../desktop/src/main/maker-host/xaiAuthInvalidationCore.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -416,7 +417,7 @@ async function productionRuntime(t, ownerId) {
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: config.remoteBridgeToken });
   t.after(() => mcp.close());
   const runtime = createHostCodexRuntime({ profileDir: profile, binaryPath: path.join(root, 'no-codex-binary'), config, modelAccess, mcp,
-    availabilityPolicy: createAvailabilityPolicy(async () => { throw new Error('Unexpected share mutation'); }), publish: () => {},
+    groupStorage: createHostGroupStorage(() => null), publish: () => {},
     isProfileHeld: () => held });
   t.after(() => runtime.close());
   const snapshot = () => {
@@ -631,4 +632,155 @@ test('suppressed reconcile and explicit logout detach a legacy hardlink only whe
   assert.equal(systemAfter.ino, systemBefore.ino);
   assert.equal(systemAfter.mtimeNs, systemBefore.mtimeNs);
   assert.equal(fs.readFileSync(systemAuth, 'utf8'), bytes);
+});
+
+test('Windows symlink EPERM backoff suppresses background getState while retrySharedLink bypasses once', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const { root, profileDir } = isolatedProfile(t, 'win-backoff-retry-owner');
+  const systemAuth = path.join(root, 'fake-home', '.codex', 'auth.json');
+  fs.mkdirSync(path.dirname(systemAuth), { recursive: true });
+  const bytes = authJson('system-token-win-retry');
+  fs.writeFileSync(systemAuth, bytes, { mode: 0o600 });
+  const codexHome = path.join(profileDir, 'codex-home');
+  fs.mkdirSync(codexHome, { recursive: true });
+
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const origSymlink = fs.promises.symlink;
+  let symlinkAttempts = 0;
+  let denySymlink = true;
+  Object.defineProperty(process, 'platform', { ...origPlatform, value: 'win32' });
+  fs.promises.symlink = async (target, linkPath, type) => {
+    if (denySymlink || String(linkPath).includes('.linktmp')) {
+      symlinkAttempts += 1;
+    }
+    if (denySymlink) {
+      throw Object.assign(new Error('EPERM: symlink denied'), { code: 'EPERM', syscall: 'symlink' });
+    }
+    try {
+      await origSymlink(target, linkPath, type);
+    } catch (error) {
+      if (error?.code !== 'EPERM') throw error;
+      fs.linkSync(systemAuth, String(linkPath));
+    }
+  };
+  t.after(() => {
+    fs.promises.symlink = origSymlink;
+    Object.defineProperty(process, 'platform', origPlatform);
+  });
+
+  const systemLogin = createHostCodexSystemLogin({
+    codexHome,
+    systemAuthPath: systemAuth,
+    loginActive: () => false,
+  });
+  const auth = createCodexLocalCliAuth(null, undefined, codexHome, undefined, undefined, { systemLogin });
+
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false,
+    errorReason: 'codex_shared_auth_link_unavailable',
+  });
+  assert.equal(symlinkAttempts, 1);
+
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false,
+    errorReason: 'codex_shared_auth_link_unavailable',
+  });
+  assert.equal(symlinkAttempts, 1);
+
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer', retrySharedLink: true }), {
+    authenticated: false,
+    errorReason: 'codex_shared_auth_link_unavailable',
+  });
+  assert.equal(symlinkAttempts, 2);
+
+  assert.deepEqual(await auth.getState({ credentialMode: 'oauth-bearer' }), {
+    authenticated: false,
+    errorReason: 'codex_shared_auth_link_unavailable',
+  });
+  assert.equal(symlinkAttempts, 2);
+
+  denySymlink = false;
+  const recovered = await auth.getState({ credentialMode: 'oauth-bearer', retrySharedLink: true });
+  assert.equal(symlinkAttempts, 3);
+  assert.equal(recovered.authenticated, true);
+  assert.equal(recovered.authSource, 'oauth');
+  assert.equal(recovered.credentialScope, 'system-shared');
+  assert.equal(fs.readFileSync(systemAuth, 'utf8'), bytes);
+});
+
+test('hostCoordinatorDeps wires retryCodexSharedAuthLink and publishes OAuth recovery state', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const calls = [];
+  const published = [];
+  const deps = hostCoordinatorDeps({
+    deps: {
+      getMaker: () => ({
+        getSession: () => undefined,
+        async getAgentAuthState(agentKind, options) {
+          calls.push([agentKind, options]);
+          return { authenticated: true, authSource: 'oauth', credentialScope: 'system-shared' };
+        },
+      }),
+      readSession: async () => ({}),
+    },
+    executor: {
+      send: async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true }),
+      steer: async () => {},
+      abort: async () => {},
+      closeRuntime: async () => {},
+      isRunning: () => false,
+      isSettling: () => false,
+      reconcileIdle: () => false,
+      beforeDispatchUserTurn: async () => {},
+      onUndispatchedUserTurn: () => {},
+      persistTerminalSendError: () => {},
+      autoResumeHistory: () => ({ getLastAssistantTranscriptUuid: () => undefined }),
+      onPersistedSendRejected: () => {},
+    },
+    coordinator: () => ({}),
+    scheduleBridge: () => ({
+      onPersistedSendRejected: () => {},
+      recoverySourceClientId: () => undefined,
+      modelFallbackAllowed: () => false,
+      rejectStartup: () => {},
+    }),
+    assertCurrent: () => {},
+    mayStartQueuedDispatch: () => true,
+    noteAborting: () => {},
+    publish: () => {},
+    publishAuthStateChanged: payload => published.push(payload),
+    persist: async () => {},
+    flushed: async () => {},
+    loadQueueSnapshot: async () => [],
+    restoreQueueAttachments: async () => {},
+    sealDiscardedInput: () => {},
+    afterSnapshot: () => {},
+    attachmentOwnership: {},
+    acceptedCallbacks: { run: async () => {}, settle: async () => {}, rollback: async () => {} },
+    schedulePreparations: new Map(),
+    scheduleDiscardWatchers: new Map(),
+    autoResume: {
+      createUserMessage: async () => ({}),
+      resetForExplicitStop: () => {},
+      settleUndispatchedInterruptedAutoResume: () => {},
+      autoResumeBookkeeping: {
+        markReplacementDispatching: () => {},
+        rollbackReplacementPreview: () => {},
+        stashSuppressedError: () => {},
+        surfaceSuppressedErrorForRetry: () => {},
+        flushSuppressedErrorForRetry: () => {},
+      },
+    },
+    rollover: () => null,
+    noteQuietArchiveUserAction: () => {},
+    takeQuietHandoff: () => undefined,
+  });
+
+  await deps.retryCodexSharedAuthLink?.();
+  assert.deepEqual(calls, [['codex', { retrySharedLink: true }]]);
+  assert.deepEqual(published, [{
+    agentKind: 'codex',
+    authenticated: true,
+    authSource: 'oauth',
+    credentialScope: 'system-shared',
+  }]);
 });
