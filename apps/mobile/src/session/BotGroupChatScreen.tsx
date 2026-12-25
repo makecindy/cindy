@@ -403,6 +403,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const jumpAttempts = useRef(0);
   const positionsFromReading = useRef(false);
   const viewportIntent = useRef(0);
+  const tailFrame = useRef<number | null>(null);
   const messagePositions = useRef(new Map<string, number>());
   const messageHeights = useRef(new Map<string, number>());
   const returnAnchor = useRef<{ owner: string; reading: BotGroupUnreadWindow; readingMode: boolean; id: string; offset: number } | null>(null);
@@ -1479,6 +1480,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       setJumpTarget('');
     }
+    if (mainGroupTimeline && chat.server) stayAtLatestScopeRef.current = readingVisitScope;
     if (separate) showLatestWindow();
     else if (candidateStart !== null || beforeVerification) {
       if (beforeVerification) {
@@ -1523,7 +1525,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(input.attachmentOrder ? { attachmentOrder: input.attachmentOrder } : {}),
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
-      if (!waitingForRead || viewportIntent.current === intent) followSentMessageRef.current(waitingForRead);
+      if (viewportIntent.current === intent) followSentMessageRef.current(waitingForRead);
       if (quote) setReplyTo(current => current === quote ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
@@ -1567,7 +1569,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const atBottom = !separate && distance < STICK_TO_BOTTOM_PX;
     if (atBottom) jumpingToBottom.current = false;
     if (stickToBottom.current) mentionPositionLocked.current = false;
-    if (!visit.awaitingEntryLayout && !locatingMention.current && !mentionPositionLocked.current) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
+    if ((tailFrame.current === null || processUserScrolling.current) && !visit.awaitingEntryLayout && !locatingMention.current && !mentionPositionLocked.current) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
     updateAwayFromBottom(processViewport.inspecting.current || !atBottom);
     if (visit.entrySettled) visit.threadReadDeferred = false;
     acknowledge();
@@ -1676,8 +1678,28 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     };
   }, [separate, page.loaded, waitingForEntryPosition, latestGroup, warmLatestOwner, warmLatestKey]);
   const showWarmLatest = separate && page.loaded && !waitingForEntryPosition && !!latestGroup && warmLatestOwner === warmLatestKey;
-  const latestEntryMessageId = isReading ? null : visit.entryMessageId;
+  const latestEntryMessageId = isReading || reading.dismissed ? null : visit.entryMessageId;
   const latestOpenAtEnd = isReading || reading.dismissed || (!!threadRootId && !messageId && !visit.entryMessageId);
+  useLayoutEffect(() => () => {
+    if (tailFrame.current !== null) cancelAnimationFrame(tailFrame.current);
+    tailFrame.current = null;
+  }, [viewportOwner, focused, isReading, latestEntryMessageId]);
+  const followLatestLayout = () => {
+    if (Platform.OS !== 'android' || !mainGroupTimeline) {
+      jumpingToBottom.current = true;
+      scrollRef.current?.scrollToEnd({ animated: false });
+      return;
+    }
+    if (tailFrame.current !== null) return;
+    const intent = viewportIntent.current;
+    tailFrame.current = requestAnimationFrame(() => {
+      tailFrame.current = null;
+      if (intent !== viewportIntent.current || readingModeRef.current || processUserScrolling.current
+        || !stickToBottom.current || processViewport.inspecting.current || !scrollRef.current) return;
+      jumpingToBottom.current = true;
+      scrollRef.current.scrollToEnd({ animated: false });
+    });
+  };
   const latestScrollHandlersRef = useRef({
     onScroll: (_event: NativeSyntheticEvent<NativeScrollEvent>) => {},
     onScrollEndDrag: (_event: NativeSyntheticEvent<NativeScrollEvent>) => {},
@@ -1757,8 +1779,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       previewVisibility.setHeight(event.nativeEvent.layout.height);
       if (!separate && focused && stickToBottom.current && !processUserScrolling.current
         && viewport.current.contentHeight > event.nativeEvent.layout.height) {
-        jumpingToBottom.current = true;
-        scrollRef.current?.scrollToEnd({ animated: false });
+        followLatestLayout();
       }
       updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
       acknowledge();
@@ -1773,8 +1794,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       viewport.current.contentHeight = height;
       viewport.current.measuredGroup = group;
       if (!separate && focused && stickToBottom.current && !processUserScrolling.current) {
-        jumpingToBottom.current = true;
-        scrollRef.current?.scrollToEnd({ animated: false });
+        followLatestLayout();
       } else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
         if (personalLocate.current !== jumpTarget) scrollToGroupMessage(scrollRef.current, jumpTarget);
       }
@@ -1997,7 +2017,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
               <MessageListVisibilityContext.Provider value={latestPreviewVisibility}>
               <GroupTimelineScrollContext.Provider value={latestTimelineScroll}>
                 <BotGroupTimeline
-                  key={viewportOwner + '/' + (isReading || reading.dismissed ? 'latest' : (visit.entryMessageId ?? '') + (visit.threadEntryRevision ? '/' + visit.threadEntryRevision : ''))}
+                  key={viewportOwner + '/' + (latestEntryMessageId ? 'entry/' + latestEntryMessageId + '/' + (visit.threadEntryRevision ?? 0) : 'latest')}
                   {...commonTimelineProps}
                   group={latestGroup}
                   earlierRead={false}

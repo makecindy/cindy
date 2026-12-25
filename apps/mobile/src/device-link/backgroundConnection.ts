@@ -149,7 +149,14 @@ export function createBackgroundConnection(
     options.stop();
   };
 
-  const scheduleGraceStop = (captured: number, delayMs: number) => {
+  const scheduleGraceStop = (
+    captured: number,
+    delayMs: number,
+    transitionBudgetMs = Math.max(
+      BACKGROUND_TRANSITION_TIMEOUT_MS,
+      options.graceMs + options.releaseWaitMs,
+    ),
+  ) => {
     clearStopTimers();
     const scheduleRevision = stopScheduleRevision;
     stopTimer = setTimeout(() => {
@@ -168,10 +175,7 @@ export function createBackgroundConnection(
       const topicReleases = options.releaseTopics();
       const releases = Promise.allSettled([...topicReleases, ...transitions]);
       const remainingTransitionMs = transitions.length
-        ? Math.max(
-            0,
-            BACKGROUND_TRANSITION_TIMEOUT_MS - (Date.now() - backgroundAt!),
-          )
+        ? Math.max(0, transitionBudgetMs - (Date.now() - backgroundAt!))
         : 0;
       const boundedWait = new Promise<void>((resolve) => {
         releaseTimer = setTimeout(
@@ -303,7 +307,14 @@ export function createBackgroundConnection(
             0,
             backgroundAt! + stopDelayFromBackground - Date.now(),
           );
-          scheduleGraceStop(captured, remainingDelayMs);
+          scheduleGraceStop(
+            captured,
+            remainingDelayMs,
+            Math.max(
+              BACKGROUND_TRANSITION_TIMEOUT_MS,
+              stopDelayFromBackground + options.releaseWaitMs,
+            ),
+          );
           report("keepalive-granted", { budgetMs: stopDelayFromBackground });
         }).catch(() => undefined);
       };

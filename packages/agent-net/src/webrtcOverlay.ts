@@ -408,7 +408,8 @@ export class AgentNetWebRtcOverlay {
     const { deviceId, failures, negotiationFailures } = peer;
     this.detachedRetries.delete(deviceId);
     if (this.options.role !== 'initiator' || !failures) return;
-    const retryAt = peer.retryAt ?? this.now();
+    const retryAt = peer.retryAt
+      ?? (peer.attempt ? this.now() + this.computeFailureRetryDelayMs(failures, '') : this.now());
     if (this.detachedRetries.size >= 128) {
       const oldest = this.detachedRetries.keys().next().value;
       if (oldest !== undefined) this.detachedRetries.delete(oldest);
@@ -1287,7 +1288,9 @@ export class AgentNetWebRtcOverlay {
 
   private computeFailureRetryDelayMs(failures: number, reason: string): number {
     let effectiveFailures = Math.max(1, failures);
-    if (reason === 'negotiation-timeout' && failures >= 2) {
+    if (reason === 'peer-closed' && failures >= 2) {
+      effectiveFailures = failures + 2;
+    } else if (reason === 'negotiation-timeout' && failures >= 2) {
       const nat = this.options.natProfile?.();
       if (
         nat &&
