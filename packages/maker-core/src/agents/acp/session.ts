@@ -380,7 +380,10 @@ export class AcpAccountError extends Error {
         ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login'
         : 'The plugin engine service is currently overloaded');
     this.name = 'AcpAccountError';
-    this.signals = acpCindyErrorSignals(classified);
+    this.signals = {
+      ...acpCindyErrorSignals(classified),
+      ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
+    };
   }
 }
 
@@ -2677,6 +2680,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
