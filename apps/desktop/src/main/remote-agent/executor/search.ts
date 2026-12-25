@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
+
+import { readLfLines } from '@cindy/file-browser-core';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LINE_CHARS = 500;
@@ -75,9 +76,8 @@ export async function piGrep(
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(rgPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal, windowsHide: true });
-    const reader = readline.createInterface({ input: child.stdout });
     let stopped = false;
-    reader.on('line', (raw) => {
+    const reader = readLfLines(child.stdout, (raw) => {
       if (stopped) return;
       let event: RgEvent;
       try {

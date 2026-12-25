@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 
+import { readLfLines } from '@cindy/file-browser-core';
 import { getDefaultImageResizer } from '@cindy/maker-core';
 
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
@@ -167,8 +168,7 @@ export function createRipgrepRunner(rgPath: string): RipgrepRunner {
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;
-    const reader = readline.createInterface({ input: child.stdout });
-    reader.on('line', (line) => {
+    const reader = readLfLines(child.stdout, (line) => {
       if (stopped) return;
       lines.push(line);
       if (lines.length >= maxLines) {

@@ -122,7 +122,7 @@ export interface SearcherLogger {
   error(msg: string, meta?: Record<string, unknown>): void;
 }
 
-function readLfLines(input: Readable, onLine: (line: string) => void): { close(): void } {
+export function readLfLines(input: Readable, onLine: (line: string) => void): { close(): void } {
   let parts: string[] = [];
   let closed = false;
   const onData = (chunk: string) => {
@@ -134,9 +134,14 @@ function readLfLines(input: Readable, onLine: (line: string) => void): { close()
       start = end + 1;
       onLine(line);
     }
-    parts.push(chunk.slice(start));
+    if (!closed && start < chunk.length) parts.push(chunk.slice(start));
   };
-  const onEnd = () => onLine(parts.join(''));
+  const onEnd = () => {
+    if (closed || parts.length === 0) return;
+    const line = parts.join('');
+    parts = [];
+    onLine(line);
+  };
   input.setEncoding('utf8');
   input.on('data', onData);
   input.on('end', onEnd);
