@@ -403,6 +403,7 @@ function botTaskDispatchHarness(
       wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
+    awaitAgentInputQueueSnapshotPersistence: asyncNoop,
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     agentSwitchPending: new Map(),
     notifyAgentIslandUserPrompt: noop,
@@ -717,6 +718,29 @@ it('releases the remote follow-up receipt when the real send path fails to read 
   expect(abandon).toHaveBeenCalledExactlyOnceWith('fixture');
   expect(released).toBe(true);
   expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+});
+
+it('awaits queue snapshot persistence before acknowledging a plain queued delivery', async () => {
+  let release!: () => void;
+  const persisted = new Promise<void>(resolve => { release = resolve; });
+  const awaitPersistence = vi.fn(() => persisted);
+  const enqueue = vi.fn(async () => undefined);
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+    captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+    enqueueSendToSessionMessage: enqueue,
+    awaitAgentInputQueueSnapshotPersistence: awaitPersistence,
+  });
+  let settled = false;
+  const pending = h.sendToSession({ targetSessionId: 'child', message: 'Follow up' }).then(result => {
+    settled = true;
+    return result;
+  });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  expect(awaitPersistence).toHaveBeenCalledWith('child');
+  expect(settled).toBe(false);
+  release();
+  await expect(pending).resolves.toMatchObject({ ok: true, wakeKind: 'queued' });
 });
 
 it('stamps plugin Host input without a dispatcher task and preserves target permissions', async () => {
