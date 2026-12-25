@@ -45,6 +45,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 import { agentNetMediaCacheScope } from '../device-link/agentNetMediaRouting.js';
 import { resolveCompatMp4ForFile } from '../device-link/videoCompatCacheCore.js';
 import {
+  cancelCoordinatedExportJob,
   createExportUploadCoordinator,
   startCoordinatedExportJob,
   type ExportJobState,
@@ -124,6 +125,7 @@ interface RemoteOpArgs {
   caseSensitive?: boolean;
   maxMatches?: number;
   transferId?: string;
+  subscriptionId?: string;
   maxBytes?: number;
   videoCompat?: 'mp4';
   reusable?: boolean;
@@ -659,7 +661,8 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           jobs: exportJobs,
           setTerminal: setExportJobTerminal,
           assertCurrent,
-          resolveCompat: (filePath) => resolveCompatMp4ForFile(filePath, undefined),
+          resolveCompat: (filePath, signal) =>
+            resolveCompatMp4ForFile(filePath, undefined, undefined, signal),
           upload: (filePath, opts) => uploadLocalFile(filePath, opts),
           onError: (transferId, err) => log.warn('exportFile upload failed', { transferId }, err),
         });
@@ -680,6 +683,9 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         ...(job.mimeType ? { mimeType: job.mimeType } : {}),
       };
     }
+    case 'exportFileCancel':
+      cancelCoordinatedExportJob(exportJobs, args.transferId ?? '', args.subscriptionId ?? '');
+      return { ok: true as const };
     case 'exportDirStart': {
       const ctx = getDeviceLinkInvokeContext();
       if (!ctx?.controllerDeviceId || ctx.sharedTask) return bad('REMOTE_UNSUPPORTED');

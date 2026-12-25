@@ -20,7 +20,7 @@ import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
-import { FILE_BROWSER_REMOTE_OP_CHANNEL } from '@cindy/device-link';
+import { FILE_BROWSER_REMOTE_OP_CHANNEL, withFileExportCancel } from '@cindy/device-link';
 
 import { createLogger } from '../logger.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
@@ -230,6 +230,7 @@ async function fetchRemoteBigFile(
               const start = await deviceOpInvoke<{
                 ok: boolean;
                 transferId?: string;
+                subscriptionId?: string;
                 message?: string;
               }>(deviceId, {
                 op: 'exportFileStart',
@@ -240,53 +241,66 @@ async function fetchRemoteBigFile(
               if (!start?.ok || !start.transferId) {
                 throw new Error(start?.message ?? 'exportFileStart failed on remote device');
               }
-              const deadline = Date.now() + 30 * 60_000;
-              let key: string | null = null;
-              let transientFails = 0;
-              for (;;) {
-                await new Promise((r) => setTimeout(r, 1500));
-                if (transferSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
-                if (Date.now() > deadline) throw new Error('remote upload timed out (30min)');
-                let st: {
-                  ok: boolean;
-                  state?: string;
-                  key?: string;
-                  message?: string;
-                  uploaded?: number;
-                };
-                try {
-                  st = await deviceOpInvoke<{
-                    ok: boolean;
-                    state?: string;
-                    key?: string;
-                    message?: string;
-                    uploaded?: number;
-                  }>(deviceId, {
-                    op: 'exportFileStatus',
+              const { transferId, subscriptionId } = start;
+              return withFileExportCancel(
+                transferSignal,
+                () =>
+                  deviceOpInvoke(deviceId, {
+                    op: 'exportFileCancel',
                     workdir: args.workdir,
-                    transferId: start.transferId,
-                  });
-                  transientFails = 0;
-                } catch (err) {
-                  const msg = String(err);
-                  if (isTransientDeviceExportStatusError(err) && ++transientFails <= 20) {
-                    log.debug('exportFileStatus transient failure, retrying', {
-                      fails: transientFails,
-                      msg,
-                    });
-                    continue;
+                    transferId,
+                    ...(subscriptionId ? { subscriptionId } : {}),
+                  }),
+                async () => {
+                  const deadline = Date.now() + 30 * 60_000;
+                  let key: string | null = null;
+                  let transientFails = 0;
+                  for (;;) {
+                    await new Promise((r) => setTimeout(r, 1500));
+                    if (transferSignal?.aborted) throw new Error('FILE_PEER_CANCELLED');
+                    if (Date.now() > deadline) throw new Error('remote upload timed out (30min)');
+                    let st: {
+                      ok: boolean;
+                      state?: string;
+                      key?: string;
+                      message?: string;
+                      uploaded?: number;
+                    };
+                    try {
+                      st = await deviceOpInvoke<{
+                        ok: boolean;
+                        state?: string;
+                        key?: string;
+                        message?: string;
+                        uploaded?: number;
+                      }>(deviceId, {
+                        op: 'exportFileStatus',
+                        workdir: args.workdir,
+                        transferId,
+                      });
+                      transientFails = 0;
+                    } catch (err) {
+                      const msg = String(err);
+                      if (isTransientDeviceExportStatusError(err) && ++transientFails <= 20) {
+                        log.debug('exportFileStatus transient failure, retrying', {
+                          fails: transientFails,
+                          msg,
+                        });
+                        continue;
+                      }
+                      throw err;
+                    }
+                    if (!st?.ok) throw new Error(st?.message ?? 'exportFileStatus failed');
+                    if (st.state === 'error') throw new Error(st.message ?? 'remote upload failed');
+                    if (st.state === 'done' && st.key) {
+                      key = st.key;
+                      break;
+                    }
+                    progress(Math.min(st.uploaded ?? 0, args.size), args.size, 'upload');
                   }
-                  throw err;
-                }
-                if (!st?.ok) throw new Error(st?.message ?? 'exportFileStatus failed');
-                if (st.state === 'error') throw new Error(st.message ?? 'remote upload failed');
-                if (st.state === 'done' && st.key) {
-                  key = st.key;
-                  break;
-                }
-                progress(Math.min(st.uploaded ?? 0, args.size), args.size, 'upload');
-              }
-              return { ossKey: key, size: args.size, mimeType: 'application/octet-stream' };
+                  return { ossKey: key, size: args.size, mimeType: 'application/octet-stream' };
+                },
+              );
             },
             signal: transferSignal,
             onProgress: progress,

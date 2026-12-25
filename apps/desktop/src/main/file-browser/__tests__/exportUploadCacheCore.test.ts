@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  cancelCoordinatedExportJob,
   createExportUploadCoordinator,
   createSingleFlightMap,
   startCoordinatedExportJob,
@@ -240,5 +241,87 @@ describe('exportUploadCacheCore', () => {
     });
     await vi.waitFor(() => expect(jobs.get(guarded.transferId)?.state).toBe('error'));
     expect(coordinator.lookupReusable('r-guard')).toBeNull();
+  });
+
+  it.each(['one-cancelled', 'all-cancelled'] as const)(
+    'stops a shared upload only after every subscriber cancels: %s',
+    async (mode) => {
+      const coordinator = createExportUploadCoordinator<ExportJobState>();
+      const jobs = new Map<string, ExportJobState>();
+      const uploads: Array<{ signal: AbortSignal; finish: () => void }> = [];
+      const onError = vi.fn();
+      const start = () =>
+        startCoordinatedExportJob(coordinator, {
+          ownerScope: 'owner-1',
+          dedupKey: 'shared-key',
+          reuseKey: 'shared-reuse',
+          realAbs: '/repo/large.mp4',
+          initialSize: 100,
+          mtimeMs: 1,
+          reusable: true,
+          jobs,
+          setTerminal: (id, job) => jobs.set(id, job),
+          resolveCompat: async () => null,
+          onError,
+          upload: (_path, { signal }) =>
+            new Promise((resolve, reject) => {
+              uploads.push({
+                signal,
+                finish: () => resolve({ key: 'oss/shared', size: 100, contentType: 'video/mp4' }),
+              });
+              signal.addEventListener('abort', () => reject(new Error('UPLOAD_CANCELLED')));
+            }),
+        });
+      const first = start();
+      const second = start();
+      expect(second.transferId).toBe(first.transferId);
+      expect(second.subscriptionId).not.toBe(first.subscriptionId);
+      expect(uploads).toHaveLength(1);
+
+      cancelCoordinatedExportJob(jobs, first.transferId, first.subscriptionId!);
+      cancelCoordinatedExportJob(jobs, first.transferId, first.subscriptionId!);
+      cancelCoordinatedExportJob(jobs, first.transferId, '');
+      expect(uploads[0].signal.aborted).toBe(false);
+
+      if (mode === 'one-cancelled') {
+        uploads[0].finish();
+        await vi.waitFor(() => expect(jobs.get(second.transferId)?.state).toBe('done'));
+        expect(jobs.get(second.transferId)?.key).toBe('oss/shared');
+        return;
+      }
+
+      cancelCoordinatedExportJob(jobs, second.transferId, second.subscriptionId!);
+      expect(uploads[0].signal.aborted).toBe(true);
+      const restarted = start();
+      expect(restarted.transferId).not.toBe(first.transferId);
+      expect(uploads).toHaveLength(2);
+      await vi.waitFor(() => expect(jobs.get(first.transferId)?.state).toBe('error'));
+      expect(onError).not.toHaveBeenCalled();
+      expect(coordinator.findInFlight('shared-key')).toBe(restarted.transferId);
+      uploads[1].finish();
+      await vi.waitFor(() => expect(jobs.get(restarted.transferId)?.state).toBe('done'));
+    },
+  );
+
+  it('does not start uploading when the export is cancelled during video conversion', async () => {
+    const jobs = new Map<string, ExportJobState>();
+    const upload = vi.fn(async () => ({ key: 'oss/unused', size: 1, contentType: 'video/mp4' }));
+    const started = startCoordinatedExportJob(createExportUploadCoordinator<ExportJobState>(), {
+      ownerScope: 'owner-1',
+      dedupKey: 'k',
+      reuseKey: 'r',
+      realAbs: '/repo/clip.webm',
+      initialSize: 100,
+      mtimeMs: 1,
+      videoCompat: 'mp4',
+      jobs,
+      setTerminal: (id, job) => jobs.set(id, job),
+      resolveCompat: (_path, signal) =>
+        new Promise((resolve) => signal.addEventListener('abort', () => resolve(null))),
+      upload,
+    });
+    cancelCoordinatedExportJob(jobs, started.transferId, started.subscriptionId!);
+    await vi.waitFor(() => expect(jobs.get(started.transferId)?.state).toBe('error'));
+    expect(upload).not.toHaveBeenCalled();
   });
 });

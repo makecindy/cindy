@@ -1880,7 +1880,7 @@ export function createMobileMakerTransport({
       readBytes: async (workdir, relPath, signal, beforeInvoke, options) => {
         assertFileReadActive(signal);
         const retryOp = <T>(args: Record<string, unknown>) =>
-          withTransientRemoteRetry(async () => {
+          args.op === "exportFileCancel" ? fileOp<T>(args) : withTransientRemoteRetry(async () => {
             assertFileReadActive(signal);
             await beforeInvoke?.();
             assertFileReadActive(signal);

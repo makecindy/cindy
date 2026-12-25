@@ -485,6 +485,40 @@ describe('file-browser device-op', () => {
     expect(uploadMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each([1, 2])('exportFileCancel stops the source upload once all %i callers cancel', async (callers) => {
+    uploadMock.mockImplementationOnce(
+      (_path, opts) =>
+        new Promise((_resolve, reject) => {
+          (opts as { signal?: AbortSignal }).signal?.addEventListener('abort', () =>
+            reject(new Error('UPLOAD_CANCELLED')),
+          );
+        }),
+    );
+    const started: Array<{ transferId: string; subscriptionId: string }> = [];
+    for (let i = 0; i < callers; i += 1) {
+      started.push(
+        (await handleRemoteOp({
+          op: 'exportFileStart',
+          workdir,
+          relPath: 'src/a.ts',
+          reusable: callers > 1,
+        })) as { transferId: string; subscriptionId: string },
+      );
+    }
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    const { signal } = uploadMock.mock.calls[0][1] as { signal: AbortSignal };
+    for (const { transferId, subscriptionId } of started) {
+      expect(signal.aborted).toBe(false);
+      expect(
+        await handleRemoteOp({ op: 'exportFileCancel', workdir, transferId, subscriptionId }),
+      ).toEqual({ ok: true });
+    }
+    expect(signal.aborted).toBe(true);
+    expect(
+      await handleRemoteOp({ op: 'exportFileStatus', workdir, transferId: started[0].transferId }),
+    ).toMatchObject({ ok: true, state: 'error' });
+  });
+
   it('rejects growth beyond the snapshot budget before export and forwards valid bounds', async () => {
     await fsWriteFile(path.join(workdir, 'grown.txt'), '12345');
     expect(

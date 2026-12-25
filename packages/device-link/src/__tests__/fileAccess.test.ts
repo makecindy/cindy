@@ -378,4 +378,65 @@ describe("shared file read policy", () => {
       vi.useRealTimers();
     }
   });
+  it.each(["accepted", "send-failed", "unsupported", "pending", "status-failed"] as const)(
+    "notifies the source and keeps the cancellation error when an export is cancelled mid-upload: %s",
+    async (mode) => {
+      const abort = new AbortController();
+      const calls: Record<string, unknown>[] = [];
+      const subscription = mode === "unsupported" ? {} : { subscriptionId: "sub-1" };
+      const invoke = async (args: Record<string, unknown>): Promise<unknown> => {
+        calls.push(args);
+        if (args.op === "exportFileStart")
+          return { ok: true, transferId: "exp-1", size: 9000, ...subscription };
+        if (args.op === "exportFileStatus") {
+          abort.abort();
+          if (mode === "status-failed") throw new Error("DEVICE_OFFLINE");
+          return { ok: true, state: "uploading", size: 9000, uploaded: 100 };
+        }
+        if (mode === "send-failed") throw new Error("DEVICE_OFFLINE");
+        if (mode === "pending") return new Promise(() => undefined);
+        return mode === "unsupported"
+          ? { ok: false, message: "unknown op: exportFileCancel" }
+          : { ok: true };
+      };
+      await expect(
+        exportDeviceFile(
+          <T,>(args: Record<string, unknown>) => invoke(args) as Promise<T>,
+          "/repo",
+          "large.bin",
+          abort.signal,
+        ),
+      ).rejects.toThrow("FILE_PEER_CANCELLED");
+      expect(calls.map((call) => call.op)).toEqual([
+        "exportFileStart",
+        "exportFileStatus",
+        "exportFileCancel",
+      ]);
+      expect(calls[2]).toEqual({
+        op: "exportFileCancel",
+        workdir: "/repo",
+        transferId: "exp-1",
+        ...subscription,
+      });
+    },
+  );
+  it("notifies the source when cancellation arrives before the export start response", async () => {
+    const abort = new AbortController();
+    const calls: Record<string, unknown>[] = [];
+    const invoke = async (args: Record<string, unknown>): Promise<unknown> => {
+      calls.push(args);
+      if (args.op !== "exportFileStart") return { ok: true };
+      abort.abort();
+      return { ok: true, transferId: "exp-1", subscriptionId: "sub-1", size: 9000 };
+    };
+    await expect(
+      exportDeviceFile(
+        <T,>(args: Record<string, unknown>) => invoke(args) as Promise<T>,
+        "/repo",
+        "large.bin",
+        abort.signal,
+      ),
+    ).rejects.toThrow("FILE_PEER_CANCELLED");
+    expect(calls.map((call) => call.op)).toEqual(["exportFileStart", "exportFileCancel"]);
+  });
 });

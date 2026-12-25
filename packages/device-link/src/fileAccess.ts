@@ -159,6 +159,27 @@ export interface ExportDeviceFileOptions {
   skipCache?: boolean;
 }
 
+export async function withFileExportCancel<T>(
+  signal: AbortSignal | undefined,
+  cancel: () => Promise<unknown>,
+  run: () => Promise<T>,
+): Promise<T> {
+  const notify = () => {
+    void Promise.resolve().then(cancel).catch(() => undefined);
+  };
+  if (signal?.aborted) notify();
+  assertFileReadActive(signal);
+  signal?.addEventListener("abort", notify, { once: true });
+  try {
+    return await run();
+  } catch (error) {
+    assertFileReadActive(signal);
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", notify);
+  }
+}
+
 export async function exportDeviceFile(
   invoke: <T>(args: Record<string, unknown>) => Promise<T>,
   workdir: string,
@@ -171,6 +192,7 @@ export async function exportDeviceFile(
   const start = await invoke<{
     ok: boolean;
     transferId: string;
+    subscriptionId?: string;
     size: number;
     message?: string;
   }>({
@@ -181,49 +203,63 @@ export async function exportDeviceFile(
     ...(options?.reusable ? { reusable: true } : {}),
     ...(options?.skipCache ? { skipCache: true } : {}),
   });
-  assertFileReadActive(signal);
-  if (!start.ok) throw new Error(start.message ?? "FILE_EXPORT_FAILED");
-  const deadline = Date.now() + 30 * 60_000;
-  for (;;) {
+  if (!start.ok) {
     assertFileReadActive(signal);
-    const status = await invoke<{
-      ok: boolean;
-      state: string;
-      key?: string;
-      message?: string;
-      size?: number;
-      uploaded?: number;
-      mimeType?: string;
-    }>({ op: "exportFileStatus", workdir, transferId: start.transferId });
-    assertFileReadActive(signal);
-    if (!status.ok || status.state === "error")
-      throw new Error(status.message ?? "FILE_EXPORT_FAILED");
-    const totalSize =
-      typeof status.size === "number" && Number.isFinite(status.size) && status.size > 0
-        ? status.size
-        : start.size;
-    if (
-      status.state === "uploading" &&
-      typeof status.uploaded === "number" &&
-      Number.isFinite(status.uploaded) &&
-      totalSize > 0
-    )
-      onProgress?.(
-        Math.min(Math.max(0, status.uploaded), totalSize),
-        totalSize,
-      );
-    if (status.state === "done" && status.key)
-      return {
-        ossKey: status.key,
-        size: totalSize,
-        mimeType:
-          typeof status.mimeType === "string" && status.mimeType.length > 0
-            ? status.mimeType
-            : "application/octet-stream",
-      };
-    if (Date.now() > deadline) throw new Error("FILE_EXPORT_TIMEOUT");
-    await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    throw new Error(start.message ?? "FILE_EXPORT_FAILED");
   }
+  return withFileExportCancel(
+    signal,
+    () =>
+      invoke({
+        op: "exportFileCancel",
+        workdir,
+        transferId: start.transferId,
+        ...(start.subscriptionId ? { subscriptionId: start.subscriptionId } : {}),
+      }),
+    async () => {
+      const deadline = Date.now() + 30 * 60_000;
+      for (;;) {
+        assertFileReadActive(signal);
+        const status = await invoke<{
+          ok: boolean;
+          state: string;
+          key?: string;
+          message?: string;
+          size?: number;
+          uploaded?: number;
+          mimeType?: string;
+        }>({ op: "exportFileStatus", workdir, transferId: start.transferId });
+        assertFileReadActive(signal);
+        if (!status.ok || status.state === "error")
+          throw new Error(status.message ?? "FILE_EXPORT_FAILED");
+        const totalSize =
+          typeof status.size === "number" && Number.isFinite(status.size) && status.size > 0
+            ? status.size
+            : start.size;
+        if (
+          status.state === "uploading" &&
+          typeof status.uploaded === "number" &&
+          Number.isFinite(status.uploaded) &&
+          totalSize > 0
+        )
+          onProgress?.(
+            Math.min(Math.max(0, status.uploaded), totalSize),
+            totalSize,
+          );
+        if (status.state === "done" && status.key)
+          return {
+            ossKey: status.key,
+            size: totalSize,
+            mimeType:
+              typeof status.mimeType === "string" && status.mimeType.length > 0
+                ? status.mimeType
+                : "application/octet-stream",
+          };
+        if (Date.now() > deadline) throw new Error("FILE_EXPORT_TIMEOUT");
+        await new Promise<void>((resolve) => setTimeout(resolve, 700));
+      }
+    },
+  );
 }
 
 export function createFileReadQueue() {
