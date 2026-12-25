@@ -305,8 +305,9 @@ export class RemoteDaemonServer {
     this.clearUpstreamUpgradeTimer();
     if (!wasUpgrading) return;
     if (options?.reconcileCapabilities) {
+      const upstream = this.upstream;
       this.edgeManager?.reconcileUpstreamCapabilities(
-        this.upstream ? [...this.upstream.capabilities] : [],
+        upstream && upstream.ws.readyState === upstream.ws.OPEN ? [...upstream.capabilities] : [],
       );
     }
     if (options?.emitState) {
@@ -1198,7 +1199,7 @@ export class RemoteDaemonServer {
       this.rejectPendingOutboundPreSendChecks('Upstream disconnected during outbound pre-send verification', ws);
       if (this.upstream?.ws === ws) {
         const resume = this.upstream.desktopSession;
-        this.expireUpstreamUpgradingIfElapsed();
+        const expired = this.expireUpstreamUpgradingIfElapsed();
         this.upstream = null;
         if (resume) this.edgeManager?.setStandby(false);
         this.upstreamDetachedAt = this.now();
@@ -1209,7 +1210,7 @@ export class RemoteDaemonServer {
           ? 'CINDY_APP_UPGRADING'
           : 'CINDY_UPSTREAM_DISCONNECTED';
         this.rejectPendingUpstreamInvokes(reason);
-        if (!this.upstreamUpgrading) {
+        if (!this.upstreamUpgrading && !expired) {
           this.edgeManager?.reconcileUpstreamCapabilities([]);
         }
       }
