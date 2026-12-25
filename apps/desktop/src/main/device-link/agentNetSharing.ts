@@ -25,7 +25,7 @@ import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
-import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
+import { agentNetMediaPeerUnavailable, type AgentNetMediaFailureReason } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute } from './agentNetMediaRouteStore.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { relayDataPath, secureStorageAvailable, readRelayConfig } from './selfHostedRelayConfig.js';
@@ -930,6 +930,11 @@ function mediaSlot(route: AgentNetSharingRoute, memberId = route.memberId): stri
     route.kind === 'provider-share' ? memberId ?? null : null])).digest('hex').slice(0, 32);
   return [bytes.slice(0, 8), bytes.slice(8, 12), bytes.slice(12, 16), bytes.slice(16, 20), bytes.slice(20)].join('-');
 }
+function sharingTargetMissingReason(route: AgentNetSharingRoute, grant: AgentNetClient['delegation'], scopedConnection: boolean): AgentNetMediaFailureReason {
+  if (grant && Math.min(grant.expiresAt, grant.issuerCertificate.expiresAt) <= Date.now()) return 'SHARE_GRANT_EXPIRED';
+  const primaryConnection = binding?.via.get(keyOf(route.kind, route.resourceId)) === 'primary' && agentNetRelayConnected() === true;
+  return scopedConnection || primaryConnection ? 'SHARE_TARGET_MISSING' : 'SHARE_SOCKET_MISSING';
+}
 export function agentNetSharingMediaTarget(peer: string) {
   const task = parseSharedTaskPeer(peer), provider = parseProviderSharePeer(peer);
   if (!task && !provider) return null;
@@ -939,7 +944,7 @@ export function agentNetSharingMediaTarget(peer: string) {
   const state = owner(), live = state.sockets.get(connectionKey(route));
   const api = live?.api ?? hostClient(route), target = live?.socket.scopedPeerTarget(peer) ?? (!route.memberId ? currentAgentNetScopedTarget(peer) : null);
   if (!api) throw agentNetMediaPeerUnavailable('SHARE_CLIENT_MISSING');
-  if (!target) throw agentNetMediaPeerUnavailable(live ? 'SHARE_TARGET_MISSING' : 'SHARE_SOCKET_MISSING');
+  if (!target) throw agentNetMediaPeerUnavailable(sharingTargetMissingReason(route, live?.api.delegation, !!live));
   if (target.delegation.resourceId !== route.resourceId || target.delegation.networkId !== route.networkId) throw agentNetMediaPeerUnavailable('SHARE_TARGET_MISMATCH');
   if (!verifyDelegation(route.rootPublicKey, target.delegation)) {
     throw agentNetMediaPeerUnavailable(target.delegation.expiresAt <= Date.now() ? 'SHARE_GRANT_EXPIRED' : 'SHARE_GRANT_INVALID');
