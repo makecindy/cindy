@@ -400,4 +400,103 @@ describe('theme package installation and loading', () => {
     await expect(installThemePackage(inspected, dir)).rejects.toThrow();
     expect(fs.readFileSync(outside)).toEqual(icon);
   });
+
+  const packagesDir = () => path.join(getLocalThemesDir(), '.packages');
+  const installedEntries = (hash: string) => fs.readdirSync(packagesDir()).filter(name => name === hash || name.startsWith('.')).sort();
+
+  it.each<[string, (dir: string) => void]>([
+    ['a missing asset', dir => fs.unlinkSync(path.join(dir, 'assets/icon.png'))],
+    ['a missing manifest', dir => fs.unlinkSync(path.join(dir, 'cindy.json'))],
+    ['a missing directory', dir => fs.rmSync(path.join(dir, 'themes'), { recursive: true })],
+    ['a truncated theme', dir => fs.truncateSync(path.join(dir, 'themes/0.json'), 5)],
+    ['same-size corrupt bytes', dir => fs.writeFileSync(path.join(dir, 'assets/icon.png'), Buffer.alloc(icon.length))],
+    ['an oversized file', dir => fs.appendFileSync(path.join(dir, 'themes/1.json'), 'garbage')],
+    ['a directory in place of a file', dir => {
+      fs.unlinkSync(path.join(dir, 'assets/icon.png'));
+      fs.mkdirSync(path.join(dir, 'assets/icon.png'));
+    }],
+  ])('restores %s when the same intact package is imported again', async (_damage, breakPackage) => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const before = loadLocalThemesSync();
+    const index = fs.readFileSync(path.join(packagesDir(), 'installed.json'));
+    const target = path.join(packagesDir(), inspected.packageSha256);
+    breakPackage(target);
+
+    const again = await inspectCindyFile(path.join(root, 'mist.cindy'));
+    if (again.type !== 'theme') throw new Error('Expected theme package');
+    expect(again.packageSha256).toBe(inspected.packageSha256);
+    expect(await installThemePackage(again, dir)).toEqual(['Mist']);
+
+    expect(fs.readFileSync(path.join(target, 'themes/0.json'), 'utf8')).toBe(JSON.stringify(light));
+    expect(fs.readFileSync(path.join(target, 'themes/1.json'), 'utf8')).toBe(JSON.stringify(dark));
+    expect(fs.readFileSync(path.join(target, 'assets/icon.png'))).toEqual(icon);
+    const restored = loadLocalThemesSync();
+    expect(restored.diagnostics).toEqual([]);
+    expect(restored.themes).toEqual(before.themes.map(theme => ({ ...theme, brandRevisions: expect.any(Object) })));
+    expect(fs.readFileSync(path.join(packagesDir(), 'installed.json'))).toEqual(index);
+    expect(installedEntries(inspected.packageSha256)).toEqual([inspected.packageSha256]);
+  });
+
+  it.each(['assets/icon.png', 'assets', 'extra', '.'])('refuses to repair a damaged package whose %s is a link', async (linked) => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const target = path.join(packagesDir(), inspected.packageSha256);
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'icon.png'), 'private');
+    fs.truncateSync(path.join(target, 'themes/0.json'), 5);
+    const link = path.join(target, linked);
+    const destination = linked === 'assets/icon.png' ? path.join(outside, 'icon.png') : outside;
+    fs.rmSync(link, { recursive: true, force: true });
+    fs.symlinkSync(destination, link, process.platform === 'win32' && destination === outside ? 'junction' : undefined);
+
+    await expect(installThemePackage(inspected, dir)).rejects.toMatchObject({ code: 'invalid' });
+
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(fs.readdirSync(outside)).toEqual(['icon.png']);
+    expect(fs.readFileSync(path.join(outside, 'icon.png'), 'utf8')).toBe('private');
+    expect(installedEntries(inspected.packageSha256)).toEqual([inspected.packageSha256]);
+  });
+
+  it('puts the damaged directory back when its replacement cannot be published', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const target = path.join(packagesDir(), inspected.packageSha256);
+    fs.unlinkSync(path.join(target, 'assets/icon.png'));
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(from)).startsWith('.staging-')) throw Object.assign(new Error('Write failed'), { code: 'EIO' });
+      rename(from, to);
+    });
+    await expect(installThemePackage(inspected, dir)).rejects.toThrow('Write failed');
+    expect(fs.readdirSync(path.join(target, 'themes')).sort()).toEqual(['0.json', '1.json']);
+    expect(installedEntries(inspected.packageSha256)).toEqual([inspected.packageSha256]);
+    spy.mockRestore();
+    expect(await installThemePackage(inspected, dir)).toEqual(['Mist']);
+    expect(loadLocalThemesSync().themes).toHaveLength(2);
+  });
+
+  it('leaves the damaged package alone when the session ends or reading fails for another reason', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const target = path.join(packagesDir(), inspected.packageSha256);
+    fs.unlinkSync(path.join(target, 'assets/icon.png'));
+    await expect(installThemePackage(inspected, dir, () => {
+      if (fs.readdirSync(packagesDir()).some(name => name.startsWith('.staging-'))) throw new Error('Session changed');
+    })).rejects.toThrow('Session changed');
+    expect(fs.existsSync(path.join(target, 'assets/icon.png'))).toBe(false);
+    const open = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...rest) => {
+      if (String(file).startsWith(target + path.sep)) throw Object.assign(new Error('Too many files'), { code: 'EMFILE' });
+      return open(file, ...rest);
+    });
+    await expect(installThemePackage(inspected, dir)).rejects.toMatchObject({ code: 'EMFILE' });
+    expect(fs.existsSync(path.join(target, 'assets/icon.png'))).toBe(false);
+    expect(installedEntries(inspected.packageSha256)).toEqual([inspected.packageSha256]);
+  });
 });
