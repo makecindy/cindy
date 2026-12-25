@@ -57,7 +57,6 @@ import {
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
-  withAutomationUpdateClears,
   type AutomationsStatusFilter,
   type HostedAutomationItem,
 } from './automationsModel';
@@ -415,11 +414,7 @@ function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialD
   const handleFormSubmit = useCallback(
     async (deviceId: string, payload: RemoteScheduleWriteInput) => {
       if (formState?.mode === 'edit' && formState.item) {
-        await updateAutomation(
-          deviceId,
-          formState.item.schedule.id,
-          withAutomationUpdateClears(payload, formState.item.schedule),
-        );
+        await updateAutomation(deviceId, formState.item.schedule.id, payload);
       } else {
         await createAutomation(deviceId, payload);
       }

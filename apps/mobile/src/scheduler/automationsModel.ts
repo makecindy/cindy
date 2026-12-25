@@ -344,27 +344,25 @@ export function applyScheduleDesktopNotificationCapability(
   };
 }
 
-const AUTOMATION_UPDATE_CLEAR_KEYS = [
-  'targetSessionId', 'modelGroup', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort',
-] as const;
-
 export function withAutomationUpdateClears(
   payload: RemoteScheduleWriteInput,
-  initial?: Pick<RemoteSchedule, (typeof AUTOMATION_UPDATE_CLEAR_KEYS)[number] | 'fastMode'> | null,
+  initial?: Pick<RemoteSchedule, 'modelGroup' | 'model' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort' | 'fastMode'> | null,
+  draft?: Pick<MobileScheduleDraft, 'executionMode' | 'model' | 'modelGroup' | 'providerId' | 'modelAgentKind' | 'modelAgentDeviceId' | 'effort'> | null,
 ): RemoteScheduleWriteInput {
-  if (!initial) return payload;
-  const wire = { ...payload } as Record<string, unknown>;
+  if (!initial || !draft || draft.executionMode === 'script') return payload;
+  if (!initial.model?.trim() && !initial.modelGroup) return payload;
+  if (draft.model.trim() || draft.modelGroup) return payload;
   const clears = new Set<string>();
-  for (const key of AUTOMATION_UPDATE_CLEAR_KEYS) {
-    if (initial[key] !== undefined && wire[key] === undefined) clears.add(key);
-  }
-  const clearsModelRoute = clears.has('model') && wire.modelAgentKind === undefined;
-  if (clearsModelRoute && wire.modelAgentDeviceId === '') clears.add('modelAgentDeviceId');
+  if (initial.modelGroup) clears.add('modelGroup');
+  if (initial.model?.trim()) clears.add('model');
+  if (initial.providerId?.trim()) clears.add('providerId');
+  if (initial.modelAgentKind !== undefined) clears.add('modelAgentKind');
+  if (initial.effort?.trim()) clears.add('effort');
   if (clears.size === 0) return payload;
+  if (initial.modelAgentDeviceId !== undefined) clears.add('modelAgentDeviceId');
+  const wire = { ...payload } as Record<string, unknown>;
   for (const key of clears) wire[key] = null;
-  if (initial.fastMode && clears.has('model') && wire.modelAgentKind == null && wire.fastMode === undefined) {
-    wire.fastMode = false;
-  }
+  if (initial.fastMode && wire.fastMode === undefined) wire.fastMode = false;
   return wire as unknown as RemoteScheduleWriteInput;
 }
 
@@ -374,6 +372,7 @@ export function buildValidatedAutomationWriteInput(input: {
   cadenceTouched: boolean;
   localizer?: PresentationLocalizer;
   invalidClockMessage: string;
+  initialSchedule?: RemoteSchedule | null;
 }): { ok: true; payload: RemoteScheduleWriteInput } | { ok: false; message: string; validation?: ScheduleDraftValidation } {
   const { draft, cadence, cadenceTouched, localizer, invalidClockMessage } = input;
   if ((cadence.preset === 'daily' || cadence.preset === 'weekdays') && !isValidClockText(cadence.clock)) {
@@ -385,17 +384,17 @@ export function buildValidatedAutomationWriteInput(input: {
     return { ok: false, message: validation.message, validation };
   }
   const payload = buildMobileScheduleInput(nextDraft);
-  if (cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual') {
-    return {
-      ok: true,
-      payload: {
+  const base = cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual'
+    ? {
         ...payload,
         recurring: false,
         manual: false,
-      },
-    };
-  }
-  return { ok: true, payload };
+      }
+    : payload;
+  return {
+    ok: true,
+    payload: withAutomationUpdateClears(base, input.initialSchedule, nextDraft),
+  };
 }
 
 export function createInitialAutomationFormState(schedule?: RemoteSchedule | null): {
