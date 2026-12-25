@@ -224,7 +224,7 @@ export function useContextSheetMediaAssets(input: {
 
   const status = cached === undefined && readStatus === 'ready'
     ? 'denied'
-    : cached && (readStatus === 'idle' || readStatus === 'loading' || readStatus === 'unavailable')
+    : cached && (readStatus === 'idle' || readStatus === 'loading' || readStatus === 'unavailable' || readStatus === 'denied')
       ? 'ready'
       : readStatus;
   return { assets: cached ?? NO_ASSETS, requestPermission, status };
