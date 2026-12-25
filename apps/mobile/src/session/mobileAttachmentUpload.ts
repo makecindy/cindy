@@ -769,6 +769,7 @@ export async function uploadMobileAttachmentFromFile(
       if (!path || (attemptDirectEncryptedPeer && path === 'direct') || !peerStreamTransport(options.deviceId!)
         || !canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
         || !canUploadEncryptedMobileMedia(options.deviceId)) throw cloudFailure;
+      restartProgress();
       const attachment = await uploadBySession(false);
       if (attachment) return attachment;
       throw cloudFailure;
