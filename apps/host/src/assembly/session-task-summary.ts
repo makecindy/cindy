@@ -11,6 +11,6 @@ export const sessionTaskSummaryFamily = {
   family: 'session-task-summary',
   resultFields: {},
   bind: ctx => sessionTaskSummaryIpcBindings(ctx.sessionTaskSummary),
-  replyChannels: ['local-db:sessions:set-pinned-card-summaries'],
+  replyChannels: ['local-db:sessions:set-pinned-card-summaries', 'maker:session-recap'],
   replyScope: () => captureReplyIdentity(),
 } satisfies HostFamilyAssembly;

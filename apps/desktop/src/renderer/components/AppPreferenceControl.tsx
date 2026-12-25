@@ -21,6 +21,7 @@ import { useMessageNavRailPreference } from '@/hooks/useMessageNavRailPreference
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { useHomeUsageDashboardPreference } from '@/hooks/useHomeUsageDashboardPreference';
 import { usePromptRecommendationPreference } from '@/hooks/usePromptRecommendationPreference';
+import { useSessionRecapPreference, SESSION_RECAP_STORAGE_KEY } from '@/hooks/useSessionRecapPreference';
 import { useWorktreeModelNamingPreference, WORKTREE_MODEL_NAMING_STORAGE_KEY } from '@/hooks/useWorktreeModelNamingPreference';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
 import { useFeishuNotificationSettings } from '@/hooks/useFeishuNotificationSettings';
@@ -40,6 +41,7 @@ const persisted: Record<Exclude<keyof AppPreferencePatch, 'language'>, { key: st
   showIgnoredDirectories: { key: 'fileBrowser.showIgnoredDirs', absent: false },
   homeUsageDashboard: { key: 'home.usageDashboard.enabled' },
   promptRecommendations: { key: 'prompt-recommendation-enabled' },
+  sessionRecap: { key: SESSION_RECAP_STORAGE_KEY, absent: true },
   worktreeModelNaming: { key: WORKTREE_MODEL_NAMING_STORAGE_KEY, absent: false },
   sidebarPinned: { key: 'sidebar.cardMode' }, sidebarTasks: { key: 'sidebar.mainListMode' },
   feishuNotifications: { key: 'notifications.feishuEnabled' },
@@ -53,6 +55,7 @@ export function AppPreferenceControl() {
   const local = useLinkOpenPreference('local'); const fade = useStreamFadePreference();
   const navigation = useMessageNavRailPreference(); const files = useFileBrowserPreference();
   const home = useHomeUsageDashboardPreference(); const recommendations = usePromptRecommendationPreference();
+  const sessionRecap = useSessionRecapPreference();
   const worktreeNaming = useWorktreeModelNamingPreference();
   const pinned = useSidebarCardMode(); const tasks = useSidebarMainViewMode(); const feishu = useFeishuNotificationSettings();
   const swallow = useSwallowActivationClickSettings(); const networkDebug = useExperimentalFlag('debug-network');
@@ -61,7 +64,7 @@ export function AppPreferenceControl() {
     webLinks: web.preference, localLinks: local.preference, streamFade: fade.preference,
     messageNavigation: navigation.enabled, showIgnoredDirectories: files.showIgnoredDirs,
     homeUsageDashboard: home.enabled, promptRecommendations: recommendations.enabled,
-    worktreeModelNaming: worktreeNaming.enabled,
+    sessionRecap: sessionRecap.enabled, worktreeModelNaming: worktreeNaming.enabled,
     sidebarPinned: pinned.mode, sidebarTasks: tasks.mode, feishuNotifications: feishu.enabled,
     swallowActivationClick: swallow.enabled, networkDebug: networkDebug.enabled };
   const current = useRef<{ state: Required<AppPreferencePatch>; apply: (patch: AppPreferencePatch, active: () => boolean) => Promise<void> | undefined }>({ state, apply: () => undefined });
@@ -78,6 +81,7 @@ export function AppPreferenceControl() {
       if (patch.showIgnoredDirectories !== undefined) files.setShowIgnoredDirs(patch.showIgnoredDirectories);
       if (patch.homeUsageDashboard !== undefined) home.setEnabled(patch.homeUsageDashboard);
       if (patch.promptRecommendations !== undefined) recommendations.setEnabled(patch.promptRecommendations);
+      if (patch.sessionRecap !== undefined) sessionRecap.setEnabled(patch.sessionRecap);
       if (patch.worktreeModelNaming !== undefined) worktreeNaming.setEnabled(patch.worktreeModelNaming);
       if (patch.sidebarPinned !== undefined) pinned.setMode(patch.sidebarPinned);
       if (patch.sidebarTasks !== undefined) tasks.setMode(patch.sidebarTasks);

@@ -6317,6 +6317,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:touchUserSend', id, Number.isFinite(atMs) ? atMs : undefined, owner),
       setPinnedCardSummaries: (enabled: boolean): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
+      recap: (
+        request: import('../shared/sessionRecap').SessionRecapRequest,
+      ): Promise<import('../shared/sessionRecap').SessionRecapResult> =>
+        ipcRenderer.invoke('maker:session-recap', request),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
       interruptedAwaitingAnswer: (): Promise<InterruptedAwaitingAnswer[]> =>

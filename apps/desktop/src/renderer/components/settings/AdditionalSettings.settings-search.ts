@@ -42,6 +42,15 @@ export const additionalSettings = defineSettings({
     sectionKey: 'settings.sections.compatMode',
     aliases: ['提问导航', '消息导航'],
   },
+  sessionRecap: {
+    id: 'personalization.sessionRecap',
+    tab: 'personalization',
+    targetId: 'settings-session-recap',
+    titleKey: 'settings.sessionRecap.cell.label',
+    descriptionKey: 'settings.sessionRecap.cell.description',
+    sectionKey: 'settings.sections.compatMode',
+    aliases: ['进展回顾', '任务回顾', 'session recap'],
+  },
   worktreeModelNaming: {
     id: 'personalization.worktreeModelNaming',
     tab: 'personalization',

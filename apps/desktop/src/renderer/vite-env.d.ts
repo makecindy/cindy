@@ -6005,6 +6005,7 @@ interface ElectronAPI {
       touchUserSend: (id: string, atMs: number | undefined, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<void>;
       /** 置顶段切到卡片模式才生成/回填任务摘要。 */
       setPinnedCardSummaries: (enabled: boolean) => Promise<void>;
+      recap?: (request: import('../shared/sessionRecap').SessionRecapRequest) => Promise<import('../shared/sessionRecap').SessionRecapResult>;
       /** interrupted-turn-resume:「疑似中断」(startedAt > endedAt)的 active 会话 id。 */
       interruptedPending: () => Promise<string[]>;
       interruptedAwaitingAnswer?: () => Promise<import('../shared/interruptedTurn').InterruptedAwaitingAnswer[]>;

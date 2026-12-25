@@ -2,7 +2,7 @@ import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
-import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
+import { maybeGenerateSessionTaskSummary, requestSessionRecap, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
@@ -3082,6 +3082,25 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
     });
     await expect(invokeSetPinnedCardSummaries({}, true)).rejects.toThrow('UNTRUSTED_RENDERER');
     expect(setPinnedSectionCardMode).not.toHaveBeenCalled();
+  });
+});
+
+describe('maker:session-recap', () => {
+  const invoke = async (body: unknown) => h.handlers.get('maker:session-recap')!({}, body);
+
+  it('checks the sender and passes a valid request on', async () => {
+    vi.mocked(requestSessionRecap).mockResolvedValueOnce({ recap: { revision: 'm1', text: 'Done.' } });
+    await expect(invoke({ sessionId: 's', mode: 'generate' })).resolves.toEqual({ recap: { revision: 'm1', text: 'Done.' } });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledTimes(1);
+    expect(requestSessionRecap).toHaveBeenCalledWith({ sessionId: 's', mode: 'generate' });
+  });
+
+  it('rejects malformed requests and untrusted senders', async () => {
+    vi.mocked(requestSessionRecap).mockClear();
+    await expect(invoke({ sessionId: 's', mode: 'dismiss' })).rejects.toThrow(/INVALID_PARAMS/);
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('UNTRUSTED_RENDERER'); });
+    await expect(invoke({ sessionId: 's', mode: 'cached' })).rejects.toThrow('UNTRUSTED_RENDERER');
+    expect(requestSessionRecap).not.toHaveBeenCalled();
   });
 });
 

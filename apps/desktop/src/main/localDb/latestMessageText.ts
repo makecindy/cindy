@@ -236,9 +236,10 @@ async function recentMessagesWithClearedAt(
   snapshotUpperRowid: number | null,
   latestTurnIsInFlight: boolean,
   preferHookUserText: boolean,
+  client: DbClient = getDbClient(),
 ): Promise<RecentMessage[]> {
   if (limit <= 0 || snapshotUpperRowid == null) return [];
-  const db = getDbClient().drizzle;
+  const db = client.drizzle;
   const conds = [
     eq(messages.sessionId, sessionId),
     inArray(messages.role, ['user', 'assistant']),
@@ -328,6 +329,21 @@ async function recentMessagesWithClearedAt(
   }
 
   return selected;
+}
+
+export async function recentConversationMessages(
+  sessionId: string,
+  limit: number,
+  client: DbClient = getDbClient(),
+): Promise<RecentMessage[]> {
+  const [clearedAt, snapshot] = await Promise.all([
+    sessionClearedAt(sessionId, client),
+    client.drizzle.select({ rowid: sql<number | null>`max(${messageRowid})` })
+      .from(messages)
+      .where(eq(messages.sessionId, sessionId))
+      .get(),
+  ]);
+  return recentMessagesWithClearedAt(sessionId, limit, clearedAt, snapshot?.rowid ?? null, false, true, client);
 }
 
 async function firstUserMessageWithClearedAt(

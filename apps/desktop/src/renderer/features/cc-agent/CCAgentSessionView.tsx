@@ -285,6 +285,7 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
@@ -7720,6 +7721,16 @@ function CCAgentSessionContent({
               <div role="status" className="text-12 text-muted-foreground" style={{ width: inputWidth }}>
                 {activeReconnect.providerGuidance}
               </div>
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !botChatIdentity && !session?.agentDeviceId && (
+              <SessionRecapCard
+                sessionId={sessionId}
+                ownerKey={dataOwnerGeneration}
+                active={historyLoaded}
+                busy={(isStreaming || agentStatus.isRunning) && !pendingAskUser && !pendingPlanReview}
+                style={{ width: inputWidth }}
+              />
             )}
 
             {viewVisible && session && !readOnlyProp && (

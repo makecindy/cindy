@@ -179,6 +179,12 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
 
+## See where you left off in an earlier task
+
+When you reopen a desktop session that has been quiet for at least five minutes and has made real progress, a short **Where you left off** note appears above the input. It says what was done and what comes next, or what is waiting for your decision. An auxiliary model writes it automatically. The note is shown only on screen: it is never added to the conversation or sent to the Agent. A single simple question and answer doesn’t produce one.
+
+Select **×** on the card to close it; the same recap won’t come back. To turn recaps off, search Settings for **Show progress recap** and turn it off. Recaps currently cover ordinary sessions that run on this computer.
+
 ## See where a message came from
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
