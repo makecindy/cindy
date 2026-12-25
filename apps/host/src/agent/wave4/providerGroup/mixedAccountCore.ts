@@ -345,6 +345,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
 
   function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
     if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return;
+    syncEpoch();
     const at = now();
     const persisted = persistedCooling();
     const ids = accountId !== null ? [accountId]

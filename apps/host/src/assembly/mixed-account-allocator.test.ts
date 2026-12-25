@@ -322,6 +322,23 @@ test('a clear that could not reach the disk before a hold is dropped after it, s
   assert.deepEqual(desk()[s1], { [SCOPE]: until });
 });
 
+test('the first thing seen after a hold can be a clear, and it still removes the old cooldown from disk', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [s1, s2] = f.rows as [string, string];
+  f.auth.set(s1, 'alice');
+  f.auth.set(s2, 'bob');
+  await writeSubscriptionAccountCooling({ openai: { [s1]: { [SCOPE]: f.state.now + 3_600_000 } } });
+  const { source, allocator } = f.make(true);
+  assert.equal(await f.pick(allocator), s2);
+  f.state.held = true;
+  f.state.hold++;
+  f.state.held = false;
+  source.invalidate('openai', s1, 'quota-reset');
+  await f.drain();
+  assert.equal(desk()[s1], undefined);
+  assert.equal(await f.pick(allocator), s1);
+});
+
 test('a cooldown the Host records lands in the desktop cooling file with the same scopes, survives a Host restart, and a desktop cooldown holds the Host back too', async t => {
   const f = await fixture(t, [{}, {}, {}]);
   const [s1, s2, s3] = f.rows as [string, string, string];
