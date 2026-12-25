@@ -43,6 +43,57 @@ describe('rewriteTerms', () => {
     expect(rewriteTerms('use Codex today', 'to-claude')).toBe('use Claude code today');
     expect(rewriteTerms('mycodex123 stays', 'to-claude')).toBe('mycodex123 stays');
   });
+
+  it('preserves file paths, dotfiles, filenames, URLs, and model names while still rewriting prose', () => {
+    expect(
+      rewriteTerms(
+        'Run .codex/hooks/a.sh and config in ~/.codex/config.toml or codex.json, then ask Codex.',
+        'to-claude',
+      ),
+    ).toBe(
+      'Run .codex/hooks/a.sh and config in ~/.codex/config.toml or codex.json, then ask Claude code.',
+    );
+
+    expect(
+      rewriteTerms(
+        'Keep .claude/settings.json, CLAUDE.md, claude-opus-4, claude-sonnet-4-5, and https://docs.anthropic.com/claude-code while guiding Claude Code.',
+        'to-codex',
+      ),
+    ).toBe(
+      'Keep .claude/settings.json, CLAUDE.md, claude-opus-4, claude-sonnet-4-5, and https://docs.anthropic.com/claude-code while guiding Codex.',
+    );
+
+    expect(
+      rewriteTerms(
+        'Use gpt-5-codex, @openai/codex, and C:\\repo\\.codex\\hooks\\run.ps1 with Codex: ok.',
+        'to-claude',
+      ),
+    ).toBe(
+      'Use gpt-5-codex, @openai/codex, and C:\\repo\\.codex\\hooks\\run.ps1 with Claude code: ok.',
+    );
+
+    expect(
+      rewriteTerms('Skip claude-code-cli, @anthropic-ai/claude-code, $CLAUDE, and ${CLAUDE}.', 'to-codex'),
+    ).toBe('Skip claude-code-cli, @anthropic-ai/claude-code, $CLAUDE, and ${CLAUDE}.');
+  });
+
+  it('keeps commands in Markdown code and rewrites the prose around them', () => {
+    expect(rewriteTerms('Codex: run `codex exec`.\n\n```sh\ncodex exec "hi"\n```\n\nAsk Codex.', 'to-claude'))
+      .toBe('Claude code: run `codex exec`.\n\n```sh\ncodex exec "hi"\n```\n\nAsk Claude code.');
+    expect(rewriteTerms('~~~\nclaude -p hi\n~~~\nAsk Claude.', 'to-codex'))
+      .toBe('~~~\nclaude -p hi\n~~~\nAsk Codex.');
+  });
+
+  it('never rewrites only half of a longer term', () => {
+    expect(rewriteTerms('Claude Code/Cursor and Claude Code-specific rules', 'to-codex'))
+      .toBe('Claude Code/Cursor and Claude Code-specific rules');
+    expect(rewriteTerms('Ask Claude codebase questions', 'to-codex')).toBe('Ask Codex codebase questions');
+  });
+
+  it('rewrites terms next to Chinese text and punctuation', () => {
+    expect(rewriteTerms('请用Claude Code修改，问Claude。CLAUDE_CODE_USE_BEDROCK和CLAUDE.md不变', 'to-codex'))
+      .toBe('请用Codex修改，问Codex。CLAUDE_CODE_USE_BEDROCK和CLAUDE.md不变');
+  });
 });
 
 describe('convertAll — agents-md kind', () => {
