@@ -4028,6 +4028,7 @@ export class PiAgent extends BaseAgent {
     let mutableWireModel = initialWireModel;
     let mutablePiProviderId = initialProvider;
     let mutableProviderId: string | null | undefined = opts.providerId ?? authProviderId;
+    let liveModelVerificationRequired = false;
     const readCacheCompatibility = () => {
       const route = appliedCacheRoutes.get(JSON.stringify([mutablePiProviderId, mutableWireModel]));
       if (!route) return undefined;
@@ -5512,6 +5513,24 @@ export class PiAgent extends BaseAgent {
               }
             }
           }
+          if (!reviewMode && event.type === 'message_end' && !activeModelRequestControl) {
+            const message = event.message as { role?: string; provider?: string; model?: string } | undefined;
+            if (
+              message?.role === 'assistant' &&
+              typeof message.provider === 'string' &&
+              typeof message.model === 'string' &&
+              message.provider !== PI_RUNTIME_ROUTER_PROVIDER_ID &&
+              (message.provider !== mutablePiProviderId || message.model !== mutableWireModel)
+            ) {
+              liveModelVerificationRequired = true;
+              deps.logger.warn('pi: assistant message reported drifted model; scheduling live route check', {
+                expectedProvider: mutablePiProviderId,
+                expectedModel: mutableWireModel,
+                reportedProvider: message.provider,
+                reportedModel: message.model,
+              });
+            }
+          }
           if (nativeRecovery) {
             switch (event.type) {
               case 'auto_retry_start':
@@ -5825,7 +5844,10 @@ export class PiAgent extends BaseAgent {
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
-            if (!isFailedOrAbortedPiCompaction(event)) invalidateDirectoryContext();
+            if (!isFailedOrAbortedPiCompaction(event)) {
+              invalidateDirectoryContext();
+              if (!reviewMode) liveModelVerificationRequired = true;
+            }
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -6787,6 +6809,111 @@ export class PiAgent extends BaseAgent {
         throw new Error('Pi reloaded its compaction settings without the requested routed model budget');
       }
     };
+    const reconcileLiveModelBeforePrompt = async (): Promise<void> => {
+      const stateResp = await proc.request({ type: 'get_state' });
+      if (!stateResp.success) return;
+      const liveModel = (stateResp.data as {
+        model?: { provider?: unknown; id?: unknown } | null;
+      } | undefined)?.model;
+      const liveProvider = typeof liveModel?.provider === 'string' ? liveModel.provider : undefined;
+      const liveId = typeof liveModel?.id === 'string' ? liveModel.id : undefined;
+      if (
+        !liveProvider ||
+        !liveId ||
+        liveProvider === PI_RUNTIME_ROUTER_PROVIDER_ID ||
+        (liveProvider === mutablePiProviderId && liveId === mutableWireModel)
+      ) {
+        liveModelVerificationRequired = false;
+        return;
+      }
+      deps.logger.warn('pi: live model drifted from selected route before prompt; resynchronizing', {
+        expectedProvider: mutablePiProviderId,
+        expectedModel: mutableWireModel,
+        liveProvider,
+        liveModel: liveId,
+      });
+      if (
+        subagentRoutingEnabled &&
+        !(await writeSubagentRuntimeFile({ model: mutableWireModel, provider: mutablePiProviderId, pending: true }))
+      ) {
+        throw new TurnDispatchRejectedError(
+          'pi: failed to persist pending subagent routing snapshot before drifted model resync',
+        );
+      }
+      let resp;
+      try {
+        resp = await proc.request({
+          type: 'set_model',
+          provider: mutablePiProviderId,
+          modelId: mutableWireModel,
+        });
+      } catch (err) {
+        deps.logger.error('pi: drift resync set_model did not confirm; terminating session', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        await proc.close().catch(() => undefined);
+        throw new TurnDispatchRejectedError(
+          `pi: failed to confirm drifted model resync (${liveProvider}/${liveId} -> ${mutablePiProviderId}/${mutableWireModel})`,
+        );
+      }
+      if (!resp.success) {
+        throw new TurnDispatchRejectedError(
+          `pi: failed to resynchronize drifted model (${liveProvider}/${liveId} -> ${mutablePiProviderId}/${mutableWireModel}): ${resp.error ?? 'unknown'}`,
+        );
+      }
+      const verified = await proc.request({ type: 'get_state' });
+      const verifiedModel = verified.success
+        ? (verified.data as {
+            model?: { provider?: unknown; id?: unknown; contextWindow?: unknown } | null;
+          } | undefined)?.model
+        : undefined;
+      if (
+        !verified.success ||
+        verifiedModel?.provider !== mutablePiProviderId ||
+        verifiedModel?.id !== mutableWireModel
+      ) {
+        throw new TurnDispatchRejectedError(
+          `pi: runtime did not confirm resynchronized model (${mutablePiProviderId}/${mutableWireModel})`,
+        );
+      }
+      if (
+        typeof verifiedModel.contextWindow === 'number' &&
+        Number.isSafeInteger(verifiedModel.contextWindow) &&
+        verifiedModel.contextWindow > 0
+      ) {
+        ctx.contextWindow = verifiedModel.contextWindow;
+      }
+      setPiTranslateModel(ctx, mutableWireModel);
+      if (
+        subagentRoutingEnabled &&
+        !(await writeSubagentRuntimeFile({ model: mutableWireModel, provider: mutablePiProviderId }))
+      ) {
+        deps.logger.error('pi: drift resync confirmed but subagent snapshot stayed pending');
+      }
+      const requiredThinking = nativeModelFor(mutablePiProviderId, mutableModel)?.requiredThinkingDefault;
+      if (thinkingExplicitlyOff && !requiredThinking) {
+        const restore = await proc.request({ type: 'set_thinking_level', level: 'off' });
+        if (!restore.success) {
+          deps.logger.warn('pi: restore thinking off after drift resync failed', { error: restore.error });
+        }
+      } else if (
+        mutableEffort &&
+        activeEffortSnapshot &&
+        activeEffortSnapshot.includes(mutableEffort)
+      ) {
+        const restore = await proc.request({
+          type: 'set_thinking_level',
+          level: effortToPiThinkingLevel(mutableEffort),
+        });
+        if (!restore.success) {
+          deps.logger.warn('pi: restore thinking level after drift resync failed', {
+            effort: mutableEffort,
+            error: restore.error,
+          });
+        }
+      }
+      liveModelVerificationRequired = false;
+    };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
     const needsLoopbackProxyRestart = (providers: readonly PiNativeProviderSpec[]): boolean => {
       if (!remote) return false;
@@ -7296,17 +7423,34 @@ export class PiAgent extends BaseAgent {
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
-        if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
-          deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+        const liveState = await proc.request({ type: 'get_state' });
+        const liveModel = liveState.success
+          ? (liveState.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
+          : undefined;
+        const liveModelDrifted =
+          typeof liveModel?.provider === 'string' &&
+          typeof liveModel?.id === 'string' &&
+          (liveModel.provider !== provider || liveModel.id !== wireModel);
+        if (!liveModelDrifted) {
+          liveModelVerificationRequired = false;
+          if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
+            deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+          }
+          const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
+          if (typeof setOpts?.thinkingEnabled === 'boolean') {
+            await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
+          } else if (selectedEffort) {
+            if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
+            else await applyThinkingEnabled(true, selectedEffort);
+          }
+          return;
         }
-        const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
-        if (typeof setOpts?.thinkingEnabled === 'boolean') {
-          await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
-        } else if (selectedEffort) {
-          if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
-          else await applyThinkingEnabled(true, selectedEffort);
-        }
-        return;
+        deps.logger.warn('pi: same-route setModel detected live model drift; re-applying set_model', {
+          expectedProvider: provider,
+          expectedModel: wireModel,
+          liveProvider: liveModel?.provider,
+          liveModel: liveModel?.id,
+        });
       }
       const previousSnapshot = {
         model: mutableWireModel,
@@ -7394,6 +7538,7 @@ export class PiAgent extends BaseAgent {
       }
       mutableModel = model;
       pendingCurrentDescriptorRefresh = false;
+      liveModelVerificationRequired = false;
       mutableWireModel = wireModel;
       setPiTranslateModel(ctx, wireModel);
       mutablePiProviderId = provider;
@@ -7976,6 +8121,18 @@ export class PiAgent extends BaseAgent {
                 if (closed || piProcessExited || proc.isClosed) {
                   throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
                 }
+              }
+              if (
+                !reviewMode &&
+                liveModelVerificationRequired &&
+                !managedPackageRoute.accepted &&
+                !managedExtensionCommand &&
+                !/^\/compact(?:\s|$)/.test(text.trim()) &&
+                !ctx.isStreaming &&
+                ctx.pendingHostTurnStartToken === null
+              ) {
+                await reconcileLiveModelBeforePrompt();
+                rejectIfCancelled(sendOpts, 'send');
               }
               if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
                   && !/^\/compact(?:\s|$)/.test(text.trim())) {

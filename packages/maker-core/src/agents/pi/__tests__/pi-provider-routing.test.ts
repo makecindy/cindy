@@ -244,6 +244,7 @@ vi.mock("../rpc-client.js", () => {
 import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
+  MODEL_REQUEST_CONTROL,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
@@ -10021,6 +10022,272 @@ describe("Pi provider-aware model routing", () => {
     expect(captured.requests.length).toBe(requestsBefore);
     expect(resolveParent?.()).toBe("openai");
     await handle.close();
+  });
+
+  it("resynchronizes drifted Pi model before the next prompt after compaction_end", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: ["high"], defaultEffort: "high" },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: ["high"], defaultEffort: "high" },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "post-compaction-drift-resync",
+      workingDir: cwd,
+      model: "model-a",
+      effort: "high",
+    });
+    try {
+      await handle.setModel!("model-b");
+      expect(captured.runtimeModel).toBe("model-b");
+      captured.requests.length = 0;
+
+      captured.runtimeModel = "model-a";
+      captured.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        result: { summary: "summary", tokensBefore: 160_000, estimatedTokensAfter: 20_000 },
+      });
+
+      await handle.send({ type: "user", content: "continue after compaction" });
+      const setModelIndex = captured.requests.findIndex(
+        (req) => req.type === "set_model" && req.provider === "cindy" && req.modelId === "model-b",
+      );
+      const promptIndex = captured.requests.findIndex((req) => req.type === "prompt");
+      expect(setModelIndex).toBeGreaterThanOrEqual(0);
+      expect(promptIndex).toBeGreaterThan(setModelIndex);
+      expect(captured.runtimeProvider).toBe("cindy");
+      expect(captured.runtimeModel).toBe("model-b");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("skips set_model after compaction_end when Pi stays aligned with the selected model", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "post-compaction-aligned",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      captured.requests.length = 0;
+
+      captured.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        result: { summary: "summary", tokensBefore: 160_000, estimatedTokensAfter: 20_000 },
+      });
+
+      await handle.send({ type: "user", content: "healthy continue" });
+      expect(captured.requests.some((req) => req.type === "get_state")).toBe(true);
+      expect(captured.requests.some((req) => req.type === "set_model")).toBe(false);
+      expect(captured.requests.some((req) => req.type === "prompt")).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("rejects prompt dispatch instead of sending to a drifted model when post-compaction resync fails", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "post-compaction-resync-reject",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      captured.requests.length = 0;
+      captured.runtimeModel = "model-a";
+      captured.requestHandler = async (command) => {
+        if (command.type === "set_model") {
+          return { success: false, error: "model unavailable" };
+        }
+        if (command.type === "get_state") {
+          return {
+            success: true,
+            data: { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } },
+          };
+        }
+        return { success: true, data: {} };
+      };
+      captured.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        result: { summary: "summary", tokensBefore: 160_000, estimatedTokensAfter: 20_000 },
+      });
+
+      await expect(handle.send({ type: "user", content: "do not run on drifted model" }))
+        .rejects.toThrow(/resynchronize drifted model/i);
+      expect(captured.requests.some((req) => req.type === "prompt")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("re-applies set_model when re-selecting the current model after live Pi drift", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "same-route-drift-reselect",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      expect(captured.runtimeModel).toBe("model-b");
+      captured.requests.length = 0;
+
+      captured.runtimeModel = "model-a";
+      await handle.setModel!("model-b");
+      expect(captured.requests).toContainEqual({
+        type: "set_model",
+        provider: "cindy",
+        modelId: "model-b",
+      });
+      expect(captured.runtimeProvider).toBe("cindy");
+      expect(captured.runtimeModel).toBe("model-b");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("detects uncontrolled assistant message_end model drift and resynchronizes before the next prompt", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "message-end-drift-resync",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      captured.requests.length = 0;
+
+      captured.runtimeModel = "model-a";
+      captured.onEvent?.({
+        type: "message_end",
+        message: { role: "assistant", provider: "cindy", model: "model-a", content: [] },
+      });
+
+      await handle.send({ type: "user", content: "next turn after drifted reply" });
+      const setModelIndex = captured.requests.findIndex(
+        (req) => req.type === "set_model" && req.provider === "cindy" && req.modelId === "model-b",
+      );
+      const promptIndex = captured.requests.findIndex((req) => req.type === "prompt");
+      expect(setModelIndex).toBeGreaterThanOrEqual(0);
+      expect(promptIndex).toBeGreaterThan(setModelIndex);
+      expect(captured.runtimeModel).toBe("model-b");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("does not reissue set_model when re-selecting the current model while Pi is already aligned", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "same-route-aligned-reselect",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      captured.requests.length = 0;
+
+      await handle.setModel!("model-b");
+      expect(captured.requests.some((req) => req.type === "get_state")).toBe(true);
+      expect(captured.requests.some((req) => req.type === "set_model")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("terminates and rejects prompt dispatch when post-compaction drift resync set_model times out", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "post-compaction-resync-timeout",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      captured.requests.length = 0;
+      captured.runtimeModel = "model-a";
+      captured.requestHandler = async (command) => {
+        if (command.type === "set_model") {
+          throw new PiRpcRequestTimeoutError("set_model", 30_000);
+        }
+        if (command.type === "get_state") {
+          return {
+            success: true,
+            data: { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } },
+          };
+        }
+        return { success: true, data: {} };
+      };
+      captured.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        aborted: false,
+        result: { summary: "summary", tokensBefore: 160_000, estimatedTokensAfter: 20_000 },
+      });
+
+      await expect(handle.send({ type: "user", content: "timeout resync" }))
+        .rejects.toThrow(/failed to confirm drifted model resync/i);
+      expect(captured.closes).toBeGreaterThanOrEqual(1);
+      expect(captured.requests.some((req) => req.type === "prompt")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("does not treat MODEL_REQUEST_CONTROL routed assistant replies as live model drift", async () => {
+    const deps = byomDeps(async () => ({ providers: [], env: {} }), [
+      { id: "model-a", displayName: "Model A", contextWindow: 200_000, efforts: [], defaultEffort: null },
+      { id: "model-b", displayName: "Model B", contextWindow: 200_000, efforts: [], defaultEffort: null },
+    ]);
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "controlled-reply-no-false-drift",
+      workingDir: cwd,
+      model: "model-a",
+    });
+    try {
+      await handle.setModel!("model-b");
+      await handle.send(
+        { type: "user", content: "controlled turn" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) },
+      );
+      captured.onEvent?.({
+        type: "message_end",
+        message: { role: "assistant", provider: "cindy", model: "model-a", content: [] },
+      });
+      captured.onEvent?.({ type: "agent_settled", aborted: false });
+      captured.requests.length = 0;
+
+      await handle.send({ type: "user", content: "ordinary next turn" });
+      expect(captured.requests.some((req) => req.type === "get_state")).toBe(false);
+      expect(captured.requests.some((req) => req.type === "set_model")).toBe(false);
+    } finally {
+      await handle.close();
+    }
   });
 
 });

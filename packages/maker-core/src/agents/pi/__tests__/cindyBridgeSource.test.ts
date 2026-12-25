@@ -335,6 +335,62 @@ it('restores the routed model baseline and refreshes its window after resuming',
   expect(setModel).toHaveBeenLastCalledWith(replacement);
 });
 
+it('restores the latest physical model_change on session_compact only when ctx.model drifted', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('let textOnlyTurnActive = false;');
+  const end = source.indexOf('\nconst bridgeRetainedDir =', start);
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const compiled = ts.transpileModule(
+    source.slice(start, end) + '\ninstallRuntimeModelControl(pi);',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const initial = { provider: 'fixture', id: 'model-a', contextWindow: 1_000_000, maxTokens: 262_144 };
+  const switched = { provider: 'fixture', id: 'model-b', contextWindow: 500_000, maxTokens: 65_536 };
+  const router = { provider: 'cindy-runtime-router', id: 'selected-task' };
+  const models = new Map([
+    [`${initial.provider}/${initial.id}`, initial],
+    [`${switched.provider}/${switched.id}`, switched],
+  ]);
+  const modelRegistry = {
+    find: (provider: string, modelId: string) =>
+      provider === router.provider && modelId === router.id
+        ? router
+        : models.get(`${provider}/${modelId}`),
+  };
+  const setModel = vi.fn(async () => true);
+  const setThinkingLevel = vi.fn();
+  runInNewContext(compiled, {
+    process: { env: {} },
+    randomBytes,
+    pi: {
+      on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => handlers.set(name, handler),
+      setModel,
+      registerVirtualModel: vi.fn(),
+      setThinkingLevel,
+    },
+  });
+  const onCompact = handlers.get('session_compact');
+  expect(onCompact).toBeTypeOf('function');
+  const sessionManager = {
+    getBranch: () => [
+      { type: 'model_change', provider: initial.provider, modelId: initial.id },
+      { type: 'model_change', provider: switched.provider, modelId: switched.id },
+      { type: 'compaction' },
+    ],
+  };
+
+  await onCompact!({}, { model: switched, thinkingLevel: 'high', modelRegistry, sessionManager });
+  expect(setModel).not.toHaveBeenCalled();
+
+  await onCompact!({}, { model: router, thinkingLevel: 'high', modelRegistry, sessionManager });
+  expect(setModel).not.toHaveBeenCalled();
+
+  await onCompact!({}, { model: initial, thinkingLevel: 'high', modelRegistry, sessionManager });
+  expect(setModel).toHaveBeenCalledTimes(1);
+  expect(setModel).toHaveBeenCalledWith(switched);
+  expect(setThinkingLevel).toHaveBeenCalledWith('high');
+});
+
 it('lets a shared user\'s Pi call only tools that Cindy extensions registered', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const gateStart = source.indexOf('function createCindyGuestToolGate');

@@ -2039,6 +2039,15 @@ function installRuntimeModelControl(pi: any) {
       if (!ok) throw new Error('Model request routing is unavailable');
     });
   };
+  pi.on?.('session_compact', async (_event: any, ctx: any) => {
+    if (!ctx?.model || ctx.model.provider === provider) return;
+    const latest = restoreBaseline(ctx);
+    if (!latest) return;
+    if (latest.provider === ctx.model.provider && latest.id === ctx.model.id) return;
+    const preservedThinking = ctx.thinkingLevel;
+    const ok = await pi.setModel(latest);
+    if (ok && preservedThinking) pi.setThinkingLevel(preservedThinking);
+  });
   return { prepare, requestModel: () => modelRequestControlActive ? { model: dispatched ?? baseline, fast: requestFast } : undefined };
 }
 

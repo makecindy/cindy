@@ -1976,6 +1976,86 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('preserves the switched model and <model> prompt section across automatic compaction and same-route reselection', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compaction-model-preserve-'));
+    const deps = buildDeps();
+    if (!existsSync(RIPGREP_BINARY)) {
+      deps.runtimeConfig = { ...deps.runtimeConfig, managedExecutablePaths: undefined };
+    }
+    deps.capabilityAdditions = {
+      ...deps.capabilityAdditions,
+      availableModels: (deps.capabilityAdditions?.availableModels ?? []).map(model => ({
+        ...model,
+        contextWindow: model.id === 'pi-test-model' ? 32_000 : 20_000,
+      })),
+    };
+    deps.runtimeConfig.piAutoCompactThresholdPct = 75;
+    const agent = new PiAgent(deps);
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await agent.startSession({
+        sessionId: 'compaction-model-preserve',
+        workingDir,
+        model: 'pi-test-model',
+        providerId: 'xd',
+        permissionMode: 'bypassPermissions',
+      });
+      const sendPlain = async (content: string, responses: string[]) => {
+        scriptedResponses.push(...responses);
+        return sendCompletedTurn(handle!, content);
+      };
+      await sendPlain(`turn 1 on model A ${'alpha detail '.repeat(2_000)}`, [
+        anthropicStreamBody('reply on A', 'pi-test-model', { inputTokens: 10_000 }),
+      ]);
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      await sendPlain(`turn 2 on model B ${'beta detail '.repeat(2_000)}`, [
+        anthropicStreamBody(`reply 2 ${'b detail '.repeat(1_500)}`, 'pi-test-small-model', { inputTokens: 13_000 }),
+      ]);
+      const compactTurn = await sendPlain('turn 3 triggers auto compaction', [
+        anthropicStreamBody('reply 3', 'pi-test-small-model', { inputTokens: 16_000 }),
+        anthropicStreamBody('COMPACTION_SUMMARY_B', 'pi-test-small-model', { inputTokens: 2_000 }),
+      ]);
+      expect(compactTurn.some(event => event.type === 'compact_boundary')).toBe(true);
+
+      const beforePostCompact = seenRequests.length;
+      await sendPlain('turn 4 after compaction', [
+        anthropicStreamBody('reply 4 on B', 'pi-test-small-model', { inputTokens: 1_500 }),
+      ]);
+      const postCompactBody = JSON.parse(seenRequests[beforePostCompact]!.body) as {
+        model: string;
+        system?: unknown;
+      };
+      const postCompactSystem = typeof postCompactBody.system === 'string'
+        ? postCompactBody.system
+        : JSON.stringify(postCompactBody.system ?? '');
+      expect(postCompactBody.model).toBe('pi-test-small-model');
+      expect(postCompactSystem).toContain('<model>');
+      expect(postCompactSystem).toContain('id: pi-test-small-model');
+      expect(postCompactSystem).not.toContain('id: pi-test-model');
+
+      const entriesBeforeReselect = readFileSync(handle.id, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as { type: string; modelId?: string; message?: { role?: string; model?: string } });
+      const modelChangesBefore = entriesBeforeReselect.filter(entry => entry.type === 'model_change').length;
+      const lastAssistant = [...entriesBeforeReselect].reverse().find(
+        entry => entry.type === 'message' && entry.message?.role === 'assistant',
+      );
+      expect(lastAssistant?.message?.model).toBe('pi-test-small-model');
+
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      const entriesAfterReselect = readFileSync(handle.id, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line) as { type: string });
+      expect(entriesAfterReselect.filter(entry => entry.type === 'model_change').length).toBe(modelChangesBefore);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('applies configured windows on creation and same-history resume, then restores the default',
     { timeout: 60_000 }, async () => {
       let limit: number | null = 80_000;
