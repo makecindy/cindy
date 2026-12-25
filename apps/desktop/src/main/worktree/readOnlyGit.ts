@@ -43,6 +43,7 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
     repairSafeDirectory: false,
     disableAutoMaintenance: true,
     disableFsMonitor: true,
+    avoidMacGitInstallPrompt: true,
     extraEnv: { ...READ_ONLY_GIT_ENV },
     ...(budget.signal ? { signal: budget.signal } : {}),
     ...(budget.timeoutMs !== undefined ? { timeoutMs: budget.timeoutMs } : {}),
