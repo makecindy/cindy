@@ -642,6 +642,7 @@ export function createInputQueue(deps) {
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
+      onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onPluginTerminal: (id, execution, event, error, outputId) =>
         pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),

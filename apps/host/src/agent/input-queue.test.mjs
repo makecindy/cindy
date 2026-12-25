@@ -1577,6 +1577,28 @@ test('continuation and nonterminal error events do not release another queued in
   await h.queue.dispose();
 });
 
+test('input queued during a reply reaches a session that only waits for background tasks', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'background-wait', { clientId: 'a', text: 'first' });
+  const session = h.maker.getSession('background-wait');
+  session.capabilities = { ...session.capabilities, sameTurnSteer: { supported: true } };
+  let awaiting = false;
+  session.isAwaitingBackgroundTasks = () => awaiting;
+  session.isTurnRunning = () => true;
+  const steered = [];
+  session.steer = async message => { awaiting = false; steered.push(message.content); return { accepted: true }; };
+  await h.queue.enqueue('background-wait', { clientId: 'b', text: 'second' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(steered, []);
+  awaiting = true;
+  session.emit({ type: 'done', turnContinuationId: 0 });
+  await waitFor(() => steered.length === 1);
+  assert.match(steered[0], /second/);
+  assert.deepEqual(session.sent, ['first']);
+  assert.deepEqual(h.queue.projection('background-wait').pendingQueue, []);
+});
+
 test('a failed tool write keeps later reply writes ordered until explicit retry', async () => {
   let available = false;
   const saved = [];

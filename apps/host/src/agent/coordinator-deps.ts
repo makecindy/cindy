@@ -18,6 +18,7 @@ import {
   settleTaskActionInput,
   TaskActionAuthorizationError,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { getPendingSessionRuntimeMutation } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
@@ -38,6 +39,7 @@ type LiveSession = {
   hasAcceptedMcpServer?(name: string): boolean | undefined;
   capabilities?: { sameTurnSteer?: { supported: boolean } };
   isTurnRunning?(): boolean;
+  isAwaitingBackgroundTasks?(): boolean;
   getTurnGeneration?(): number | null;
   getObservedCurrentTurnTerminal?(): ReturnType<NonNullable<Deps['getObservedCurrentTurnTerminal']>>;
 };
@@ -260,6 +262,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
     isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
+    isAwaitingBackgroundTasks: id => getPendingSessionRuntimeMutation(id) === null
+      && deps.getMaker()?.getSession(id)?.isAwaitingBackgroundTasks?.() === true,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
