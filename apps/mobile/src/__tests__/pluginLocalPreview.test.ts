@@ -257,6 +257,23 @@ describe('remote preview transfer', () => {
     expect((await load('?cindyBytes=nope')).at(-1).total).toBe(0);
   });
 
+  it('publishes the final byte count even when chunks arrive faster than the progress interval', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('progress-burst');
+    const stride = 49152;
+    const data = Buffer.alloc(stride * 4, 1);
+    const read = vi.fn<PreviewReader>(async (_path, offset) => ({ ...part(''), sha256: '34'.repeat(32),
+      base64: data.subarray(offset, offset + stride).toString('base64'), transferSize: data.length,
+      nextOffset: offset + stride < data.length ? offset + stride : undefined }));
+    const onProgress = vi.fn();
+    const preview = await preparePluginLocalPreview('http://localhost:7321/_m/index.html?cindyBytes=' + data.length, read,
+      new AbortController().signal, { ...scope, onProgress });
+    native.listener!({ token: native.startOnDemand.mock.calls.at(-1)![2], id: '1', path: '_m/game.js' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onProgress.mock.calls.at(-1)![0]).toMatchObject({ loaded: data.length, total: data.length });
+    await preview.close();
+  });
+
   it('deduplicates overlapping requests and reports a missing startup module without disclosing a URL', async () => {
     native.resolveRequest.mockClear();
     const onFailure = vi.fn();

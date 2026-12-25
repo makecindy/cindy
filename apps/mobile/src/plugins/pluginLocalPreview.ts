@@ -28,16 +28,28 @@ export async function preparePluginLocalPreview(
   let cached = 0;
   let expected = 0;
   let lastProgress = -Infinity;
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  const cancelPending = () => {
+    clearTimeout(pending);
+    pending = undefined;
+  };
+  const publish = () => {
+    cancelPending();
+    if (signal.aborted) return;
+    lastProgress = Date.now();
+    const loaded = received + cached;
+    const { bytesPerSecond } = measure(received, 0);
+    options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond });
+  };
+  signal.addEventListener('abort', cancelPending, { once: true });
   const progress = (part: PreviewBytes) => {
     received += part.received ?? 0;
     cached += part.cached ?? 0;
     expected += part.expected ?? 0;
-    const now = Date.now();
-    if (signal.aborted || now - lastProgress < 150) return;
-    lastProgress = now;
-    const loaded = received + cached;
-    const { bytesPerSecond } = measure(received, 0);
-    options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond });
+    if (signal.aborted) return;
+    const wait = 150 - (Date.now() - lastProgress);
+    if (wait <= 0) publish();
+    else pending ??= setTimeout(publish, wait);
   };
   const preview = await startHtmlResourceServer(entry, signal, {
     parallelPaths: true,
@@ -59,6 +71,8 @@ export async function preparePluginLocalPreview(
       return { mime, bytes: bytes.length, route };
     },
   });
+  const closePreview = preview.close;
+  preview.close = () => { cancelPending(); return closePreview(); };
   const poster = remote.searchParams.get('cindyView') === 'immersive' && remote.searchParams.get('cindyPoster');
   if (options?.onPoster && poster && /^[a-z0-9_-]+\.(?:webp|png|jpe?g)$/i.test(poster)) {
     const posterController = new AbortController();

@@ -25,7 +25,7 @@ export function HtmlPreviewLoading({ progress, title, poster }: { progress?: Htm
     {progress ? <>
       {!!progress.name && !title && <Text numberOfLines={1} style={[styles.meta, { color: colors.textTertiary }]}>{progress.name}</Text>}
       {progress.total > 0 ? <Text style={[styles.meta, { color: colors.textTertiary }]}>
-        {formatTransferProgress(progress)}{title ? '\n' + formatTransferSize(progress) : ''}
+        {formatTransferProgress(progress)}{title && progress.loaded > 0 ? '\n' + formatTransferSize(progress) : ''}
       </Text> : progress.loaded > 0 ? <Text style={[styles.meta, { color: colors.textTertiary }]}>
         {formatByteSize(progress.loaded)}
       </Text> : null}

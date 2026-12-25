@@ -43,6 +43,7 @@ export function formatTransferSize(
   progress: Pick<TransferProgress, "loaded" | "total">,
 ): string {
   const loaded = formatByteSize(progress.loaded);
+  if (!loaded) return "";
   return progress.total > 0 ? `${loaded} / ${formatByteSize(progress.total)}` : loaded;
 }
 

@@ -48,6 +48,7 @@ describe("transfer progress", () => {
   it("shows the amount alone until the total is known", () => {
     expect(formatTransferSize({ loaded: 1024, total: 4096 })).toBe("1.0 KB / 4.0 KB");
     expect(formatTransferSize({ loaded: 1024, total: 0 })).toBe("1.0 KB");
+    expect(formatTransferSize({ loaded: 0, total: 4096 })).toBe("");
   });
 
   it("formats percent and speed, clamping the percent", () => {
