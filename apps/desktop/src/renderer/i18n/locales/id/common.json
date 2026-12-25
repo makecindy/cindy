@@ -11114,6 +11114,7 @@
             "tool_body": "hasil tool",
             "sidebar_navigation": "navigasi sidebar",
             "workdir_menu": "menu direktori kerja",
+            "session_badge": "lencana tugas (menerima ID tugas lokal yang terlihat)",
             "session_menu": "menu tugas",
             "settings_section": "halaman pengaturan",
             "composer_completion": "pelengkapan input",
@@ -21702,6 +21703,8 @@
       "taskInfoSummaryNone": "Tidak ada",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Lencana plugin",
+        "badgeMinutes": "{{count}} mnt",
         "harness": "Ikon Harness",
         "project": "Ikon proyek",
         "projectPinnedHint": "Selalu tampil di Sematan",

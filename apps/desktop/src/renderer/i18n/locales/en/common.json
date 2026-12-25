@@ -11129,6 +11129,7 @@
             "tool_body": "tool result",
             "sidebar_navigation": "sidebar navigation",
             "workdir_menu": "working directory menu",
+            "session_badge": "session badge (receives IDs of visible local sessions)",
             "session_menu": "session menu",
             "settings_section": "settings page",
             "composer_completion": "input completion",
@@ -21723,6 +21724,8 @@
       "taskInfoSummaryNone": "None",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Plugin badges",
+        "badgeMinutes": "{{count}}m",
         "harness": "Harness icon",
         "project": "Project icon",
         "projectPinnedHint": "Always shown in Pinned",

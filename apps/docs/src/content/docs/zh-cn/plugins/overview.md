@@ -4,6 +4,8 @@ description: "安装插件、连接账号，并在任务中使用已启用的能
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
@@ -22,6 +24,11 @@ verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
 
+## 在任务时间旁查看插件徽标
+
+启用支持徽标的插件后，置顶卡片、单行和双行列表都可以在本机任务的时间旁显示简短状态。将鼠标移到徽标上，可以查看插件名和提示含义。缓存倒计时采用插件估算的到期时间，到期后自动消失。
+
+在侧栏筛选菜单的 **任务信息** 中取消勾选 **插件徽标** 即可关闭。关闭 **时间** 或行内空间不足时，徽标也会隐藏。
 ## 登录自定义 MCP 服务
 
 在执行工具的电脑上打开**设置 → 外部工具**，添加或编辑 HTTP 或 SSE 服务。令牌和请求头留空，选择**保存并用 OAuth 登录**，在浏览器中完成授权。服务需提供 OAuth 资源元数据并支持动态客户端注册。授权被撤销后，可按相同步骤重新登录。

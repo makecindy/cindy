@@ -1,7 +1,15 @@
 export interface PluginUiTarget { sessionId?: string | null; clientId?: string; deviceId?: string; subscriptionId?: string }
 export interface PluginUiInterest extends PluginUiTarget { instanceId: string; id: string }
 export interface PluginUiControlItem { id: string; title: string; icon?: string; disabled?: boolean; visible?: boolean }
-export interface PluginUiControlState { title?: string; value?: string; disabled?: boolean; visible?: boolean; items?: PluginUiControlItem[] }
+export interface PluginUiControlState {
+  title?: string;
+  value?: string;
+  disabled?: boolean;
+  visible?: boolean;
+  items?: PluginUiControlItem[];
+  tone?: 'neutral' | 'success' | 'warning' | 'danger';
+  expiresAt?: number;
+}
 export interface PluginUiStateChange { key: string; revision: number; state: PluginUiControlState }
 export interface PluginUiAttachmentResult {
   handled: boolean;

@@ -11236,6 +11236,7 @@
             "tool_body": "resultado da ferramenta",
             "sidebar_navigation": "navegação lateral",
             "workdir_menu": "menu do diretório de trabalho",
+            "session_badge": "selo de tarefa (recebe os IDs das tarefas locais visíveis)",
             "session_menu": "menu da tarefa",
             "settings_section": "página de configurações",
             "composer_completion": "preenchimento automático",
@@ -21955,6 +21956,8 @@
       "taskInfoSummaryNone": "Nenhum",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Selos de plugins",
+        "badgeMinutes": "{{count}} min",
         "harness": "Ícone do harness",
         "project": "Ícone do projeto",
         "projectPinnedHint": "Sempre visível em Fixados",

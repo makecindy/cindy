@@ -113,6 +113,36 @@ it('uses the installed Host declarations without re-confirming the same version'
   expect(decision.mode).toBe('unprompted');
 });
 
+it('reviews a newly added session badge before exposing local task IDs', async () => {
+  const ui = { resources: [{ uri: 'ui://workspace', file: 'ui/workspace.html' }], tools: {} };
+  const status = { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' } as const;
+  const previous = { ...installed({ ...manifest(['api.weather.test']), mcpApps: { ui, host: { contributions: [status] } } }),
+    uiCapabilityApproved: true as const };
+  const next: GhostManifest = { ...previous.manifest, mcpApps: { ui, host: { contributions: [
+    status, { id: 'cache', title: 'Cache', position: 'session.badge', kind: 'status' },
+  ] } } };
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, previous, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const legacy = { ...previous, manifest: next };
+  expect(getApprovedGhostHostUi(legacy)?.contributions).toEqual([status]);
+  expect(evaluateGhostInstallConsent(legacy, next)).toMatchObject({
+    kind: 'update', added: [expect.objectContaining({ key: 'ui:host:contribution:cache' })],
+  });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, legacy, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const ask = (sessionBadgeApproval: boolean) => obtainGhostInstallConsent({
+    mode: 'prompt', initiator: 'user', origin: 'market', prompt: Object.assign(userPrompt(true), { sessionBadgeApproval }),
+  }, legacy, next, reviewedDigest);
+  expect(verifyGhostPackageApproval(await ask(false), legacy, next, reviewedDigest).approvedSessionBadges).toEqual([]);
+  const { approvedSessionBadges } = verifyGhostPackageApproval(await ask(true), legacy, next, reviewedDigest);
+  expect(approvedSessionBadges).toEqual(['cache']);
+  const approved = { ...legacy, approvedSessionBadges };
+  expect(getApprovedGhostHostUi(approved)?.contributions).toHaveLength(2);
+  expect(getApprovedGhostHostUi({ ...approved, enabled: false })).toBeUndefined();
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, approved, next, reviewedDigest))
+    .resolves.toMatchObject({ mode: 'unprompted' });
+});
+
 it('shows only the fixed grants that allow serious actions in a mixed install', () => {
   const next: GhostManifest = {
     ...manifest(['api.weather.test']),

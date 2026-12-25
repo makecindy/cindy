@@ -9,6 +9,9 @@ import { parsePluginUiInterests, parsePluginUiUpdates } from './pluginUiInterest
 
 export const nativePluginUi = new NativePluginUiState({
   owner: activeOwnerScopeKey,
+  isSessionBadge(instance, id) {
+    return readPluginHostUi(instance)?.host.contributions?.some(item => item.id === id && item.position === 'session.badge') === true;
+  },
   remoteAvailable: remoteStatusAvailable,
   authority(interest) {
     const entry = readPluginHostUi(interest.instanceId);

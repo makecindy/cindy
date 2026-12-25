@@ -11236,6 +11236,7 @@
             "tool_body": "résultat de l’outil",
             "sidebar_navigation": "navigation latérale",
             "workdir_menu": "menu du répertoire de travail",
+            "session_badge": "badge de tâche (reçoit les identifiants des tâches locales visibles)",
             "session_menu": "menu de la tâche",
             "settings_section": "page des paramètres",
             "composer_completion": "saisie semi-automatique",
@@ -21955,6 +21956,8 @@
       "taskInfoSummaryNone": "Aucune",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Badges des plugins",
+        "badgeMinutes": "{{count}} min",
         "harness": "Icône du harness",
         "project": "Icône du projet",
         "projectPinnedHint": "Toujours visible dans Épinglés",

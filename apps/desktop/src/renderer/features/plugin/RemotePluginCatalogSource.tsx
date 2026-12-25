@@ -506,7 +506,9 @@ export function RemotePluginCatalogSource({
           operationId: id,
           kind,
           ...(snapshot?.uiCapabilityApproval === true ? {
-            uiConsentVersion: snapshot.composerPetConsent === true && ['install', 'install-file', 'install-share'].includes(kind) ? 2 : 1,
+            uiConsentVersion: ['install', 'install-file', 'install-share'].includes(kind)
+              ? snapshot.sessionBadgeConsent === true ? 3 : snapshot.composerPetConsent === true ? 2 : 1
+              : 1,
           } : {}),
           ...(ghost
             ? { expectedInstalledApproval: remoteInstalledApprovalToken(ghost, kind) }
@@ -560,6 +562,7 @@ export function RemotePluginCatalogSource({
       projectReadStatus,
       snapshot?.uiCapabilityApproval,
       snapshot?.composerPetConsent,
+      snapshot?.sessionBadgeConsent,
       snapshot?.installSource,
     ],
   );

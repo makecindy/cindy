@@ -449,7 +449,7 @@ export class RemotePluginManagement {
       if (!current()) return unavailable();
       const marketService = this.deps.market;
       if (read === 'capabilities') return result({
-        ...(this.deps.ui ? { composerPetConsent: true } : {}),
+        ...(this.deps.ui ? { composerPetConsent: true, sessionBadgeConsent: true } : {}),
         catalogPaging: !!marketService?.query && !!marketService.recommendations,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
@@ -512,7 +512,7 @@ export class RemotePluginManagement {
       return result({
         version: 1,
         ghosts: projectedGhosts,
-        ...(this.deps.ui ? { uiCapabilityApproval: true, composerPetConsent: true } : {}),
+        ...(this.deps.ui ? { uiCapabilityApproval: true, composerPetConsent: true, sessionBadgeConsent: true } : {}),
         market,
         ...(marketService?.installSource ? { installSource: true } : {}),
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
@@ -685,7 +685,7 @@ export class RemotePluginManagement {
     if (installSource !== undefined && (
       kind !== 'install' || !market?.installSource || !isPluginMarketInstallEntry(installSource)
     )) return invalid();
-    const petConsent = input.uiConsentVersion === 2 && !!this.deps.ui && ['install', 'install-file', 'install-share'].includes(kind);
+    const petConsent = (input.uiConsentVersion === 2 || input.uiConsentVersion === 3) && !!this.deps.ui && ['install', 'install-file', 'install-share'].includes(kind);
     if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1 && !petConsent) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
@@ -776,6 +776,7 @@ export class RemotePluginManagement {
     };
     prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
     prompt.composerPetApproval = petConsent;
+    prompt.sessionBadgeApproval = input.uiConsentVersion === 3;
     const work = (async () => {
       try {
         assertCurrent();

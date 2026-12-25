@@ -1522,11 +1522,12 @@ describe('interactive page consent transactions', () => {
     expect(f.ghosts[0].uiCapabilityApproved).toBeUndefined();
     expect(await f.invoke('operation', { operationId: f.input.operationId })).toMatchObject({ phase: 'failed', errorCode: 'NOT_FOUND' });
   });
-  it.each([undefined, 1, 2])('ordinary install negotiates page and pet consent separately (version=%s)', async version => {
+  it.each([undefined, 1, 2, 3])('ordinary install negotiates page, pet and badge consent separately (version=%s)', async version => {
     const f = pages();
     f.deps.market.install = vi.fn(async (_id, _options, prompt) => {
       expect(prompt.uiCapabilityApproval).toBe(version !== undefined);
-      expect(prompt.composerPetApproval).toBe(version === 2);
+      expect(prompt.composerPetApproval).toBe(version === 2 || version === 3);
+      expect(prompt.sessionBadgeApproval).toBe(version === 3);
       return { ghost: f.ghosts[0] };
     });
     await f.invoke('begin', { operationId: 'install-page', kind: 'install', pluginId: 'weather', expectedReleaseId: 'r1', ...(version ? { uiConsentVersion: version } : {}) });

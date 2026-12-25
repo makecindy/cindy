@@ -3,7 +3,7 @@ import { PLUGIN_APPEARANCE_FIELDS, type PluginAppearanceField } from './appearan
 const EXTENDED_HOST_UI_POSITIONS = [
   'composer.header', 'sidebar.navigation', 'session.menu', 'settings.section', 'composer.completion',
   'composer.attachment', 'sidebar.section',
-  'window.titlebar', 'workdir.menu', 'statusbar.trailing',
+  'window.titlebar', 'workdir.menu', 'statusbar.trailing', 'session.badge',
 ] as const;
 export const HOST_UI_POSITIONS = [
   'composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu',
@@ -176,6 +176,7 @@ export function parseGhostHostUi(
           (item.concurrency !== undefined && typeof item.concurrency !== 'string') ||
           (item.kind !== undefined && !['button', 'select', 'status'].includes(item.kind as string))) return null;
       ids.add(item.id);
+      if (item.position === 'session.badge' && item.kind !== 'status') return null;
       if (item.kind === 'status') {
         if (item.view !== undefined || item.tool !== undefined) return null;
       } else if (!action(item)) return null;

@@ -6,6 +6,7 @@ import {
   type GhostCindyModelsAction,
   declaredGhostControlPoints,
   declaredGhostHarnesses,
+  declaredSessionBadges,
   GHOST_CONTROL_POINTS,
   isByokAcpBridgeManifest,
   type GhostControlPointId,
@@ -48,6 +49,7 @@ export type GhostInstallConsentPrompt = ((
 ) => Promise<boolean>) & {
   uiCapabilityApproval?: boolean;
   composerPetApproval?: boolean;
+  sessionBadgeApproval?: boolean;
   requestOutcome?: (
     request: Omit<GhostInstallConsentRequest, 'requestId'>,
     recheckSignal?: AbortSignal,
@@ -81,7 +83,7 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
 export type GhostInstallConsentDecision = ByokDownloadUpdate & (
-  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
+  | { mode: 'confirmed'; key: string; forced?: true; uiCapabilityUnsupported?: true; composerPetUnsupported?: true; sessionBadgeUnsupported?: true; freshGrant?: true; confirmedEngineTurnCount?: number; deferAfterEngineTurns?: true; grantForgeAlwaysAllow?: true }
   | { mode: 'unprompted' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
 );
@@ -327,6 +329,7 @@ export async function obtainGhostInstallConsent(
       ...updateDownloads,
       ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
       ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+      ...(policy.prompt.sessionBadgeApproval === false ? { sessionBadgeUnsupported: true as const } : {}),
       ...(freshGrant ? { freshGrant: true as const } : {}),
       key: ghostInstallConsentKey(
         facts,
@@ -411,6 +414,7 @@ export async function obtainGhostInstallConsent(
     ...updateDownloads,
     ...(policy.prompt.uiCapabilityApproval === false ? { uiCapabilityUnsupported: true as const } : {}),
     ...(policy.prompt.composerPetApproval === false ? { composerPetUnsupported: true as const } : {}),
+    ...(policy.prompt.sessionBadgeApproval === false ? { sessionBadgeUnsupported: true as const } : {}),
     ...(forced ? { forced: true as const } : {}),
     ...(freshGrant ? { freshGrant: true as const } : {}),
     ...(grantForgeAlwaysAllow ? { grantForgeAlwaysAllow: true as const } : {}),
@@ -484,6 +488,16 @@ export function confirmedUiCapability(decision: GhostInstallConsentDecision, ins
   return shown?.some(item => item.key === 'ui:pages') ? decision.uiCapabilityUnsupported !== true : undefined;
 }
 
+function confirmedSessionBadges(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest) {
+  const declared = declaredSessionBadges(next);
+  if (!declared.length) return [];
+  if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
+  if (decision.mode !== 'confirmed' || decision.uiCapabilityUnsupported || decision.sessionBadgeUnsupported) return [];
+  const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
+  const shown = new Set((facts?.kind === 'install' ? facts.permissions : facts?.added ?? []).map(item => item.key));
+  return declared.filter(id => shown.has(`ui:host:contribution:${id}`));
+}
+
 function confirmedComposerPet(decision: GhostInstallConsentDecision, installed: InstalledGhost | null | undefined, next: GhostManifest) {
   if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return composerPetApproval(getPluginHostUi(next));
   if (decision.mode !== 'confirmed' || decision.uiCapabilityUnsupported || decision.composerPetUnsupported) return;
@@ -517,6 +531,7 @@ export function verifyGhostPackageApproval(
     approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
     approvedByokModelRelay: confirmedByokModelRelay(decision, receiver, manifest),
     approvedRuntimeDefaultOn: confirmedRuntimeDefaultOn(decision, receiver, manifest),
+    approvedSessionBadges: confirmedSessionBadges(decision, receiver, manifest),
     approvedComposerPet: confirmedComposerPet(decision, receiver, manifest),
     approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
     observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),

@@ -8,7 +8,7 @@ it('collapses repeated consumers into one window interest and releases the origi
   const authority = {}, owner = {};
   let receive: ((input: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
   const stop = vi.fn(), demand = vi.fn();
-  const host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
+  const host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, isSessionBadge: () => false,
     demand, send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   const replace = vi.fn(async (epoch: string, entries: PluginUiInterest[]) => ({ updates: host.subscribe('renderer:1', epoch, entries) }));
   const controls = new PluginUiControls({ owner: () => owner, replace, listen: listener => { receive = listener; return stop; } });
@@ -31,7 +31,7 @@ it('keeps the first 512 active targets subscribed and admits overflow after a re
   const authority = {}, owner = {};
   let receive: ((input: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
   const stop = vi.fn();
-  const host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority,
+  const host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, isSessionBadge: () => false,
     demand: () => {}, send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   const replace = vi.fn(async (epoch: string, entries: PluginUiInterest[]) => {
     if (entries.length > 512) throw new Error('MCP_APP_INVALID_REQUEST');
