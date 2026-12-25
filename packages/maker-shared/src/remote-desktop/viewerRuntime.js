@@ -934,7 +934,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (!fillHeight && zoom === 1 && r.height <= bottom - top)
       return Math.min(0, edge);
     const anchor = keyboardView.anchor;
-    if (!anchor) return remoteCursor || localCursorAwake
+    if (!anchor) return lastTap || remoteCursor || localCursorAwake
       ? revealedBy(r.x + cx * r.width, baseY + cy * r.height).dy : 0;
     const y = baseY + anchor.y * r.height;
     if (bottom >= keyboardView.stageHeight || y > keyboardView.stageHeight || y < top) return 0;
@@ -944,7 +944,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   function positionKeyboard(duration, resizing = false) {
     const view = keyboardView;
-    if (view.manual && !view.closing) return;
+    if (view.manual && !view.closing && view.wasClosing !== true) return;
     const from = keyboardShift;
     const to = view.closing ? 0 : keyboardTarget() * (1 - (view.slide ?? 0));
     if (keyboardFrame !== null && view.target === to && view.wasClosing === view.closing)

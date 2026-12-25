@@ -2505,6 +2505,37 @@ describe("mobile keyboard camera", () => {
     keyboard(240);
     expect(rect().y).toBe(0);
   });
+  it("reveals the last touch point when the keyboard is reopened from the toolbar without a cursor", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBe(-240);
+    keyboard(0, 200);
+    tick();
+    expect(rect().y).toBe(0);
+    v.frame(5100);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-177);
+  });
+  it("keeps the keyboard lift when a manually panned view is reopened from the toolbar mid-dismissal", () => {
+    const { v, rect, tap, keyboard, tick } = desktop();
+    tap(320);
+    keyboard(240);
+    tick();
+    v.pointer("pointerdown", 1, 400, 110);
+    v.pointer("pointermove", 1, 400, 130);
+    v.pointer("pointerup", 1, 400, 130);
+    tick();
+    expect(rect().y).toBeCloseTo(-220);
+    keyboard(0, 200);
+    v.frame(60);
+    expect(rect().y).toBeGreaterThan(-220);
+    keyboard(240, 200);
+    tick();
+    expect(rect().y).toBeCloseTo(-240);
+  });
   it("does not shrink fitted displays when keyboard insets replace the toolbar", () => {
     const { v, rect, tap, tick } = desktop();
     const panel = (keyboardActive: boolean) => v.send({
