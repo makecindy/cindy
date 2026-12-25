@@ -1762,11 +1762,12 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: wireNotes.reset,
-    closeRuntime(id, expected) {
+    closeRuntime(id, expected, opts) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
       if (maker.getSession(id) !== expected) return Promise.resolve('replaced');
-      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh', { onlyIfIdle: true });
+      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh',
+        opts?.retryFailedClose ? undefined : { onlyIfIdle: true });
       const live = maker.getSession(id);
       if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
       return closing;

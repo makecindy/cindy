@@ -1424,6 +1424,11 @@ export function createInputQueue(deps) {
               if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
               if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
             };
+            const isFailedRuntimeRefresh = session => {
+              const maker = deps.getMaker();
+              return !!maker && session.hasStartedClosing?.() && session.getStatus() === 'error'
+                && maker.getSessionCloseReason?.(session) === 'runtime-refresh';
+            };
             return compactHostAcpSession(id, instructions, {
               assertWrite, assertReply, pendingHandoff: deps.pendingHandoff,
               drain: sessionId => executor.autoResumeHistory(sessionId).drain(),
@@ -1432,8 +1437,9 @@ export function createInputQueue(deps) {
                 session: () => deps.getMaker()?.getSession(id),
                 binding: () => executor.sessionBinding(id),
                 hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+                isFailedRuntimeRefresh,
                 restore: observer => executor.restoreSession(id, storedSessionOptions(row), guarded, observer),
-                close: session => executor.closeRuntime(id, session),
+                close: session => executor.closeRuntime(id, session, { retryFailedClose: isFailedRuntimeRefresh(session) }),
                 beforeMutation: guarded,
                 beforeDispatch: deliverTo() ?? guarded,
                 log,
