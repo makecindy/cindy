@@ -29,6 +29,8 @@ const sameHeaderName = (a: string, b: string) => a.toLowerCase() === b.toLowerCa
 
 export const GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS = 2000;
 
+const GHOST_OAUTH_MAX_REFRESH_ATTEMPTS = 3;
+
 export type GhostOauthDecl = GhostSecretOauthDecl;
 
 export type GhostOauthAccountStatus = 'connected' | 'expired';
@@ -1185,20 +1187,20 @@ export class GhostOauthAccountManager {
     cacheKey: string,
     generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
-    const config = this.readClientConfig(instanceKey, secretKey, decl);
-    if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
+    if (!this.readClientConfig(instanceKey, secretKey, decl)) return { ok: false, error: 'NO_CLIENT_CONFIG' };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
     if (!refreshToken) {
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-      });
-      return { ok: false, error: 'AUTH_EXPIRED' };
+      refreshToken = await this.expireUnlessReplaced(instanceKey, secretKey, decl, accountId, generation, null);
+      if (!refreshToken) return { ok: false, error: 'AUTH_EXPIRED' };
     }
 
     for (let attempt = 0; ; attempt += 1) {
       if (this.ghostGeneration(instanceKey) !== generation) return { ok: false, error: 'AUTH_EXPIRED' };
+      if (attempt > 0 && this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) {
+        return { ok: false, error: 'AUTH_EXPIRED' };
+      }
+      const config = this.readClientConfig(instanceKey, secretKey, decl);
+      if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
       const result = await refreshGhostOauthToken({
         config,
         refreshToken,
@@ -1274,18 +1276,48 @@ export class GhostOauthAccountManager {
         }
       }
 
-      await this.withMutationLock(instanceKey, () => {
-        if (this.ghostGeneration(instanceKey) !== generation) return;
-        if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return;
-        this.markExpired(instanceKey, secretKey, accountId);
-        const current = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
-        if (current === refreshToken) {
-          this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
-        }
-        this.tokenCache.delete(cacheKey);
-      });
+      const replacement = await this.expireUnlessReplaced(
+        instanceKey,
+        secretKey,
+        decl,
+        accountId,
+        generation,
+        refreshToken,
+      );
+      if (replacement !== null) {
+        const retrying = attempt + 1 < GHOST_OAUTH_MAX_REFRESH_ATTEMPTS;
+        this.deps.logger?.info(
+          'ghost oauth 标记过期前检测到 refresh token 已被替换,保留账号状态',
+          { ghostId: instanceKey, secretKey, accountId, retrying },
+        );
+        if (!retrying) return { ok: false, error: 'REFRESH_FAILED' };
+        refreshToken = replacement;
+        continue;
+      }
       return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
     }
+  }
+
+  private expireUnlessReplaced(instanceKey: string,
+    secretKey: string,
+    decl: GhostOauthDecl,
+    accountId: string,
+    generation: number,
+    rejectedRefreshToken: string | null,
+  ): Promise<string | null> {
+    return this.withMutationLock(instanceKey, () => {
+      if (this.ghostGeneration(instanceKey) !== generation) return null;
+      if (this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) return null;
+      const key = refreshTokenKey(secretKey, accountId);
+      const current = this.deps.vault.read(instanceKey, key);
+      if (current && current !== rejectedRefreshToken) return current;
+      this.markExpired(instanceKey, secretKey, accountId);
+      if (rejectedRefreshToken !== null) {
+        if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);
+        this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+      }
+      return null;
+    });
   }
 
   private async readRotatedRefreshToken(instanceKey: string,

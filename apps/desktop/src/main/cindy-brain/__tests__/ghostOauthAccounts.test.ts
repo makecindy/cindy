@@ -2142,7 +2142,7 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBeNull();
   });
 
-  it('判死时库里已被并发写入更新的 RT → compare-and-delete 不误删', async () => {
+  it('轮换重试期间又写入更新的 RT → 继续用最新 RT 续期,不标 expired 不误删', async () => {
     const vault = seededVault('rt-stale');
     const sleep = vi.fn(async () => {
       vault.store(GHOST, `${KEY}-rt-acc-1`, 'rt-second');
@@ -2154,6 +2154,7 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
           v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-third');
           return jsonResponse({ error: 'invalid_grant' }, 400);
         },
+        'rt-third': () => jsonResponse({ access_token: 'at-third', expires_in: 3600 }),
       },
       vault,
     );
@@ -2164,11 +2165,180 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
       sleep,
     });
     await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-third',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-third');
+  });
+
+  function lockWaitSetup(options: {
+    initial: string | null;
+    onLock?: (vault: ReturnType<typeof memoryVault>, acquisition: number) => void;
+    onSleep?: (vault: ReturnType<typeof memoryVault>) => void;
+    respond: (refreshToken: string, clientId: string | null) => Response;
+    isConnectTargetCurrent?: GhostOauthAccountManagerDeps['isConnectTargetCurrent'];
+  }) {
+    const vault = seededVault(options.initial ?? '');
+    if (options.initial === null) vault.remove(GHOST, `${KEY}-rt-acc-1`);
+    const used: string[] = [];
+    const onAccountStatusChanged = vi.fn();
+    let acquisitions = 0;
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: (async (_input, init) => {
+        const body = new URLSearchParams(String(init?.body ?? ''));
+        const refreshToken = body.get('refresh_token') ?? '';
+        used.push(refreshToken);
+        return options.respond(refreshToken, body.get('client_id'));
+      }) as typeof fetch,
+      openExternal: vi.fn(),
+      sleep: async () => options.onSleep?.(vault),
+      onAccountStatusChanged,
+      isConnectTargetCurrent: options.isConnectTargetCurrent,
+      withMutationLock: async (_ghostId, task) => {
+        acquisitions += 1;
+        options.onLock?.(vault, acquisitions);
+        return task();
+      },
+    });
+    return { mgr, vault, used, onAccountStatusChanged };
+  }
+
+  const rejected = () => jsonResponse({ error: 'invalid_grant' }, 400);
+
+  it.each([
+    ['被拒令牌', 'rt-stale', ['rt-stale', 'rt-winner']],
+    ['缺失令牌', null, ['rt-winner']],
+  ] as const)('%s 等锁期间写入新 RT → 账号保持已连接并用新 RT 续期', async (_name, initial, expected) => {
+    const { mgr, vault, used, onAccountStatusChanged } = lockWaitSetup({
+      initial,
+      onLock: (v, acquisition) => {
+        if (acquisition === 1) v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-winner');
+      },
+      respond: (refreshToken) => refreshToken === 'rt-winner'
+        ? jsonResponse({ access_token: 'at-winner', expires_in: 3600 })
+        : rejected(),
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-winner',
+    });
+    expect(used).toEqual(expected);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-winner');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+  });
+
+  it('等锁期间更换客户端并重连 → 新 RT 配新客户端续期', async () => {
+    const { mgr, vault, used } = lockWaitSetup({
+      initial: 'rt-stale',
+      onLock: (v, acquisition) => {
+        if (acquisition !== 1) return;
+        v.store(GHOST, `${KEY}-client-id`, 'cid-new');
+        v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-winner');
+      },
+      respond: (refreshToken, clientId) => refreshToken === 'rt-winner' && clientId === 'cid-new'
+        ? jsonResponse({ access_token: 'at-winner', expires_in: 3600 })
+        : rejected(),
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-winner',
+    });
+    expect(used).toEqual(['rt-stale', 'rt-winner']);
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-winner');
+  });
+
+  it('等锁期间写入的新 RT 也被拒 → 标 expired 并删除,不再重试', async () => {
+    const { mgr, vault, used } = lockWaitSetup({
+      initial: 'rt-stale',
+      onLock: (v, acquisition) => {
+        if (acquisition === 1) v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-winner');
+      },
+      respond: rejected,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
       ok: false,
       error: 'AUTH_EXPIRED',
     });
+    expect(used).toEqual(['rt-stale', 'rt-winner']);
     expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('expired');
-    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-third');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBeNull();
+  });
+
+  it('每次等锁都换新 RT 且都被拒 → 有限次数后报瞬时失败,未试过的 RT 与账号状态保留', async () => {
+    const { mgr, vault, used } = lockWaitSetup({
+      initial: 'rt-0',
+      onLock: (v, acquisition) => v.store(GHOST, `${KEY}-rt-acc-1`, `rt-${acquisition}`),
+      respond: rejected,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(used).toEqual(['rt-0', 'rt-1', 'rt-2']);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-3');
+  });
+
+  it('等锁期间 RT 被删除 → 仍标 expired', async () => {
+    const { mgr, vault, used } = lockWaitSetup({
+      initial: 'rt-stale',
+      onLock: (v) => v.remove(GHOST, `${KEY}-rt-acc-1`),
+      respond: rejected,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+    });
+    expect(used).toEqual(['rt-stale']);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('expired');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBeNull();
+  });
+
+  it.each(['rt-stale', null])('等锁期间连接目标变化(起始 RT %s) → 不续期也不改账号', async (initial) => {
+    let current = true;
+    const { mgr, vault, used, onAccountStatusChanged } = lockWaitSetup({
+      initial,
+      onLock: (v) => {
+        current = false;
+        v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new-target');
+      },
+      respond: rejected,
+      isConnectTargetCurrent: () => current,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+    });
+    expect(used).toEqual(initial === null ? [] : ['rt-stale']);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-new-target');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+  });
+
+  it('锁外复读到新 RT 时连接目标也已变化 → 不把新凭据发往旧目标,不改账号', async () => {
+    let current = true;
+    const { mgr, vault, used, onAccountStatusChanged } = lockWaitSetup({
+      initial: 'rt-stale',
+      onSleep: (v) => {
+        current = false;
+        v.store(GHOST, `${KEY}-client-id`, 'cid-new');
+        v.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new-target');
+      },
+      respond: rejected,
+      isConnectTargetCurrent: () => current,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: false,
+      error: 'AUTH_EXPIRED',
+    });
+    expect(used).toEqual(['rt-stale']);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-new-target');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
   });
 
   it('broker 模式同一套竞态语义:invalid_grant 后发现轮换 → 用新 RT 重试', async () => {
