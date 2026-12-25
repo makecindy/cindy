@@ -422,6 +422,39 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
 });
 
+it('stops identical failing Codex calls on the fourth repeat while a script burst runs between them', async () => {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+  const t = setup('codex', false, reviewer);
+  const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+  let n = 0;
+  const call = async (server: string, tool: string, args: unknown, text: string, failed = false) => {
+    const item = {
+      type: 'mcpToolCall', id: `exec-${n++}`, server, tool, arguments: args,
+      status: failed ? 'failed' : 'completed',
+      result: { content: [{ type: 'text', text }] }, error: null,
+    };
+    translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item: { ...item, status: 'inProgress' } }, t.queue, context);
+    translateItemNotification('completed', { threadId: 'thread', turnId: 'turn', item }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await t.session.send('fix the upload');
+  await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+  let failures = 0;
+  for (let step = 1; failures < 4; step++) {
+    await vi.advanceTimersByTimeAsync(800);
+    if (step % 3 === 0) {
+      await call('other', 'call_tool', { name: 'upload', args: { id: 'x' } },
+        '{"ok":false,"error":"permission denied"}', true);
+      failures += 1;
+    } else {
+      await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+    }
+  }
+  expect(reviewer).toHaveBeenCalledOnce();
+  expect(t.errors()).toHaveLength(1);
+  expect(t.handle.abort).toHaveBeenCalledOnce();
+});
+
 it('keeps omitted Codex results out of equal-output loop detection', async () => {
   const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
   const t = setup('codex', false, reviewer);
