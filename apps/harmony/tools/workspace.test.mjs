@@ -7994,6 +7994,25 @@ test('group settings: managing a group outside the home filter targets its own c
   assert.equal(app.home.peers.has('mac-a'), false);
 });
 
+test('group settings: a late deletion reply outside the home filter cannot close the reopened room', async t => {
+  let finish;
+  const { app, key, calls, listed } = await openGroupOutsideHomeFilter(t, 'local-group-late-delete', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref);
+    assert.equal(request.actionId, 'delete');
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const deleting = assert.rejects(app.groupSettings(key).save('delete'), { feedbackKey: 'room_switched' });
+  await until(() => !!finish);
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  finish({ ok: true, result: {} });
+  await deleting;
+  assert.equal(listed(), true);
+  assert.equal(app.state.cloudCompanion.key, key);
+  assert.deepEqual(calls, ['get', 'invoke', 'get']);
+  assert.deepEqual(app.state.liveHosts, ['mac-b']);
+});
+
 test('a local group outside the home filter is removed only when its computer confirms it is gone', async t => {
   const row = { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'local' }, display: { title: 'Mac A Group', timestamp: 100, lastReadAt: 50 } };
   for (const [name, list, kept] of [
