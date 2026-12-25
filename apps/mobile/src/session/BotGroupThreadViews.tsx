@@ -53,7 +53,7 @@ export function BotGroupThreadFollow({ nativeHeader = false, following: saved, o
   const disabled = following === undefined || !online;
   const toggle = () => {
     if (disabled) return;
-    const next = !following;
+    const next = !(wanted.current ?? following);
     setChosen(next); wanted.current = next;
     if (saving.current) return;
     saving.current = true;
