@@ -173,6 +173,71 @@ it('shows saved text for host-persisted Pi rows without reply attribution', () =
   expect(hasSavedPiInterruptedReply(messages, error)).toBe(true);
 });
 
+it('does not mark a host-persisted Pi reply as saved after switching back to local Pi', () => {
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: 'partial', clientId: 'partial', sessionId: 'host-pi', role: 'assistant', agentKind: 'pi',
+      content: 'Received text', createdAt: new Date(1000).toISOString(),
+      agentMeta: { turnCompleted: false },
+    },
+    {
+      id: 'failure', clientId: 'failure', sessionId: 'host-pi', role: 'error', agentKind: 'pi',
+      content: { message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+      createdAt: new Date(2000).toISOString(), agentMeta: null,
+    },
+    {
+      id: 'switch', clientId: 'switch', sessionId: 'host-pi', role: 'agent_switch', agentKind: 'pi',
+      content: { fromAgentKind: 'pi', toAgentKind: 'pi', fromAgentDeviceId: 'remote', toAgentDeviceId: null },
+      createdAt: new Date(3000).toISOString(), agentMeta: null,
+    },
+  ] as Message[]);
+  const error = findErrorTailMessage(messages);
+  expect(error?.clientId).toBe('failure');
+  expect(isLocalPiExecution({ agentKind: 'pi' }, null)
+    && hasSavedPiInterruptedReply(messages, error ?? undefined)).toBe(false);
+});
+
+it('does not cross an earlier error to reuse an older Pi reply', () => {
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: 'partial', clientId: 'partial', sessionId: 'host-pi', role: 'assistant', agentKind: 'pi',
+      content: 'Earlier reply', createdAt: new Date(1000).toISOString(),
+      agentMeta: { turnCompleted: false },
+    },
+    {
+      id: 'first-error', clientId: 'first-error', sessionId: 'host-pi', role: 'error', agentKind: 'pi',
+      content: { message: 'First failure' }, createdAt: new Date(2000).toISOString(), agentMeta: null,
+    },
+    {
+      id: 'second-error', clientId: 'second-error', sessionId: 'host-pi', role: 'error', agentKind: 'pi',
+      content: { message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+      createdAt: new Date(3000).toISOString(), agentMeta: null,
+    },
+  ] as Message[]);
+  expect(findErrorTailMessage(messages)?.clientId).toBe('second-error');
+  expect(hasSavedPiInterruptedReply(messages, messages[2])).toBe(false);
+});
+
+it.each([
+  { name: 'blank streaming row', streaming: { clientId: 'streaming', role: 'assistant' as const, content: '', createdAt: new Date(1500).toISOString() } },
+  { name: 'unpersisted streaming row with text', streaming: { clientId: 'streaming', role: 'assistant' as const, content: 'Draft text', createdAt: new Date(1500).toISOString() } },
+])('finds a saved Pi reply behind a $name', ({ streaming }) => {
+  const base = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: 'partial-1', clientId: 'partial', sessionId: 'host-pi', role: 'assistant', agentKind: 'pi',
+      content: 'Received text', createdAt: new Date(1000).toISOString(),
+      agentMeta: { turnCompleted: false },
+    },
+    {
+      id: 'failure', clientId: 'failure', sessionId: 'host-pi', role: 'error', agentKind: 'pi',
+      content: { message: 'Stream ended without finish_reason', reason: 'upstream-stream-interrupted' },
+      createdAt: new Date(2000).toISOString(), agentMeta: null,
+    },
+  ] as Message[]);
+  const messages = [...base.slice(0, 1), streaming as ChatMessage, base[1]!];
+  expect(hasSavedPiInterruptedReply(messages, base[1])).toBe(true);
+});
+
 it.each([
   ['Codex history after switching to Pi', 'codex', 'codex', 3, false],
   ['missing error origin', 'pi', null, 0, false],

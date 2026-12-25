@@ -57,14 +57,21 @@ export function hasSavedPiInterruptedReply(
   if (!error.replyToClientId) {
     const errorIndex = messages.findIndex(message => message === error
       || (message.id && message.id === error.id) || message.clientId === error.clientId);
+    if (errorIndex >= 0) {
+      for (let i = errorIndex + 1; i < messages.length; i += 1) {
+        const message = messages[i]!;
+        if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move') return false;
+      }
+    }
     for (let i = errorIndex >= 0 ? errorIndex - 1 : messages.length - 1; i >= 0; i -= 1) {
       const message = messages[i]!;
       if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move'
         || message.systemCardType === 'context-rebuild' || message.systemCardType === 'session-import'
-        || message.systemCardType === 'compact' || message.role === 'user') return false;
+        || message.systemCardType === 'compact' || message.role === 'user' || message.role === 'error') return false;
       if (message.role !== 'assistant' || message.systemCardType || message.parentToolUseId) continue;
+      if (!message.id || !message.content.trim()) continue;
       if (message.persistedAgentKind !== 'pi') return false;
-      return Boolean(message.id && message.turnCompleted === false && message.content.trim()
+      return Boolean(message.turnCompleted === false
         && (message.rowid === undefined || error.rowid === undefined || message.rowid < error.rowid));
     }
     return false;
