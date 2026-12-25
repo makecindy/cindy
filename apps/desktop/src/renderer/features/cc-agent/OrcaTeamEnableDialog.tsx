@@ -116,7 +116,7 @@ export function OrcaTeamEnableDialog({
   const [edit, setEdit] = useState<{ leadSessionId: string; deviceId: string | undefined; owner: DataOwnerGeneration; draft: WorkerTeamDraft } | null>(null);
   const editDraft = edit && edit.leadSessionId === leadSessionId && edit.deviceId === remoteTeamDeviceId && isDataOwnerGenerationCurrent(edit.owner) ? edit.draft : undefined;
   const favoriteHostCapabilities = useCachedLocalWorkerHostCapabilities(
-    Boolean(favoritesContext?.leadIsOnCurrentComputer && canPlan && (open || restoredOpen || editDraft)),
+    Boolean(favoritesContext?.leadIsOnCurrentComputer && favoritesContext?.sshRemote !== true && canPlan && (open || restoredOpen || editDraft)),
   );
   const leadStatus = leadSessionId ? sessionsStore.findById(leadSessionId)?.status : undefined;
   const inactiveLead = leadStatus !== undefined && leadStatus !== 'active';
@@ -175,7 +175,8 @@ export function OrcaTeamEnableDialog({
   return (
     <CreateWorkerPopover
       {...popover}
-      favoritesContext={remoteTeamDeviceId ? undefined : favoritesContext ? { ...favoritesContext, capabilities: favoriteHostCapabilities } : undefined}
+      favoritesContext={remoteTeamDeviceId ? undefined : favoritesContext
+        ? { ...favoritesContext, capabilities: favoritesContext.sshRemote === true ? null : favoriteHostCapabilities } : undefined}
       open={((open || restoredOpen) && !viewing) || Boolean(canPlan && editDraft)}
       forceInitialTeamMode={restoredOpen || popover.forceInitialTeamMode}
       onClose={closeDialog}

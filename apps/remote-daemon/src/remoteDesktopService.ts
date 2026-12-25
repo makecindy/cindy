@@ -40,12 +40,11 @@ const MAC_VIDEO_STARTUP_MS = 2500;
 function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
   const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
-    const urls = server.urls.filter((url) => url.startsWith('stun:') ||
-      (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
+    const urls = server.urls.filter((url) => /^(?:stun|turns?):/.test(url));
     return urls.length ? [{ ...server, urls }] : [];
   });
   const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
-  if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
+  if (relayOnly && !compatible.some(server => server.urls.some(url => /^turns?:/.test(url)))) {
     throw new Error('DESKTOP_RELAY_UNAVAILABLE');
   }
   return { iceServers: compatible.length ? compatible : desktopStunServers(), relayOnly };

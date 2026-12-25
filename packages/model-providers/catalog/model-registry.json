@@ -23457,6 +23457,60 @@
       ]
     },
     {
+      "id": "xiaomi/mimo-v2.5-tts",
+      "aliases": [
+        "mimo-v2.5-tts"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-tts-voiceclone",
+      "aliases": [
+        "mimo-v2.5-tts-voiceclone"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS VoiceClone",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
+      "id": "xiaomi/mimo-v2.5-tts-voicedesign",
+      "aliases": [
+        "mimo-v2.5-tts-voicedesign"
+      ],
+      "defaults": {
+        "name": "MiMo V2.5 TTS VoiceDesign",
+        "mode": "audio_speech",
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "audio"
+          ]
+        }
+      }
+    },
+    {
       "id": "meta/muse-spark-1.3",
       "aliases": [
         "muse-spark-1.3"

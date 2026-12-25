@@ -57,6 +57,7 @@ export class CustomMcpProvider implements McpProvider {
     generation?: number,
     liveConfig?: CustomMcpLiveConfigReader,
     liveGeneration?: () => number | undefined,
+    private readonly oauth?: AppServerConfig['oauth'],
   ) {
     this.config = config;
     this.liveConfig = liveConfig;
@@ -86,6 +87,7 @@ export class CustomMcpProvider implements McpProvider {
       transport: config.transport,
       headers: this.buildHeaders(config),
       ...(generation === undefined ? {} : { generation }),
+      ...(this.oauth && { oauth: this.oauth }),
     };
   }
 
@@ -99,6 +101,7 @@ export class CustomMcpProvider implements McpProvider {
       headers: this.buildHeaders() ?? null,
       supportsApps: this.supportsApps,
       ...(generation === undefined ? {} : { generation }),
+      ...(this.oauth?.read() && { oauth: true }),
     });
   }
 

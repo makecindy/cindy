@@ -10,6 +10,7 @@ import {
 } from '../../../desktop/src/shared/botModelChain.js';
 import type {
   CustomMcpConfig,
+  CustomMcpInitializeIssue,
   CustomMcpListContext,
   CustomMcpListEntry,
   CustomMcpListResult,
@@ -135,6 +136,11 @@ const OK_TRUE_FIELDS = {
   ok: 'required',
 } as const satisfies ResultFields<{ ok: true }>;
 
+const CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS = {
+  category: 'required',
+  httpStatus: 'optional',
+} as const satisfies ResultFields<CustomMcpInitializeIssue>;
+
 const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   id: 'required',
   name: 'required',
@@ -142,6 +148,7 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   url: 'required',
   headers: 'required',
   available: 'optional',
+  initializeIssue: 'optional',
 } as const satisfies ResultFields<CustomMcpListEntry>;
 
 const CUSTOM_MCP_LIST_RESULT_FIELDS = {
@@ -171,6 +178,7 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
   },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
   'maker:mcp:custom:update': { result: OK_TRUE_FIELDS },
