@@ -8,8 +8,10 @@ import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.ts';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.ts';
 import { ProviderShareListUnavailableError } from '../../../../desktop/src/main/device-link/providerShareListContinuity.ts';
 import {
-  createProviderShareListMerge, providerShareListAgentNet, type ProviderShareListAgentNet, type ProviderShareListMergeDeps,
+  createProviderShareListMerge, providerShareListAgentNet, providerShareListVaultAgentNet, type ProviderShareListAgentNet,
+  type ProviderShareListMergeDeps, type ProviderShareListVault,
 } from './providerShareListMergeCore.ts';
+import type { HostReceivedSharesDeps } from '../provider-share-received.ts';
 import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.ts';
 
 const DEVICE = 'device-self';
@@ -376,6 +378,8 @@ test('freshness is reported per source: only the sources that answered this roun
   assert.deepEqual(rounds, [[relayKey, legacyKey].sort()]);
   assert.deepEqual([merge.sourceOf(true, 'a'), merge.sourceOf(true, 'legacy'), merge.sourceOf(false, 'a'), merge.sourceOf(true, 'none')],
     [relayKey, legacyKey, undefined, undefined]);
+  assert.deepEqual([merge.sourceRoute(true, 'a'), merge.sourceRoute(true, 'legacy'), merge.sourceRoute(false, 'legacy'),
+    merge.sourceRoute(true, 'none')], ['agent-net', 'legacy', 'unknown', 'unknown']);
   fake.replies.set('https://relay-a.test', async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
   const partial = await list(true, sources => { rounds.push([...sources]); });
   assert.deepEqual([partial.shares.map(share => share.shareId).sort(), rounds[1]], [['a', 'legacy'], [legacyKey]]);
@@ -383,4 +387,270 @@ test('freshness is reported per source: only the sources that answered this roun
   setLegacy(null);
   await list(true, sources => { rounds.push([...sources]); }).catch(() => {});
   assert.equal(rounds.length, 2, 'a round in which no source answered confirms nothing');
+});
+
+test('a legacy-listed share is classified legacy only while every Agent-Net list source reads cleanly', async () => {
+  const { fake, merge, list, setLegacy } = setup({ services: [origin('https://relay-a.test')] });
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  setLegacy({ shares: [received('moved')] });
+  await list(true);
+  assert.deepEqual([merge.sourceRoute(true, 'a'), merge.sourceRoute(true, 'moved')], ['agent-net', 'legacy']);
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('moved')] }));
+  await list(true).catch(() => undefined);
+  assert.deepEqual([merge.sourceRoute(true, 'moved'), merge.sourceRoute(true, 'a')], ['unknown', 'agent-net'],
+    'the relay claiming a legacy-listed share leaves it unresolved, not legacy');
+  fake.replies.set('https://relay-a.test', async () => { throw Object.assign(new Error('timeout'), { name: 'TimeoutError' }); });
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown', 'an unreadable Agent-Net source leaves legacy rows unresolved');
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  await list(true);
+  assert.deepEqual([merge.sourceRoute(true, 'moved'), merge.sourceRoute(true, 'a')], ['legacy', 'agent-net']);
+});
+
+test('rows kept from another endpoint\'s legacy list are not legacy for the current endpoint', async () => {
+  let endpoint = 'https://device-link-a.test';
+  const { merge, list, setLegacy } = setup({}, { endpoint: () => endpoint });
+  setLegacy({ shares: [received('old')] });
+  await list(true);
+  assert.equal(merge.sourceRoute(true, 'old'), 'legacy');
+  endpoint = 'https://device-link-b.test';
+  setLegacy({ shares: [received('new')] });
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'new'), 'legacy');
+  assert.equal(merge.sourceRoute(true, 'old'), 'unknown');
+});
+
+test('a legacy-listed share stays unresolved while an Agent-Net source has not answered yet, and a source no longer read does not block it', async () => {
+  const { fake, merge, list, setLegacy } = setup({ services: [origin('https://relay-a.test')] });
+  let answer!: (value: unknown) => void;
+  fake.replies.set('https://relay-a.test', () => new Promise(resolve => { answer = resolve; }));
+  setLegacy({ shares: [received('moved')] });
+  const first = list(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown', 'the first Agent-Net read is still in flight');
+  answer({ shares: [received('a')] });
+  await first;
+  assert.equal(merge.sourceRoute(true, 'moved'), 'legacy');
+
+  fake.services = [origin('https://relay-a.test'), origin('https://relay-b.test')];
+  let late!: (value: unknown) => void;
+  fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  fake.replies.set('https://relay-b.test', () => new Promise(resolve => { late = resolve; }));
+  const second = list(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown', 'a newly added Agent-Net source has not answered yet');
+  late({ shares: [] });
+  await second;
+  assert.equal(merge.sourceRoute(true, 'moved'), 'legacy');
+
+  fake.replies.set('https://relay-b.test', async () => { throw Object.assign(new Error('boom'), { status: 500 }); });
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown');
+  fake.services = [origin('https://relay-a.test')];
+  await list(true);
+  assert.equal(merge.sourceRoute(true, 'moved'), 'legacy', 'a failure left by a source that is no longer read does not hold legacy back');
+
+  fake.legacy = false;
+  await list(true).catch(() => undefined);
+  assert.equal(merge.sourceRoute(true, 'moved'), 'unknown', 'rows kept from a server list that is no longer read are not legacy');
+});
+
+function vaultOver(fake: Fake, state: { seeded: boolean }) {
+  const net = fakeNet(fake), journal: string[] = [];
+  const hooks = { before: null as null | (() => void), after: null as null | (() => void), fail: null as unknown };
+  let lock: Promise<unknown> = Promise.resolve();
+  const locked = <T>(label: string, run: () => Promise<T>) => {
+    const next = lock.then(async () => { journal.push(label); return run(); });
+    lock = next.catch(() => undefined);
+    return next;
+  };
+  const vault: ProviderShareListVault = {
+    open: check => ({
+      device: net.device, selected: net.selected, active: net.active, allowsLegacy: net.allowsLegacy, services: net.services, hosts: net.hosts,
+      known: () => { check(); return net.known(); },
+      seedPersisted: () => state.seeded,
+      request: async (target, requestPath, options) => {
+        check();
+        journal.push('request ' + target.server);
+        return net.read(target, requestPath, options.signal!);
+      },
+    }),
+    commit: (check, change) => locked('commit', async () => {
+      hooks.before?.();
+      check();
+      if (hooks.fail) throw hooks.fail;
+      const value = change({ known: net.known, rememberHost: net.rememberHost, rememberGuest: net.rememberGuest, rememberAliases: net.rememberAliases,
+        retireGuest: net.retireGuest, persistSeed: version => { state.seeded = true; fake.writes.push('seed ' + version); } });
+      hooks.after?.();
+      return value;
+    }),
+  };
+  return { vault, journal, hooks, ownerWrite: () => locked('owner write', async () => {}) };
+}
+
+function vaultSetup(overrides: Partial<Fake> = {}) {
+  const fake: Fake = { known: [], services: [], selected: null, legacy: true, active: false, unreadable: false, replies: new Map(),
+    reads: [], writes: [], ...overrides };
+  const state = { writable: true, seeded: true };
+  const box = vaultOver(fake, state);
+  const agentNet = providerShareListVaultAgentNet({ vault: box.vault, writable: () => state.writable,
+    assertWritable: () => { if (!state.writable) throw new Error('PRECONDITION_FAILED'); } });
+  return { ...setup(fake, { agentNet }), fake, state, agentNet, ...box };
+}
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('through the vault the seed and each source are saved in their own short transactions, and the relay read happens outside them', async () => {
+  const stale = route('https://relay-a.test', 'gone', { memberId: 'm-gone', guest: true });
+  const v = vaultSetup({ known: [stale], services: [origin('https://relay-a.test')] });
+  v.state.seeded = false;
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  v.setLegacy({ shares: [received('legacy')] });
+  const result = await v.list(true);
+  assert.deepEqual(result.shares.map(share => share.shareId).sort(), ['a', 'legacy']);
+  assert.equal(result.authorityIncomplete, undefined);
+  assert.deepEqual(v.journal, ['commit', 'request https://relay-a.test', 'commit']);
+  assert.deepEqual(v.fake.writes, ['seed 2', 'guest a m-a', 'aliases a {"members":["m-a"],"requests":[],"invitations":[]}', 'retire gone']);
+  const net = v.agentNet(() => {});
+  for (const write of [() => net.rememberHost('a', origin('https://relay-a.test')), () => net.rememberGuest(route('https://relay-a.test', 'a'), 'm-a'),
+    () => net.rememberAliases(route('https://relay-a.test', 'a'), () => ({})), () => net.retireGuest('a')]) {
+    assert.throws(write, /AGENT_NET_SHARING_VAULT_READ_ONLY/);
+  }
+  const wired: HostReceivedSharesDeps['agentNet'] = v.agentNet;
+  assert.equal(typeof wired, 'function');
+});
+
+test('an owner write goes ahead while a list read through the vault waits on the relay', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  let release!: () => void;
+  v.fake.replies.set('https://relay-a.test', () => new Promise(resolve => { release = () => resolve({ shares: [received('a')] }); }));
+  const pending = v.list(true);
+  await tick();
+  await v.ownerWrite();
+  assert.deepEqual(v.journal, ['request https://relay-a.test', 'owner write']);
+  release();
+  assert.deepEqual((await pending).shares.map(share => share.shareId), ['a']);
+  assert.deepEqual(v.journal, ['request https://relay-a.test', 'owner write', 'commit']);
+});
+
+test('two sources returning the same share at once: only one saves and confirms it, the other fails as a conflict', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test'), origin('https://relay-b.test')] });
+  for (const server of ['https://relay-a.test', 'https://relay-b.test']) v.fake.replies.set(server, async () => ({ shares: [received('same')] }));
+  const result = await v.list(true);
+  assert.deepEqual(result.shares.map(share => share.shareId), ['same']);
+  assert.equal(result.authorityIncomplete, true);
+  assert.deepEqual(v.fake.writes.filter(write => write.startsWith('guest ')), ['guest same m-same']);
+  assert.deepEqual(v.journal, ['request https://relay-a.test', 'request https://relay-b.test', 'commit']);
+});
+
+test('an owner change before or after the short transaction fails the list instead of publishing for the next owner', async () => {
+  for (const at of ['before', 'after'] as const) {
+    const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+    v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+    v.hooks[at] = () => v.setOwner('owner-2');
+    await assert.rejects(v.list(true), /AGENT_NET_OWNER_CHANGED/, at);
+    assert.equal(v.fake.writes.length, at === 'before' ? 0 : 2, at);
+  }
+});
+
+test('a hold or a moved writer during the short transaction fails that source, keeps the last list and saves nothing; the retry recovers', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  await v.list(true);
+  const saved = [...v.fake.writes];
+  for (const stop of [() => { v.state.writable = false; }, () => { v.hooks.fail = new Error('AGENT_NET_SHARING_WRITER_MOVED'); }]) {
+    v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('b')] }));
+    v.hooks.before = stop;
+    const failed = await v.list(true);
+    assert.deepEqual([failed.shares.map(share => share.shareId), failed.authorityIncomplete, failed.unavailableShareIds], [['a'], true, ['a']]);
+    assert.deepEqual(v.fake.writes, saved);
+    v.hooks.before = null; v.hooks.fail = null; v.state.writable = true;
+  }
+  const recovered = await v.list(true);
+  assert.deepEqual([recovered.shares.map(share => share.shareId), recovered.authorityIncomplete, recovered.unavailableShareIds], [['a', 'b'], undefined, []]);
+  assert.ok(v.fake.writes.includes('guest b m-b'));
+});
+
+test('a save that fails is not confirmed and keeps the previous list within its grace; the next round saves and confirms', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  const rounds: string[][] = [];
+  await v.list(true, sources => { rounds.push([...sources]); });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('b')] }));
+  v.hooks.fail = Object.assign(new Error('disk full'), { status: 503 });
+  const failed = await v.list(true, sources => { rounds.push([...sources]); });
+  assert.deepEqual([failed.shares.map(share => share.shareId), failed.retainedShareIds, failed.retryAfterMs], [['a'], ['a'], 5_000]);
+  assert.equal(rounds.length, 1, 'a source whose save failed is not reported fresh');
+  v.hooks.fail = null;
+  const recovered = await v.list(true, sources => { rounds.push([...sources]); });
+  assert.deepEqual([recovered.shares.map(share => share.shareId), recovered.authorityIncomplete, rounds.length], [['b'], undefined, 2]);
+});
+
+test('member changes and departures that land during the short transaction count in the final rows and in what is saved', async () => {
+  const host = origin('https://relay-a.test');
+  const v = vaultSetup({ legacy: false, services: [host] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [owned('mine', [{ memberId: 'g-1' }, { memberId: 'g-2' }])] }));
+  await v.list(false);
+  v.fake.writes.length = 0;
+  v.hooks.before = () => { v.merge.captureMemberCommit('g-1', host)('removed'); };
+  v.hooks.after = () => { v.merge.captureMemberCommit('g-2', host)('paused'); };
+  const result = await v.list(false);
+  assert.deepEqual(result.shares[0].members?.map(member => [member.memberId, member.status]), [['g-2', 'paused']]);
+  assert.deepEqual(v.fake.writes, ['host mine', 'aliases mine {"members":["g-2"],"requests":[],"invitations":[]}']);
+  const guest = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  guest.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('b')] }));
+  guest.hooks.after = () => guest.merge.forgetMember('m-a', origin('https://relay-a.test', { guest: true }));
+  assert.deepEqual((await guest.list(true)).shares.map(share => share.shareId), ['b']);
+});
+
+test('without write access the vault list writes nothing, reads with the stored routes, and reports a held vault when no seed is saved', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  v.state.writable = false;
+  v.state.seeded = false;
+  await assert.rejects(v.list(true), error => error instanceof ProviderShareListUnavailableError);
+  assert.deepEqual([v.journal, v.fake.reads, v.fake.writes], [[], [], []]);
+  v.state.seeded = true;
+  const held = await v.list(true);
+  assert.deepEqual([held.shares.map(share => share.shareId), held.authorityIncomplete, v.journal, v.fake.writes],
+    [['a'], undefined, ['request https://relay-a.test'], []]);
+});
+
+test('a slow received list does not retire guest routes admitted or re-admitted while it was in flight', async () => {
+  const gone = route('https://relay-a.test', 'gone', { memberId: 'm-gone', guest: true });
+  const old = route('https://relay-a.test', 'old', { memberId: 'm-old', guest: true });
+  const v = vaultSetup({ legacy: false, known: [gone, old], services: [origin('https://relay-a.test')] });
+  let release!: () => void;
+  v.fake.replies.set('https://relay-a.test', () => new Promise(resolve => { release = () => resolve({ shares: [received('a')] }); }));
+  const pending = v.list(true);
+  await tick();
+  v.fake.known[0] = { ...gone, memberId: 'm-again' };
+  v.fake.known.push(route('https://relay-a.test', 'joined', { memberId: 'm-joined', guest: true }));
+  release();
+  await pending;
+  assert.deepEqual(v.fake.writes.filter(write => write.startsWith('retire ')), ['retire old']);
+});
+
+test('a commit port that does not check the owner itself still writes nothing for the next owner', async () => {
+  let s!: ReturnType<typeof setup>;
+  s = setup({ legacy: false, services: [origin('https://relay-a.test')] }, { agentNet: () => {
+    const net = fakeNet(s.fake);
+    return { ...net, commit: async change => { s.setOwner('owner-2'); change(net); } };
+  } });
+  s.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  await assert.rejects(s.list(true), /AGENT_NET_OWNER_CHANGED/);
+  assert.deepEqual(s.fake.writes, []);
+});
+
+test('an invalidation that lands during the short transaction leaves the source unconfirmed instead of reporting the old read fresh', async () => {
+  const v = vaultSetup({ legacy: false, services: [origin('https://relay-a.test')] });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a')] }));
+  const rounds: string[][] = [];
+  await v.list(true, sources => { rounds.push([...sources]); });
+  v.fake.replies.set('https://relay-a.test', async () => ({ shares: [received('a'), received('b')] }));
+  v.hooks.after = () => v.merge.invalidate(true);
+  const result = await v.list(true, sources => { rounds.push([...sources]); });
+  assert.deepEqual([result.shares.map(share => share.shareId), result.authorityIncomplete, result.unavailableShareIds, result.retryAfterMs],
+    [['a'], true, ['a'], 5_000]);
+  assert.equal(rounds.length, 1, 'the superseded read is not reported fresh');
 });

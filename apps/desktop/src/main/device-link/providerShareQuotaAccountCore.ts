@@ -1,7 +1,8 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
-import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
+import { hasResolvedPluginWindowModels, labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { capacityPlanTierKey } from '@cindy/maker-shared/subscription-capacity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ProviderShareCommand } from '../../shared/providerShare.js';
@@ -146,7 +147,9 @@ function pluginEngineQuotaAccount(
   };
 }
 
-function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQuotaAccount {
+function windowsAccount(
+  value: ReturnType<typeof claudeSource>, account?: Parameters<typeof capacityPlanTierKey>[1],
+): ProviderShareQuotaAccount {
   const windows = value.windows.filter((window) => window.kind !== 'period').map((window) => ({
     kind: window.kind as 'session' | 'week' | 'scoped',
     label: window.label ?? null,
@@ -154,9 +157,12 @@ function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQu
     resetsAt: window.resetsAtMs,
     windowMinutes: window.windowMinutes,
   }));
+  const capacityTier = windows.length
+    ? capacityPlanTierKey(value.family, account) ?? capacityPlanTierKey(value.family, { plan: value.capacityPlan ?? value.plan }) : null;
   return {
     state: windows.length ? 'ready' : 'unavailable',
     updatedAt: value.updatedAtMs,
+    ...(capacityTier ? { capacityTier } : {}),
     windows,
     balance: null,
   };
@@ -213,14 +219,20 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     const now = ports.now();
     const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
     if (!isAntigravityProviderId(providerId)) return accounts;
-    const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
+    const models = [...new Set([
+      ...accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])),
+      ...entries.flatMap((entry, index) => accounts[index]?.windows.some(window => window.models === undefined)
+        ? entry.routing?.supportedModels ?? [] : []),
+    ])];
     if (models.length > MAX_WINDOW_MODELS) return accounts;
     return accounts.map((account, index) => {
       const routing = entries[index]?.routing;
       if (!routing || account.state !== 'ready' || account.balance) return account;
       const eligible = routing.admissible ? models.filter(model =>
         (!routing.supportedModels || routing.supportedModels.includes(model))
-        && account.windows.some(window => window.models === undefined || window.models.includes(model))) : [];
+        && account.windows.some(window => window.models === undefined
+          ? !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model })
+          : window.models.includes(model))) : [];
       const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
       const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
         scopes.has(scope) && validTimestamp(until) && until > now));
@@ -337,6 +349,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
         isClaude
           ? claudeSource(provider, entry.usage?.claudeUsage ?? null, now)
           : codexSource(provider, (entry.usage?.codexUsage ?? null) as unknown as CodexAccountUsagePayload | null, now),
+        entry.account,
       );
     });
   }

@@ -1,4 +1,5 @@
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { pickMoveProjectFolder, registerProjectFolderForMove, type MoveProjectFolderPick } from './lib/moveSessionToProjectFolder';
 import { SessionProjectMenuButton } from './sidebar/SessionProjectMenuButton';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionDeviceIndicator } from './SessionDeviceIndicator';
@@ -51,7 +52,7 @@ import {
   getVisibleSidebarSessionIds,
   pickSessionIdAfterRemoval,
 } from './lib/sessionRemovalNavigation';
-import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { GitContextBadge } from './GitContextBadge';
 import { OrcaRemoteLeadBadge } from './OrcaRemoteLeadBadge';
 import { SessionOriginChip } from './SessionOriginChip';
@@ -346,11 +347,13 @@ export function SessionContentHeader({
       }
 
       let targetWorkingDir = target.kind === 'project' ? target.workingDir : undefined;
+      let moveProjectRegistration: MoveProjectFolderPick | null = null;
       if (target.kind === 'browseProject') {
         try {
-          const result = await window.electronAPI.showOpenDirectoryDialog();
-          if (result.canceled || !result.path) return;
-          targetWorkingDir = result.path;
+          const picked = await pickMoveProjectFolder();
+          if (!picked) return;
+          targetWorkingDir = picked.workingDir;
+          moveProjectRegistration = picked;
         } catch (err) {
           log.warn('[session move to project] directory picker failed', err);
           toast.error(t('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
@@ -362,6 +365,15 @@ export function SessionContentHeader({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
+      const registerPickedProject = async () => {
+        if (!moveProjectRegistration) return true;
+        try {
+          return await registerProjectFolderForMove(moveProjectRegistration);
+        } catch (err) {
+          log.warn('[session move to project] project registration failed', err);
+          return true;
+        }
+      };
       const move = async () => {
         const moved = await sessionService.update(session.id, request);
         patchLocal(session.id, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
@@ -388,6 +400,7 @@ export function SessionContentHeader({
         const name = taskMoveTargetName(t, targetWorkingDir, projectOptions);
         const choice = await askRunningTaskMove(confirmThree, t, name);
         if (!choice) return;
+        if (!(await registerPickedProject())) return;
         moveTaskAfterTurn({
           sessionId: session.id,
           memberIds: members,
@@ -401,6 +414,7 @@ export function SessionContentHeader({
         return;
       }
 
+      if (!(await registerPickedProject())) return;
       await moveTaskNow(session.id, null, move).catch(reportFailure);
     },
     [confirmThree, patchLocal, projectOptions, session, t],
@@ -506,6 +520,7 @@ export function SessionContentHeader({
       title: t('ccAgent.sidebar.confirmDelete.title'),
       description:
         t('ccAgent.sidebar.confirmDelete.description') +
+        (isOrcaLeadSession(session) ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint') : '') +
         (warningKey ? ' ' + t(warningKey) : ''),
       confirmText: t('ccAgent.sidebar.confirmDelete.confirm'),
       cancelText: t('ccAgent.sidebar.confirmDelete.cancel'),
@@ -535,6 +550,7 @@ export function SessionContentHeader({
     routeSessionById,
     runSessionAction,
     session.id,
+    session.orcaRole,
     session.sideChatPromoted,
     session.source,
     showRemoteWriteBlockedToast,

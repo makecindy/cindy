@@ -39,12 +39,18 @@ const symbol = (code: string, legend: string, shifted: string) => ({
   shifted,
 });
 
-function bottomModifiers(platform: HostPlatform) {
+function bottomModifiers(platform: HostPlatform, extendedKeys = false) {
   const mac = platform === "darwin";
   const left = mac
     ? ["ControlLeft", "AltLeft", "MetaLeft"]
     : ["ControlLeft", "MetaLeft", "AltLeft"];
-  const right = mac ? ["MetaLeft", "AltLeft"] : ["AltLeft", "ControlLeft"];
+  const right = extendedKeys
+    ? mac
+      ? ["MetaRight", "AltRight"]
+      : ["AltRight", "ControlRight"]
+    : mac
+      ? ["MetaLeft", "AltLeft"]
+      : ["AltLeft", "ControlLeft"];
   return { left, right };
 }
 
@@ -173,9 +179,10 @@ export function keyboardRows(
   functionRow: KeyCell[],
   compact = false,
   symbols = false,
+  extendedKeys = false,
 ): KeyCell[][] {
   if (compact) return compactRows(platform, functionRow, symbols);
-  const { left, right } = bottomModifiers(platform);
+  const { left, right } = bottomModifiers(platform, extendedKeys);
   return [
     functionRow,
     [
@@ -205,7 +212,11 @@ export function keyboardRows(
       symbol("Comma", ",", "<"),
       symbol("Period", ".", ">"),
       symbol("Slash", "/", "?"),
-      { id: "ShiftRight", code: "ShiftLeft", weight: 2.75 },
+      {
+        id: "ShiftRight",
+        code: extendedKeys ? "ShiftRight" : "ShiftLeft",
+        weight: 2.75,
+      },
     ],
     [
       { id: `${left[0]}.left`, code: left[0], weight: 1.25 },

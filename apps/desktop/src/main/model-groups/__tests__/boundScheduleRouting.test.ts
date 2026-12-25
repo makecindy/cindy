@@ -149,6 +149,32 @@ describe('resolveBoundScheduleModelGroup', () => {
     expect(resolve).toHaveBeenCalledTimes(1);
   });
 
+  it('excludes the stopped source from warm reuse and the resolver for a temporary selection', async () => {
+    const { ports, resolve, candidateFacts } = makePorts({
+      permanentBinding: { type: 'route', id: 'other' },
+      resolveResult: {
+        outcome: 'routed', groupName: 'Worker', route: workerRoute().candidates[1],
+        modelName: 'Sonnet', sourceName: 'Anthropic', why: 'order', quota: null, trace: [],
+      },
+    });
+    ports.sourceStatus = candidate => candidate.providerId === 'openai-a'
+      ? { kind: 'disabled', reason: 'suspended', sourceName: 'Old source' } : { kind: 'unknown' };
+    await expect(resolveBoundScheduleModelGroup(ports, {
+      sessionId: 'session', groupId: 'worker', localOnly: false,
+      target: {
+        source: 'user', agentKind: 'codex', providerId: 'openai-a', model: 'gpt-6.2-sol',
+        sdkSessionId: 'native', lastTurnEndedAt: NOW - 1_000,
+        scheduledModelBaseline: JSON.stringify({
+          agentKind: 'codex', model: 'old', providerId: 'old', effort: null, fastMode: false,
+        }),
+      },
+    })).resolves.toMatchObject({ kind: 'route', route: { providerId: 'anthropic' } });
+    expect(candidateFacts).not.toHaveBeenCalled();
+    const excludes = resolve.mock.calls[0]?.[1]?.excludeCandidate;
+    expect(excludes?.(workerRoute().candidates[0])).toBe(true);
+    expect(excludes?.(workerRoute().candidates[1])).toBe(false);
+  });
+
   it('follows the target when its permanent binding already matches the schedule modelGroup', async () => {
     const { ports, resolve, candidateFacts } = makePorts({
       permanentBinding: { type: 'route', id: 'worker' },

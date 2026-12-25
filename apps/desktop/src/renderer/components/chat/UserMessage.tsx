@@ -132,6 +132,7 @@ import { UserAgentMessage } from './UserAgentMessage';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import { SentAgentReferenceChip, sentAgentReferenceDisplayLabel } from './SentAgentReferenceChip';
 import {
   parseOrcaCommunicationContent,
@@ -145,7 +146,7 @@ type UserImageItem =
       mimeType: string;
       originalName: string;
       annotationSourceUrl?: string;
-      annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+      annotationStrokes?: AnnotationMark[];
     }
   | { base64: string; mimeType: string; originalName?: string };
 
@@ -1114,6 +1115,7 @@ export function UserMessage({
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
       replyAction={dmThread && bubbleActions ? {
+        inline: true,
         onClick: dmThread.open,
         label: dmThread.thread
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })

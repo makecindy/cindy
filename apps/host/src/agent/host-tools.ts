@@ -1,3 +1,4 @@
+import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -15,6 +16,7 @@ import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { withPluginSchedulerApproval } from '../../../desktop/src/main/cindy-brain/pluginSchedulerApproval.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -32,7 +34,6 @@ import { readCurrentSessionProject, renameProject, removeProject } from '../../.
 import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
-import { DeviceLinkError } from '@cindy/device-link';
 import type { ChatHistoryReaderDeps } from '../../../desktop/src/main/mcp-integrations/remoteChatHistory.js';
 import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { HostTerminalService } from '../../../desktop/src/main/terminal/hostTerminalService.js';
@@ -77,6 +78,7 @@ interface Options {
   isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
+  providerSettings?: HostProviderSettingsCommands;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
@@ -197,11 +199,12 @@ export function createHostToolService(options: Options) {
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
-    invokeRemote: async (device, channel, args, request) => {
-      request?.preSend?.();
-      if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
-      return options.invokeRemote(device, channel, args);
-    },
+    ...(options.invokeRemote ? {
+      invokeRemote: async (device, channel, args, request) => {
+        request?.preSend?.();
+        return options.invokeRemote!(device, channel, args);
+      },
+    } : {}),
     local: {
       createProject: async input => {
         const result = await createProject(input);
@@ -279,6 +282,7 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       getLocalDeviceId: options.deviceId,
+      getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
@@ -286,6 +290,7 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
@@ -324,6 +329,7 @@ export function createHostToolService(options: Options) {
         pluginCall: getPluginHostToolCaller,
         getGhost: options.getGhost,
         supportsPluginServer,
+        crossDeviceAvailable: false,
         listDevices: async (context) => {
           const assertNotBlocked = () => {
             if (
@@ -368,7 +374,7 @@ export function createHostToolService(options: Options) {
       },
       history: createHistoryToolCallbacks({
         authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        invokeRemote: options.invokeRemote,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,
@@ -422,7 +428,7 @@ export function createHostToolService(options: Options) {
       return (await authorizeCall({ sessionId, server: 'cindy_helper', tool: 'history', args: {} })).ok;
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
-      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
+      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
@@ -430,7 +436,7 @@ export function createHostToolService(options: Options) {
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'
             : 'This execution environment does not support the requested Host service.' },
-      });
+      }));
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
     close() {

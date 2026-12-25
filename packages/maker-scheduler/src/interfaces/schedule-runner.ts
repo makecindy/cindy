@@ -41,6 +41,7 @@ export interface FireContext {
   acquireExecutionSlot?: () => boolean;
   onQueueWaitStart?: () => void;
   endQueueWait?: (reclaimSlot: boolean) => boolean;
+  tryQuietRecheckDispatchFailure?: (sessionId: string, error: string) => Promise<boolean>;
   onRunnerNotified?: (kind: 'success' | 'failure') => void;
   onProgress?: () => void;
 }

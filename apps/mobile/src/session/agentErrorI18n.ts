@@ -26,6 +26,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { i18n } from '@/i18n';
+import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
 import {
   isMobileNetworkError,
@@ -72,6 +73,7 @@ export function isTransientRetryableAgentError(message: string, reason?: unknown
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
   return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
     || message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')
+    || message.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')
     || requiresConfigurationChange(message);
 }
 
@@ -79,6 +81,7 @@ export function describeNonRetryableAgentError(text: string, reason?: unknown): 
   if (reason === ACP_ACTION_REQUIRED_REASON) return null;
   const companionGuidance = companionModelRequiredGuidance(text);
   if (companionGuidance) return companionGuidance;
+  if (text.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
   if (text.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (text.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
   if (isCodexSharedAuthLinkUnavailableError(text)) return null;
@@ -157,6 +160,7 @@ export function localizeAgentError(
   }
   const companionGuidance = companionModelRequiredGuidance(message);
   if (companionGuidance) return companionGuidance;
+  if (message.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
   if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
@@ -214,6 +218,10 @@ export function localizeAgentError(
   if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
+  if ((reason == null || reason === 'codex-unrecoverable-tool-call') && (
+    message === 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.' ||
+    message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.'
+  )) return i18n.t('session.tail.codexUnrecoverableToolCall');
   if (reason === 'codex_reconnect_stalled') {
     const summary = i18n.t('session.tail.codexReconnectStalled');
     if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;
@@ -284,6 +292,8 @@ export function unclassifiedAgentErrorI18nKey(message: string, sessionSource?: u
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+  const attachmentKey = attachmentTransferErrorI18nKey(message);
+  if (attachmentKey) return attachmentKey;
   const limitReason = /\[REMOTE_AGENT_BUSY\] \[(DEVICE_LIMIT|TOTAL_LIMIT)\]/.exec(message)?.[1];
   if (limitReason) return `session.remoteError.REMOTE_AGENT_${limitReason}`;
   const parsed = parseAgentErrorCode(message);
@@ -302,6 +312,8 @@ export function remoteActionErrorI18nKey(message: string): string | null {
   if (isRemoteAgentResumeRejectedError(message)) return 'session.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE';
   if (message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
   if (message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return 'session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+  const attachmentKey = attachmentTransferErrorI18nKey(message);
+  if (attachmentKey) return attachmentKey;
   const code = parseAgentErrorCode(message)?.code;
   const key = code ? `session.remoteError.${code}` : null;
   return key && i18n.exists(key) ? key : null;

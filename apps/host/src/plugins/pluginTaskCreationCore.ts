@@ -7,11 +7,18 @@ import { clampPluginTaskPermissionMode, readPluginTaskConfig } from '../../../de
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { openSession } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { resolvePluginWorkerDirectory } from '../../../desktop/src/main/maker-ipc/pluginWorkerDirectory.js';
 import {
-  createPluginTaskService, PluginTaskError, type PluginTaskReceipt,
+  createPluginTaskService, isPluginTaskPermissionAllowed, PluginTaskError, type PluginTaskReceipt,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore, insertPluginTaskAndSession } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
-import type { PluginTaskRequest, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { PluginTaskRequest, PluginTaskRoute, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
+import {
+  pluginTaskDefaultsOf, resolveHostPluginTaskDefaultRoute, type HostPluginTaskDefaultRoutePorts,
+} from './pluginTaskDefaultRouteCore.js';
 
 export type TaskCreation = Extract<PluginTaskRequest, { kind: 'create' }>;
 
@@ -26,7 +33,12 @@ export interface HostPluginTaskExecutionPorts {
     onSilentStopSettled?(id: string, settled: (sessionId: string, reason: string) => void): () => void;
   };
   sessionCreated(id: string): void;
+  sessionPatched?(id: string, patch: Record<string, unknown>): void;
+  defaultRoute?: HostPluginTaskDefaultRoutePorts;
+  scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
 }
+
+const ROUTE_KEYS = ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId'] as const;
 
 function unsupported(): never {
   throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'This task operation is unavailable on this Host');
@@ -41,33 +53,44 @@ export function preparePluginTaskCreation(input: {
   execution: HostPluginTaskExecutionPorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   readSession(id: string): Promise<PluginTaskView | null>;
+  getGhost(id: string): InstalledGhost | null;
 }) {
   const { pluginId, request, client, execution } = input;
-  const route = request.route;
-  if (!route || !route.providerId || route.modelGroup || route.agentDeviceId || route.agentKind === 'acp'
-    || request.autoTitle || (request.callId && !input.opened) || request.imProject !== undefined || request.imOverride !== undefined
-    || request.permissionMode !== undefined) unsupported();
+  const requested = request.route;
+  const defaultRoute = execution.defaultRoute;
+  if ((requested ? !requested.providerId || requested.modelGroup || requested.agentDeviceId || requested.agentKind === 'acp'
+    : !defaultRoute || request.callId) || (request.autoTitle && !execution.scheduleAutoTitle)
+    || (request.callId && !input.opened) || request.imProject !== undefined || request.imOverride !== undefined) unsupported();
 
   const checkExecution = execution.capture();
   const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
   input.check();
   checkExecution();
   const config = read();
-  if (config.workingDir && !request.isolatedWorkspace) unsupported();
-  const permissionMode = clampPluginTaskPermissionMode(config.permissionMode);
+  const defaults = pluginTaskDefaultsOf(input.getGhost(pluginId), config);
+  const configuredPermission = () => clampPluginTaskPermissionMode(pluginTaskDefaultsOf(input.getGhost(pluginId), read())?.permissionMode);
   const check = (newId?: string) => {
     input.check();
     checkExecution(newId);
     if (!isDeepStrictEqual(read(), config)) {
       throw new PluginTaskError('PERMISSION_DENIED', 'Plugin configuration changed');
     }
+    if (!isDeepStrictEqual(pluginTaskDefaultsOf(input.getGhost(pluginId), config), defaults)) {
+      throw new PluginTaskError('PERMISSION_DENIED', 'Plugin task preferences changed');
+    }
   };
-  const verifyRoute = async () => {
+  const verifyRoute = async (route: PluginTaskRoute) => {
     check();
     const available = await isGhostCardModelRouteAvailable(route, input.modelRouteSources());
     check();
     if (!available) throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
     return route;
+  };
+  const resolveRoute = async (route: PluginTaskRoute | undefined) => {
+    check();
+    if (route) return verifyRoute(route);
+    if (!defaultRoute) unsupported();
+    return verifyRoute(await resolveHostPluginTaskDefaultRoute(defaults, defaultRoute, check));
   };
 
   return async () => {
@@ -92,33 +115,55 @@ export function preparePluginTaskCreation(input: {
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
       assertHiddenTasksAllowed: () => check(),
-      readPermissionMode: () => permissionMode,
-      readModelPreference: () => config,
-      resolveRoute: verifyRoute,
+      readPermissionMode: () => configuredPermission(),
+      readModelPreference: () => defaults ?? {},
+      resolveRoute: (_id, route) => resolveRoute(route),
       readSession: input.readSession,
       readLiveSession: unsupported,
       dispatch: unsupported,
       inspect: unsupported,
       cancel: unsupported,
-      async createSession(id, taskId, title, selection, _isolated, _requested, started) {
+      async createSession(id, taskId, title, selection, isolated, requestedRoute, started, _callId, _hidden, _target, requestedPermission) {
         const receipt = staged;
         if (!receipt || id !== pluginId || receipt.id !== taskId) unsupported();
         const assertCurrent = () => check(taskId);
         assertCurrent();
+        const route = await resolveRoute(requestedRoute);
+        if (ROUTE_KEYS.some(key => route[key] !== selection[key])) {
+          throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Plugin task route changed');
+        }
+        const permissionMode = requestedPermission ?? configuredPermission();
+        const assertPermission = () => {
+          assertCurrent();
+          if (!isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
+          }
+        };
+        assertPermission();
+        const workingDir = !isolated && defaults?.workingDir ? await resolvePluginWorkerDirectory({
+          requested: defaults.workingDir, configuredDirectory: defaults.workingDir,
+          isPickedDirectory: () => false, assertCurrent,
+        }) : undefined;
+        const projectDir = normalizeWorkingDirForStorage(workingDir) ?? undefined;
+        const membership = await projectForNewTask(projectDir);
         await openSession({
           id: taskId,
           source: 'plugin',
-          body: { ...selection, title, permissionMode, workspaceKind: 'dialogue', projectDir: null },
+          body: { ...route, title, permissionMode, ...(projectDir ? { workingDir: projectDir } : {}), ...membership },
           ...(request.hidden ? { hiddenAt: receipt.createdAt } : {}),
           ignoreLocalDraftDefaults: true,
           onPersistenceStarted: started,
           assertCurrent,
           assertWritable: assertCurrent,
         }, async (row, assertOwner) => {
-          await verifyRoute();
+          await verifyRoute(route);
+          assertPermission();
           if (row.id !== taskId || row.source !== 'plugin' || row.agentDeviceId || row.remoteHostId
             || row.agentKind !== route.agentKind || row.providerId !== route.providerId || row.model !== route.model
-            || row.effort !== route.effort || row.fastMode !== route.fastMode || row.permissionMode !== permissionMode) {
+            || row.effort !== route.effort || row.fastMode !== route.fastMode || row.permissionMode !== permissionMode
+            || (projectDir !== undefined && row.workingDir !== projectDir)
+            || row.projectDir !== normalizeWorkingDirForStorage(membership.projectDir)
+            || row.workspaceKind !== membership.workspaceKind) {
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Session admission changed the requested route');
           }
           await insertPluginTaskAndSession(client, receipt, row, assertOwner);

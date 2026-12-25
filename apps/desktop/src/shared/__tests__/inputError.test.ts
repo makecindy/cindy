@@ -6,10 +6,20 @@ import {
   PI_IMAGE_INPUT_UNSUPPORTED_MARKER,
   createModelImageInputUnsupportedError,
   isImageInputUnsupportedError,
+  isInvalidEncryptedContentError,
   isModelImageInputUnsupportedError,
   isPiImageInputUnsupportedError,
   isClaudeInvalidImageError,
 } from '../inputError';
+
+describe('isInvalidEncryptedContentError', () => {
+  it('recognizes hydration failures from provider error text', () => {
+    expect(isInvalidEncryptedContentError({ code: 'invalid_encrypted_content' })).toBe(true);
+    expect(isInvalidEncryptedContentError('code=invalid_encrypted_content')).toBe(true);
+    expect(isInvalidEncryptedContentError('Encrypted content could not be decrypted or parsed.')).toBe(true);
+    expect(isInvalidEncryptedContentError('temporary upstream failure')).toBe(false);
+  });
+});
 
 describe('isClaudeInvalidImageError', () => {
   const message = 'The image data you provided does not represent a valid image. Please check your input and try again.';
