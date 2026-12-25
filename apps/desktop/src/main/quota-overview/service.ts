@@ -63,7 +63,7 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
-import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { onSubscriptionAccountsChanged, readSubscriptionPool, readSubscriptionPoolInBackground, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
@@ -199,6 +199,7 @@ export class QuotaOverviewService {
   private collectionSeq = 0;
   private collectionEpoch = 0;
   private forceNext = false;
+  private attendedNext = false;
   private remoteMaxAgeOverrideMs: number | null = null;
   private staleFollowUps = 0;
   private accountsRevision = 0;
@@ -327,6 +328,7 @@ export class QuotaOverviewService {
     const buildFresh = !!build && !build.stale && Date.now() - build.builtAtMs < maxBuildAgeMs;
     if (buildFresh && !peerRemoteStale) return build;
     if (!this.started) return null;
+    this.attendedNext = true;
     if (peerRemoteStale && maxRemoteAgeMs !== undefined) {
       this.remoteMaxAgeOverrideMs = Math.min(this.remoteMaxAgeOverrideMs ?? Number.POSITIVE_INFINITY, maxRemoteAgeMs);
     }
@@ -508,6 +510,7 @@ export class QuotaOverviewService {
     if (this.remoteRetryTimer) clearTimeout(this.remoteRetryTimer);
     this.remoteRetryTimer = null;
     this.interactive = false;
+    this.attendedNext = false;
     this.sharedReader?.setOpen(false);
     this.shared = null;
     this.lastBuild = null;
@@ -586,6 +589,8 @@ export class QuotaOverviewService {
     this.building = true;
     const force = this.forceNext;
     this.forceNext = false;
+    const background = !this.interactive && !this.attendedNext;
+    this.attendedNext = false;
     const resetReads = this.resetReadsNext;
     this.resetReadsNext = null;
     const remoteMaxAgeOverrideMs = this.remoteMaxAgeOverrideMs;
@@ -601,7 +606,7 @@ export class QuotaOverviewService {
         const recover = this.consumeRemoteRecovery(nowMs);
         await this.collectAndPublish(nowMs, force, () => {
           stale = true;
-        }, recover ? 0 : remoteMaxAgeOverrideMs, resetReads);
+        }, recover ? 0 : remoteMaxAgeOverrideMs, resetReads, background);
       }
     } catch (error) {
       log.warn('quota overview rebuild failed', { error: errorMessage(error) });
@@ -631,6 +636,7 @@ export class QuotaOverviewService {
     markStale: () => void,
     remoteMaxAgeOverrideMs: number | null = null,
     resetReads: QuotaResetReads | null = null,
+    background = false,
   ): Promise<void> {
     const generation = getActiveAppSession().generation;
     const accountsRevision = this.accountsRevision;
@@ -652,7 +658,12 @@ export class QuotaOverviewService {
       readLocalPluginAccountQuotaModels,
       readSubscriptionCapacity: readMenubarCapacityEstimates,
       readPluginEngineUsage: (key, providerId) => this.readPluginUsage(key, forceProvider(providerId), nowMs),
-      readSubscriptionPool: (providerId) => forceProvider(providerId) ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId),
+      readSubscriptionPool: (providerId) => {
+        if (force) return refreshSubscriptionPool(providerId, true);
+        const resetDue = resetReads?.providers.has(providerId) === true;
+        if (background) return readSubscriptionPoolInBackground(providerId, resetDue);
+        return resetDue ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId);
+      },
       readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),
       readBailianPersonal: (providerId, agent) => readProviderAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
@@ -661,7 +672,7 @@ export class QuotaOverviewService {
       readOpenCodeGo: (providerId, agent) => readOpenCodeGoAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readZhipu: (providerId, agent) => readZhipuCodingPlanAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readCodex: (providerId) => readCodexAccountUsageSnapshot(providerId),
-      readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId),
+      readClaude: (providerId) => readClaudeSubscriptionUsageSnapshotForDeviceLink(providerId, { background }),
       readXai: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
       readCodexResets: (providerId) => this.readCodexResets(providerId, force, nowMs),
       readRemoteSubscriptions: () => readRemoteOnce().then((result) => result.sources),

@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
   openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
-  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
+  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(), poolBackground: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
   pluginAccountListeners: new Set<() => void>(), pluginQuotaModelListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
@@ -110,6 +110,10 @@ vi.mock('../../maker-host/provider-presentation-store.js', () => ({
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPool: (...args: unknown[]) => mocks.poolRead(...args),
+  readSubscriptionPoolInBackground: (providerId: string, resetDue: boolean) => {
+    mocks.poolBackground(providerId, resetDue);
+    return resetDue ? mocks.poolRefresh(providerId, true) : mocks.poolRead(providerId);
+  },
   refreshSubscriptionPool: (...args: unknown[]) => mocks.poolRefresh(...args),
   onSubscriptionAccountsChanged: (listener: () => void) => { mocks.poolListeners.add(listener); return () => mocks.poolListeners.delete(listener); },
 }));
@@ -189,7 +193,7 @@ beforeEach(() => {
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
-  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
+  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolBackground.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
@@ -534,6 +538,35 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
   } finally { stop(); }
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
+});
+
+it('reads pooled quota as unattended work unless someone is looking at it', async () => {
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const reads = () => [mocks.poolBackground.mock.calls.length, mocks.poolRead.mock.calls.length];
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()).toEqual([2, 2]);
+
+    const requested = overview.fresh(1_000, { maxBuildAgeMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    await requested;
+    expect(reads()).toEqual([2, 3]);
+
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([2, 4]);
+    overview.setInteractive(false);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()[0]).toBe(3);
+  } finally { release(); }
 });
 
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
