@@ -354,6 +354,10 @@ test("planScopedDesktopUnitFiles selects tests that read the changed source as t
 			"const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8'); read('../components/Stream.tsx');",
 		[`${tests}/iteration.test.ts`]:
 			"for (const name of ['Other', 'Stream']) readFileSync(resolve(__dirname, `../components/${name}.tsx`), 'utf8');",
+		[`${tests}/arrayPath.test.ts`]:
+			"const parts = ['src/renderer', 'components', 'Stream.tsx']; readFileSync(join(...parts), 'utf8');",
+		[`${tests}/arrayJoin.test.ts`]:
+			"readFileSync(['src', 'renderer', 'components', 'Stream.tsx'].join('/'), 'utf8');",
 		[`${tests}/loadStream.ts`]:
 			"export const stream = readFileSync(new URL('../components/' + 'Stream.tsx', import.meta.url), 'utf8');",
 		[`${tests}/helper.test.ts`]: "import { stream } from './loadStream'; expect(stream).toBeTruthy();",
@@ -364,7 +368,7 @@ test("planScopedDesktopUnitFiles selects tests that read the changed source as t
 	assert.equal(plan.mode, "scoped");
 	assert.deepEqual(
 		plan.selectedFiles,
-		["cwd", "dirname", "helper", "iteration", "rootConstant", "segments", "wrapper"].map(
+		["arrayJoin", "arrayPath", "cwd", "dirname", "helper", "iteration", "rootConstant", "segments", "wrapper"].map(
 			(name) => `${tests}/${name}.test.ts`,
 		),
 	);
@@ -392,6 +396,8 @@ test("planScopedDesktopUnitFiles always selects source readers whose path cannot
 		[`${tests}/importedRoot.test.ts`]:
 			"import { RENDERER } from './roots'; readFileSync(join(RENDERER, 'lib', name), 'utf8');",
 		[`${tests}/helperDynamic.test.ts`]: "import { readAny } from './readAny'; readAny(target);",
+		[`${tests}/literalRoot.test.ts`]:
+			"declare function pickFile(root: string): string; readFileSync(pickFile('src/renderer'), 'utf8');",
 		[`${tests}/temporary.test.ts`]:
 			"const dir = mkdtempSync(join(tmpdir(), 'x-')); writeOutput(dir); readFileSync(join(dir, name), 'utf8');",
 		[`${tests}/locales.test.ts`]:
@@ -402,7 +408,7 @@ test("planScopedDesktopUnitFiles always selects source readers whose path cannot
 	assert.equal(plan.mode, "scoped");
 	assert.deepEqual(
 		plan.selectedFiles,
-		["dynamic", "helperDynamic", "importGraph", "importedRoot", "unknownFlow", "walk"].map((name) => `${tests}/${name}.test.ts`),
+		["dynamic", "helperDynamic", "importGraph", "importedRoot", "literalRoot", "unknownFlow", "walk"].map((name) => `${tests}/${name}.test.ts`),
 	);
 
 	const testOnly = planVirtualChange(files, [`${tests}/temporary.test.ts`]);
@@ -419,4 +425,37 @@ test("planScopedDesktopUnitFiles falls back to full when unimported test harness
 	);
 	assert.equal(plan.mode, "full");
 	assert.match(plan.reason, /shared test harness reads a changed file/);
+});
+
+test("planScopedDesktopUnitFiles stays fast on repeatedly referenced paths and never narrows a full plan", () => {
+	const tests = "apps/desktop/src/renderer/__tests__";
+	const leaf = "apps/desktop/src/renderer/lib/leaf.ts";
+	const chain = Array.from({ length: 60 }, (_, index) => `const p${index + 1} = p${index} ?? p${index};`);
+	const plan = planVirtualChange(
+		{
+			[leaf]: "export const leaf = 1;",
+			[`${tests}/chain.test.ts`]: `const p0 = 'src/renderer/lib/leaf.ts'; ${chain.join(" ")} readFileSync(p60, 'utf8');`,
+		},
+		[leaf],
+	);
+	assert.deepEqual(plan.selectedFiles, [`${tests}/chain.test.ts`]);
+
+	const importers = Array.from({ length: 4 }, (_, index) => `${tests}/${"abcd"[index]}${index % 2 ? "" : "-long".repeat(40)}.test.ts`);
+	const files = Object.fromEntries(importers.map((file) => [file, "import { leaf } from '../lib/leaf';"]));
+	const planWith = (extra) => {
+		const repo = createVirtualRepo({ [leaf]: "export const leaf = 1;", ...files, ...extra });
+		return planScopedDesktopUnitFiles({
+			root: "/virtual",
+			changedFiles: [leaf],
+			desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+			allFiles: repo.allFiles,
+			readFile: repo.readFile,
+			shardCount: 2,
+			timings: new Map(),
+			baselineSourceReadTests: [],
+			maxShardCmdChars: 2_050,
+		});
+	};
+	assert.equal(planWith({}).mode, "full");
+	assert.equal(planWith({ [`${tests}/b-reader.test.ts`]: "readFileSync('src/renderer/lib/leaf.ts');" }).mode, "full");
 });

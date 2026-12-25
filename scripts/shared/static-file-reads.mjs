@@ -23,6 +23,7 @@ const ANCHOR_RE = /\b__(?:dirname|filename)\b|\bimport\.meta\b|\bprocess\.cwd\b/
 const READ_RE = new RegExp(`\\b(?:${[...READ_CALLS].join("|")})\\b`);
 const REPO_LITERAL_RE = /['"`](?:\.\/)?(?:src|apps)\//;
 const MAX_VALUES = 200;
+const MAX_EVALUATIONS = 100_000;
 
 const UNKNOWN = { kind: "unknown" };
 const OUTSIDE = { kind: "outside" };
@@ -100,13 +101,9 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 	const declaredNames = new Set();
 	const assignments = new Map();
 	const references = new Map();
-	const nodes = [];
-
-	const collect = (node) => {
-		nodes.push(node);
-		ts.forEachChild(node, collect);
-	};
-	collect(sourceFile);
+	const identifiers = new Map();
+	const declarations = [];
+	const expressions = [];
 
 	const push = (map, key, value) => {
 		if (!map.has(key)) map.set(key, []);
@@ -156,23 +153,55 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 		return current;
 	};
 
-	for (const node of nodes) {
+	const collect = (node) => {
+		if (ts.isIdentifier(node)) {
+			if (!(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) push(identifiers, node.text, node);
+		} else if (
+			ts.isVariableDeclaration(node) ||
+			ts.isParameter(node) ||
+			ts.isFunctionDeclaration(node) ||
+			ts.isImportClause(node) ||
+			ts.isNamespaceImport(node) ||
+			ts.isImportSpecifier(node)
+		) {
+			declarations.push(node);
+		} else if (
+			ts.isCallExpression(node) ||
+			ts.isNewExpression(node) ||
+			ts.isBinaryExpression(node) ||
+			ts.isPropertyAccessExpression(node) ||
+			ts.isStringLiteral(node) ||
+			ts.isNoSubstitutionTemplateLiteral(node)
+		) {
+			expressions.push(node);
+		}
+		ts.forEachChild(node, collect);
+	};
+	collect(sourceFile);
+
+	for (const node of declarations) {
 		if (ts.isVariableDeclaration(node)) {
 			const blockScoped = (node.parent.flags & ts.NodeFlags.BlockScoped) !== 0;
 			declare(scopeOf(node, !blockScoped), node.name, node);
 		} else if (ts.isParameter(node) && isFunction(node.parent)) {
 			declare(node.parent, node.name, node);
-		} else if (ts.isFunctionDeclaration(node) && node.name) {
+		} else if (ts.isFunctionDeclaration(node) && node.name && node.body) {
 			declare(scopeOf(node.parent), node.name, node);
 		} else if ((ts.isImportClause(node) && node.name) || ts.isNamespaceImport(node) || ts.isImportSpecifier(node)) {
 			declare(sourceFile, node.name, node);
 		}
 	}
-	for (const node of nodes) {
-		if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
-			const declaration = lookup(node);
-			if (declaration && declaration.name !== node) push(references, declaration, node);
+	const referencesOf = (declaration) => {
+		if (!references.has(declaration)) {
+			const named = identifiers.get(declaration.name.text) ?? [];
+			references.set(
+				declaration,
+				named.filter((node) => node !== declaration.name && lookup(node) === declaration),
+			);
 		}
+		return references.get(declaration);
+	};
+	for (const node of expressions) {
 		if (
 			ts.isBinaryExpression(node) &&
 			node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -222,26 +251,35 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 	};
 
 	const active = new Set();
+	const evaluated = new Map();
+	let cycles = 0;
+	let evaluations = 0;
 	const evaluate = (input) => {
 		const node = unwrap(input);
-		if (active.has(node)) return [UNKNOWN];
-		active.add(node);
-		try {
-			return unique(evaluateNode(node));
-		} finally {
-			active.delete(node);
+		if (evaluated.has(node)) return evaluated.get(node);
+		evaluations += 1;
+		if (active.has(node) || evaluations > MAX_EVALUATIONS) {
+			cycles += 1;
+			return [UNKNOWN];
 		}
+		const cyclesBefore = cycles;
+		active.add(node);
+		const values = unique(evaluateNode(node));
+		active.delete(node);
+		if (cycles === cyclesBefore) evaluated.set(node, values);
+		return values;
 	};
-	const evaluateElements = (list) => {
+	const arrayElementsOf = (list) => {
 		const node = unwrap(list);
 		const declaration = ts.isIdentifier(node) ? lookup(node) : null;
 		const array =
 			declaration && ts.isVariableDeclaration(declaration) && declaration.initializer
 				? unwrap(declaration.initializer)
 				: node;
-		if (!ts.isArrayLiteralExpression(array) || assignments.has(declaration)) return [UNKNOWN];
-		return array.elements.flatMap((element) => (ts.isSpreadElement(element) ? [UNKNOWN] : evaluate(element)));
+		return ts.isArrayLiteralExpression(array) && !assignments.has(declaration) ? [...array.elements] : null;
 	};
+	const evaluateItem = (item) => (ts.isSpreadElement(item) ? [UNKNOWN] : evaluate(item));
+	const evaluateElements = (list) => arrayElementsOf(list)?.flatMap(evaluateItem) ?? [UNKNOWN];
 	const evaluateParameter = (parameter) => {
 		const fn = parameter.parent;
 		const iteration = ts.isCallExpression(fn.parent) ? unwrap(fn.parent.expression) : null;
@@ -262,7 +300,7 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 		const index = fn.parameters.indexOf(parameter);
 		return [
 			...(parameter.initializer ? evaluate(parameter.initializer) : []),
-			...(references.get(holder) ?? []).flatMap((reference) => {
+			...referencesOf(holder).flatMap((reference) => {
 				const call = reference.parent;
 				if (!ts.isCallExpression(call) || call.expression !== reference) return [UNKNOWN];
 				if (call.arguments.slice(0, index + 1).some((argument) => ts.isSpreadElement(argument))) return [UNKNOWN];
@@ -292,8 +330,15 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 	};
 	const joinArguments = (args) =>
 		combine(
-			args.map((argument) => (ts.isSpreadElement(argument) ? [UNKNOWN] : evaluate(argument))),
+			args
+				.flatMap((argument) => (ts.isSpreadElement(argument) && arrayElementsOf(argument.expression)) || [argument])
+				.map(evaluateItem),
 			appendSegment,
+		);
+	const joinArray = (elements, separator) =>
+		combine(
+			elements.flatMap((element, index) => (index === 0 ? [evaluateItem(element)] : [separator, evaluateItem(element)])),
+			concatenate,
 		);
 	const dirnameOf = (value) => (value.kind === "path" ? resolveFrom(path.posix.dirname(value.value), ".") : value);
 	const evaluateNode = (node) => {
@@ -333,6 +378,9 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 			const fn = functionOf(node.expression);
 			if (fn) return returnsOf(fn).flatMap(evaluate);
 			const name = calleeName(node.expression);
+			const elements =
+				name === "join" && ts.isPropertyAccessExpression(node.expression) && arrayElementsOf(node.expression.expression);
+			if (elements) return joinArray(elements, node.arguments[0] ? evaluate(node.arguments[0]) : [UNKNOWN]);
 			if (name === "cwd") return [resolveFrom(cwd, ".")];
 			if (OUTSIDE_CALLS.has(name)) return [OUTSIDE];
 			if (JOIN_CALLS.has(name)) return joinArguments(node.arguments);
@@ -372,7 +420,7 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 		while (staysPath(node, node.parent)) node = node.parent;
 		const parent = node.parent;
 		if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
-			for (const reference of references.get(parent) ?? []) follow(reference);
+			for (const reference of referencesOf(parent)) follow(reference);
 			return;
 		}
 		if (ts.isCallExpression(parent) && parent.expression !== node) {
@@ -380,7 +428,7 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 			if (READ_CALLS.has(name) || PATH_CHECK_CALLS.test(name)) return;
 			const parameter = functionOf(parent.expression)?.parameters[parent.arguments.indexOf(node)];
 			if (parameter && ts.isIdentifier(parameter.name)) {
-				for (const reference of references.get(parameter) ?? []) follow(reference);
+				for (const reference of referencesOf(parameter)) follow(reference);
 				return;
 			}
 		}
@@ -390,13 +438,19 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 	const files = new Set();
 	const listedDirectories = new Set();
 	const dynamicDirectories = new Set();
+	const literalPaths = new Set();
 	let importedPath = false;
 	let unknownRead = false;
-	for (const node of nodes) {
+	for (const name of ["__dirname", "__filename"]) {
+		for (const node of identifiers.get(name) ?? []) {
+			if (isAnchor(node)) follow(node);
+		}
+	}
+	for (const node of expressions) {
 		if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text.includes("/")) {
 			for (const base of ["", cwd]) {
 				const value = resolveFrom(base, node.text);
-				if (value.kind === "path") files.add(value.value);
+				if (value.kind === "path") literalPaths.add(value.value);
 			}
 		}
 		if (isAnchor(node)) follow(node);
@@ -422,6 +476,7 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 		}
 	}
 	if (unknownRead) {
+		for (const literalPath of literalPaths) listedDirectories.add(literalPath);
 		for (const value of [...escapes].flatMap(evaluate)) {
 			if (value.kind === "path") {
 				if (/\.[cm]?[jt]sx?$/.test(value.value)) dynamicDirectories.add(path.posix.dirname(value.value));
@@ -431,9 +486,9 @@ export function analyzeStaticFileReads({ ts, file, source, cwd }) {
 		}
 	}
 	return {
-		files: [...files],
+		files: [...files, ...literalPaths],
 		listedDirectories: [...listedDirectories],
 		dynamicDirectories: [...dynamicDirectories],
-		importedPath,
+		unresolved: importedPath || evaluations > MAX_EVALUATIONS,
 	};
 }

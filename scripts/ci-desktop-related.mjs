@@ -308,7 +308,7 @@ export function buildDesktopDependencyGraph({
 			if (knownFiles.has(file)) addEdge(file, importer, textReaders);
 		}
 		if (
-			reads.importedPath ||
+			reads.unresolved ||
 			reads.listedDirectories.some((directory) => scopedSourceDirectories.has(directory)) ||
 			reads.dynamicDirectories.some(
 				(directory) => DYNAMIC_READ_SCOPE_RE.test(directory) && !LOCALES_DIR_RE.test(directory),
@@ -461,6 +461,7 @@ export function planScopedDesktopUnitFiles({
 	}
 
 	const impacted = new Set();
+	const impactedReaders = new Set();
 	for (const node of closure) {
 		if (unitTestSet.has(node)) impacted.add(node);
 	}
@@ -472,7 +473,7 @@ export function planScopedDesktopUnitFiles({
 				reason: `shared test harness reads a changed file: ${reader}`,
 			};
 		}
-		for (const file of readerTests) impacted.add(file);
+		for (const file of readerTests) impactedReaders.add(file);
 	}
 
 	if (hasNonTestSource) {
@@ -488,11 +489,11 @@ export function planScopedDesktopUnitFiles({
 		}
 		for (const file of sourceReadTests) impacted.add(file);
 		for (const file of collectReverseClosure(unresolvedReaders, reverseGraph)) {
-			if (unitTestSet.has(file)) impacted.add(file);
+			if (unitTestSet.has(file)) impactedReaders.add(file);
 		}
 	}
 
-	const selectedFiles = [...impacted].sort();
+	const selectedFiles = [...new Set([...impacted, ...impactedReaders])].sort();
 	if (selectedFiles.some((file) => VITEST_REGEX_SPECIAL_RE.test(file))) {
 		return {
 			mode: "full",
@@ -508,8 +509,12 @@ export function planScopedDesktopUnitFiles({
 
 	const resolvedTimings = timings ?? loadDesktopFileTimings(root);
 	const shardBins = selectDesktopShardFiles(selectedFiles, shardCount, resolvedTimings);
-	for (let index = 0; index < shardBins.length; index += 1) {
-		const cmdChars = estimateDesktopCommandChars(shardBins[index], desktopWorkspace);
+	const binsWithoutReaders = selectDesktopShardFiles([...impacted].sort(), shardCount, resolvedTimings);
+	for (let index = 0; index < shardCount; index += 1) {
+		const cmdChars = Math.max(
+			estimateDesktopCommandChars(shardBins[index], desktopWorkspace),
+			estimateDesktopCommandChars(binsWithoutReaders[index], desktopWorkspace),
+		);
 		if (cmdChars > maxShardCmdChars) {
 			return {
 				mode: "full",
