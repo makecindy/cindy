@@ -1024,7 +1024,9 @@ export const PlaintextEditor = forwardRef<PlaintextEditorHandle, PlaintextEditor
             return 0;
           }
           const doc = view.state.doc;
-          const cursor = new SearchCursor(doc, query, 0, doc.length, (s) => s.toLowerCase());
+          const cursor = new SearchCursor(doc, query, 0, doc.length, (s) =>
+            s.toLowerCase().replace(/\u03c2/g, '\u03c3'),
+          );
           const scanned: DocSearchRange[] = [];
           while (!cursor.next().done) {
             scanned.push({ from: cursor.value.from, to: cursor.value.to, active: false });
