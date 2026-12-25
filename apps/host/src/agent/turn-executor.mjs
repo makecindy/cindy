@@ -206,7 +206,9 @@ export function createTurnExecutor(deps) {
     const autoResume = deps.getAutoResume?.();
     return autoResume ? { autoResumeBookkeeping: autoResume.autoResumeBookkeeping, pendingFailedTurnAssistantPersistId,
       silentStopAutoResumeGuard: autoResume.silentStopAutoResumeGuard,
-      interruptedTurnAutoResumeGuard: autoResume.interruptedTurnAutoResumeGuard, usageLimitAutoResume: undefined } : null;
+      interruptedTurnAutoResumeGuard: autoResume.interruptedTurnAutoResumeGuard,
+      usageLimitAutoResume: typeof autoResume.usageLimitAutoResume?.noteProgress === 'function'
+        ? autoResume.usageLimitAutoResume : undefined } : null;
   }
   function historyFor(id) {
     let history = histories.get(id);
@@ -836,6 +838,7 @@ export function createTurnExecutor(deps) {
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
+      deps.observeTurnEvent?.(session, event);
       const gatewayKeyRejected = isGatewayProxyTokenRecoveryErrorEventForProvider(getSessionProvider(sessionId), event);
       if (gatewayKeyRejected) deps.reportAgentCindyGatewayKeyRejected?.();
       const fields = { ...stream, ...turnStreamFields(turn) };
