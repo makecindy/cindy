@@ -435,6 +435,7 @@
     "attachmentMessage": "Message avec pièce jointe",
     "steeringLabel": "Insertion en cours : {{text}}",
     "queuedMessageLabel": "Message en file d'attente {{index}} : {{text}}",
+    "letterSending": "Envoi…",
     "editingInComposer": "Modification dans la zone de saisie ci-dessous…",
     "cancel": "Annuler",
     "edit": "Modifier",

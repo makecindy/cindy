@@ -101,7 +101,7 @@ vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: h.log }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: Record<string, unknown>) => (options ? `${key}:${options.percent}` : key),
+    t: (key: string, options?: Record<string, unknown>) => (options ? `${key}:${Object.values(options).join(':')}` : key),
   }),
 }));
 
@@ -112,7 +112,7 @@ import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPla
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { onSlowStart?: (start: SlowVideoStart) => void; visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { startAt?: number; onSlowStart?: (start: SlowVideoStart) => Promise<void> | void; visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
       timing: props.timing,
@@ -121,6 +121,7 @@ function render(props: { onSlowStart?: (start: SlowVideoStart) => void; visible:
       url: props.url ?? 'https://example.test/movie.mp4',
       visible: props.visible,
       autoPlay: props.autoPlay,
+      startAt: props.startAt,
       preview: props.preview,
       onSlowStart: props.onSlowStart,
     }));
@@ -340,6 +341,89 @@ describe('NativeVideoPlayer', () => {
     for (const second of [1, 2, 3, 4]) deliver(second, second * 0.78);
     expect(slow).toHaveBeenCalledOnce();
     expect(slow.mock.calls[0][0].needed()).toBe(true);
+  });
+
+  it('shows how much arrived, when it should start and when a smoother version is being prepared', async () => {
+    let settle!: () => void;
+    const { player, deliver } = openStream(23.6 * MB, 26, { autoPlay: true,
+      onSlowStart: () => new Promise<void>(done => { settle = done; }) });
+    deliver(1, 0.5);
+    deliver(2, 1);
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:2');
+    deliver(3, 1.5);
+    expect(hint()?.textContent).toBe('files.preview.videoSwitchingToSmooth');
+    await act(async () => settle());
+    act(() => vi.advanceTimersByTime(500));
+    expect(hint()?.textContent).toMatch(/^files\.preview\.videoBufferingEstimate:6:\d+$/);
+    player.bufferedPosition = 13;
+    act(() => vi.advanceTimersByTime(500));
+    expect(hint()?.textContent).toMatch(/^files\.preview\.videoBufferingEstimate:50:\d+$/);
+  });
+
+  it('does not promise a start time before the person presses play', () => {
+    const { deliver } = openStream(23.6 * MB, 26, { preview: { onControlsVisible: vi.fn() } });
+    for (const [seconds, megabytes] of risingLine.slice(0, 3)) deliver(seconds, megabytes);
+    act(() => vi.advanceTimersByTime(500));
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:13');
+  });
+
+  it.each(['stalled', 'brief', 'paused', 'hidden', 'remote', 'inactive'])(
+    'asks for a smaller video at the current position only when playback itself is stuck (%s)', mode => {
+      const slow = vi.fn();
+      const props = { url: mode === 'remote' ? 'https://example.test/movie.mp4' : 'http://127.0.0.1:5678/' + 's'.repeat(43),
+        visible: true, autoPlay: true, onSlowStart: slow };
+      const player = render(props);
+      player.duration = 90;
+      const playing = (isPlaying: boolean) => act(() => { player.playing = isPlaying; player.emit('playingChange', { isPlaying }); });
+      act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      playing(true);
+      player.currentTime = 41.5;
+      if (mode === 'paused') playing(false);
+      act(() => player.emit('statusChange', { status: 'loading' }));
+      if (mode !== 'paused') playing(false);
+      act(() => vi.advanceTimersByTime(2900));
+      expect(slow).not.toHaveBeenCalled();
+      if (mode === 'brief') { act(() => player.emit('statusChange', { status: 'readyToPlay' })); playing(true); }
+      if (mode === 'hidden') render({ ...props, visible: false });
+      if (mode === 'inactive') h.appState = 'inactive';
+      act(() => vi.advanceTimersByTime(5000));
+      expect(slow).toHaveBeenCalledTimes(mode === 'stalled' ? 1 : 0);
+      if (mode !== 'stalled') return;
+      const start: SlowVideoStart = slow.mock.calls[0][0];
+      expect([start.needed(), start.playRequested(), start.startAt()]).toEqual([true, true, 41.5]);
+      act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      playing(true);
+      expect(start.needed()).toBe(false);
+    },
+  );
+
+  it('starts counting a mid-play stall again when the app comes back to the foreground', () => {
+    const slow = vi.fn();
+    const player = render({ url: 'http://127.0.0.1:5678/' + 's'.repeat(43), visible: true, autoPlay: true, onSlowStart: slow });
+    player.duration = 90;
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    act(() => { player.playing = true; player.emit('playingChange', { isPlaying: true }); });
+    player.currentTime = 41.5;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    act(() => { player.playing = false; player.emit('playingChange', { isPlaying: false }); });
+    h.appState = 'inactive';
+    act(() => h.lifecycle.forEach(listener => listener('inactive')));
+    act(() => vi.advanceTimersByTime(5000));
+    expect(slow).not.toHaveBeenCalled();
+    h.appState = 'active';
+    act(() => h.lifecycle.forEach(listener => listener('active')));
+    act(() => vi.advanceTimersByTime(2900));
+    expect(slow).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(200));
+    expect(slow).toHaveBeenCalledTimes(1);
+    expect(slow.mock.calls[0][0].startAt()).toBe(41.5);
+  });
+
+  it('opens a replacement video at the position where the previous one got stuck', () => {
+    expect(render({ visible: true, autoPlay: true, startAt: 41.5 }).currentTime).toBe(41.5);
+    h.players.length = 0;
+    act(() => root.render(null));
+    expect(render({ visible: true, autoPlay: true }).currentTime).toBe(0);
   });
 
   it.each(['loading', 'left', 'playing', 'suspended'])('reports prolonged foreground video startup only (%s)', mode => {
@@ -680,22 +764,21 @@ describe('NativeVideoPlayer', () => {
     render({ visible: true, autoPlay: true });
     expect(player.play).toHaveBeenCalledOnce();
   });
-  it('shows only an accessible spinner on sustained loading without polling buffered position', () => {
+  it('shows an accessible buffered percent only during sustained loading', () => {
     const player = render({ visible: true });
     player.duration = 100;
-    const bufferedPosition = vi.fn(() => 42.7);
-    Object.defineProperty(player, 'bufferedPosition', { get: bufferedPosition });
+    player.bufferedPosition = 42.7;
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(399));
     expect(hint()).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(hint()?.querySelectorAll('[data-testid="spinner"]')).toHaveLength(1);
     expect(hint()?.getAttribute('role')).toBe('progressbar');
-    expect(hint()?.getAttribute('aria-label')).toBe('files.preview.videoBuffering');
-    expect(hint()?.textContent).toBe('');
-    act(() => vi.advanceTimersByTime(3000));
-    expect(bufferedPosition).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(hint()?.getAttribute('aria-label')).toBe('files.preview.videoBufferingPercent:42');
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:42');
+    player.bufferedPosition = 80;
+    act(() => vi.advanceTimersByTime(500));
+    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:80');
 
     act(() => player.emit('statusChange', { status: 'readyToPlay' }));
     expect(hint()).toBeNull();
@@ -713,7 +796,7 @@ describe('NativeVideoPlayer', () => {
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(400));
     expect(hint()?.getAttribute('aria-label')).toBe('files.preview.videoBuffering');
-    expect(hint()?.textContent).toBe('');
+    expect(hint()?.textContent).toBe('files.preview.videoBuffering');
   });
 
   it('pauses once when the page becomes hidden and does not resume when shown again', () => {

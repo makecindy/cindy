@@ -5686,6 +5686,8 @@ interface ElectronAPI {
     commit: (
       params: import('@/lib/gitReview.types').ReviewCommitRequest,
     ) => Promise<import('@/lib/gitReview.types').ReviewCommitResult>;
+    previewLocalMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
+    localMerge?: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }) => Promise<import('../shared/gitReviewWire').LocalMergeResult>;
     push: (params: {
       sessionId: string;
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
@@ -6381,7 +6383,7 @@ interface ElectronAPI {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ) => Promise<
         import('@cindy/maker-shared/message-window').HistoryViewPage<
           import('@/lib/ccAgent.types').Message
