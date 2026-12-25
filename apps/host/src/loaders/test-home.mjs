@@ -6,7 +6,14 @@ import { join } from 'node:path';
 const testFile = /\.test\.(mjs|ts)$/.test(process.argv[1] ?? '');
 if (testFile || !process.env.CINDY_HOST_TEST_HOME) {
   const home = mkdtempSync(join(tmpdir(), 'host-home-'));
-  process.once('exit', () => rmSync(home, { recursive: true, force: true }));
+  process.once('exit', () => {
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 });
+    } catch (error) {
+      const code = typeof error?.code === 'string' && /^E[A-Z0-9]+$/.test(error.code) ? error.code : 'UNKNOWN';
+      process.stderr.write(`Host test home cleanup failed (${code})\n`);
+    }
+  });
   process.env.CINDY_HOST_TEST_HOME = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
