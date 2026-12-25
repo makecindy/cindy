@@ -6,7 +6,7 @@ import { useTheme } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { formatByteSize } from './filePreview';
 import type { HtmlPreviewProgress } from './mobileHtmlPreview';
-import { formatTransferProgress } from './transferProgress';
+import { formatTransferProgress, formatTransferSize } from './transferProgress';
 
 export function HtmlPreviewLoading({ progress, title, poster }: { progress?: HtmlPreviewProgress; title?: string; poster?: string }) {
   const { t } = useTranslation();
@@ -25,7 +25,7 @@ export function HtmlPreviewLoading({ progress, title, poster }: { progress?: Htm
     {progress ? <>
       {!!progress.name && !title && <Text numberOfLines={1} style={[styles.meta, { color: colors.textTertiary }]}>{progress.name}</Text>}
       {progress.total > 0 ? <Text style={[styles.meta, { color: colors.textTertiary }]}>
-        {formatTransferProgress(progress)}
+        {formatTransferProgress(progress)}{title && progress.loaded > 0 ? '\n' + formatTransferSize(progress) : ''}
       </Text> : progress.loaded > 0 ? <Text style={[styles.meta, { color: colors.textTertiary }]}>
         {formatByteSize(progress.loaded)}
       </Text> : null}
@@ -38,5 +38,6 @@ const styles = StyleSheet.create({
   title: { fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold, textAlign: 'center', marginBottom: spacing.sm },
   container: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: spacing.sm, padding: spacing.lg },
   hint: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, textAlign: 'center' },
-  meta: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, maxWidth: '100%' },
+  meta: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, maxWidth: '100%',
+    textAlign: 'center', fontVariant: ['tabular-nums'] },
 });
