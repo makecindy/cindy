@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
@@ -158,6 +158,7 @@ import {
   attachArchivedWorkerSearchSessionIds,
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
+  groupSessions,
   filterPersistentLocalProjectsByLastActivity,
   normalizeProjectKey,
   normalizeWorkingDir,
@@ -206,6 +207,7 @@ import {
   restoreSelectedHiddenProject,
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
+import { EmptyProjectsDialog } from './sidebar/EmptyProjectsDialog';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { AddFolderAsProjectDialog } from './sidebar/AddFolderAsProject';
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
@@ -335,6 +337,7 @@ import {
   projectKeyFromPinnedEntryId,
 } from './lib/pinnedSidebarOrder';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { prefetchDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
@@ -2271,7 +2274,14 @@ function ExpandedView({
     || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
-  const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
+  const selectionAnchorSessionIdRef = useRef<string | null>(null);
+  const setSelectionAnchorSessionId = useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      selectionAnchorSessionIdRef.current =
+        typeof next === 'function' ? next(selectionAnchorSessionIdRef.current) : next;
+    },
+    [],
+  );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const viewedSessionDeviceIdRef = useRef(viewedSessionDeviceId);
@@ -2290,8 +2300,6 @@ function ExpandedView({
   viewedSessionIdRef.current = viewedSessionId;
   const selectedSessionIdsRef = useRef(selectedSessionIds);
   selectedSessionIdsRef.current = selectedSessionIds;
-  const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
-  selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent<HTMLElement>) => {
@@ -3029,7 +3037,15 @@ function ExpandedView({
         }
       } catch (err) {
         log.warn('failed to persist project pin', err);
-        toast.error(t('ccAgent.sidebar.pinFailed'));
+        const ipcError = extractIpcError(err);
+        if (
+          ipcError?.code === 'INTERNAL' &&
+          ipcError.message === 'failed to persist sidebar settings'
+        ) {
+          toast.error(t('ccAgent.sidebar.projectPinSaveFailed'));
+        } else {
+          toast.error(t('ccAgent.sidebar.pinFailed'));
+        }
       }
     },
   );
@@ -3170,7 +3186,7 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
-      if (action === 'unarchive' && session && isHandledImTask(session)) {
+      if (action === 'unarchive' && session && isHandledCompletedTask(session)) {
         if (await markCompletedTaskHandled(sessionId, session, true)) return 'handled' as const;
         toast.error(t('ccAgent.sidebar.unarchiveFailed'));
         return;
@@ -3574,6 +3590,45 @@ function ExpandedView({
     navigate,
   });
 
+  const [reviewEmptyProjects, setReviewEmptyProjects] = useState(false);
+  const removalProjects = useMemo(() => {
+    if (!reviewEmptyProjects) return [];
+    const { projects } = groupSessions(
+      allSessionsForAttention.filter(session => session.status !== 'deleted'),
+      {
+        projectAliases: projectAliases.aliases,
+        includePinnedInProjects: true,
+        includeDraftsInProjects: true,
+        persistentLocalProjects,
+        localPlatform,
+      },
+    );
+    return visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope);
+  }, [reviewEmptyProjects, allSessionsForAttention, projectAliases.aliases,
+    persistentLocalProjects, localPlatform, hiddenProjectKeys, projectKeyScope]);
+
+  const finishProjectRemoval = useStableCallback(async (
+    project: ProjectNode, owner: ReturnType<typeof getDataOwnerGeneration>,
+  ) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await window.electronAPI.localDb.projectAliases.updateInfo({
+      projectKey: project.projectKey,
+      field: 'profile',
+      value: { name: '', icon: null },
+      dataOwnerId: owner.dataOwnerId,
+      ownerGeneration: owner.generation,
+    });
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await filter.removePin(pinnedProjectEntryId(project.projectKey));
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await window.electronAPI.localDb.recentWorkdirs.remove({ path: project.workingDir });
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await setProjectHidden(project.projectKey, true);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    handleClearSelection();
+    railPanelStore.closeAll();
+  });
+
   const handleRemoveProject = useStableCallback(async (project: ProjectNode) => {
     if (project.scope !== 'local') return;
     const owner = getDataOwnerGeneration();
@@ -3583,25 +3638,7 @@ function ExpandedView({
         project,
         removal: {
           confirm: confirmWithCheckbox,
-          finish: async () => {
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await window.electronAPI.localDb.projectAliases.updateInfo({
-              projectKey: project.projectKey,
-              field: 'profile',
-              value: { name: '', icon: null },
-              dataOwnerId: owner.dataOwnerId,
-              ownerGeneration: owner.generation,
-            });
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await filter.removePin(pinnedProjectEntryId(project.projectKey));
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await window.electronAPI.localDb.recentWorkdirs.remove({ path: project.workingDir });
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await setProjectHidden(project.projectKey, true);
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            handleClearSelection();
-            railPanelStore.closeAll();
-          },
+          finish: () => finishProjectRemoval(project, owner),
         },
       });
     } catch (error) {
@@ -4094,6 +4131,13 @@ function ExpandedView({
         onConfirm={handleConfirm}
         onCancel={handleCancelConfirm}
       />
+      {reviewEmptyProjects && (
+        <EmptyProjectsDialog
+          projects={removalProjects}
+          finish={finishProjectRemoval}
+          onClose={() => setReviewEmptyProjects(false)}
+        />
+      )}
       {settingsProject && (
         <ProjectSettingsDialog
           key={settingsProject.projectKey}
@@ -4102,6 +4146,7 @@ function ExpandedView({
           onTogglePin={handleToggleProjectPin}
           onImport={handleImportFromTools}
           onRemove={handleRemoveProject}
+          onRemoveEmpty={() => setReviewEmptyProjects(true)}
           onClose={() => setSettingsProject(null)}
         />
       )}

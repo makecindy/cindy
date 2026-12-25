@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "未能完成分享內容的接收，請重新開啟此頁面重試。",
+    "shareReceiveBusy": "分享內容暫時被佔用，請稍候片刻，再重新開啟此頁面重試。",
+    "shareReceiveDataLost": "分享內容已損壞或遺失，請從來源 App 重新分享。",
+    "shareReceiveSystemCancelled": "系統取消了這次分享接收，請重新開啟此頁面重試。",
     "emptyFile": "這個檔案為空，不能作為附件傳送。",
     "fileTooLarge": "檔案超過 {{limit}}，只能在與電腦直連時傳送，目前未能直連。請確認電腦端 Cindy 已更新到最新版本，並保持 App 在前景後重試。",
     "cancelled": "附件上傳已取消。",
@@ -130,18 +133,18 @@
     "retry": "部分內容未能讀取，點此重試。",
     "noMatches": "沒有符合的去向",
     "clearSearch": "清除搜尋",
-    "loadingDevices": "正在讀取電腦…"
+    "loadingDevices": "正在讀取電腦…",
+    "openFailedTitle": "無法接收分享",
+    "openFailedMessage": "請從原應用程式重新分享。"
   },
   "holdToTalk": {
     "releaseToSend": "放開 傳送",
     "releaseToCancel": "放開 取消",
     "releaseToEdit": "放開 編輯",
-    "secondsLeft": "還能說 {{seconds}} 秒",
     "tapToSend": "說完點「傳送」",
     "minimize": "收起",
     "expand": "展開",
     "listeningInComposer": "正在聆聽…",
-    "tapLimitReached": "已說滿 {{seconds}} 秒，點「傳送」",
     "cancel": "取消",
     "edit": "編輯",
     "send": "傳送",

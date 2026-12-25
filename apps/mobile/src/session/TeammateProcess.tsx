@@ -149,7 +149,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   accessoryTitle: { minWidth: 0, maxWidth: '100%' },
   accessory: { flexShrink: 0, maxWidth: '100%' },
   statusIcon: { width: 14, height: 20, alignItems: 'center', justifyContent: 'center' },
-  spinner: { transform: [{ scale: 0.7 }] },
+  spinner: { transform: [{ scale: 0.9 }] },
   title: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
   secondary: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   guide: { marginLeft: 7, paddingLeft: 7 + spacing.sm, gap: spacing.md, paddingBottom: spacing.xs },

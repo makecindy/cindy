@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   collectRestorableProjectKeys,
@@ -367,6 +368,26 @@ describe('restoreHiddenProjectIfPresent', () => {
 });
 
 describe('restoreSelectedHiddenProject', () => {
+  it('does not change the new owner’s filter when an earlier unhide finishes', async () => {
+    const owner = getDataOwnerGeneration();
+    const ensureProjectIncluded = vi.fn();
+    try {
+      const pending = restoreSelectedHiddenProject({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden: async () => true,
+        getCurrentProjectKeys: () => new Set([PROJECT_KEY]),
+        ensureProjectIncluded,
+        localPlatform: 'win32',
+      });
+      setDataOwnerGeneration('other');
+      await expect(pending).resolves.toBe(false);
+      expect(ensureProjectIncluded).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    }
+  });
+
   it('unhides a selected project and admits it to an explicit Project filter', async () => {
     const setProjectHidden = vi.fn().mockResolvedValue(true);
     const ensureProjectIncluded = vi.fn();

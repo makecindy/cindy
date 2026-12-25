@@ -43,12 +43,15 @@ import {
   createPiSubscriptionConnectionReader,
   buildPiNativeProvidersFromConfigs,
   buildPiSubscriptionNativeProviders,
+  getCachedPiGoogleAiUltraModels,
   mergePiNativeProviderResults,
+  parsePiBundledGoogleAiUltraModel,
   parsePiListModels,
   PI_XAI_COMPAT_FORWARD_PORT,
   piNativeKeyEnvVar,
   piNativeModelId,
   readPiBundledModels,
+  readPiGoogleAiUltraModels,
   resolvePiBundledApiByModelId,
   resolvePiBundledModelById,
   resolvePiCindyGatewayModelApi,
@@ -1524,22 +1527,26 @@ describe('buildPiNativeProvidersFromConfigs', () => {
         row => id !== 'nvidia' || row.id !== retiredNimModel,
       );
       const openCodeAdditions = id === 'opencode' ? [
-        ['amazon-ergo-1.0', 'openai-completions'],
-        ['gpt-6.3-astra', 'openai-responses'],
-        ['deepseek-v4.1-flash-ultra-fast', 'openai-completions'],
-        ['deepseek-v4.1-flash-fast', 'openai-completions'],
-        ['tinsel-alpha-free', 'openai-responses'],
-        ['muse-ember-1.1-free', 'openai-responses'],
-        ['subq-savant-1.4-free', 'openai-responses'],
+        ['amazon-ergo-1.0', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+        ['gpt-6.3-astra', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+        ['deepseek-v4.1-flash-ultra-fast', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+        ['deepseek-v4.1-flash-fast', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+        ['tinsel-alpha-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+        ['muse-ember-1.1-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+        ['subq-savant-1.4-free', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+        ['gemini-helium', 'google-generative-ai', 'https://opencode.ai/inference/google/v1beta'],
+        ['muse-ember-1.1', 'openai-responses', 'https://opencode.ai/inference/openai/v1'],
+        ['glm-5.3-fast', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
+        ['kimi-k3.1-pro-fast', 'openai-completions', 'https://opencode.ai/inference/openai/v1'],
       ] : [];
       expect(provider.models?.map(model => model.id), id).toEqual([
         ...openCodeAdditions.map(([modelId]) => modelId),
         ...rows.map(row => row.id),
       ]);
-      for (const [modelId, api] of openCodeAdditions) {
+      for (const [modelId, api, baseUrl] of openCodeAdditions) {
         const model = provider.models!.find(candidate => candidate.id === modelId)!;
         expect(model.api ?? provider.api, modelId).toBe(api);
-        expect(model.baseUrl ?? provider.baseUrl, modelId).toBe('https://opencode.ai/inference/openai/v1');
+        expect(model.baseUrl ?? provider.baseUrl, modelId).toBe(baseUrl);
       }
       rows.forEach((row, index) => {
         const model = provider.models![index + openCodeAdditions.length];
@@ -2057,10 +2064,48 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     }
   });
 
+  it('parses google-ai-ultra google-interactions models without accepting unrelated providers', () => {
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      provider: 'google-ai-ultra',
+      api: 'google-interactions',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    })).toEqual({
+      id: 'gemini-helium',
+      name: 'Gemini Helium',
+      reasoning: true,
+      thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      input: ['text', 'image'],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+    });
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google',
+      api: 'google-generative-ai',
+    })).toBeNull();
+    expect(parsePiBundledGoogleAiUltraModel({
+      id: 'gemini-helium',
+      provider: 'google-ai-ultra',
+      api: 'google-generative-ai',
+    })).toBeNull();
+  });
+
   it.skipIf(
     process.platform !== 'darwin' || process.arch !== 'arm64' || !existsSync(bundledPiPath),
   )('reads full APIs from the exact bundled PI binary without network access', async () => {
     const catalog = await readPiBundledModels(bundledPiPath);
+    expect(catalog?.has('google-ai-ultra')).toBe(false);
+    const ultraModels = await readPiGoogleAiUltraModels(bundledPiPath, { cachedOnly: true });
+    expect(getCachedPiGoogleAiUltraModels(bundledPiPath)).toEqual(ultraModels);
+    if (ultraModels?.length) {
+      expect(ultraModels.some((model) => model.id === 'gemini-4-neon')).toBe(true);
+    }
     expect(catalog?.get('openai-codex')?.get('gpt-5.6-sol')?.api).toBe('openai-codex-responses');
     expect(catalog?.get('xai')?.get('grok-4.5')?.api).toBe('openai-responses');
     expect(catalog?.get('xai')?.get('grok-build-0.1')?.api).toBe('openai-responses');
