@@ -17,6 +17,24 @@ struct MBSettings: Codable, Equatable {
   var routingScope: String?
 }
 
+struct MBPairedWindow: Decodable, Equatable {
+  let label: String
+  let value: String
+  let fill: Double
+  let cycleFill: Double?
+  let level: String
+  let when: String
+  let whenLevel: String
+}
+
+struct MBWindowPair: Decodable, Equatable {
+  let short: MBPairedWindow
+  let week: MBPairedWindow
+  let accessibilityLabel: String
+
+  var windows: [MBPairedWindow] { [short, week] }
+}
+
 struct MBCell: Decodable, Identifiable, Equatable {
   let id: String
   let kind: String
@@ -36,9 +54,18 @@ struct MBCell: Decodable, Identifiable, Equatable {
   let accountCount: Int?
   let low: Bool?
   let groupId: String?
+  let windowPair: MBWindowPair?
   let accessibilityLabel: String
 
   var drained: Bool { low == true && fill == 0 }
+  var creditsLine: String? {
+    guard reserve, let value else { return nil }
+    return [value, valueUnit].compactMap { $0 }.joined(separator: " ")
+  }
+  var sharedWhen: String? {
+    guard let windowPair, !when.isEmpty, windowPair.windows.allSatisfy(\.when.isEmpty) else { return nil }
+    return when
+  }
 }
 
 struct MBVerdict: Decodable, Equatable {
@@ -4104,7 +4131,11 @@ enum QuotaMetrics {
   static let value: CGFloat = 44
   static let when: CGFloat = 60
   static let barThickness: CGFloat = 8
+  static let pairLine: CGFloat = 14
+  static let pairLabel: CGFloat = 26
+  static let pairSpacing: CGFloat = 1
   static func rowHeight(short: Bool) -> CGFloat { short ? 24 : 26 }
+  static func pairRowHeight(short: Bool) -> CGFloat { short ? 34 : 38 }
 }
 
 enum QuotaRow: Identifiable, Equatable {
@@ -4269,29 +4300,92 @@ struct AccountRow: View {
           if child { Color.clear } else { LogoView(svg: cell.logoSvg, size: 13) }
         }
         .frame(width: QuotaMetrics.logo, height: QuotaMetrics.logo)
-        Text(cell.name)
-          .font(.system(size: 11.5, weight: quiet ? .regular : .medium))
-          .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
-          .frame(width: QuotaMetrics.bar)
-        valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
-        NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
-          .foregroundStyle(Palette.when(cell.whenLevel) ?? Palette.ink3)
-          .lineLimit(1)
-          .minimumScaleFactor(0.75)
-          .frame(width: QuotaMetrics.when, alignment: .trailing)
+        VStack(alignment: .leading, spacing: 0) {
+          Text(cell.name)
+            .font(.system(size: 11.5, weight: quiet ? .regular : .medium))
+            .foregroundStyle(quiet ? Palette.ink2 : Palette.ink)
+          if cell.windowPair != nil, let credits = cell.creditsLine {
+            Text(credits).font(.system(size: 9)).foregroundStyle(Palette.ink3)
+          }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if let pair = cell.windowPair {
+          pairColumns(pair)
+        } else {
+          QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
+            .frame(width: QuotaMetrics.bar)
+          valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
+          whenLabel(cell.when, level: cell.whenLevel)
+        }
       }
-      .frame(height: QuotaMetrics.rowHeight(short: short))
+      .frame(height: cell.windowPair == nil ? QuotaMetrics.rowHeight(short: short) : QuotaMetrics.pairRowHeight(short: short))
       .modifier(RowChrome(hovering: hovering))
     }
     .buttonStyle(.plain)
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .help(cell.name)
-    .accessibilityLabel(cell.accessibilityLabel)
-    .accessibilityValue(cell.when)
+    .accessibilityLabel(cell.windowPair?.accessibilityLabel ?? cell.accessibilityLabel)
+    .accessibilityValue(cell.windowPair == nil ? cell.when : "")
+  }
+
+  private func whenLabel(_ text: String, level: String, size: CGFloat = 12, textSize: CGFloat = 10.5) -> some View {
+    NumFont.adaptive(text, size: size, weight: .medium, textSize: textSize, textWeight: .regular)
+      .foregroundStyle(Palette.when(level) ?? Palette.ink3)
+      .lineLimit(1)
+      .minimumScaleFactor(0.75)
+      .frame(width: QuotaMetrics.when, alignment: .trailing)
+  }
+
+  private func percentLabel(_ value: String, unit: String?, size: CGFloat, unitSize: CGFloat) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 1) {
+      CountUpText(text: value, font: NumFont.font(size), replayToken: fillToken, delay: Double(index) * 0.04)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+      if let unit {
+        Text(unit).font(NumFont.font(unitSize)).foregroundStyle(Palette.ink3)
+      }
+    }
+    .monospacedDigit()
+    .foregroundStyle(Palette.ink)
+    .animation(Motion.quick, value: value)
+  }
+
+  @ViewBuilder
+  private func pairColumns(_ pair: MBWindowPair) -> some View {
+    pairColumn(pair) { window in
+      HStack(spacing: 4) {
+        Text(window.label)
+          .font(.system(size: 9.5))
+          .monospacedDigit()
+          .foregroundStyle(Palette.ink3)
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+          .frame(width: QuotaMetrics.pairLabel, alignment: .leading)
+        QuotaBar(fill: window.fill, level: window.level, cycleFill: window.cycleFill, reserve: cell.reserve && window.fill == 0,
+                 drained: cell.low == true && window.fill == 0, index: index, fillToken: fillToken)
+      }
+      .frame(width: QuotaMetrics.bar)
+    }
+    pairColumn(pair) { window in
+      percentLabel(window.value, unit: "%", size: 13.5, unitSize: 9.5)
+        .frame(width: QuotaMetrics.value, alignment: .trailing)
+    }
+    if let when = cell.sharedWhen {
+      whenLabel(when, level: cell.whenLevel)
+    } else {
+      pairColumn(pair) { window in
+        whenLabel(window.when, level: window.whenLevel, size: 11.5, textSize: 10)
+      }
+    }
+  }
+
+  private func pairColumn<Content: View>(_ pair: MBWindowPair, @ViewBuilder content: (MBPairedWindow) -> Content) -> some View {
+    VStack(spacing: QuotaMetrics.pairSpacing) {
+      content(pair.short).frame(height: QuotaMetrics.pairLine)
+      content(pair.week).frame(height: QuotaMetrics.pairLine)
+    }
   }
 
   @ViewBuilder
@@ -4307,17 +4401,7 @@ struct AccountRow: View {
       .lineLimit(1)
       .minimumScaleFactor(0.75)
     } else if let value = cell.value {
-      HStack(alignment: .firstTextBaseline, spacing: 1) {
-        CountUpText(text: value, font: NumFont.font(16), replayToken: fillToken, delay: Double(index) * 0.04)
-          .lineLimit(1)
-          .minimumScaleFactor(0.7)
-        if let unit = cell.valueUnit {
-          Text(unit).font(NumFont.font(10.5)).foregroundStyle(Palette.ink3)
-        }
-      }
-      .monospacedDigit()
-      .foregroundStyle(Palette.ink)
-      .animation(Motion.quick, value: value)
+      percentLabel(value, unit: cell.valueUnit, size: 16, unitSize: 10.5)
     } else if let label = cell.valueLabel {
       Text(label)
         .font(.system(size: 11))

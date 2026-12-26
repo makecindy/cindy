@@ -1,7 +1,7 @@
 import { mountPage } from '../../ui-page/harness';
 import i18n from '../../../src/renderer/i18n';
 import { QuotaTray } from '../../../src/renderer/quota-tray-panel';
-import { buildMenubarView, type MenubarSourceInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
+import { buildMenubarView, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
 import type { MenubarRouteInput } from '../../../src/main/menubar/routing';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, providerLogo } from '../../../src/main/menubar/logos';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarView } from '../../../src/shared/menubarQuota';
@@ -206,6 +206,31 @@ mountPage({
               { model: { id: 'gpt-5.4', name: 'GPT-5.4' }, name: 'OpenAI', logoSvg: familyLogo('codex'), members: [openaiMember] },
             ],
           },
+        ];
+      }
+      if (ctx.case === 'window-pairs') {
+        const HOUR = 3600000;
+        const sub = (family: 'claude' | 'codex', account: string, short: number | null, week: number, extra: Partial<MenubarSubscriptionInput> = {}): MenubarSourceInput => ({
+          kind: 'subscription', id: account, providerId: family === 'claude' ? 'anthropic' : 'openai', family, logoSvg: familyLogo(family),
+          brand: family === 'claude' ? 'Claude' : 'Codex', account, plan: 'Pro',
+          windows: [
+            ...(short === null ? [] : [{ kind: 'session' as const, usedPercent: short, resetsAtMs: now + 2.25 * HOUR, windowMinutes: 300 }]),
+            { kind: 'week' as const, usedPercent: week, resetsAtMs: now + 76.5 * HOUR, windowMinutes: 10080 },
+          ],
+          credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now, ...extra,
+        });
+        sources.splice(0, sources.length,
+          sub('codex', 'alex', 28, 42),
+          sub('codex', 'mira', 100, 35),
+          sub('codex', 'kai', 30, 100, { credits: 1240 }),
+          sub('claude', 'nova', 45, 100),
+          sub('claude', 'leo', null, 60),
+          sub('claude', 'vick', 12, 71, { lastSeenAtMs: now - 3 * HOUR }),
+        );
+        settings.routingScope = 'all';
+        routes = [
+          { kind: 'merged', id: 'merged:openai', name: 'OpenAI', members: [{ providerId: 'openai', name: 'OpenAI', logoSvg: familyLogo('codex') }] },
+          { kind: 'merged', id: 'merged:anthropic', name: 'Anthropic', members: [{ providerId: 'anthropic', name: 'Anthropic', logoSvg: familyLogo('claude') }] },
         ];
       }
       const view = buildMenubarView({

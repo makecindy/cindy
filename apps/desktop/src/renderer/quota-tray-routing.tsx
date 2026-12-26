@@ -10,6 +10,7 @@ import type {
   MenubarSourceCell,
   MenubarSourceGroup,
   MenubarView,
+  MenubarWindowPair,
 } from '../shared/menubarQuota';
 import { Logo, text } from './quota-tray-pages';
 import { CountUp, SourceValue, SparePie, Tube } from './quota-tray-tube';
@@ -418,6 +419,33 @@ function AllModelsValue({ cell, locale, visible, index }: { cell: MenubarSourceC
   return <span className="all-row-value" data-label="true">{cell.valueLabel ?? ''}</span>;
 }
 
+function PairedWindowColumns({ cell, pair, locale, visible, index }: {
+  cell: MenubarSourceCell; pair: MenubarWindowPair; locale: string; visible: boolean; index: number;
+}) {
+  const lines = [
+    { key: 'short', window: pair.short, spare: pair.short.whenLevel !== 'normal' },
+    { key: 'week', window: pair.week, spare: cell.unusedAtReset || pair.week.whenLevel !== 'normal' },
+  ];
+  const sharedWhen = lines.every(({ window }) => !window.when) ? cell.when : '';
+  return <>
+    <span className="all-pair all-pair-bars">
+      {lines.map(({ key, window }) => <span key={key} className="all-pair-line">
+        <small className="all-pair-label">{window.label}</small>
+        <QuotaBar fill={window.fill} level={window.level} cycleFill={window.cycleFill} reserve={cell.reserve && window.fill === 0}
+          drained={cell.low === true && window.fill === 0} visible={visible} index={index}/>
+      </span>)}
+    </span>
+    <span className="all-pair">
+      {lines.map(({ key, window }) => <span key={key} className="all-pair-line all-row-value metric">
+        <CountUp text={window.value} locale={locale} visible={visible} delay={index * 0.04}/><small>%</small>
+      </span>)}
+    </span>
+    {sharedWhen ? <small className="all-row-when">{sharedWhen}</small> : <span className="all-pair">
+      {lines.map(({ key, window, spare }) => <small key={key} className="all-pair-line all-row-when" title={window.when} data-spare={spare || undefined}>{window.when}</small>)}
+    </span>}
+  </>;
+}
+
 function AllModelsList({ view, visible, short, openPools, onTogglePool, onOpenDetail }: {
   view: MenubarView; visible: boolean; short: boolean; openPools: ReadonlySet<string>;
   onTogglePool: (groupId: string) => void; onOpenDetail: (sourceId: string) => void;
@@ -441,6 +469,16 @@ function AllModelsList({ view, visible, short, openPools, onTogglePool, onOpenDe
           const { cell, child } = row;
           const quiet = child && !cell.low;
           const isSpareWhen = cell.unusedAtReset || cell.whenLevel === 'warn' || cell.whenLevel === 'error';
+          const pair = cell.windowPair;
+          if (pair) return <button key={row.id} type="button" className="all-row" data-pair data-child={child || undefined} data-quiet={quiet || undefined}
+            title={cell.name} aria-label={pair.accessibilityLabel} onClick={() => onOpenDetail(cell.id)}>
+            <span className="all-row-logo">{!child && <Logo svg={cell.logoSvg}/>}</span>
+            <span className="all-pair-name">
+              <span className="all-row-name">{cell.name}</span>
+              {cell.reserve && <small className="all-pair-credits">{cell.value} {cell.valueUnit}</small>}
+            </span>
+            <PairedWindowColumns cell={cell} pair={pair} locale={view.locale} visible={visible} index={index}/>
+          </button>;
           return <button key={row.id} type="button" className="all-row" data-child={child || undefined} data-quiet={quiet || undefined}
             title={cell.name} aria-label={cell.accessibilityLabel} onClick={() => onOpenDetail(cell.id)}>
             <span className="all-row-logo">{!child && <Logo svg={cell.logoSvg}/>}</span>
