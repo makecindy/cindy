@@ -6,7 +6,7 @@ import { PluginAuthorOverview, type AuthorPreferences } from './PluginAuthorOver
 import { Building2, ChevronRight, Globe, Info, Package, Plus, RotateCw, Store } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
-import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from './lib/ghostPluginViewModel';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { AccountSwitcherDialog } from '@/components/sidebar/AccountSwitcherDialog';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
@@ -693,8 +693,8 @@ export function MyPluginsPage({
     () =>
       new Map(
         localPlugins
-          .filter((item) => Boolean(item.iconDataUrl))
-          .map((item) => [item.id, item.iconDataUrl!] as const),
+          .map((item) => [item.id, ghostPluginIconSource(item.iconDataUrl)] as const)
+          .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
       ),
     [localPlugins],
   );
@@ -1184,6 +1184,7 @@ export function MyPluginsPage({
                 <PluginDetailHero id={plugin.pluginId} name={plugin.name}
                   iconDataUrl={plugin.iconUrl ?? undefined}
                   placeholderIconDataUrl={detailLocalIconDataUrl}
+                  iconAbsent={!plugin.iconUrl && !detailLocalIconDataUrl}
                   versionLabel="listed" actions={headerActions}
                   status={<span className="inline-flex flex-wrap items-center gap-1.5 text-14">
                     {listedVersion ? <><VersionStatusIcon status="published" size={15} />

@@ -30,7 +30,7 @@ import {
   memberLabel,
   type AudienceDraft,
 } from '@cindy/plugin-protocol/audience-draft';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { contributionErrorKey } from '../lib/useContributionPreview';
 import { PluginDetailHero } from '../PluginDetailHero';
 import { VersionStatusIcon } from '../PluginPublishVersions';
@@ -292,6 +292,8 @@ export function TeamPluginDetail({
   }
 
   const localPlugin = localPlugins.find((local) => local.ghostId === detail.ghostId) ?? null;
+  const teamIconUrl = teamPluginIconUrl(detail);
+  const localIconDataUrl = ghostPluginIconSource(localPlugin?.iconDataUrl);
   const market = teamMarketState(detail);
   const pending = teamPendingRelease(detail);
   const listing = teamListingActions(detail);
@@ -379,8 +381,9 @@ export function TeamPluginDetail({
     <>
       <header>
         <PluginDetailHero id={detail.id} name={detail.name}
-          iconDataUrl={teamPluginIconUrl(detail)}
-          placeholderIconDataUrl={localPlugin?.iconDataUrl}
+          iconDataUrl={teamIconUrl}
+          placeholderIconDataUrl={localIconDataUrl}
+          iconAbsent={!teamIconUrl && !localIconDataUrl}
           onIconLoadError={() => forgetTeamPluginIconUrl(detail)}
           versionLabel="listed" version={market.state === 'available' ? market.version : null}
           status={market.state === 'available' ? undefined : t(`${copy}.market.${market.state}`)}

@@ -22,7 +22,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 
 import { MarketPluginDetailView } from '../MarketPluginDetailView';
 import type { GhostManifest } from '../../../../shared/ghost';
-import type { PluginMarketDetail, PluginMarketItem, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
+import type { PluginMarketDetail, PluginMarketItem, PluginMarketLocalIconRequest, PluginMarketLocalIconResult, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
+import { LEGACY_SCAFFOLD_ICON_SHA256 } from './fixtures/legacyScaffoldIcon';
 import { relatedPluginCatalogCache, removeUnavailableRelatedPlugin, type PluginRelatedCatalog } from '../PluginMoreDetails';
 import { marketDetailCacheFor, marketItemSummary } from '../lib/marketDetailCache';
 import { PLUGIN_CATALOG_REFRESH_MS } from '../lib/pluginBrowserCache';
@@ -991,5 +992,101 @@ describe('MarketPluginDetailView', () => {
     );
     const installedButton = screen.getByRole('button', { name: 'settings.ghosts.market.installed' });
     expect(installedButton.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('clears the retained market detail icon when the refreshed detail has no icon', async () => {
+    const iconUrl = 'https://plugins.example.test/removed-icon.png?sig=1';
+    const icon = {
+      mimeType: 'image/png',
+      sha256: 'a'.repeat(64),
+      sizeBytes: 1234,
+      url: iconUrl,
+      expiresAt: '2099-12-07T12:00:00.000Z',
+    };
+    const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    rerender(<MemoryRouter>{marketDetailElement({ icon: null })}</MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('clears the retained market detail icon when the refreshed detail uses the legacy scaffold icon', async () => {
+    const iconUrl = 'https://plugins.example.test/current-icon.png?sig=1';
+    const icon = {
+      mimeType: 'image/png',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 1234,
+      url: iconUrl,
+      expiresAt: '2099-12-07T12:00:00.000Z',
+    };
+    const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    rerender(<MemoryRouter>{marketDetailElement({
+      icon: { ...icon, url: 'https://plugins.example.test/legacy-scaffold.png?sig=2', sha256: LEGACY_SCAFFOLD_ICON_SHA256 },
+    })}</MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('clears the retained market detail icon when a refreshed custom marketplace icon is missing', async () => {
+    const firstKey = `1${'a'.repeat(63)}`;
+    const nextKey = `2${'b'.repeat(63)}`;
+    const iconDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const localIcons = vi.fn(async (requests: PluginMarketLocalIconRequest[]): Promise<PluginMarketLocalIconResult[]> =>
+      requests.map((request) => request.expectedIconKey === firstKey
+        ? { ...request, status: 'loaded' as const, dataUrl: iconDataUrl }
+        : { ...request, status: 'missing' as const }));
+    vi.stubGlobal('electronAPI', { pluginMarket: { localIcons } });
+    try {
+      const customDetail = { sourceType: 'local-market' as const, sourceMarketName: 'team-lib', icon: null, customIconKey: firstKey };
+      const { rerender } = render(<MemoryRouter>{marketDetailElement(customDetail)}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')?.getAttribute('src')).toBe(iconDataUrl));
+      fireEvent.load(document.querySelector('.plugin-detail-identity-icon img')!);
+
+      rerender(<MemoryRouter>{marketDetailElement({ ...customDetail, customIconKey: nextKey })}</MemoryRouter>);
+      await waitFor(() => expect(localIcons).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+      expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears the retained market detail icon when a sha256-only server icon lookup misses', async () => {
+    const sha256 = 'c'.repeat(64);
+    const iconUrl = 'https://plugins.example.test/hash-only-icon.png?sig=1';
+    const cachedServerIcon = vi.fn(async () => null);
+    vi.stubGlobal('electronAPI', { pluginMarket: { cachedServerIcon } });
+    try {
+      const icon = {
+        mimeType: 'image/png',
+        sha256,
+        sizeBytes: 1234,
+        url: iconUrl,
+        expiresAt: '2099-12-07T12:00:00.000Z',
+      };
+      const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')?.getAttribute('src')).toBe(iconUrl));
+      fireEvent.load(document.querySelector('.plugin-detail-identity-icon img')!);
+
+      const shaOnlyIcon = {
+        mimeType: icon.mimeType,
+        sha256,
+        sizeBytes: icon.sizeBytes,
+        expiresAt: icon.expiresAt,
+      } as unknown as NonNullable<PluginMarketDetail['icon']>;
+      rerender(<MemoryRouter>{marketDetailElement({ icon: shaOnlyIcon })}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+      expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+      expect(cachedServerIcon).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
