@@ -704,6 +704,19 @@ it.each(['missing', 'cached', 'disappears'])('allows roster retry after the home
     act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
     expect(h.retryRoster.mock.calls).toEqual([['home']]);
     expect(h.invoke).not.toHaveBeenCalled();
+
+    const defaultInvoke = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 4_000));
+      return defaultInvoke(...args);
+    });
+    h.listed = h.online = true;
+    view.rerender(<RemoteBotSessionView />);
+    expect(screen.getByText('ccAgent.common.loading')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(screen.getByText('ccAgent.common.loading')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }

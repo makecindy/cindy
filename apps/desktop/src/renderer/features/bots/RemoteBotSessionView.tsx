@@ -161,6 +161,9 @@ function RemoteBotSessionGate() {
         && cloudActor.homeDeviceId !== cloud.selfDeviceId
       ) {
         setUnreachableDeviceId(deviceId);
+      } else if (!bot?.online) {
+        // Roster preparation has replaced recovery. A later online row starts a fresh read.
+        setUnreachableDeviceId(null);
       }
       readInFlightRef.current = false;
       setReadInFlight(false);
