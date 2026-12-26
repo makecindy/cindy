@@ -489,9 +489,10 @@ export async function runModelGroupBeforeSend(
         }
         return { switched: false };
       }
-      if (scheduledBaselineHold && markedKey && !binding.alignment && !markedMatchesLive) {
+      if (markedKey && !binding.alignment && !markedMatchesLive) {
         ports.assertRouteCurrent?.();
         await ports.clearPreparedTaskAccount?.(sessionId, savedScheduledBaseline?.providerId ?? row.providerId ?? '');
+        ports.assertRouteCurrent?.();
         clearModelGroupRecoveryTarget(sessionId);
         return { switched: false };
       }
