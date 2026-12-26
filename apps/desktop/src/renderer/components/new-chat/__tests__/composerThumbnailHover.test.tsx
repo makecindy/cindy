@@ -86,3 +86,36 @@ it('does not leave the hover preview floating after the opened image is closed',
   fireEvent.pointerOut(thumbnail, { relatedTarget: document.body });
   expect(floatingPreview()).toBeNull();
 });
+
+it('shows a still placeholder for an attachment that points at a transfer address', () => {
+  const url = 'cindy-oss-attach://m/pending';
+  const props = { onRemove: vi.fn(), onUpdate: vi.fn() };
+  const view = render(<ThumbnailStrip {...props} attachments={[{ ...FILE, url, path: url }]} />);
+  const thumbnail = screen.getByRole('button', { name: 'Preview hover.png' });
+  fireEvent.pointerOver(thumbnail, { relatedTarget: document.body });
+  fireEvent.click(thumbnail);
+  expect(document.querySelector('img')).toBeNull();
+  expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
+  expect(thumbnail.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
+
+  view.rerender(<ThumbnailStrip {...props} attachments={[FILE]} />);
+  expect(thumbnail.querySelector('img')?.getAttribute('src')).toContain(SRC);
+  expect(thumbnail.querySelector('[aria-busy="true"]')).not.toBeNull();
+});
+
+it('skips a transfer address when stepping between attachments', async () => {
+  const transfer = { ...FILE, id: 'transfer', name: 'transfer.png', url: 'cindy-oss-attach://m/pending', path: 'cindy-oss-attach://m/pending' };
+  const last = { ...FILE, id: 'last', name: 'last.png', url: 'cindy-media://blobs/last.png' };
+  render(
+    <ConfirmDialogProvider>
+      <ThumbnailStrip onRemove={vi.fn()} onUpdate={vi.fn()} attachments={[FILE, transfer, last]} />
+    </ConfirmDialogProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Preview hover.png' }));
+  await screen.findByRole('button', { name: i18n.t('chat.lightbox.close') });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'ArrowRight' });
+  await vi.waitFor(() => expect(
+    document.querySelector('[data-lightbox-layer]')?.querySelector(`img[src="${last.url}"]`),
+  ).not.toBeNull());
+  expect(document.querySelector(`img[src="${transfer.url}"]`)).toBeNull();
+});
