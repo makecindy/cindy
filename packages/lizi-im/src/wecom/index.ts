@@ -82,6 +82,7 @@ const STREAM_THROTTLE_MS = 900;
 const STREAM_PREVIEW_MAX_BYTES = 16 * 1024;
 const STREAM_UNCLAIMED_CLOSE_GRACE_MS = 120;
 const CARD_REGISTRY_CAPACITY = 512;
+const AUTHENTICATION_TIMEOUT_MS = 15_000;
 const CARD_UPDATE_WINDOW_MS = 4_500;
 const DEDUPE_CAPACITY = 2_048;
 const MAX_TERMINAL_ATTACHMENTS = 4;
@@ -185,16 +186,25 @@ function createDrainableClient(factory: (options: WSClientOptions) => WSClient, 
   const sockets = new Set<Socket>();
   let observed = false;
   let stopping = false;
+  let authenticationTimer: ReturnType<typeof setTimeout> | undefined;
   const client: WSClient & DrainableClient = factory({ ...options, wsOptions: { ...options.wsOptions,
     finishRequest(request, socket) {
       observed = true;
       sockets.add(socket);
-      socket.once("close", () => sockets.delete(socket));
+      clearTimeout(authenticationTimer);
+      const timer = setTimeout(() => socket.terminate(), AUTHENTICATION_TIMEOUT_MS);
+      timer.unref();
+      authenticationTimer = timer;
+      socket.once("close", () => {
+        clearTimeout(timer);
+        sockets.delete(socket);
+      });
       if (stopping) request.destroy();
       else if (options.wsOptions?.finishRequest) options.wsOptions.finishRequest(request, socket);
       else request.end();
     },
   } });
+  client.on("authenticated", () => clearTimeout(authenticationTimer));
   if (client instanceof WSClient && !client.disconnectAndWait) client.disconnectAndWait = async () => {
     stopping = true;
     const proofs = Array.from(sockets, socketClosed);

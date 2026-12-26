@@ -73,6 +73,7 @@ const OWNER_USER_ID_SECRET = "dingtalk-bot-owner-user-id";
 const DEDUP_TTL_MS = 5 * 60 * 1_000;
 const DEDUP_CAPACITY = 2_048;
 const STATUS_POLL_MS = 2_000;
+const STREAM_CONNECT_TIMEOUT_MS = 15_000;
 const INTERACTION_TIMEOUT_MS = 30 * 60 * 1_000;
 const OUTBOUND_CHUNK_SIZE = 3_500;
 const MAX_OUTBOUND_IMAGES = 4;
@@ -195,6 +196,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
   private ownerUserId = "";
   private connectionVersion = 0;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
+  private connectTimer?: ReturnType<typeof setTimeout>;
   private readonly connectionRetry = new ConnectionRetry();
 
   constructor(
@@ -235,6 +237,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     this.connectionOwnership = undefined;
     this.connectionRetry.reset();
     this.connectionVersion += 1;
+    clearTimeout(this.connectTimer);
     this.stopStatusMonitor();
     if (this.client) this.drain.retire(this.client);
     this.client = null;
@@ -1149,7 +1152,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     });
     try {
       lease?.assertCurrent();
-      await client.connect();
+      await this.connectStream(client);
       if (this.drain.strict && client.connected && !client.registered && version === this.connectionVersion) {
         await client.waitForRegistration?.();
         if (!client.registered) throw new Error("DINGTALK_STREAM_CONNECTION_FAILED");
@@ -1178,12 +1181,42 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     this.startStatusMonitor(version, credentials, accountToken, lease);
   }
 
+  private async connectStream(client: DingTalkStreamClient): Promise<void> {
+    const deadline = Promise.withResolvers<never>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onTimeout = () => {
+      const closeLate = () => {
+        if (!client.connected) return;
+        this.drain.retire(client);
+        if (client.connected) client.disconnect();
+      };
+      void this.drain.track(opening.then(closeLate, closeLate));
+      deadline.reject(createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED"));
+    };
+    const startDeadline = () => {
+      if (timer || this.client !== client) return;
+      timer = setTimeout(onTimeout, STREAM_CONNECT_TIMEOUT_MS);
+      timer.unref();
+      this.connectTimer = timer;
+    };
+    if (client instanceof ClosingDWClient) client.onHandshakeStart = startDeadline;
+    const opening = client.connect();
+    if (!(client instanceof ClosingDWClient)) startDeadline();
+    try {
+      await Promise.race([opening, deadline.promise]);
+    } finally {
+      clearTimeout(timer);
+      if (client instanceof ClosingDWClient) client.onHandshakeStart = undefined;
+    }
+  }
+
   private async stopConnection(mode: "replace" | "retry" | "revoke" = "replace"): Promise<void> {
     this.releaseLeaseListener?.();
     this.releaseLeaseListener = undefined;
     this.connectionOwnership = undefined;
     if (mode !== "retry") this.connectionRetry.reset();
     if (mode === "replace") this.connectionVersion += 1;
+    clearTimeout(this.connectTimer);
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
@@ -1600,9 +1633,11 @@ export function createDingTalkIM(
 class ClosingDWClient extends DWClient {
   private readonly stopSignal = new AbortController();
   private attemptedSocket = false;
+  onHandshakeStart?: () => void;
 
   override _connect(): Promise<void> {
     if (this.stopSignal.signal.aborted) return Promise.reject(new Error("DINGTALK_CONNECTION_REPLACED"));
+    this.onHandshakeStart?.();
     this.attemptedSocket = true;
     return super._connect();
   }
