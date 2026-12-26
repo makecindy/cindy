@@ -191,7 +191,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
         const failureMessage = progress.status === 'not-created' || progress.status === 'uncertain'
           ? appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
             ? t('orca.teamProgress.configurationUnavailable')
-            : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))
+            : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId || run.leadDeviceId))
           : undefined;
         const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
         const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
