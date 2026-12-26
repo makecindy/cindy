@@ -45,6 +45,7 @@ export {
 
 export {
   RipgrepSearcher,
+  readLfLines,
   type RipgrepSearcherOptions,
   type SearcherLogger,
 } from './search/RipgrepSearcher.js';

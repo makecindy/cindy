@@ -127,12 +127,13 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
   bindHostCodexUsageHolds(heldLogins);
   const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
-  const grok = createHeldGrokLogins({ ...heldLogins, storage: {
+  const grokStorage: GuardedOAuthStorage = {
     read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
     readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
     write: (id, value, guard) => (id === 'xai' ? builtinStore.set(id, value) : oauthStorage.write(id, value, guard)),
     remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
-  } });
+  };
+  const grok = createHeldGrokLogins({ ...heldLogins, storage: grokStorage });
   const claudeNative = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
@@ -255,7 +256,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return hasClaudeNativeLogin();
   };
   const api = {
-    list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
+    list, readKey, readHeaders, oauth, grok, readStoredXaiLogin: grokStorage.readStrict, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
       try {
         return builtinStore.get(id) !== null;
