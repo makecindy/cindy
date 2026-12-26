@@ -20,7 +20,13 @@ export interface UserMessageDurableWritePorts {
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'noteUserSend' | 'noteAutomaticTurn'>;
   usageLimitAutoResume: { noteUserAction(sessionId: string): void };
   startFallbackTurn(sessionId: string): void;
-  getProviderGroupService(): { noteUserAction(sessionId: string, ownReconnectRecoverySignal?: AbortSignal): void } | null | undefined;
+  getProviderGroupService(): {
+    noteUserAction(
+      sessionId: string,
+      ownReconnectRecoverySignal?: AbortSignal,
+      options?: { preserveModelUnavailable?: boolean },
+    ): void;
+  } | null | undefined;
   enqueueDurableWrite<T>(label: string, write: (ownerScope: DurableWriteOwnerScope) => Promise<T>): Promise<T>;
   getLastAssistantTranscriptUuid(sessionId: string): string | undefined;
   getSessionDbAgentKind(sessionId: string): Parameters<CreateDbMessage>[1]['agentKind'] | undefined;
@@ -60,7 +66,7 @@ export function createUserMessageDurableWrite({
       } else {
         interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
         usageLimitAutoResume.noteUserAction(sessionId);
-        getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal);
+        getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal, { preserveModelUnavailable: true });
       }
     }
     const releasePendingOutcomeOnFailure = () => {

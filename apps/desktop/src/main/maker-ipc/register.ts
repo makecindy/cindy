@@ -27128,6 +27128,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     noteSessionClearBoundary,
     onUserAction: (sessionId) => {
       cancelCoveredStartupContinuation(sessionId);
+      providerGroupService?.resetUserSendExclusions(sessionId);
       usageLimitAutoResume.noteUserAction(sessionId);
       networkRecoveryAutoResume.noteUserAction(sessionId);
       turnNotificationRegistry.onUserAction(sessionId);
