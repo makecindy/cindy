@@ -8,7 +8,7 @@ import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStat
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox } from './mobileDurableOutbox';
 import { endOutboxBackgroundSend } from './outboxBackgroundSend';
 import { retryCreationPatch } from './cancelledCreationDraft';
-import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
+import { type DurableOutboxRecord, canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxUnsent, isReturningOutboxCreationToEdit } from './durableOutbox';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { PendingSendBubbleActions } from './PendingSendBubble';
 import type { QueuedRemoteMessage } from './types';
@@ -84,7 +84,7 @@ export function usePendingOutboxActions({
         const canDiscardLocally = latestUncreated && canDiscardUncreatedSession(latest);
         if (latestUncreated && (isDurableOutboxCreationHeld(sessionId) || (!canDiscardLocally && latest.state !== 'failed'))) return;
         setQueueSelectedClientId(null);
-        const cancelRecord = async (entry: typeof latest, write: (current: typeof latest) => Promise<unknown>) => {
+        const cancelRecord = async (entry: DurableOutboxRecord, write: (current: DurableOutboxRecord) => Promise<unknown>) => {
           let current = entry;
           for (;;) {
             try {
