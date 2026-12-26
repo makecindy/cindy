@@ -75,15 +75,14 @@ export class ViewerSafety {
     this.baseline = { local: '', remote: '' };
     this.localReadCache = {};
   }
-  recordMacPaste(json: string): void {
+  recordMacPaste(json: string, siblings: ViewerSafety[]): void {
     const content = parseClipboardContent(json);
     const localDigest = clipboardDigest(content);
-    this.baseline = {
-      local: this.baseline.local,
-      remote: this.baseline.remote,
-      localDigest,
-      remoteDigest: content.text ? clipboardDigest({ text: content.text }) : localDigest,
-    };
+    const remoteDigest = content.text ? clipboardDigest({ text: content.text }) : localDigest;
+    for (const viewer of [this, ...siblings]) {
+      const { local, remote } = viewer.baseline;
+      viewer.baseline = { local, remote, localDigest, remoteDigest };
+    }
   }
   snapshot(): RemoteViewerSafety {
     return {
@@ -201,7 +200,8 @@ export class ViewerSafety {
       !options.clipboardCurrent()
     )
       return this.snapshot();
-    const current = () => valid() && options.clipboardCurrent();
+    const baseline = this.baseline;
+    const current = () => baseline === this.baseline && valid() && options.clipboardCurrent();
     const clipboardCheck = () => {
       if (!current()) throw new Error('DESKTOP_STOPPED');
     };
@@ -247,7 +247,7 @@ export class ViewerSafety {
         },
         digest: (json) => clipboardDigest(parseClipboardContent(json)),
       },
-      this.baseline,
+      baseline,
     );
     const { local: previousLocal, remote: previousRemote } = this.baseline;
     try {

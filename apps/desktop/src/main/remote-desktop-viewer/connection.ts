@@ -53,7 +53,7 @@ export class RemoteViewerConnection {
   private wantsControl = false;
   private controlGeneration = 0;
   private controlPending = false;
-  private clipboardPending: object | null = null;
+  private clipboardPending: { macPaste: boolean } | null = null;
   private pausedFiles?: DesktopFileCheckpoint;
   private pauseExpiry?: NodeJS.Timeout;
   private fileTransfer: { cancelled: boolean; progress?: number } | null = null;
@@ -96,6 +96,7 @@ export class RemoteViewerConnection {
         value: RememberedViewerResolution | null,
       ): Promise<void>;
       hasSiblingDesktop?(): boolean;
+      siblingDesktops?(deviceId: string): RemoteViewerConnection[];
       siblingState?(): {
         siblingDisplays?: string[];
         ownedDisplays?: string[];
@@ -562,7 +563,7 @@ export class RemoteViewerConnection {
     if (action === 'resume' && (!resume || !stream)) throw new Error('CLIPBOARD_EXPIRED');
     if (this.pausedFiles && (action === 'download' || typeof action === 'object'))
       throw new Error('DESKTOP_CLIPBOARD_BUSY');
-    const transfer = { cancelled: false, progress: undefined as number | undefined };
+    const transfer = { cancelled: false, progress: undefined as number | undefined, macPaste: false };
     const checkSession = () => {
       this.check(generation);
       if (lease !== this.lease || this.leaseRetired || target !== this.target)
@@ -626,8 +627,15 @@ export class RemoteViewerConnection {
       }
     }
   }
+  private macClipboardPeers(): RemoteViewerConnection[] {
+    const target = this.target;
+    if (!target || target.screen || target.handoff || this.caps?.platform !== 'darwin') return [];
+    return this.deps.siblingDesktops?.(target.deviceId) ?? [];
+  }
   async clipboard(generation: number, action: unknown): Promise<RemoteViewerReply> {
-    const transfer = {};
+    const transfer = {
+      macPaste: action === 'paste' && this.caps?.platform === 'darwin' && this.caps.clipboardSync === true,
+    };
     try {
       this.check(generation);
       const lease = this.lease;
@@ -680,8 +688,8 @@ export class RemoteViewerConnection {
           },
         );
         check();
-        if (pasted && this.caps.platform === 'darwin' && this.caps.clipboardSync)
-          this.safetyState.recordMacPaste(pasted);
+        if (pasted && transfer.macPaste)
+          this.safetyState.recordMacPaste(pasted, this.macClipboardPeers().map(peer => peer.safetyState));
       } else if (action === 'copy') {
         const result = (await this.deps.request(
           this.target!.deviceId,
@@ -880,7 +888,8 @@ export class RemoteViewerConnection {
               : this.caps,
             preferences: { ...this.preferencesValue },
             current,
-            clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed,
+            clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed &&
+              !this.macClipboardPeers().some(peer => peer.clipboardPending?.macPaste),
             clipboard: this.deps.clipboard,
             intent,
             request: async (message, check) => {
