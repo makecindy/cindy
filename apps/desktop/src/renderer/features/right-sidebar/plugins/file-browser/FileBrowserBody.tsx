@@ -43,6 +43,7 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { normalizeRelFilePath } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
@@ -262,7 +263,16 @@ function FileBrowserBodyWithWorkdir({
       setMode('tree');
       setFilterQuery('');
       setExternalFile(null);
-      ctx.patchState({ selectedFilePath: revealFilePath, currentDirectory: dirname(revealFilePath), previewHtmlPath: null });
+      const nextSelectedFilePath =
+        state.selectedFilePath &&
+        normalizeRelFilePath(state.selectedFilePath) === normalizeRelFilePath(revealFilePath)
+          ? state.selectedFilePath
+          : revealFilePath;
+      ctx.patchState({
+        selectedFilePath: nextSelectedFilePath,
+        currentDirectory: dirname(nextSelectedFilePath),
+        previewHtmlPath: null,
+      });
       await revealFileInTree(revealFilePath);
       if (cancelled) return;
       ctx.patchState({ revealFilePath: null });

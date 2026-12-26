@@ -4,6 +4,7 @@ import { createLogger } from '@/lib/logger';
 import { observeFileTransferProgress, type FileTransferProgress } from '@/lib/fileTransferProgress';
 import { fileBrowserApiFor, onFileTreeEventFor } from '@/lib/fileBrowserTransport';
 import { fileTreeEventPaths, hasFileTreeWatcher, onDirectoryAliasChange } from './useFileTree';
+import { isPdfPath } from '../lib/pdfExt';
 import { isVideoPath } from '../lib/videoExt';
 import {
   fileContentScope,
@@ -237,9 +238,9 @@ export function useFileContent(
 
     let cancelled = false;
     const stale = () => cancelled || epoch !== readEpoch.current;
-    const retainedVideo = resumingFile && isVideoPath(relPath)
+    const retainedPreview = resumingFile && (isVideoPath(relPath) || isPdfPath(relPath))
       && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
-    if (!retainedVideo) setState({ workdir, relPath, content: { kind: 'loading' } });
+    if (!retainedPreview) setState({ workdir, relPath, content: { kind: 'loading' } });
     const loadToken = { workdir, relPath, epoch };
     initialReadRef.current = loadToken;
 
@@ -250,7 +251,7 @@ export function useFileContent(
           mtimeMs: number,
           fallback: FileContent,
         ): Promise<void> => {
-          const retained = retainedVideo?.kind === 'cached' ? retainedVideo : null;
+          const retained = retainedPreview?.kind === 'cached' ? retainedPreview : null;
           const sameCopy = retained && !retained.stale && retained.stat.size === size && retained.stat.mtimeMs === mtimeMs;
           const content = await fetchRemotePreview(
             { relPath, size, mtimeMs }, retained ? { ...retained, stale: true } : fallback, !sameCopy,
