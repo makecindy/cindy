@@ -688,7 +688,7 @@ describe('openAcpSession handshake', () => {
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
   });
 
-  it.each(['mcp-client(custom_docs): initial connection or tool synchronization failed', 'MCP server "custom_docs" failed'])('identifies a configured MCP without exposing RPC details (%s)', async (details) => {
+  it.each(['mcp-client(custom_docs): initial connection or tool synchronization failed', 'MCP server "custom_docs": connection failed', "MCP server 'custom_docs': unable to initialize"])('identifies a configured MCP without exposing RPC details (%s)', async (details) => {
     const warn = vi.fn();
     const agent = createFakeAgent({
       agentCapabilities: { mcpCapabilities: { http: true } },
@@ -718,8 +718,11 @@ describe('openAcpSession handshake', () => {
   it.each([
     undefined, null, {}, 'Unknown model custom_docs',
     'MCP client: Unknown model custom_docs',
-    'mcp-client(custom_docs_extra): failed', 'mcp-client(custom_docs.other): failed',
-    'mcp-client(not_sent): failed', 'MCP server "custom_docs" and MCP server "cindy" failed',
+    'mcp-client(custom_docs_extra): connection failed', 'mcp-client(custom_docs.other): connection failed',
+    'mcp-client(not_sent): connection failed', 'MCP server "custom_docs": connection failed; MCP server "cindy": connection failed',
+    'MCP server "custom_docs" connected successfully; Unknown model requested_model',
+    'MCP server "custom_docs": connected successfully; model initialization failed',
+    'MCP server "custom_docs": see tool settings; connection failed for requested_model',
     'mcp-client(custom_docs): ' + 'x'.repeat(2000),
   ])('keeps unattributable MCP diagnostics on the original fallback (%j)', async (details) => {
     const agent = createFakeAgent({
@@ -741,7 +744,7 @@ describe('openAcpSession handshake', () => {
     const agent = createFakeAgent({
       agentCapabilities: { mcpCapabilities: { http: true } },
       handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
-        code: -32603, data: { details: 'mcp-client(custom_docs): failed', _meta: { cindy: { kind } } },
+        code: -32603, data: { details: 'mcp-client(custom_docs): connection failed', _meta: { cindy: { kind } } },
       }); } },
     });
     const failure = await open(agent, {
@@ -755,14 +758,14 @@ describe('openAcpSession handshake', () => {
       const agent = createFakeAgent({
         agentCapabilities: { mcpCapabilities: { http: supported } },
         handlers: { 'session/new': () => { throw Object.assign(new Error(supported ? 'connect ECONNREFUSED' : 'Internal error'), {
-          code: -32603, data: { details: 'mcp-client(custom_docs): failed' },
+          code: -32603, data: { details: 'mcp-client(custom_docs): connection failed' },
         }); } },
       });
       const failure = await open(agent, {
         mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
       }).catch((error: Error) => error);
       expect(String(failure)).toContain(supported ? 'connect ECONNREFUSED' : 'Internal error');
-      expect((failure as { data?: unknown }).data).toEqual({ details: 'mcp-client(custom_docs): failed' });
+      expect((failure as { data?: unknown }).data).toEqual({ details: 'mcp-client(custom_docs): connection failed' });
     }
   });
 
@@ -770,7 +773,7 @@ describe('openAcpSession handshake', () => {
     const agent = createFakeAgent({
       agentCapabilities: { mcpCapabilities: { http: true } },
       handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
-        code: -32603, data: { details: 'mcp-client(cindy): failed' },
+        code: -32603, data: { details: 'mcp-client(cindy): connection failed' },
       }); } },
     });
     const failure = await open(agent, {

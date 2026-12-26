@@ -536,6 +536,8 @@ function mcpSetupError(error: unknown, servers: readonly AcpMcpServer[], opts: O
   const details = asRecord(error.data).details;
   if (typeof details !== 'string' || details.length > 2000) return error;
   const mentions = [...details.matchAll(/\bmcp(?:[\s_-]+(?:client|server))?\s*[:=]?\s*(?:\(([^()\r\n]+)\)|\[([^\[\]\r\n]+)\]|"([^"\r\n]+)"|'([^'\r\n]+)')/gi)]
+    .filter(match => /^\s*[:=-]?\s*(?:(?:initial\s+)?(?:connection|initialization|tool\s+(?:sync|synchronization))(?:\s+(?:or|and)\s+tool\s+(?:sync|synchronization))?\s+failed\b|(?:could not|failed to|unable to)\s+(?:connect|initialize|sync(?:hronize)?)\b)/i
+      .test(details.slice(match.index! + match[0].length, match.index! + match[0].length + 160)))
     .map(match => match[1] ?? match[2] ?? match[3] ?? match[4]);
   const failed = servers.filter(server => /^[a-zA-Z][a-zA-Z0-9_.-]{2,63}$/.test(server.name) && mentions.includes(server.name));
   if (failed.length !== 1) return error;
