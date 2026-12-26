@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const managedEnvKeys = [
@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const key of managedEnvKeys) {
     const value = previousEnv[key];
     if (value === undefined) delete process.env[key];
@@ -254,6 +255,25 @@ describe('mobile native app config', () => {
     expect(cn.extra.xdtProductionEnv).not.toHaveProperty(
       'EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL',
     );
+  });
+
+  it.each([
+    ['production', 'global', ' https://local.example.invalid/bootstrap/// ', 'https://hotfix.cindy.com.cn/cindy'],
+    ['production', 'cn', 'https://local.example.invalid/bootstrap', 'https://hotfix.cindy.app/cindy'],
+    ['production', 'global', 'https://peer.example.invalid/bootstrap/', 'https://peer.example.invalid/bootstrap/'],
+    ['development', 'cn', 'https://local.example.invalid/bootstrap/', 'https://local.example.invalid/bootstrap/'],
+  ] as const)('resolves the %s %s manifest peer from %s', (mode, region, inherited, expected) => {
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    vi.stubEnv('NODE_ENV', mode);
+    process.env.EXPO_PUBLIC_CINDY_AUTH_REGION = region;
+    process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL = 'https://local.example.invalid/bootstrap';
+    process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL = inherited;
+
+    const config = buildConfig();
+
+    expect(process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL).toBe(expected);
+    expect(process.env.EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL).toBe('https://local.example.invalid/bootstrap');
+    expect(config.extra.xdtProductionEnv).not.toHaveProperty('EXPO_PUBLIC_ENDPOINT_MANIFEST_PEER_BASE_URL');
   });
 
   it('keeps the CN Release manifest injection CindyDev-only and outside Expo config', () => {
