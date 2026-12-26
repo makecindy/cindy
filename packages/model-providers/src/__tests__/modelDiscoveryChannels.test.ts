@@ -983,6 +983,7 @@ describe('string-array reasoning effort declarations', () => {
     'keeps Codex catalog and saved efforts for off-only reasoning_levels $levels', ({ levels }) => {
       const id = 'gpt-6.3-astra';
       const discovered = parseModelsListResponse({ data: [{ id, reasoning_levels: levels }] })!;
+      expect(discovered[0].discoveredMetadata).toEqual({});
       const build = (existing: ProviderRuntimeModelConfig[]) => buildUserProvider({
         id: 'relay', name: 'Relay', runtimes: { codex: { baseUrl: 'https://relay.example/v1',
           models: mergeDiscoveredRuntimeModels(existing, discovered),
@@ -991,6 +992,40 @@ describe('string-array reasoning effort declarations', () => {
       expect(build([])).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' });
       expect(build([{ id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } }]))
         .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+
+      const custom = parseModelsListResponse({ data: [
+        { id: 'custom-m', supportsReasoning: true, reasoning_levels: levels },
+      ] })!;
+      expect(custom[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      const customBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels([], custom),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi![0];
+      expect(customBuilt.supportsReasoning).toBe(true);
+      expect(customBuilt.efforts).toEqual([]);
+      expect(customBuilt.reasoningOffEffort).toBeUndefined();
+
+      const goUrl = 'https://opencode.ai/zen/go/v1/models';
+      const goDiscovered = parseModelsListResponse({ data: [
+        { id: 'go-m', capabilities: { reasoning: { supported: true } }, reasoning_levels: levels },
+        { id: 'go-saved', reasoning_levels: levels },
+      ] }, goUrl)!;
+      expect(goDiscovered[0].discoveredMetadata).toEqual({ supportsReasoning: true });
+      expect(goDiscovered[1].discoveredMetadata).toEqual({});
+      const goMerged = mergeDiscoveredRuntimeModels([
+        { id: 'go-saved', name: 'go-saved', discoveredMetadata: { efforts: ['low', 'high'] } },
+      ], goDiscovered);
+      expect(goMerged.find(model => model.id === 'go-saved')?.discoveredMetadata)
+        .toEqual({ efforts: ['low', 'high'] });
+      const goBuilt = buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { pi: { baseUrl: 'https://opencode.ai/zen/go/v1',
+          models: goMerged,
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.pi!;
+      expect(goBuilt.find(model => model.id === 'go-m')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.reasoningOffEffort).toBeUndefined();
+      expect(goBuilt.find(model => model.id === 'go-saved')?.efforts).toEqual(['low', 'high']);
     },
   );
 

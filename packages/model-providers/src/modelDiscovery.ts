@@ -458,10 +458,10 @@ export function parseModelsListResponse(
         (reasoningLevels === undefined || reasoningLevels === null) &&
         (record.reasoningEfforts === undefined || record.reasoningEfforts === null) &&
         record.efforts === undefined && record.supportsReasoning !== false) {
-        declaredEfforts = declaredStringEfforts(record.reasoning_levels);
-        hasOnlyOffEffort = declaredEfforts?.length === 0 &&
-          Array.isArray(record.reasoning_levels) && record.reasoning_levels.includes("none");
-        if (hasOnlyOffEffort) declaredEfforts = undefined;
+        const fallbackEfforts = declaredStringEfforts(record.reasoning_levels);
+        declaredEfforts = fallbackEfforts?.length === 0 &&
+          Array.isArray(record.reasoning_levels) && record.reasoning_levels.includes("none")
+          ? undefined : fallbackEfforts;
       }
     }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
