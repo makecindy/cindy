@@ -18,7 +18,7 @@ export function useSettleUnknown<C>({
   until,
   onSettled,
 }: {
-  check(context: C): Promise<SettleVerdict>;
+  check(context: C, manual: boolean): Promise<SettleVerdict>;
   delays: readonly number[];
   until?(context: C): number | undefined;
   onSettled(verdict: 'done' | 'notDone', context: C): void;
@@ -34,9 +34,9 @@ export function useSettleUnknown<C>({
     },
     [],
   );
-  const read = async (id: number, value: C) => {
+  const read = async (id: number, value: C, manual = false) => {
     try {
-      const verdict = await latest.current.check(value);
+      const verdict = await latest.current.check(value, manual);
       if (id !== run.current) return true;
       if (verdict === 'pending') return false;
       run.current++;
@@ -73,7 +73,7 @@ export function useSettleUnknown<C>({
     if (state !== 'unreadable' || context === undefined) return;
     const id = ++run.current;
     setState('checking');
-    if (!(await read(id, context)) && id === run.current) setState('unreadable');
+    if (!(await read(id, context, true)) && id === run.current) setState('unreadable');
   }, [state, context]);
   const stop = useCallback(() => {
     run.current++;
