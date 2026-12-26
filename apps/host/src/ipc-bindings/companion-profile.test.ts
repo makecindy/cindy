@@ -19,6 +19,7 @@ import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/local
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { botProfiles, botProfileVersions, messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { botProfileDir, migrateBotSkillsIntoProfileFolder, migrateLegacyBotProfileFolder, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { isBotInvitationPersistencePaused } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
 import { listBotSkillsForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { setBotSkillMigrationWriteAdmission } from '../../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
@@ -746,4 +747,86 @@ test('search on A issues no SQL against owner B after FTS returns', { timeout: 1
   await assert.rejects(host.invoke(search, { botId: 'fixture', query: 'Fixture historical' }), /OWNER|account changed/i);
   assert.equal(changed, true);
   assert.equal(sqlOnB.length, 0, 'search dispatched SQL on the new owner’s handle');
+});
+
+test('retries a breaker-paused ordinary invitation through the Host IPC even when DB stage is not failed', { timeout: 12_000 }, async t => {
+  const host = await fixture(t);
+  const client = getDbClient();
+  const botId = 'paused-invitation';
+  const retry = 'local-db:bots:retry-invitation';
+  const writer = createHostCompanionProfileWriter({ ...host.ports, profileDir: host.profileDir,
+    captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
+    queueBotInvitation() {},
+  });
+  await writer.createBotProfile({ id: botId, name: 'Paused invitation', prepareInvitation: true,
+    userContextSource: 'Paused user context', capabilities: { projectMode: true, modelChain: [staleGroupRoute] } });
+
+  await assert.rejects(host.invoke(retry, botId), /PRECONDITION_FAILED/);
+
+  const originalTx = client.tx.bind(client);
+  let failWrites = true;
+  let failedAttempts = 0;
+  const attempt1 = Promise.withResolvers<void>();
+  const attempt2 = Promise.withResolvers<void>();
+  t.mock.method(client, 'tx', async (name: string, args: unknown, ...rest: unknown[]) => {
+    if (failWrites && name === 'bots.updateProfile') {
+      failedAttempts += 1;
+      if (failedAttempts === 1) attempt1.resolve();
+      if (failedAttempts === 2) attempt2.resolve();
+      throw new Error('UNIQUE constraint failed: bot_profile_versions.bot_id, bot_profile_versions.version');
+    }
+    return (originalTx as (...params: unknown[]) => Promise<unknown>)(name, args, ...rest);
+  });
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const paused = Promise.withResolvers<void>();
+  host.ports.onChanged = id => {
+    if (id === botId && isBotInvitationPersistencePaused(botId, client)) paused.resolve();
+  };
+
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    await recoverHostCompanionInvitations(host.profileDir, host.ports);
+    await attempt1.promise;
+    await flushMicrotasks();
+    assert.equal(failedAttempts, 1);
+    assert.equal(isBotInvitationPersistencePaused(botId, client), false);
+
+    t.mock.timers.tick(2_000);
+    await attempt2.promise;
+    await flushMicrotasks();
+    assert.equal(failedAttempts, 2);
+    assert.equal(isBotInvitationPersistencePaused(botId, client), false);
+
+    t.mock.timers.tick(10_000);
+    await paused.promise;
+    assert.equal(failedAttempts, 3);
+    assert.equal(isBotInvitationPersistencePaused(botId, client), true);
+  } finally {
+    t.mock.timers.reset();
+  }
+
+  const readProfile = async () => (await client.drizzle.select({ json: botProfileVersions.capabilitiesJson, sessionId: botProfiles.canonicalSessionId })
+    .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
+      eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
+  const beforeRetry = await readProfile();
+  assert.equal(JSON.parse(beforeRetry.json).invitation?.stage, 'skills');
+
+  const ready = Promise.withResolvers<void>();
+  host.ports.onChanged = id => {
+    if (id !== botId) return;
+    void readProfile().then(profile => {
+      if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
+    }).catch(ready.reject);
+  };
+
+  failWrites = false;
+  await host.invoke(retry, botId);
+  await ready.promise;
+  assert.equal(isBotInvitationPersistencePaused(botId, client), false);
+  const completed = await readProfile();
+  assert.ok(completed.sessionId);
+  assert.equal(JSON.parse(completed.json).invitation?.stage, 'ready');
 });

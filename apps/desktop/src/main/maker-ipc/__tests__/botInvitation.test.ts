@@ -665,8 +665,6 @@ describe('companion invitation with SQLite and real skill files', () => {
       expect(txSpy).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(500);
-      queueBotInvitation('bot-1');
-      await vi.advanceTimersByTimeAsync(0);
       expect(txSpy).toHaveBeenCalledTimes(2);
       expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
       expect(h.broadcast).not.toHaveBeenCalled();
@@ -677,8 +675,6 @@ describe('companion invitation with SQLite and real skill files', () => {
       expect(txSpy).toHaveBeenCalledTimes(2);
 
       await vi.advanceTimersByTimeAsync(1);
-      queueBotInvitation('bot-1');
-      await vi.advanceTimersByTimeAsync(0);
       expect(txSpy).toHaveBeenCalledTimes(3);
       expect(isBotInvitationPersistencePaused('bot-1')).toBe(true);
       expect(projectBotInvitationProgress('bot-1', { stage: 'profile', avatarRequested: false }))
@@ -718,6 +714,37 @@ describe('companion invitation with SQLite and real skill files', () => {
     await waitForIo(() => expect(state().stage).toBe('ready'));
     expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
     expect(h.createMessage).toHaveBeenCalledOnce();
+  });
+
+  it('automatically requeues and recovers an idle invitation after a one-off persistence failure', async () => {
+    vi.useFakeTimers();
+    let remainingFailures = 1;
+    const txSpy = vi.fn(async (name: string, args: unknown) => {
+      if (name === 'bots.updateProfile' && remainingFailures > 0) {
+        remainingFailures -= 1;
+        throw new Error('SQLITE_BUSY: database is locked');
+      }
+      return runWorkerTx(sqlite, { name, args });
+    });
+    try {
+      h.client = { drizzle: drizzle(sqlite), tx: txSpy };
+      seed({ stage: 'avatar', avatarRequested: false });
+
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(state().stage).toBe('avatar');
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(state().stage).toBe('ready');
+      expect(txSpy).toHaveBeenCalledTimes(3);
+      expect(isBotInvitationPersistencePaused('bot-1')).toBe(false);
+      expect(h.createMessage).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

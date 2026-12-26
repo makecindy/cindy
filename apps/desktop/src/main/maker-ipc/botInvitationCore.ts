@@ -74,6 +74,7 @@ interface InvitationTask {
 }
 const pending = new Map<string, InvitationTask>();
 const waitingForModel = new Map<string, InvitationTask>();
+const waitingForPersistRetry = new Map<string, { task: InvitationTask; timer: ReturnType<typeof setTimeout> }>();
 const running = new Map<string, InvitationTask>();
 const MAX_RUNNING = 2;
 const MAX_PERSIST_FAILURES = 3;
@@ -96,7 +97,27 @@ function isAbortedInvitationError(error: unknown): boolean {
   );
 }
 
+function cancelPersistRetry(key: string): void {
+  const scheduled = waitingForPersistRetry.get(key);
+  if (!scheduled) return;
+  clearTimeout(scheduled.timer);
+  waitingForPersistRetry.delete(key);
+}
+
+function schedulePersistRetry(key: string, task: InvitationTask, delayMs: number): void {
+  cancelPersistRetry(key);
+  const timer = setTimeout(() => {
+    waitingForPersistRetry.delete(key);
+    if (pending.has(key) || running.has(key) || !task.isCurrent()) return;
+    pending.set(key, task);
+    drainInvitations();
+  }, delayMs);
+  timer.unref();
+  waitingForPersistRetry.set(key, { task, timer });
+}
+
 function clearPersistFailure(client: DbClient, key: string): void {
+  cancelPersistRetry(key);
   persistFailuresByClient.get(client)?.delete(key);
 }
 
@@ -135,7 +156,10 @@ export function projectBotInvitationProgress(
   return { ...invitation, stage: 'failed' };
 }
 
-function recordPersistFailure(client: DbClient, key: string): { state: PersistFailureState; becamePaused: boolean } {
+function recordPersistFailure(
+  client: DbClient,
+  key: string,
+): { state: PersistFailureState; delayMs: number; becamePaused: boolean } {
   let map = persistFailuresByClient.get(client);
   if (!map) {
     map = new Map();
@@ -144,16 +168,16 @@ function recordPersistFailure(client: DbClient, key: string): { state: PersistFa
   const previous = map.get(key);
   const wasPaused = isPersistFailurePaused(previous);
   const count = Math.min((previous?.count ?? 0) + 1, MAX_PERSIST_FAILURES);
-  const delay = count >= MAX_PERSIST_FAILURES
+  const delayMs = count >= MAX_PERSIST_FAILURES
     ? Number.POSITIVE_INFINITY
     : PERSIST_BACKOFF_MS[Math.min(count - 1, PERSIST_BACKOFF_MS.length - 1)]!;
   const next: PersistFailureState = {
     count,
-    nextRetryAt: Number.isFinite(delay) ? Date.now() + delay : Number.POSITIVE_INFINITY,
+    nextRetryAt: Number.isFinite(delayMs) ? Date.now() + delayMs : Number.POSITIVE_INFINITY,
     retrying: false,
   };
   map.set(key, next);
-  return { state: next, becamePaused: !wasPaused && isPersistFailurePaused(next) };
+  return { state: next, delayMs, becamePaused: !wasPaused && isPersistFailurePaused(next) };
 }
 
 const CJK_SPACED_LOCALES = new Set<SupportedLocale>([
@@ -239,6 +263,7 @@ export function queueBotInvitation(
       return;
     }
   }
+  cancelPersistRetry(key);
   if (retry && failureState) {
     failureState.retrying = true;
   }
@@ -291,7 +316,12 @@ export function queueBotInvitation(
       return { profile, version, config, invitation };
     };
     const recordAndNotifyPersistFailure = () => {
-      const { state, becamePaused } = recordPersistFailure(client, key);
+      const { state, delayMs, becamePaused } = recordPersistFailure(client, key);
+      if (Number.isFinite(delayMs)) {
+        if (task.isCurrent()) schedulePersistRetry(key, task, delayMs);
+      } else {
+        cancelPersistRetry(key);
+      }
       if (becamePaused) {
         try {
           assertOwner();
