@@ -7652,8 +7652,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageListItems,
       isFoldableBlockExpanded,
       (message) => isOwnUserBubble(message, { accountId: viewerAccountId, remoteDeviceId: deviceId }),
+      companionChat,
     );
   }, [
+    companionChat,
     deviceId,
     i18nInstance.language,
     messageListItems,

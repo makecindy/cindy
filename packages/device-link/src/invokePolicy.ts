@@ -549,6 +549,7 @@ export function normalizeRemoteListingArgsKey(
         const value = rawOptions[key];
         if (value === undefined) continue;
         if (key === 'forceReload' && typeof value === 'boolean') continue;
+        if (key === 'paletteRefreshId' && typeof value === 'string') continue;
         entries.push([key, value]);
       }
     }
@@ -569,6 +570,7 @@ export function normalizeRemoteListingArgsKey(
         const value = rawOptions[key];
         if (value === undefined) continue;
         if (key === 'forceReload' && typeof value === 'boolean') continue;
+        if (key === 'paletteRefreshId' && typeof value === 'string') continue;
         entries.push([key, value]);
       }
     }

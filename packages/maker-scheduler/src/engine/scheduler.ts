@@ -351,7 +351,7 @@ export interface SchedulerOptions {
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean | 'sleep-catch-up';
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create') => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
@@ -2572,7 +2572,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
-    this.assertScheduleAvailable?.(schedule);
+    this.assertScheduleAvailable?.(schedule, 'create');
     await this.validateModelSelection?.(schedule);
     this.assertWorkingDirNotFenced(schedule);
     const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));

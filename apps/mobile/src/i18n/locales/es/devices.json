@@ -1164,6 +1164,11 @@
     "createTeammate": "Nuevo amigo",
     "createMenu": "Nuevo",
     "awaiting": "Necesita tu aprobación",
+    "needsResponse_one": "{{count}} tarea necesita tu respuesta",
+    "needsResponse_other": "{{count}} tareas necesitan tu respuesta",
+    "needsResponse_many": "{{count}} tareas necesitan tu respuesta",
+    "expandNested": "Mostrar tareas",
+    "collapseNested": "Contraer tareas",
     "taskResult": "Resultado de la tarea",
     "collapseResult": "Ocultar resultado",
     "avatarStatus": {
