@@ -1188,4 +1188,101 @@ describe('browserCommentPreload command protocol', () => {
       expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
     }
   });
+
+  it('keeps styles appended by a custom element attributeChangedCallback during preview', async () => {
+    const tag = 'cindy-style-sync-preview';
+    if (!customElements.get(tag)) {
+      class StyleSyncPreviewElement extends HTMLElement {
+        static observedAttributes = ['style'];
+        attributeChangedCallback(name: string) {
+          if (name === 'style' && this.style.getPropertyValue('font-size') === '20px' && !this.style.getPropertyValue('opacity')) {
+            this.style.setProperty('opacity', '0.5');
+          }
+        }
+      }
+      customElements.define(tag, StyleSyncPreviewElement);
+    }
+    const target = document.createElement(tag);
+    target.textContent = 'Custom';
+    target.setAttribute('style', 'color: rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-ce-preview',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-ce-preview', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('opacity')).toBe('0.5');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+    expect(target.style.getPropertyValue('opacity')).toBe('0.5');
+  });
+
+  it('keeps styles appended by a custom element attributeChangedCallback during partial preview revert', async () => {
+    const tag = 'cindy-style-sync-partial-revert';
+    if (!customElements.get(tag)) {
+      class StyleSyncPartialRevertElement extends HTMLElement {
+        static observedAttributes = ['style'];
+        seenWeight = false;
+        appended = false;
+        attributeChangedCallback(name: string) {
+          if (name !== 'style') return;
+          if (this.style.getPropertyValue('font-weight') === '700') {
+            this.seenWeight = true;
+            return;
+          }
+          if (this.seenWeight && !this.appended) {
+            this.appended = true;
+            this.style.setProperty('opacity', '0.5');
+          }
+        }
+      }
+      customElements.define(tag, StyleSyncPartialRevertElement);
+    }
+    const target = document.createElement(tag);
+    target.textContent = 'Custom';
+    target.setAttribute('style', 'color: rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-ce-partial',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-ce-partial', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px', 'font-weight': '700' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('opacity')).toBe('0.5');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('font-weight')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+    expect(target.style.getPropertyValue('opacity')).toBe('0.5');
+  });
 });
