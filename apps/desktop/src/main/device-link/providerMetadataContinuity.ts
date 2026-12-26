@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { CATALOG_SOURCE_PUSH_CHANNELS, MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
   readProviderMetadataContinuity,
   PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS,
+  mayRereadInterruptedCatalog,
   type Envelope, type InvokeResultPayload, type MetadataContinuityScope } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -518,6 +519,10 @@ export function captureProviderMetadataContinuityScope(target: string): () => bo
   return scope(() => true, target, { ignoreReconnects: true }).current;
 }
 
+export function captureProviderMetadataReadAccess(target: string): () => boolean {
+  return scope(() => true, target, { ignoreSourceChanges: true, ignoreReconnects: true }).current;
+}
+
 export interface ProviderMetadataReadOptions {
   ownFreshness?: true;
   waitForRefresh?: true;
@@ -542,7 +547,8 @@ export async function invokeProviderMetadataContinuity(
   const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
     + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
-  let sourceReplaced = false;
+  const startedAt = performance.now();
+  let interruptions = 0;
   for (;;) {
     const originalSource = sourceVersion();
     const originalConnection = connectionVersion();
@@ -554,11 +560,12 @@ export async function invokeProviderMetadataContinuity(
       const sourceChanged = latestSource.source !== originalSource.source
         || latestSource.hostRoutedSource !== originalSource.hostRoutedSource;
       const reconnected = connectionVersion() !== originalConnection;
-      if (!permissionScope.current() || (sourceChanged ? sourceReplaced : !reconnected)) {
+      if (sourceChanged || interruptions > 1) interruptions += 1;
+      if (!permissionScope.current() || !(sourceChanged || reconnected)
+        || !mayRereadInterruptedCatalog(interruptions, performance.now() - startedAt)) {
         logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
         throw error;
       }
-      sourceReplaced ||= sourceChanged;
     }
   }
 }

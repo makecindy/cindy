@@ -3,6 +3,12 @@ import { PROVIDER_GROUP_CHANGED_CHANNEL } from './providerGroup.js';
 export const PROVIDER_METADATA_TRUST_MS = 30 * 60_000;
 export const REMOTE_CATALOG_FRESH_MS = 15_000;
 export const REMOTE_CATALOG_REFRESH_WAIT_MS = 2_000;
+const CATALOG_CHANGE_BURST_MS = 15_000;
+const CATALOG_CHANGE_BURST_REREADS = 3;
+export function mayRereadInterruptedCatalog(interruptions: number, elapsedMs: number): boolean {
+  return interruptions <= 1
+    || (interruptions <= CATALOG_CHANGE_BURST_REREADS && elapsedMs < CATALOG_CHANGE_BURST_MS);
+}
 export const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:changed',
   'maker:agents:changed',

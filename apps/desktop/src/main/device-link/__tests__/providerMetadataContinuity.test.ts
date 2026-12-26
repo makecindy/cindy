@@ -34,6 +34,7 @@ vi.mock('@cindy/device-link', async () => {
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
     PROVIDER_METADATA_TRUST_MS: metadata.PROVIDER_METADATA_TRUST_MS,
     REMOTE_CATALOG_FRESH_MS: metadata.REMOTE_CATALOG_FRESH_MS,
+    mayRereadInterruptedCatalog: metadata.mayRereadInterruptedCatalog,
     PROVIDER_GROUP_REMOTE_CHANNEL: group.PROVIDER_GROUP_REMOTE_CHANNEL,
     REMOTE_AGENT_CHANNEL: remoteAgent.REMOTE_AGENT_CHANNEL,
     parseProviderSharePeer: protocol.parseProviderSharePeer,
@@ -90,12 +91,96 @@ describe('source refresh during metadata admission', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it('bounds repeated source changes to one replacement read', async () => {
+  it.each(['maker:provider:list', 'maker:get-capabilities', 'maker:agent:status'])('delivers %s after a burst of source changes', async (channel) => {
+    let bursts = 3;
+    const request = vi.fn(async () => {
+      if (bursts-- > 0) {
+        handleProviderMetadataSourcePush(push());
+        return catalog();
+      }
+      return emptyCatalog();
+    });
+    await expect(read('A', channel, [], request)).resolves.toMatchObject({ ok: true, result: { providers: [] } });
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds repeated source changes to three replacement reads', async () => {
     const request = vi.fn(async () => {
       handleProviderMetadataSourcePush(push());
       return catalog();
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('serves joined readers from the same replacement reads', async () => {
+    const finish: Array<(value: InvokeResultPayload) => void> = [];
+    const request = vi.fn(() => new Promise<InvokeResultPayload>(resolve => { finish.push(resolve); }));
+    const pending = [read('A', 'maker:provider:list', [], request), read('A', 'maker:provider:list', [], request)];
+    for (let i = 0; i < 3; i++) {
+      expect(request).toHaveBeenCalledTimes(i + 1);
+      handleProviderMetadataSourcePush(push());
+      finish[i]!(await catalog());
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    finish[3]!(await emptyCatalog());
+    await expect(Promise.all(pending)).resolves.toMatchObject([{ result: { providers: [] } }, { result: { providers: [] } }]);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps a slow computer to one replacement read', async () => {
+    const request = vi.fn(async () => {
+      handleProviderMetadataSourcePush(push());
+      await vi.advanceTimersByTimeAsync(30_000);
+      throw failure('INVOKE_TIMEOUT');
+    });
+    await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts reconnects against the burst once the source changed twice', async () => {
+    let calls = 0;
+    const request = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 2) handleProviderMetadataSourcePush(push());
+      else expireProviderMetadataFreshness('A');
+      await vi.advanceTimersByTimeAsync(1_000);
+      return catalog();
+    });
+    await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not let reconnects extend a burst past its window', async () => {
+    let calls = 0;
+    const request = vi.fn(async () => {
+      calls += 1;
+      if (calls <= 2) {
+        handleProviderMetadataSourcePush(push());
+        await vi.advanceTimersByTimeAsync(7_000);
+      } else {
+        expireProviderMetadataFreshness('A');
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      return catalog();
+    });
+    await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['owner', 'endpoint', 'permission', 'denial'])('stops a burst as soon as the %s changes', async (boundary) => {
+    let allowed = true;
+    const request = vi.fn(async () => {
+      handleProviderMetadataSourcePush(push());
+      if (request.mock.calls.length === 2) {
+        if (boundary === 'owner') identity.owner = 'owner-b:1';
+        if (boundary === 'endpoint') identity.endpoint = 'https://b.invalid';
+        if (boundary === 'permission') allowed = false;
+        if (boundary === 'denial') invalidate('A');
+      }
+      return catalog();
+    });
+    await expect(read('A', 'maker:provider:list', [], request, () => allowed)).rejects.toThrow('Metadata scope changed');
     expect(request).toHaveBeenCalledTimes(2);
   });
 });

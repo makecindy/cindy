@@ -3,6 +3,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type ProviderGroupConfig } from '../../../shared/providerGroup.js';
+import * as liveMetadata from '../../device-link/providerMetadataContinuity.js';
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
@@ -130,7 +131,7 @@ describe('provider group runtime', () => {
       ownerKey: () => 'plugin-push-owner', isBoundaryPending: () => false,
       onSubscriptionAccountsChanged: () => () => {},
       onRemotePushChannel: listener => { onPush = listener; return () => {}; },
-      remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0,
+      remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0, captureRemoteReadAccess: () => () => true,
       readSubscriptionPoolUsage: async () => undefined,
       readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
       getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false,
@@ -663,6 +664,20 @@ describe('provider group runtime quota account selection', () => {
     });
     expect(await getProviderGroupDirectory().listCandidates(localId, null)).toEqual([]);
     expect(io.catalogState).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['directory change', 2], ['refusal', 1]] as const)('rereads a candidate interrupted by a %s only while access holds', async (event, reads) => {
+    liveMetadata.invalidateProviderMetadataContinuity();
+    const { localId } = harness();
+    io.shares.mockReturnValue([]);
+    io.catalogState.mockClear();
+    io.catalogState.mockImplementationOnce(async () => {
+      if (event === 'refusal') liveMetadata.invalidateProviderMetadataContinuity('mini');
+      else liveMetadata.handleProviderMetadataSourcePush({ kind: 'push', src: 'mini', payload: { channel: 'maker:provider:changed' } } as never);
+      throw new Error('Metadata scope changed');
+    });
+    expect(await getProviderGroupDirectory().listCandidates(localId, null)).toHaveLength(reads - 1);
+    expect(io.catalogState).toHaveBeenCalledTimes(reads);
   });
 
   it('wires pending same-account picks through the owner runtime and actual remote handler', async () => {

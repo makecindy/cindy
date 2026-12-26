@@ -4,6 +4,7 @@ import {
   PROVIDER_GROUP_REMOTE_CHANNEL,
   PROVIDER_SHARE_GROUP_STATUS_REQUEST,
   REMOTE_CATALOG_FRESH_MS,
+  mayRereadInterruptedCatalog,
   readProviderMetadataContinuity,
   type InvokeResultPayload,
   type MetadataContinuityScope,
@@ -251,13 +252,16 @@ export function createHostProviderGroupContinuity(deps: HostProviderGroupContinu
       const closeEpoch = syncCloseEpoch(read.deviceId, read.link);
       const permissionScope = scope(read, closeEpoch, true);
       const sourceAt = () => targets.get(read.deviceId)?.source;
-      const originalSource = sourceAt();
-      try {
-        return await readOnce(read, closeEpoch, resolved.freshEligible);
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
-        if (!permissionScope.current() || sourceAt() === originalSource) throw error;
-        return readOnce(read, closeEpoch, resolved.freshEligible);
+      const startedAt = performance.now();
+      for (let interruptions = 1; ; interruptions += 1) {
+        const originalSource = sourceAt();
+        try {
+          return await readOnce(read, closeEpoch, resolved.freshEligible);
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'Metadata scope changed') throw error;
+          if (!permissionScope.current() || sourceAt() === originalSource
+            || !mayRereadInterruptedCatalog(interruptions, performance.now() - startedAt)) throw error;
+        }
       }
     },
     onPush(deviceId: string, channel: string): void {
