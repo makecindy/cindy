@@ -66,6 +66,15 @@ it.each(['session:a', 'plugin:a', 'anonymous'])('keeps default for remote or uns
   expect(await f.create(key !== 'session:a', key)).toMatchObject({ reason: 'caller_daily_limit' });
 });
 
+it('counts remote creation toward local usage without applying a local override remotely', async () => {
+  const f = fixture();
+  f.setLimit(1);
+  expect(await f.create(false)).toEqual({ ok: true });
+  expect(await f.create()).toMatchObject({ reason: 'caller_daily_limit', current: 1, limit: 1 });
+  expect(await f.create(false)).toEqual({ ok: true });
+  expect(f.breaker.snapshot('a').host[2].remaining).toBe(158);
+});
+
 it('reports reservations, failed releases and the first completed slot without inventing a caller', async () => {
   const f = fixture();
   const pending = Promise.withResolvers<{ ok: boolean }>();

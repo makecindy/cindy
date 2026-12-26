@@ -7004,7 +7004,7 @@
     "autoCreation": {
       "title": "Automatische Aufgabenerstellung",
       "label": "24-Stunden-Limit pro Aufgabe",
-      "hint": "Es zählen nur Aufgaben, die eine Aufgabe in den letzten 24 Stunden automatisch erstellt hat.",
+      "hint": "Das angepasste Limit gilt für die lokale Erstellung. Automatisch auf anderen Geräten erstellte Aufgaben zählen mit.",
       "warning": "Pro Aufgabe: {{caller}}. Dieses Konto auf diesem Computer: {{host}}. Jedes erreichte Limit stoppt die Erstellung. Kurzzeit-, Parallelitäts- und Tiefenlimits bleiben aktiv.",
       "off": "Dieses Limit deaktivieren",
       "apply": "Anwenden",

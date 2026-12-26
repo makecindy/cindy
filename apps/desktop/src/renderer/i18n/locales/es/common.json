@@ -7083,7 +7083,7 @@
     "autoCreation": {
       "title": "Creación automática de tareas",
       "label": "Límite por tarea en 24 h",
-      "hint": "Solo se cuentan las tareas creadas automáticamente por una tarea en las últimas 24 horas.",
+      "hint": "El límite personalizado se aplica al crear tareas aquí. También cuentan las que esta tarea crea automáticamente en otros dispositivos.",
       "warning": "Por tarea: {{caller}}. Esta cuenta en este equipo: {{host}}. Al alcanzar cualquier límite se bloquea la creación. Se mantienen los límites de corto plazo, simultaneidad y profundidad.",
       "off": "Desactivar este límite",
       "apply": "Aplicar",

@@ -7083,7 +7083,7 @@
     "autoCreation": {
       "title": "Création automatique de tâches",
       "label": "Limite par tâche sur 24 h",
-      "hint": "Seules les tâches créées automatiquement par une tâche durant les dernières 24 h sont comptées.",
+      "hint": "La limite personnalisée s’applique aux créations locales. Les tâches créées automatiquement sur d’autres appareils sont aussi comptées.",
       "warning": "Par tâche : {{caller}}. Ce compte sur cet ordinateur : {{host}}. Toute limite atteinte bloque la création. Les limites à court terme, de simultanéité et de profondeur restent actives.",
       "off": "Désactiver cette limite",
       "apply": "Appliquer",

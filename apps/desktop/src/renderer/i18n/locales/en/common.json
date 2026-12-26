@@ -7003,7 +7003,7 @@
     "autoCreation": {
       "title": "Automatic session creation",
       "label": "24-hour limit per session",
-      "hint": "Only sessions created automatically by the calling session count toward its rolling 24-hour limit.",
+      "hint": "The custom limit applies to local creation. Sessions this session creates automatically on other devices also count.",
       "warning": "Per session: {{caller}}. This account on this computer: {{host}}. Any exhausted window blocks creation. Shorter windows, concurrency and delegation depth still apply.",
       "off": "Disable this limit",
       "apply": "Apply",

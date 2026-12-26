@@ -7083,7 +7083,7 @@
     "autoCreation": {
       "title": "Criação automática de tarefas",
       "label": "Limite de 24 h por tarefa",
-      "hint": "Só contam tarefas criadas automaticamente por uma tarefa nas últimas 24 horas.",
+      "hint": "O limite personalizado vale para a criação local. As tarefas criadas automaticamente em outros dispositivos também contam.",
       "warning": "Por tarefa: {{caller}}. Nesta conta e neste computador: {{host}}. Qualquer limite atingido impede a criação. Mantêm-se os limites de curto prazo, simultaneidade e profundidade.",
       "off": "Desativar este limite",
       "apply": "Aplicar",

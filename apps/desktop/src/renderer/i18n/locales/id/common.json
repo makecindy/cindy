@@ -6989,7 +6989,7 @@
     "autoCreation": {
       "title": "Pembuatan tugas otomatis",
       "label": "Batas 24 jam per tugas",
-      "hint": "Hanya tugas yang dibuat otomatis oleh satu tugas dalam 24 jam terakhir yang dihitung.",
+      "hint": "Batas khusus berlaku untuk pembuatan lokal. Tugas yang dibuat otomatis oleh tugas ini di perangkat lain juga dihitung.",
       "warning": "Per tugas: {{caller}}. Akun ini di komputer ini: {{host}}. Jika salah satu batas tercapai, pembuatan dihentikan. Batas jangka pendek, proses bersamaan, dan kedalaman tetap berlaku.",
       "off": "Nonaktifkan batas ini",
       "apply": "Terapkan",
