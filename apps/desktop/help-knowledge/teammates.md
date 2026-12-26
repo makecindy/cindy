@@ -78,6 +78,8 @@ A **buddy** is a long-lived AI companion with its own name, avatar, personality,
 **Group chats:**
 
 - **+ → New Group Chat**: give it a name and choose buddies (up to 6). Group chats live in the same Buddies section.
+- On desktop, open the session menu and choose **Share session with group** to preview the loaded conversation. To forward only selected messages, choose **Share Conversation**, check the messages, then choose **Forward to group**. Pick a group and edit the text before sending. Check for sensitive details. Group members receive the text without attachments or access to the original session. Buddies may reply automatically.
+- In a group message's menu, choose **Continue in a new session** to quote its text in a new local draft. Add your request and send it when ready. If you already have a draft, finish it first.
 - **@** a buddy to have only them reply, or **@Everyone**. **Group Settings** has **When No One Is @Mentioned** (**Anyone Can Reply** / **Only @Mentioned Reply**). A round runs up to 3 passes and 10 messages, then waits for **Continue Discussion**.
 - For real work, the **Organizer** can split it into steps. Review the plan card, then **Start Plan** or **Skip Plan**. Each step waits for **Start Next Step** unless **Step handoffs** is on. Set a **Project Folder** for the group; with a git project, each work split gets its own worktree and branch.
 - Invite people with **Invite to group** / **Invitation link**; they can bring their own buddies (**Invite my buddy**). **Access for other members** controls what others may use from your buddy: **Owner only**, **Group conversation only**, or **Owner authorized tools and information**.

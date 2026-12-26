@@ -7,6 +7,7 @@ export interface RetainedStreamMetadata {
   historyClearedAtMs?: number | null;
   liveChatRealtime?: boolean;
   onBotReadThrough?: unknown;
+  groupContextRef?: unknown;
 }
 
 export interface RetainedStreamEntry<TProps> {
@@ -134,6 +135,7 @@ export function RetainedSessionMessageStreams<TProps extends RetainedStreamMetad
               ...entry.props,
               liveChatRealtime: false,
               onBotReadThrough: undefined,
+              groupContextRef: undefined,
             };
         return (
           <Activity key={entry.key} mode={isActive ? 'visible' : 'hidden'}>

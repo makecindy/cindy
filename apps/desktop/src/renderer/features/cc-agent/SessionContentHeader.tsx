@@ -104,11 +104,13 @@ import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 const log = createLogger('SessionContentHeader');
 
 export function SessionContentHeaderRegistration({
+  onShareToGroup,
   session,
   remoteSessionUnavailable = false,
   remoteSyncing = false,
   readOnly = false,
 }: {
+  onShareToGroup?: () => void;
   session: Session;
   remoteSessionUnavailable?: boolean;
   remoteSyncing?: boolean;
@@ -118,19 +120,21 @@ export function SessionContentHeaderRegistration({
     useMemo(
       () => (
         <SessionContentHeader
+          onShareToGroup={onShareToGroup}
           session={session}
           remoteSessionUnavailable={remoteSessionUnavailable}
           remoteSyncing={remoteSyncing}
           readOnly={readOnly}
         />
       ),
-      [readOnly, session, remoteSessionUnavailable, remoteSyncing],
+      [readOnly, session, remoteSessionUnavailable, remoteSyncing, onShareToGroup],
     ),
   );
   return null;
 }
 
 interface SessionContentHeaderProps {
+  onShareToGroup?: () => void;
   session: Session;
   remoteSessionUnavailable?: boolean;
   remoteSyncing?: boolean;
@@ -138,6 +142,7 @@ interface SessionContentHeaderProps {
 }
 
 export function SessionContentHeader({
+  onShareToGroup,
   session: sessionProp,
   remoteSessionUnavailable = false,
   remoteSyncing = false,
@@ -831,14 +836,18 @@ export function SessionContentHeader({
               </DropdownMenuItem>
             )}
             exportShare={
-              canExportShare && (
-                <DropdownMenuItem
-                  onSelect={() => setShareExportOpen(true)}
-                  className={MENU_ITEM_CLASS}
-                >
-                  {t('ccAgent.sidebar.sessionMenu.exportShare')}
-                </DropdownMenuItem>
-              )
+              <>
+                {onShareToGroup && !isEmpty && (
+                  <DropdownMenuItem onSelect={onShareToGroup} className={MENU_ITEM_CLASS}>
+                    {t('chat.groupContext.share')}
+                  </DropdownMenuItem>
+                )}
+                {canExportShare && (
+                  <DropdownMenuItem onSelect={() => setShareExportOpen(true)} className={MENU_ITEM_CLASS}>
+                    {t('ccAgent.sidebar.sessionMenu.exportShare')}
+                  </DropdownMenuItem>
+                )}
+              </>
             }
             move={
               canMoveToProject && (
