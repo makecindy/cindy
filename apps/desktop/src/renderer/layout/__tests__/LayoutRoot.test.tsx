@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
-import { act } from 'react';
+import { act, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDefaultLayout, type Layout } from '../../../shared/layoutTree';
+import { useBrowserWebviewSlotSync } from '../../features/right-sidebar/hooks/useBrowserWebviewSlotSync';
+import { browserWebviewPool } from '../../features/right-sidebar/lib/browserWebviewPool';
+import { createDefaultLayout, swapRootSplitChildrenByKind, type Layout } from '../../../shared/layoutTree';
 import {
   BuiltinPanelBridgeProvider,
   type BuiltinPanelBridge,
@@ -118,6 +120,37 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     (swapped.content as { children: unknown[] }).children.reverse();
     emitLayoutChanged(swapped);
     expect(rowChildTestIds()).toEqual(['p-right', 'layout-divider', 'p-chat']);
+  });
+
+  it('交换聊天和侧栏时，尺寸不变的浏览器跟随槽位换边', async () => {
+    const entry = browserWebviewPool.acquire('swap');
+    function BrowserSlot() {
+      const slot = useRef<HTMLDivElement>(null);
+      useBrowserWebviewSlotSync('swap', entry.wrapper, slot, true);
+      return <div data-testid="p-right" ref={(node) => {
+        slot.current = node;
+        if (node) node.getBoundingClientRect = () =>
+          new DOMRect(node.previousElementSibling ? 500 : 0, 50, 480, 600);
+      }} />;
+    }
+
+    try {
+      render(
+        <BuiltinPanelBridgeProvider value={{ ...bridge, rightTabs: <BrowserSlot /> }}>
+          <LayoutRoot />
+        </BuiltinPanelBridgeProvider>,
+      );
+      const slot = screen.getByTestId('p-right');
+      expect(entry.wrapper.style.left).toBe('500px');
+      const swapped = swapRootSplitChildrenByKind(currentLayout, 'chat-main', 'right-tabs');
+      emitLayoutChanged(swapped.layout);
+      await Promise.resolve();
+      expect(screen.getByTestId('p-right')).toBe(slot);
+      expect(slot.getBoundingClientRect().left).toBe(0);
+      expect(entry.wrapper.style.left).toBe('0px');
+    } finally {
+      browserWebviewPool.release('swap');
+    }
   });
 
   it('未注册 panelKind(未安装意识残留)整个 pane 隐藏,不留孤儿分割线', () => {
