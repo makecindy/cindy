@@ -28,6 +28,7 @@ interface MarkdownMermaidBlockProps {
   fullscreenFallback?: ReactNode;
   fullscreenMenu?: ReactNode;
   onClose?: () => void;
+  forceModal?: boolean;
 }
 
 function DiagramAction({
@@ -97,6 +98,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
   fullscreenFallback,
   fullscreenMenu,
   onClose,
+  forceModal = false,
 }: MarkdownMermaidBlockProps) {
   const { t } = useTranslation();
   const { preference: previewPreference } = useMediaPreviewOpenPreference();
@@ -222,6 +224,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
           svg={svg}
           source={raw}
           menu={fullscreenMenu}
+          forceModal={forceModal}
           onClose={onClose ?? (() => {})}
           onAnnotate={canAnnotate ? openAnnotate : undefined}
         />
@@ -381,7 +384,7 @@ export const MarkdownMermaidBlock = memo(function MarkdownMermaidBlock({
         <MermaidLightbox
           svg={svg}
           source={raw}
-          forceModal={lightboxMode === 'modal'}
+          forceModal={forceModal || lightboxMode === 'modal'}
           onAnnotate={
             canAnnotate
               ? () => {

@@ -1,5 +1,5 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
 import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
@@ -277,7 +277,6 @@ export class HomeDevices {
           : phase === 'completed' && previous?.activityPhase === 'completed' ? previous.turnInboxPolicy : undefined;
         if (running || phase === 'running' || phase === 'needs-interaction' || (phase && (attention || turnInboxPolicy))) {
           signals.set(s.sessionId, { ...s, isTurnRunning: running, activityPhase: phase, activityAttention: attention,
-            autoRunStartedAtMs: phase === 'running' ? parseAutoRunStartedAt(s.activityAutoRunStartedAtMs) : undefined,
             ...(interactionKind ? { interactionKind } : {}),
             ...(turnInboxPolicy ? { turnInboxPolicy } : {}) });
         }
@@ -392,7 +391,6 @@ export class HomeDevices {
         activityPhase: phase,
         activityAttention: payload.attention === true,
         isTurnRunning: ['running', 'needs-interaction'].includes(phase),
-        ...(phase === 'running' ? { autoRunStartedAtMs: parseAutoRunStartedAt(payload.autoRunStartedAtMs) } : {}),
         ...(interactionKind ? { interactionKind } : {}),
         ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
       } : null;

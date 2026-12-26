@@ -8119,4 +8119,48 @@ describe('on-demand official project runner', () => {
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
   });
+
+  it('reuses a Telegram download when a read-only project task continues in a checkout', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-reuse-')));
+    const projectAccess = access();
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    try {
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const ref = { size: 2_000_000_000, id: 'example' };
+      let downloads = 0;
+      const read = vi.fn(async (_requestId: string, _item: typeof ref, target: string) => {
+        downloads += 1;
+        if (downloads > 1) throw new Error('TELEGRAM_DISK_FULL');
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await createSessionRunner({ log, attachmentRoot: () => root }).run(baseReq({
+        workingDir: projectAccess.root,
+        projectAccess,
+        source: { im: 'telegram', userText: 'change the file' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachmentPreparationKey: {},
+        attachments: [{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).not.toContain('Incoming attachment processing incomplete');
+      expect(read).toHaveBeenCalledOnce();
+      const first = await fakeMaker.createSession.mock.results[0]!.value;
+      const second = await fakeMaker.createSession.mock.results[1]!.value;
+      const fileOf = (session: typeof first) => (session.send.mock.calls[0]![0] as {
+        content: Array<{ type: string; path?: string }>;
+      }).content.find(block => block.type === 'file')?.path;
+      expect(fileOf(second)).toBe(fileOf(first));
+      expect(await fs.readFile(fileOf(second)!, 'utf8')).toBe('sample');
+    } finally {
+      dbAccount.current = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
 });
