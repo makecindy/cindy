@@ -350,6 +350,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFileThumbnail: (params: { path: string; size: number; revalidate?: boolean }): Promise<{
     dataUrl: string | null; byteSize: number;
   } | null> => ipcRenderer.invoke('file:thumbnail', params),
+  canRevealChatFile: (filePath: string): Promise<boolean> => ipcRenderer.invoke('shell:can-reveal-chat-file', filePath),
   showItemInFolder: (params: unknown): Promise<unknown> => ipcRenderer.invoke('shell:show-item-in-folder', params),
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),

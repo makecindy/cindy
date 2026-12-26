@@ -141,6 +141,7 @@ import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
@@ -1272,7 +1273,8 @@ export interface DeviceLinkServiceOptions {
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
-    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks']): void;
+    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
+    restoredAwaitingQuestionTasks?(): StartupInterruptedActivity['tasks'];
   };
   readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
   isDesktopFocused?: () => boolean;
@@ -1721,7 +1723,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         const account = noticeAccount();
         if (!account || client?.getStatus() !== 'online') return;
         const enabled = readDeviceLinkSettings().remoteControlEnabled;
-        if (activity.unresolved !== null) options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : []);
+        if (activity.unresolved !== null) {
+          options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : [], enabled ? activity.awaitingAnswer : []);
+        }
         try {
           startupNotice?.update(activity, canNotifyStartupTask, account);
         } catch {
@@ -1759,8 +1763,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
       || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
     const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
-    const interrupted = remoteControlEnabled ? startupReader?.cached()?.tasks : undefined;
-    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], { interrupted });
+    const cached = remoteControlEnabled ? startupReader?.cached() : undefined;
+    const restored = remoteControlEnabled ? island.restoredAwaitingQuestionTasks?.() ?? [] : [];
+    const startup = restored.length ? { ...cached, awaitingAnswer: [...cached?.awaitingAnswer ?? [], ...restored] } : cached;
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], {
+      interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
+    });
     const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {
@@ -2001,6 +2009,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onPeerSendProgress((peer) => {
     linkedShareUpgrade?.notePeerDrained(peer);
   });
+  routedClient.onPeerAckAdvanced((peer) => responsivenessTracker?.notePeerSendProgress(peer));
   routedClient.onPeerStreamAccepted((peer) => {
     if (parseProviderSharePeer(peer)?.role === 'host' && !sessionLinks.ownsOutbound(peer)
       && linkedProviderShareSessionSocket(peer) != null) {
@@ -2176,6 +2185,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   if (responsivenessProbeTimer) clearInterval(responsivenessProbeTimer);
   responsivenessProbeTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-probe');
     responsivenessTracker?.probeTick();
   }, RESPONSIVENESS_PROBE_TICK_MS);
   responsivenessProbeTimer.unref();
@@ -3426,6 +3436,7 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-busy');
     const latestSettings = readDeviceLinkSettings();
     pollExternalKeepAwakeChange(latestSettings);
     syncSettingsToRemoteDaemon();
