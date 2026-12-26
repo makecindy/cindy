@@ -449,6 +449,16 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/cc-agent/scheduled': 'SchedulerPage' },
     },
     {
+      id: 'desktop.chat.recent-outputs',
+      platform: 'desktop',
+      title: '最近成果',
+      productionEntry: 'hash `/outputs`（RecentOutputsPage）',
+      reachableComponents: ['RecentOutputsPage'],
+      styleRoots: ['apps/desktop/src/renderer/features/recent-outputs'],
+      routerPaths: ['/outputs'],
+      routeEntryComponents: { '/outputs': 'RecentOutputsPage' },
+    },
+    {
       id: 'desktop.chat.files',
       platform: 'desktop',
       title: '工作目录文件浏览',

@@ -103,6 +103,7 @@ function useSidebarNavigationActions(
   const navigate = useNavigate();
   const { activeKey, navigateToView } = useActiveMainView();
   const onScheduleMatch = useMatch('/cc-agent/scheduled');
+  const onOutputsMatch = useMatch('/outputs');
   const pendingLocation = useNavigation().location;
   const pendingPlugins = Boolean(pendingLocation && matchPath('/plugins', pendingLocation.pathname));
   const hasRetirementUnread = useInstalledGhosts().some((ghost) => ghost.retirement?.unread);
@@ -124,6 +125,13 @@ function useSidebarNavigationActions(
       active: activeKey === 'plugins' || pendingPlugins,
       showDot: hasGhostUnread || reviewUnread.length > 0,
       dotTone: reviewUnread.some(item => item.status !== 'approved' && item.status !== 'enabled') ? 'error' : hasRetirementUnread ? 'awaiting' : 'done',
+    },
+    outputs: {
+      label: t('sidebar.navigation.items.outputs'),
+      icon: SIDEBAR_NAVIGATION_ITEM_ICONS.outputs,
+      onSelect: () => navigate('/outputs'),
+      active: Boolean(onOutputsMatch),
+      showDot: false,
     },
     search: {
       label: t('sidebar.navigation.items.search'),

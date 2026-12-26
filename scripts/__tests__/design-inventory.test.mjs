@@ -127,6 +127,7 @@ test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => 
     '/login LoginPage',
     '/maker-experimental MakerExperimentalView',
     '/messages PeerInboxFeatureLayout',
+    '/outputs RecentOutputsPage',
     '/plugins GhostPluginPage',
     '/settings SettingsView',
     '/sidebar-window SidebarWindowLayout',

@@ -88,8 +88,8 @@ beforeEach(() => {
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
   setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'],
-    visible: ['automations', 'plugins', 'search'],
+    order: ['automations', 'plugins', 'outputs', 'search'],
+    visible: ['automations', 'plugins', 'outputs', 'search'],
   });
 });
 
@@ -183,7 +183,7 @@ describe('Retirement attention across sidebar navigation placements', () => {
       const inMore = placement.endsWith('more');
       if (inMore) {
         setSidebarNavigationPrefs(OWNER, {
-          order: ['automations', 'plugins', 'search'],
+          order: ['automations', 'plugins', 'outputs', 'search'],
           visible: ['automations', 'search'],
         });
       }
@@ -302,9 +302,17 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.getByTestId('location').textContent).toBe('/cc-agent/scheduled');
   });
 
+  it('opens Recent outputs and highlights only that entry', () => {
+    render(<Harness initialPath="/plugins" />);
+    fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.items.outputs' }));
+    expect(screen.getByTestId('location').textContent).toBe('/outputs');
+    expect(screen.getAllByRole('button', { current: 'page' }).map((entry) => entry.textContent))
+      .toEqual(['sidebar.navigation.items.outputs']);
+  });
+
   it('opens an unchecked Search from More without changing its saved visibility', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
     });
     render(<Harness initialPath="/cc-agent" />);
@@ -323,7 +331,7 @@ describe('Sidebar navigation rows and More', () => {
     vi.useFakeTimers();
     try {
       setSidebarNavigationPrefs(OWNER, {
-        order: ['automations', 'plugins', 'search'],
+        order: ['automations', 'plugins', 'outputs', 'search'],
         visible: ['automations', 'search'],
       });
       render(<Harness initialPath="/cc-agent" />);
@@ -353,7 +361,7 @@ describe('Sidebar navigation rows and More', () => {
 
   it('still moves focus into More when it is opened from the keyboard', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'search'],
     });
     render(<Harness initialPath="/cc-agent" />);
@@ -366,7 +374,7 @@ describe('Sidebar navigation rows and More', () => {
 
   it('keeps checked entries out of More', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'search'],
     });
     render(<Harness initialPath="/cc-agent" />);
@@ -390,7 +398,7 @@ describe('Sidebar navigation rows and More', () => {
 
   it('hides Search until an active query needs its input again', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
     });
     const view = render(<Harness initialPath="/cc-agent" />);
@@ -462,7 +470,7 @@ describe('Sidebar navigation rows and More', () => {
 
   it('keeps a hidden Search accessible for a project-scoped search', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
     });
     searchMock.lockedProjectKey = 'project-1';
@@ -473,8 +481,8 @@ describe('Sidebar navigation rows and More', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'app:xd-sites', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'app:xd-sites', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
     });
     render(<Harness initialPath="/cc-agent" />);
     const automations = screen.getByRole('button', { name: 'ccAgent.layout.automations' });
@@ -498,8 +506,8 @@ describe('Sidebar navigation rows and More', () => {
     render(<Harness initialPath="/cc-agent" />);
     expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
     act(() => setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
       appsAtTop: [],
     }));
     expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
@@ -673,7 +681,7 @@ describe('Narrow rail navigation', () => {
     renderRail();
     expect(screen.queryByRole('button', { name: 'sidebar.navigation.more' })).toBeNull();
     act(() => setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'search'],
     }));
     openMore();
@@ -687,8 +695,8 @@ describe('Narrow rail navigation', () => {
     mainViewsMock.routeCapable = [SITES, other, off];
     mainViewsMock.sidebarVisible = [SITES, other];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search', 'app:other', 'app:off'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['app:xd-sites', 'automations', 'plugins', 'outputs', 'search', 'app:other', 'app:off'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
       appsAtTop: ['app:xd-sites'],
     });
     renderRail();
@@ -726,7 +734,7 @@ describe('Narrow rail navigation', () => {
 
   it('opens an unchecked Search from More and hides it again once closed', async () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
     });
     renderRail();
@@ -741,7 +749,7 @@ describe('Narrow rail navigation', () => {
 
   it('keeps a hidden Search for a project-scoped search request', () => {
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
     });
     renderRail({ forceSearch: true });
@@ -834,7 +842,7 @@ describe('Plugins joining the sidebar', () => {
 
   it('shows each account its own navigation layout', () => {
     setSidebarNavigationPrefs('owner-2', {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations'],
     });
     const view = renderNav();
@@ -862,7 +870,7 @@ describe('Plugins joining the sidebar', () => {
 
   it('starts a fresh Customize draft when the account changes while it is open', () => {
     setSidebarNavigationPrefs('owner-2', {
-      order: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
       visible: ['automations'],
     });
     const view = renderNav();
@@ -881,7 +889,7 @@ describe('Plugins joining the sidebar', () => {
       .toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs('owner-2').visible).toEqual(['automations']);
-    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'search']);
+    expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'outputs', 'search']);
   });
 });
 
@@ -1027,7 +1035,7 @@ it.each([false, true])('shows default plugins at top (rail=%s), clears stale arr
   expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
   expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+    order: ['automations', 'plugins', 'outputs', 'search'], visible: ['automations', 'plugins', 'outputs', 'search'], appsAtTop: [],
   }, ['app:_ns__acme__helper']));
   expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
   fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
@@ -1058,7 +1066,7 @@ it('clears an unseen arrival when catalog backfill promotes it, before the user 
   view.rerender(<Harness initialPath="/cc-agent" />);
   expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+    order: ['automations', 'plugins', 'outputs', 'search'], visible: ['automations', 'plugins', 'outputs', 'search'], appsAtTop: [],
   }, ['app:xd-sites']));
   expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
 });
@@ -1077,8 +1085,8 @@ it('does not re-run first-run migration or re-pin a plugin when the user uncheck
   expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 
   act(() => setSidebarNavigationPrefs(OWNER, {
-    order: ['automations', 'plugins', 'search'],
-    visible: ['automations', 'plugins', 'search'],
+    order: ['automations', 'plugins', 'outputs', 'search'],
+    visible: ['automations', 'plugins', 'outputs', 'search'],
     appsAtTop: [],
   }, []));
   expect(screen.queryByRole('button', { name: '站点' })).toBeNull();

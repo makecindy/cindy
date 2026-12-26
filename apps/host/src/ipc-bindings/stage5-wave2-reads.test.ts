@@ -26,6 +26,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 const ownerId = 'wave2-owner';
 const around = 'local-db:messages:around';
 const navIndex = 'local-db:messages:nav-index';
+const recentOutputs = 'local-db:messages:recent-outputs';
 const thread = 'maker:bot-direct-message-thread:get';
 const branchPref = 'maker:get-new-maker-worktree-branch-pref';
 const label = 'maker:worker:project-label';
@@ -202,6 +203,30 @@ test('messages:nav-index reads paginated nav index from the owner database and s
   assert.deepEqual(code(await h.invoke(navIndex, 's-nav', { limit: 0 })), [400, 'INVALID_PARAMS']);
   assert.deepEqual(code(await h.invoke(navIndex, 's-nav', { limit: 501 })), [400, 'INVALID_PARAMS']);
   await assertOwnerBoundary(h, navIndex, ['s-nav', { limit: 2 }], 'PRECONDITION_FAILED');
+});
+
+test('messages:recent-outputs lists files made by local tasks from the owner database and stops at the owner boundary', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  const file = path.join(h.profileDir, 'harvest.csv');
+  fs.writeFileSync(file, 'a');
+  h.db.insert(sessions).values({ id: 's-out', title: 'Harvest', workingDir: h.profileDir, createdAt: 1, updatedAt: 1 }).run();
+  const row = (id: string, role: 'user' | 'tool_use' | 'tool_result', content: unknown, createdAt: number, toolUseId?: string) =>
+    ({ id, clientId: `c-${id}`, sessionId: 's-out', role, content: JSON.stringify(content), createdAt, toolUseId });
+  h.db.insert(messages).values([
+    row('ask', 'user', 'Count the harvest', 100),
+    row('use', 'tool_use', { toolName: 'Write', toolUseId: 'call', input: { file_path: 'harvest.csv', content: 'a' } }, 110, 'call'),
+    row('result', 'tool_result', 'done', 120, 'call'),
+  ]).run();
+
+  const page = ok(await h.invoke(recentOutputs)) as { items: Array<Record<string, unknown>>; nextCursor: unknown };
+  assert.equal(page.nextCursor, null);
+  assert.deepEqual(page.items, [{
+    key: page.items[0]!.key, path: file, name: 'harvest.csv', createdAt: 110, missing: false, delivered: false,
+    sessionId: 's-out', sessionTitle: 'Harvest', anchor: { messageId: 'ask', messageClientId: 'c-ask' },
+  }]);
+  assert.deepEqual((ok(await h.invoke(recentOutputs, { query: 'poster' })) as typeof page).items, []);
+  assert.deepEqual(code(await h.invoke(recentOutputs, { limit: 0 })), [400, 'INVALID_PARAMS']);
+  await assertOwnerBoundary(h, recentOutputs, [{ limit: 2 }], 'PRECONDITION_FAILED');
 });
 
 test('a buddy thread is served only to one of its two buddies and only from the owner database', { timeout: 60_000 }, async t => {

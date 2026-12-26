@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：68。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：69。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -22,6 +22,7 @@
 | `desktop.chat.files` | desktop | 工作目录文件浏览 | hash `/cc-agent/files/:sessionId`（WorkdirBrowseRoute） |
 | `desktop.chat.new-draft` | desktop | 新建任务草稿页 | hash `/cc-agent/new`（NewMakerDraftRoute） |
 | `desktop.chat.orca-workflow` | desktop | Orca 协同工作台 | hash `/cc-agent/orca/:sessionId`（OrcaWorkflowRoute） |
+| `desktop.chat.recent-outputs` | desktop | 最近成果 | hash `/outputs`（RecentOutputsPage） |
 | `desktop.chat.scheduled` | desktop | 调度任务列表 | hash `/cc-agent/scheduled`（SchedulerPage） |
 | `desktop.chat.session` | desktop | 会话工作台 | hash `/cc-agent/:sessionId`；副窗经 `/cc-agent/boot` 解析后落到同一会话视图 |
 | `desktop.cloud.settings` | desktop | 远程设备设置 | hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView） |
@@ -116,6 +117,7 @@
 | `/login` | LoginPage | `desktop.auth.login` |
 | `/maker-experimental` | MakerExperimentalView | `desktop.dev.maker-experimental` |
 | `/messages` | PeerInboxFeatureLayout | `desktop.messages.inbox` |
+| `/outputs` | RecentOutputsPage | `desktop.chat.recent-outputs` |
 | `/plugins` | GhostPluginPage | `desktop.plugins.installed` |
 | `/settings` | SettingsView | `desktop.settings` |
 | `/sidebar-window` | SidebarWindowLayout | `desktop.window.sidebar` |
@@ -235,6 +237,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.chat.files` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 文件页聊天 rail 继承本批呈现；文件扫描与 watcher 不变 | 核真实文件路由与窄栏；整页不标迁移，文件新鲜度/焦点继续用既有回归保护 |
 | `desktop.chat.new-draft` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | new-task-home.md §15.15 创建页内容位 | 保持既有 ChatInput 与新建布局，本批改动在后续消息与授权 | 真实本地新建入口正常；完整聊天与授权分别验收，不把创建页标 migrated |
 | `desktop.chat.orca-workflow` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 复用 CCAgentSessionView 的聊天组件，Orca 编排不变 | 共用呈现与紧凑宽度有受控验证；实际多 Agent 调度未发起，实测待定 |
+| `desktop.chat.recent-outputs` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.chat.scheduled` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | 调度列表自身无本批样式变更；生成任务使用标准聊天 | 核列表路由及生成任务对标准聊天的消费；未触发真实计划执行，实测待定 |
 | `desktop.chat.session` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | pilot | DESIGN §10 status/diff/消息卡语义族；§5 workflow-status-cell / system-category-square | chatChrome / activityRowChrome、原消息组件与 Diff Worker | 真实本地路由 + 固定历史与受控流式；09-11 用户整体视觉验收通过，DS-9 已于 09-12 合并；DS-10 接成熟保护样本；不改消息与媒体业务 |
 | `desktop.cloud.settings` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |

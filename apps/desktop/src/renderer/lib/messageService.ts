@@ -4,6 +4,7 @@ import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RegionalMoney } from '../../shared/regionalMoney';
 import type { NavIndexPageOptions, NavIndexPageResult } from '../../shared/messageNavIndex';
+import type { RecentOutputsPage, RecentOutputsPageOptions } from '../../shared/recentOutputs';
 
 function wrap<T>(p: Promise<T>): Promise<T> {
   return p.catch((err: unknown) => {
@@ -30,6 +31,10 @@ export async function navIndex(
   opts?: NavIndexPageOptions,
 ): Promise<NavIndexPageResult> {
   return wrap(window.electronAPI.localDb.messages.navIndex(sessionId, opts));
+}
+
+export async function recentOutputs(opts?: RecentOutputsPageOptions): Promise<RecentOutputsPage> {
+  return wrap(window.electronAPI.localDb.messages.recentOutputs(opts));
 }
 
 export async function estimatedSessionValue(

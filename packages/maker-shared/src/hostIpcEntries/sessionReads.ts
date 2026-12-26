@@ -77,6 +77,59 @@ export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
       },
     },
   },
+  {
+    ...read,
+    channel: 'local-db:messages:recent-outputs',
+    params: [
+      {
+        type: 'object',
+        nullable: true,
+        optional: true,
+        properties: {
+          limit: { type: 'number', integer: true, optional: true },
+          before: {
+            type: 'object',
+            nullable: true,
+            optional: true,
+            properties: { createdAt: number, id: string },
+          },
+          query: { ...string, optional: true },
+        },
+      },
+    ],
+    result: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              key: string,
+              path: string,
+              name: string,
+              createdAt: number,
+              missing: boolean,
+              delivered: boolean,
+              sessionId: string,
+              sessionTitle: string,
+              anchor: {
+                type: 'object',
+                nullable: true,
+                properties: { messageId: string, messageClientId: string },
+              },
+            },
+          },
+        },
+        supersededKeys: { type: 'array', items: string },
+        nextCursor: {
+          type: 'object',
+          nullable: true,
+          properties: { createdAt: number, id: string },
+        },
+      },
+    },
+  },
   { ...read, channel: 'local-db:sessions:get-many', params: ids(32), result: { type: 'array', items: { type: 'json' } } },
   { ...read, channel: 'local-db:sessions:interrupted-awaiting-answer', params: [],
     result: { type: 'array', items: { type: 'object', properties: {
