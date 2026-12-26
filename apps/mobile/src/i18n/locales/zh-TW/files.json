@@ -113,6 +113,7 @@
     "fetchAvFailed": "取回失敗：{{detail}}",
     "fetchPdfFailed": "取回 PDF 失敗：{{detail}}",
     "fetchingPdf": "正在從電腦取回 PDF…",
+    "fetchingModel": "正在從電腦取回 3D 模型…",
     "androidPdfHint": "Android 暫不支援在 Cindy 內預覽 PDF。點下方「匯出 / 分享」，選擇 PDF 閱讀器開啟。",
     "unsupportedType": "此類型暫不支援在手機上預覽",
     "unsupportedVideoFormat": "iOS 暫不支援直接播放此影片格式。更新電腦端 Cindy 後可自動轉碼，或點下方匯出原檔案。",

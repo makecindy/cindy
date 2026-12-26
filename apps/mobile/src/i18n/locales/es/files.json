@@ -115,6 +115,7 @@
     "fetchAvFailed": "Error de recuperación: {{detail}}",
     "fetchPdfFailed": "Error de recuperación de PDF: {{detail}}",
     "fetchingPdf": "Obteniendo PDF desde tu computadora…",
+    "fetchingModel": "Obteniendo el modelo 3D desde tu computadora…",
     "androidPdfHint": "En Android aún no se pueden previsualizar PDF dentro de Cindy. Toca «Exportar / Compartir» abajo y elige un lector de PDF.",
     "unsupportedType": "Aún no se puede obtener una vista previa de este tipo en tu teléfono",
     "unsupportedVideoFormat": "Este formato de video no se puede reproducir directamente en iOS. Actualiza Cindy en la computadora conectada o exporta el archivo original.",

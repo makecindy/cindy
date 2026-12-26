@@ -113,6 +113,7 @@
     "fetchAvFailed": "Gagal mengambil: {{detail}}",
     "fetchPdfFailed": "Gagal mengambil PDF: {{detail}}",
     "fetchingPdf": "Mengambil PDF dari komputermu…",
+    "fetchingModel": "Mengambil model 3D dari komputermu…",
     "androidPdfHint": "PDF belum bisa dipratinjau di dalam Cindy pada Android. Ketuk “Ekspor / Bagikan” di bawah dan pilih pembaca PDF.",
     "unsupportedType": "Jenis ini belum bisa dipratinjau di ponsel",
     "unsupportedVideoFormat": "Format video ini tidak dapat diputar langsung di iOS. Perbarui Cindy di komputer yang terhubung atau ekspor berkas aslinya.",

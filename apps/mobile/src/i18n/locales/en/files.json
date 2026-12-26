@@ -113,6 +113,7 @@
     "fetchAvFailed": "Fetch failed: {{detail}}",
     "fetchPdfFailed": "PDF fetch failed: {{detail}}",
     "fetchingPdf": "Fetching PDF from your computer…",
+    "fetchingModel": "Fetching 3D model from your computer…",
     "androidPdfHint": "PDFs can’t be previewed inside Cindy on Android yet. Tap “Export / Share” below and choose a PDF reader.",
     "unsupportedType": "This type can’t be previewed on your phone yet",
     "unsupportedVideoFormat": "This video format can’t be played directly on iOS. Update Cindy on the connected computer or export the original file.",

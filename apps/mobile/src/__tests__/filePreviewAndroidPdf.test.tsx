@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
 import { storeCachedListing } from '@/session/fileBrowserCache';
+import { i18n } from '@/i18n';
 
 const state = vi.hoisted(() => ({
   focused: true,
@@ -263,6 +264,18 @@ describe('Android file preview navigation', () => {
     act(close);
     expect(state.replace).toHaveBeenCalledExactlyOnceWith('/');
   });
+});
+
+it.each([
+  ['scene.glb', 'modelLoading', 'files.preview.fetchingModel'],
+  ['scene.GLTF', 'modelLoading', 'files.preview.fetchingModel'],
+  ['report.pdf', 'pdfLoading', 'files.preview.fetchingPdf'],
+])('shows the matching loading message while fetching %s', async (name, loading, message) => {
+  state.params.relPath = `docs/${name}`;
+  storeCachedListing(state.scope, '/repo', 'docs', [{ ...entries[0], name, relPath: state.params.relPath }]);
+  state.exportFile.mockImplementationOnce(() => new Promise(() => {}));
+  await renderFocused(true);
+  expect(host.querySelector(`[data-testid="filePreview.${loading}"]`)?.textContent).toBe(i18n.t(message));
 });
 
 describe('reopening a PDF from a task', () => {
