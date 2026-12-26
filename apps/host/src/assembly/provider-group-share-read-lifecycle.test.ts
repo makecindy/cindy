@@ -25,7 +25,8 @@ function createInFlightTracker() {
   return {
     track<T>(promise: Promise<T>): Promise<T> {
       pending.add(promise);
-      void promise.finally(() => { pending.delete(promise); });
+      const clear = () => { pending.delete(promise); };
+      promise.then(clear, clear);
       return promise;
     },
     async drain() {
