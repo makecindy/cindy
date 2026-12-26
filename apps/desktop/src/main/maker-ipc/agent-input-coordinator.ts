@@ -1403,6 +1403,7 @@ export class AgentInputCoordinator {
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
   }>();
+  private readonly wakeReplayBlockedRecoveries = new WeakSet<object>();
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
@@ -7152,7 +7153,7 @@ export class AgentInputCoordinator {
     unsubscribe?.();
   }
 
-  private clearDisplacedWakeQueueHeadRecovery(sessionId: string, state: SessionInputState): boolean {
+  private reconcileDisplacedWakeQueueHeadRecovery(sessionId: string, state: SessionInputState): boolean {
     const recovery = state.recovery;
     if (
       recovery?.kind !== 'queue-head' ||
@@ -7163,6 +7164,12 @@ export class AgentInputCoordinator {
     }
     const nextHead = this.drainQueueHead(sessionId, state);
     if (nextHead?.origin?.kind !== 'orca' || !nextHead.origin.autoBridge || nextHead.clientId === recovery.clientId) return false;
+    if (this.wakeReplayBlockedRecoveries.has(recovery)) {
+      const failed = state.pendingQueue.find(row => row.clientId === recovery.clientId);
+      if (!failed || failed.held) return false;
+      this.movePreparedItemToQueueFront(state, failed);
+      return true;
+    }
     this.cancelRemoteStartupLease(state, { clearProjection: true });
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
@@ -7186,7 +7193,7 @@ export class AgentInputCoordinator {
       const latest = this.states.get(sessionId);
       if (latest) {
         const displaced = this.reconcileDisplacedQueueHeadWaits(sessionId, latest);
-        const displacedRecovery = this.clearDisplacedWakeQueueHeadRecovery(sessionId, latest);
+        const displacedRecovery = this.reconcileDisplacedWakeQueueHeadRecovery(sessionId, latest);
         if (displaced.queueHeadWait || displaced.remoteStartupLease || displaced.credentialSwitchWait || displacedRecovery) {
           this.emit(sessionId);
         }
@@ -8309,8 +8316,9 @@ export class AgentInputCoordinator {
         return;
       }
       const modelNotFound = result.kind === 'host-send' && result.startupAdmission === 'model-not-found';
+      // Wake must not replay the allocation. While asleep, independent fallback and network recovery still apply.
+      const blockWakeReplay = active.skippedDeferredReport && result.kind === 'host-send' && result.startupReplayScope === 'none';
       const blockStartupRecovery = noAutomaticReplay
-        || (active.skippedDeferredReport && result.kind === 'host-send' && result.startupReplayScope === 'none')
         || (modelNotFound && (!isAutomaticOriginItem(item) || (item.origin?.kind === 'scheduler'
           && !this.deps.scheduledModelFallbackAllowed?.(sessionId, item))));
       latest.activeTurn = null;
@@ -8323,7 +8331,9 @@ export class AgentInputCoordinator {
       const displacedHead = active.skippedDeferredReport && !blockStartupRecovery && !stopRequested
         ? this.drainQueueHead(sessionId, latest)
         : undefined;
-      if (displacedHead && displacedHead !== item) {
+      if (displacedHead && displacedHead !== item && blockWakeReplay) {
+        this.movePreparedItemToQueueFront(latest, item);
+      } else if (displacedHead && displacedHead !== item) {
         if (latest.remoteStartupLease?.clientId === item.clientId) {
           this.cancelRemoteStartupLease(latest, { clearProjection: true });
         }
@@ -8349,6 +8359,7 @@ export class AgentInputCoordinator {
           : {}),
       };
       this.undispatchedQueueHeadRecoveries.add(latest.recovery);
+      if (blockWakeReplay) this.wakeReplayBlockedRecoveries.add(latest.recovery);
       const retryGeneration = result.kind === 'host-send' ? result[LOCAL_ACP_STARTUP_RETRY_GENERATION] : undefined;
       if (retryGeneration !== undefined && sessionRuntimeGenerationMatches(sessionId, retryGeneration)
         && routeUnchanged && !stopRequested && !latest.queuePaused && !latest.autoResumePending

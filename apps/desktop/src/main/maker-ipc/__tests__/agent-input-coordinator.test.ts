@@ -20187,12 +20187,13 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
+    routed?: { remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake']; fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
     const recoveryWiring = createSchedulerDispatchRecoveryHarness();
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
+      remoteAutoBridgeWake: routed?.remoteAutoBridgeWake,
       bindSchedulerRetryDispatch: recoveryWiring.bindSchedulerRetryDispatch,
       onSchedulerQueueHeadRetryClaim: recoveryWiring.onSchedulerQueueHeadRetryClaim,
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
@@ -20302,21 +20303,38 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
-  it.each(['capacity', 'budget', 'service', 'timeout'] as const)(
-    'preserves allocation recovery for %s without a deferred report',
-    async reason => {
+  it.each((['capacity', 'budget', 'service', 'timeout'] as const).flatMap(reason =>
+    [false, true].map(deferred => ({ reason, deferred }))))(
+    'preserves allocation recovery for $reason with deferred report = $deferred',
+    async ({ reason, deferred }) => {
       vi.useFakeTimers();
       try {
         const failure = attachStartupReplayScope(sharedTaskRecoveryError('allocation', reason), 'none');
         const modelGroup = reason === 'capacity' || reason === 'budget';
-        const h = startupHarness(false, false, false, false, { failure, modelGroup });
-        h.coordinator.enqueue(h.sid, h.item);
+        const h = startupHarness(false, false, false, false, {
+          failure, modelGroup,
+          remoteAutoBridgeWake: deferred ? {
+            shouldDefer: (_sid, item) => Boolean(item.createOpts.agentDeviceId),
+            subscribeAwake: () => () => {},
+          } : undefined,
+        });
+        if (deferred) {
+          const report = makeWorkerReportBatchItem('report', 'report', 'worker');
+          await h.coordinator.enqueue(h.sid, {
+            ...report,
+            origin: { kind: 'orca', displayText: 'report', senderLabel: 'Worker', autoBridge: true },
+            createOpts: { ...report.createOpts, agentDeviceId: 'remote-device' },
+          });
+        }
+        h.coordinator.enqueue(h.sid, h.item, { manualUiSend: true });
         await vi.advanceTimersByTimeAsync(120_000);
         if (modelGroup) {
           expect(h.fallback).toHaveBeenCalledOnce();
           expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: [] });
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: deferred ? [{ clientId: 'report' }] : [] });
         } else {
+          expect(h.coordinator.getProjection(h.sid).pendingQueue.map(row => row.clientId))
+            .toEqual(deferred ? ['report', 'original'] : ['original']);
           expect(h.networkRecovery).toHaveBeenCalledOnce();
           expect(h.sendToAgent).toHaveBeenCalledOnce();
         }
