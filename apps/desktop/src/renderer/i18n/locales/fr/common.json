@@ -11751,6 +11751,7 @@
         "retry": "Réessayer",
         "readFailed": "Impossible de lire les plugins.",
         "unknown": "Le résultat n'est pas confirmé. Interrogez l'opération d'origine pour le vérifier.",
+        "receiptLost": "Le résultat de l'opération est inconnu. Vérifiez l'état actuel.",
         "success": "Terminé sur l'ordinateur cible.",
         "cancelled": "Annulé.",
         "actionFailed": "Échec de l'opération. Actualisez la liste avant de réessayer.",

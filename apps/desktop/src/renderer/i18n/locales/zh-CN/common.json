@@ -11580,6 +11580,7 @@
         "retry": "重试",
         "readFailed": "无法读取插件，请重试。",
         "unknown": "操作结果尚未确认，可查询原操作结果。",
+        "receiptLost": "操作结果未知，请核对当前状态。",
         "success": "目标电脑已完成操作。",
         "cancelled": "已取消。",
         "actionFailed": "操作失败，请刷新列表后重试。",

@@ -11628,6 +11628,7 @@
         "retry": "Coba lagi",
         "readFailed": "Tidak dapat membaca Plugin. Coba lagi.",
         "unknown": "Hasil operasi belum terkonfirmasi. Kamu bisa memeriksa hasil operasi aslinya.",
+        "receiptLost": "Hasil operasi tidak diketahui. Periksa status saat ini.",
         "success": "Operasi selesai di komputer tujuan.",
         "cancelled": "Dibatalkan.",
         "actionFailed": "Operasi gagal. Muat ulang daftar lalu coba lagi.",

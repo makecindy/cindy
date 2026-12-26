@@ -11644,6 +11644,7 @@
         "retry": "Erneut versuchen",
         "readFailed": "Plugins konnten nicht gelesen werden.",
         "unknown": "Das Ergebnis ist nicht bestätigt. Frage den ursprünglichen Vorgang ab, um es zu prüfen.",
+        "receiptLost": "Das Ergebnis des Vorgangs ist unbekannt. Prüfe den aktuellen Stand.",
         "success": "Auf dem Zielcomputer abgeschlossen.",
         "cancelled": "Abgebrochen.",
         "actionFailed": "Der Vorgang ist fehlgeschlagen. Aktualisiere die Liste, bevor du es erneut versuchst.",
