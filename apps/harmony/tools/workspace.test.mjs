@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -4749,7 +4749,7 @@ test('keep a home result in Pending at the same place while an automatic follow-
 test('hold a home result in Working until its next automatic run is overdue', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
-  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-hold');
+  const { Workspace, inboxGroups, scheduleInboxRefresh } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-hold');
   const host = 'mac-auto-hold';
   const delivered = Date.parse('2026-12-24T12:00:00.000Z');
   const nextFireAt = delivered + 5 * 60_000;
@@ -4796,11 +4796,22 @@ test('hold a home result in Working until its next automatic run is overdue', as
   app.show({ relay: 'online' });
   await app.home.sync(true, true);
   await until(() => app.state.homeIndex.find(row => row.id === 'held')?.scheduleNextFireAt === nextFireAt);
-  const ids = (key, now) => inboxGroups(app.state.homeIndex, now).find(section => section.key === key).rows.map(row => row.id);
-  assert.deepEqual(ids('inbox-working', delivered), ['held']);
-  assert.deepEqual(ids('inbox-inbox', delivered), []);
-  assert.deepEqual(ids('inbox-working', delivered + 6 * 60_000), []);
-  assert.deepEqual(ids('inbox-inbox', delivered + 6 * 60_000), ['held']);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: delivered });
+  let groups;
+  const refresh = () => {
+    const now = Date.now();
+    groups = inboxGroups(app.state.homeIndex, now);
+    scheduleInboxRefresh(app.state.homeIndex, now, refresh);
+  };
+  refresh();
+  const ids = key => groups.find(section => section.key === key).rows.map(row => row.id);
+  assert.deepEqual(ids('inbox-working'), ['held']);
+  assert.deepEqual(ids('inbox-inbox'), []);
+  t.mock.timers.tick(6 * 60_000 - 1);
+  assert.deepEqual(ids('inbox-working'), ['held']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(ids('inbox-working'), []);
+  assert.deepEqual(ids('inbox-inbox'), ['held']);
 });
 
 test('put a home result in Pending when a bound schedule failed even if another will run again soon', async t => {

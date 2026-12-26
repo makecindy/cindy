@@ -1,4 +1,4 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
   sessionTaskProjectIconDirectory, automationGroupKey, inboxAutoRunStartedAt, deviceDisplayName } from './protocol.generated';
 import { managementText } from './homeManagement';
 
@@ -380,6 +380,12 @@ const archivedActivity = row => getSessionArchivedActivityAt({
   userSendAt: row.userSendAt,
   updatedAt: row.updated || '',
 }) || row.updated || '';
+export function scheduleInboxRefresh(rows, now, refresh) {
+  let next = Infinity;
+  for (const row of rows) next = Math.min(next, taskInboxWakeAt(row, row.autoRuns, now));
+  if (!Number.isFinite(next)) return -1;
+  return setTimeout(refresh, Math.min(0x7fffffff, Math.max(0, next - Date.now())));
+}
 export function inboxGroups(rows, now) {
   const sections = new Map(['inbox', 'working', 'snoozed', 'archived'].map(kind =>
     [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], total: 0 }]));
