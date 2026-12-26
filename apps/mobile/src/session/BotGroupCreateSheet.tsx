@@ -93,9 +93,11 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
 
   const toggle = (botId: string) => {
     setSubmitError(null);
-    setSelected((current) => current.includes(botId)
-      ? current.filter((id) => id !== botId)
-      : current.length >= BOT_GROUP_MAX_MEMBERS ? current : [...current, botId]);
+    setSelected((current) => {
+      const available = current.filter(id => candidates.some(row => row.id === id));
+      if (available.includes(botId)) return available.filter(id => id !== botId);
+      return available.length >= BOT_GROUP_MAX_MEMBERS ? available : [...available, botId];
+    });
   };
 
   const close = () => {
