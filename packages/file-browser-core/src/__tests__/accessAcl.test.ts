@@ -149,3 +149,44 @@ it.runIf(process.platform !== 'win32')('logs only the ACL helper and controlled 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform !== 'win32')('throttles ACL detection and verification warnings across repeated saves', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const warn = vi.fn();
+  const noop = () => {};
+  const logger = { debug: noop, info: noop, warn: noop, error: noop };
+  setFileBrowserCoreLoggerFactory(() => ({ ...logger, warn }));
+  try {
+    const file = path.join(root, 'shared.txt');
+    await fs.writeFile(file, 'old');
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    vi.spyOn(Date, 'now').mockReturnValue(0);
+    for (const code of ['ACL_MARKER', 'INVALID_OUTPUT', 'ENOENT', 'ACL_MISMATCH']) {
+      vi.spyOn(childProcess, 'execFile').mockImplementation(((bin: string, args: string[],
+        callback: (error: Error | null, stdout: string) => void) => {
+        if (bin.endsWith('/ls')) return callback(null, '-rw-rw----+');
+        if (code === 'ACL_MARKER' || (bin.endsWith('/setfacl') && code === 'ENOENT')) {
+          return callback(Object.assign(new Error(file), { code: 'ENOENT' }), '');
+        }
+        if (code === 'INVALID_OUTPUT') return callback(null, '');
+        callback(null, args.at(-1) === file ? acl : 'user::rw-\ngroup::---\nother::---');
+      }) as never);
+      for (const content of ['first', 'retry']) {
+        await expect(writeFile(root, 'shared.txt', content, 'shared.txt', { preserveAccessAcl: true }))
+          .rejects.toMatchObject({ aclFailureLogged: true, message: 'FILE_ACCESS_ACL: cannot preserve file permissions' });
+      }
+      expect(warn.mock.calls).toEqual([['ACL helper failed', {
+        command: code === 'ACL_MARKER' ? 'ls' : code === 'INVALID_OUTPUT' ? 'getfacl' : 'setfacl', code,
+      }]]);
+      warn.mockClear();
+    }
+    expect(await fs.readFile(file, 'utf8')).toBe('old');
+    expect(await fs.readdir(root)).toEqual(['shared.txt']);
+  } finally {
+    setFileBrowserCoreLoggerFactory(() => logger);
+    vi.restoreAllMocks();
+    Object.defineProperty(process, 'platform', platform);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

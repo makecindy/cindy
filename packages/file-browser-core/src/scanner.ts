@@ -484,7 +484,7 @@ export async function writeFile(
     if (acl) {
       const current = await fs.lstat(realAbs, { bigint: true });
       if (current.dev !== st.dev || current.ino !== st.ino || current.ctimeNs !== st.ctimeNs
-          || await readAccessAcl(realAbs) !== acl) throw aclError();
+          || await readAccessAcl(realAbs) !== acl) throw aclError('verify', 'SOURCE_CHANGED');
     }
     await assertTarget();
   }, acl);
@@ -523,14 +523,17 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   });
 }
 
-function aclError() {
-  return new Error('FILE_ACCESS_ACL: cannot preserve file permissions');
+type AclCommand = 'getfacl' | 'setfacl' | 'ls';
+type AclStage = AclCommand | 'chown' | 'verify';
+
+function aclError(stage: AclStage, code: string | number) {
+  warnAclFailure(stage, code);
+  return Object.assign(new Error('FILE_ACCESS_ACL: cannot preserve file permissions'), { aclFailureLogged: true });
 }
 
-type AclCommand = 'getfacl' | 'setfacl' | 'ls';
 const aclWarnings = new Map<string, number>();
 
-function warnAclFailure(stage: AclCommand | 'chown', code: string | number) {
+function warnAclFailure(stage: AclStage, code: string | number) {
   const key = `${stage}:${code}`;
   const now = Date.now();
   const last = aclWarnings.get(key);
@@ -539,6 +542,7 @@ function warnAclFailure(stage: AclCommand | 'chown', code: string | number) {
   if (aclWarnings.size >= 64) aclWarnings.delete(aclWarnings.keys().next().value!);
   aclWarnings.set(key, now);
   if (stage === 'chown') log.warn('ACL ownership restore failed', { code });
+  else if (stage === 'verify') log.warn('ACL verification failed', { code });
   else log.warn('ACL helper failed', { command: stage, code });
 }
 
@@ -556,8 +560,7 @@ async function aclCommand(command: AclCommand, args: string[]): Promise<string |
       if (code === 'ENOENT') continue;
       const known = typeof code === 'number' || (typeof code === 'string'
         && ['EACCES', 'EPERM', 'EIO', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'E2BIG', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(code));
-      warnAclFailure(command, known ? code : 'UNKNOWN');
-      throw Object.assign(aclError(), { aclFailureLogged: true });
+      throw aclError(command, known ? code : 'UNKNOWN');
     }
   }
 }
@@ -566,11 +569,11 @@ async function readAccessAcl(file: string): Promise<string | undefined> {
   const acl = await aclCommand('getfacl', ['-acnE', file]);
   if (acl === undefined) {
     const listing = await aclCommand('ls', ['-Lldn', file]);
-    if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError();
+    if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError('ls', 'ACL_MARKER');
     return undefined;
   }
   if (/^mask::/m.test(acl)) return acl;
-  if (acl.split('\n').length !== 3) throw aclError();
+  if (acl.split('\n').length !== 3) throw aclError('getfacl', 'INVALID_OUTPUT');
 }
 
 async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
@@ -591,8 +594,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
             await handle.chown(original.uid, original.gid).catch((error: NodeJS.ErrnoException) => {
               const code = error.code;
               const known = code && ['EPERM', 'EACCES', 'EIO', 'EROFS', 'EINVAL', 'EBADF', 'ENOMEM'].includes(code);
-              warnAclFailure('chown', known && code ? code : 'UNKNOWN');
-              throw Object.assign(aclError(), { aclFailureLogged: true });
+              throw aclError('chown', known && code ? code : 'UNKNOWN');
             });
           } else {
             await handle.chown(original.uid, original.gid)
@@ -602,10 +604,11 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
           staged = await handle.stat({ bigint: true });
         }
         if (acl) {
-          if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) throw aclError();
+          if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) throw aclError('chown', 'OWNER_MISMATCH');
           const target = `/proc/${process.pid}/fd/${handle.fd}`;
           const result = await aclCommand('setfacl', ['-n', '--set=' + acl.replaceAll('\n', ','), target]);
-          if (result === undefined || await readAccessAcl(target) !== acl) throw aclError();
+          if (result === undefined) throw aclError('setfacl', 'ENOENT');
+          if (await readAccessAcl(target) !== acl) throw aclError('setfacl', 'ACL_MISMATCH');
         } else {
           await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
         }
@@ -615,7 +618,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
         const current = await handle.stat({ bigint: true });
         if (Number(current.uid) !== original.uid || Number(current.gid) !== original.gid
             || (Number(current.mode) & 0o777) !== original.mode) {
-          throw aclError();
+          throw aclError('verify', 'METADATA_MISMATCH');
         }
         verified = current;
       }
@@ -626,7 +629,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
     await beforePublish?.();
     if (verified) {
       const entry = await fs.lstat(tmp, { bigint: true });
-      if (verified.ino !== entry.ino || verified.dev !== entry.dev || verified.ctimeNs !== entry.ctimeNs) throw aclError();
+      if (verified.ino !== entry.ino || verified.dev !== entry.dev || verified.ctimeNs !== entry.ctimeNs) throw aclError('verify', 'TEMP_CHANGED');
     }
     await fs.rename(tmp, realAbs);
   } catch (err) {
