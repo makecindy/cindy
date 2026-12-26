@@ -841,6 +841,21 @@ describe('MakerScheduleRunner model selection', () => {
         expect(t.acquire).toHaveBeenCalledTimes(1);
       });
 
+      it('still reports the last refused source for cooling when the attempt limit stops further tries', async () => {
+        const sources = Array.from({ length: 7 }, (_, index) => ({ ...mini, agentDeviceId: `computer-${index}` }));
+        let served = 0;
+        const t = setup(() => ({ kind: 'route', route: sources[served++]!, decisionId: `dec-${served}` }));
+        t.acquire.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+
+        expect(t.acquire).toHaveBeenCalledTimes(6);
+        const retries = t.requests.filter(request => request.retry);
+        expect(retries).toHaveLength(6);
+        expect(retries.at(-1)?.retry?.failed.agentDeviceId).toBe('computer-4');
+        expect(retries.at(-1)?.retry?.attemptedKeys.size).toBe(6);
+      });
+
       it('does not try other sources for an error that is not about the source', async () => {
         const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
         t.acquire.mockRejectedValue(new Error('disk is full'));

@@ -1398,7 +1398,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (scope !== 'model' && scope !== 'connection') return null;
     const { route: failed, attemptedKeys } = run;
     attemptedKeys.add(modelGroupStartRouteKey(failed));
-    if (attemptedKeys.size >= MAX_BOUND_MODEL_GROUP_ATTEMPTS) return null;
+    const exhausted = attemptedKeys.size >= MAX_BOUND_MODEL_GROUP_ATTEMPTS;
     const target = await this.runtime.getSessionRowSnapshot(run.request.sessionId);
     ctx.assertFireContext?.();
     throwIfFireAborted(ctx.signal, 'credential switch setup');
@@ -1426,7 +1426,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     });
     ctx.assertFireContext?.();
     throwIfFireAborted(ctx.signal, 'credential switch setup');
-    if (next?.kind !== 'route' || attemptedKeys.has(modelGroupStartRouteKey(next.route))) return null;
+    if (exhausted || next?.kind !== 'route' || attemptedKeys.has(modelGroupStartRouteKey(next.route))) return null;
     this.deps.logger.info?.('[runner] scheduled source failed before dispatch; trying the next source', {
       scheduleId: schedule.id,
       runId: ctx.runId,
