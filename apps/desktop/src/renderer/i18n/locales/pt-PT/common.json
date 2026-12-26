@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Mantém os ficheiros, verifica a localização e envia o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível ligar ao serviço em segundo plano do Cindy. Inicia o serviço neste computador e abre o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está a iniciar ou ocupado. Tenta novamente dentro de instantes. Se continuar sem responder, envia o código abaixo ao suporte.",
-    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente."
+    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo."
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
