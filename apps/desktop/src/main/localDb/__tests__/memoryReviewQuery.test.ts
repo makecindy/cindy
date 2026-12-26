@@ -20,6 +20,7 @@ vi.mock('../ipc/sessions.js', () => ({ broadcastSessionPatched: vi.fn() }));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
 vi.mock('../../maker-host/send-outcome.js', () => ({ assertDesktopSendDispatched: vi.fn() }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ isTrustedAppRendererWindow: vi.fn() }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({ readSubscriptionPoolModelAvailability: vi.fn(async () => null) }));
 vi.mock('../../maker-ipc/appDefaultModelControl.js', () => ({ inspectAppDefaultModel: vi.fn() }));
 vi.mock('../../maker-ipc/botProjectGitignore.js', () => ({ isTeammateProjectIgnoreReady: vi.fn() }));
 vi.mock('../../maker-ipc/botProjectMemory.js', () => ({ teammateWorkspaceDir: vi.fn() }));
