@@ -1,3 +1,5 @@
+import { recordTurnCostOnMessage, recordTurnUsageOnMessage, type TurnCostDeps } from '../../../turnCostBroadcasterCore';
+import { buildTurnUsageDetails } from '../../../../shared/turnUsageDetails';
 import { readFileSync } from 'node:fs';
 import { setTraceOperationObserver } from '../../../performance-trace/measure';
 import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
@@ -45,6 +47,7 @@ import { historyViewLeaves, type HistoryViewPage, type HistoryDetailPage, type H
 import type { DbClient } from '../../client/DbClient';
 import { captureMediaUserTurn, refreshMediaUserTurnCost } from '../../../usage/mediaTurnCost';
 import { readSessionCostDetails } from '../../../usage/sessionCostDetails';
+import { messageCostParts, type UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import { captureByokMediaValueTurnWith, recordByokMediaValueWith, type ByokMediaValuePorts } from '../../../usage/byokMediaValueCore';
 import { markAppContentWindow } from '../../../windowFocusClassifier';
 
@@ -150,6 +153,7 @@ import {
   findPendingForkOrigin,
   getMessageDeletionTarget,
   markLatestAgentHandoffConsumed,
+  patchMessageAgentMetaWithResult,
   readPriorUserRoundCost,
   registerMessageIpc,
   updateMessageContent,
@@ -259,6 +263,10 @@ function insertCostMessage(
       agentMeta: input.agentMeta ? JSON.stringify(input.agentMeta) : null,
       rewindAt: input.rewindAt ?? null,
     });
+}
+
+function isCostRangeQuery(query: string): boolean {
+  return query.includes(`"role" IN ('user', 'assistant')`) && !query.includes(`"role" = 'user'`);
 }
 
 describe('local-db:messages:list cursor', () => {
@@ -2303,7 +2311,7 @@ describe('local-db:messages:list cursor', () => {
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       const stmt = origPrepare(query);
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) {
+      if (isCostRangeQuery(query)) {
         const origAll = stmt.all.bind(stmt);
         stmt.all = ((...args: unknown[]) => {
           const rows = origAll(...args) as unknown[];
@@ -2365,7 +2373,7 @@ describe('local-db:messages:list cursor', () => {
     const origPrepare = sqlite.prepare.bind(sqlite);
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) hydrationRoleQueries += 1;
+      if (isCostRangeQuery(query)) hydrationRoleQueries += 1;
       return origPrepare(query);
     }) as typeof sqlite.prepare);
 
@@ -4179,6 +4187,7 @@ describe('media user-round costs', () => {
       enqueueDurableWrite: async (_label, write) => write(),
       captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
       broadcastTurnCostPayload: broadcast,
+      refreshUserTurnCost: refreshMediaUserTurnCost,
       priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
         approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
       providerName: () => '腾讯云 TokenHub',
@@ -4194,7 +4203,7 @@ describe('media user-round costs', () => {
     expect(meta('user')).toMatchObject({ mediaValueEstimates: [cny(.26)], mediaValueDetails: [expect.objectContaining({ valueKey: 'invocation-1' })] });
     expect(meta('user').mediaValueDetails).toHaveLength(1);
     expect(meta('steer')).toBeNull();
-    expect(broadcast).toHaveBeenCalledOnce();
+    expect(broadcast).toHaveBeenCalledTimes(2);
     expect((await readSessionCostDetails(db, 's1', 'answer')).map(row => [row.category, row.model, row.billingSource, row.money.amount]))
       .toEqual([['additional', 'Google 生图 v4', 'provider', .26], ['conversation', '', undefined, 1.52]]);
     registerMessageIpc();
@@ -4204,6 +4213,113 @@ describe('media user-round costs', () => {
     await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
     expect(meta('user').mediaValueDetails).toHaveLength(2);
     expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
+  });
+
+  it.each<[number, boolean]>([[0, false], [15, false], [0, true]])('retains paid chat on usage update with %i tokens and supplemental estimate %s', async (inputTokens, supplemental) => {
+    const { sqlite } = fixture();
+    const chat = { amount: 1, currency: 'CNY', approximate: false, kind: 'actual-cost' } as const;
+    const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' };
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaValueEstimates: [media] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2 });
+    const broadcast = vi.fn();
+    const deps: TurnCostDeps = {
+      patchAgentMeta: patchMessageAgentMetaWithResult,
+      readPriorUserRoundCost,
+      applyScheduleRunCostChange: async () => {},
+      enqueue: async (_label, write) => write(),
+      broadcast,
+    };
+    const target = { sessionId: 's1', clientId: 'answer' };
+    const usd = { ...media, currency: 'USD', amount: 0.1, kind: 'value-estimate' } as const;
+    const initial = supplemental
+      ? buildTurnUsageDetails({ inputTokens: 100, outputTokens: 50, estimatedAmounts: [usd] })
+      : undefined;
+    expect(await recordTurnCostOnMessage({ ...target, money: chat, turnUsageDetails: initial }, deps)).toBe(true);
+    const readMeta = () => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get('answer')));
+    const amounts = {
+      userTurnConversationAmounts: supplemental ? [chat, usd] : [chat],
+      additionalCosts: [media],
+      ...(supplemental && { estimatedAmounts: [usd], userTurnAmounts: [{ amount: 1.26 }, usd] }),
+    };
+    expect(readMeta().turnUsageDetails).toMatchObject(amounts);
+    expect(broadcast.mock.calls[0][0].turnUsageDetails).toMatchObject(amounts);
+    const turnUsageDetails = buildTurnUsageDetails({ inputTokens, turnDurationMs: 6_500 });
+    expect(await recordTurnUsageOnMessage({ ...target, turnUsageDetails }, deps)).toBe(true);
+    const meta = readMeta();
+    const details = { ...amounts, turnDurationMs: 6_500 };
+    expect(meta).toMatchObject({ userTurnCost: { amount: 1.26 }, turnUsageDetails: details });
+    expect(broadcast.mock.calls[1][0]).toMatchObject({ userTurnMoney: { amount: 1.26 }, turnUsageDetails: details });
+  });
+
+  it('keeps paid chat separate from same-currency media estimates on refresh and reload', async () => {
+    const { sqlite, db } = fixture();
+    const chat = { amount: 1, currency: 'CNY', approximate: false, kind: 'actual-cost' };
+    const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' };
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaValueEstimates: [media] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2, agentMeta: { turnCost: chat } });
+    const refreshed = await refreshMediaUserTurnCost(db, 's1', 'user');
+    registerMessageIpc();
+    const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as
+      Array<{ id: string; agentMeta: { userTurnCost: UsageCostMoney; turnUsageDetails: unknown } }>;
+    const loaded = rows.find(row => row.id === 'answer')!.agentMeta;
+    for (const [total, details] of [[refreshed!.userTurnMoney!, refreshed!.turnUsageDetails],
+      [loaded.userTurnCost, loaded.turnUsageDetails]] as const) {
+      expect(total.amount).toBe(1.26);
+      expect(messageCostParts({ ...total, kind: 'value-estimate' }, details)).toMatchObject({
+        conversation: [chat], additional: [media],
+      });
+    }
+  });
+
+  it('adds enterprise media value to the owning round cost when it completes and on history hydration', async () => {
+    const { sqlite, db } = fixture();
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2,
+      agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    const broadcast = vi.fn();
+    const ports: ByokMediaValuePorts = {
+      enqueueDurableWrite: async (_label, write) => write(),
+      captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
+      broadcastTurnCostPayload: broadcast,
+      refreshUserTurnCost: (client, sessionId, clientId, preSend) => refreshMediaUserTurnCost(client, sessionId, clientId, preSend),
+      priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
+        approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
+      providerName: () => '腾讯云 TokenHub',
+    };
+    await recordByokMediaValueWith(ports, {
+      db, target: { sessionId: 's1', clientId: 'user', key: 'invocation-1', modelName: 'Google 生图 v4' },
+      providerId: 'byok-acme', modelId: 'byok-acme/gn', tokens: 26_000,
+    });
+    const meta = (id: string) => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get(id) ?? 'null'));
+    expect(meta('answer')).toMatchObject({
+      userTurnCost: { amount: 1.78, currency: 'CNY' },
+      userTurnCostIsEstimate: true,
+      turnUsageDetails: { additionalCosts: [cny(0.26)] },
+    });
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1', clientId: 'user',
+      mediaValueEstimates: [expect.objectContaining({ amount: 0.26, currency: 'CNY', kind: 'value-estimate' })],
+    }), expect.anything());
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1', clientId: 'answer',
+      userTurnMoney: expect.objectContaining({ amount: 1.78, currency: 'CNY' }),
+      turnUsageDetails: expect.objectContaining({
+        additionalCosts: [expect.objectContaining({ amount: 0.26, currency: 'CNY', kind: 'value-estimate' })],
+      }),
+    }), expect.anything());
+
+    insertCostMessage(sqlite, { id: 'legacy-user', role: 'user', createdAt: 10,
+      agentMeta: { mediaValueEstimates: [cny(0.26)] } });
+    insertCostMessage(sqlite, { id: 'legacy-answer', role: 'assistant', createdAt: 11,
+      agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    registerMessageIpc();
+    const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as Array<{ id: string; agentMeta: unknown }>;
+    expect(rows.find(row => row.id === 'legacy-answer')?.agentMeta).toMatchObject({
+      userTurnCost: { amount: 1.78, currency: 'CNY' },
+      userTurnCostIsEstimate: true,
+      turnUsageDetails: { additionalCosts: [cny(0.26)] },
+    });
   });
 
   it('returns the recorded task token total only for the task breakdown', async () => {
@@ -4392,6 +4508,7 @@ describe('local-db:messages:nav-index', () => {
         id: 'u-img',
         preview: '',
         attachmentsOnly: 1,
+        attachmentKind: 'image',
         sender: { createdAt: new Date(2800).toISOString() },
         isOwn: true,
       },
@@ -5056,6 +5173,84 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([
+    { count: 3, toolCount: 2000 },
+    { count: 4, toolCount: 2001 },
+  ])('keeps $count manually merged quote-only inputs as context before $toolCount tool rows', async ({ count, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const clientIds = ['first', 'second', 'third', 'fourth'].slice(0, count);
+      const items = clientIds.map(clientId => {
+        const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n'.repeat(count - 1));
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['first']);
+      expect(handoff).toContain('[User]\n' + clientIds.map(clientId => '> Quoted ' + clientId).join('\n\n'));
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps two manually merged quote-only inputs when the first contains two quotes', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = [
+        { clientId: 'pair', quotes: ['First', 'Second'] },
+        { clientId: 'single', quotes: ['Third'] },
+      ].map(({ clientId, quotes }) => {
+        const text = formatQuotesForSend(quotes.map(quote => ({ text: quote })), '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      expect(items.map(item => item.autoReviewUserText)).toEqual(['', '']);
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['pair']);
+      expect(handoff).toContain('[User]\n> First\n\n> Second\n\n> Third');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
   it.each([1998, 2100].flatMap(toolCount => [
     { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
     { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
@@ -5191,6 +5386,7 @@ describe('attachment-only replay receipt', () => {
     { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
     { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
     { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'two quotes with a merge separator for three messages', content: quotePair, receipt: '\n\n\n\n' },
     { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
     { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
     { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },

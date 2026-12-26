@@ -6,11 +6,12 @@ import { taskInboxWakeAt } from "@cindy/maker-shared/live-task-priority";
 import { useAuth } from "@/auth/AuthContext";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { readHomeTaskFilterMetadata, subscribeHomeTaskFilterMetadata, type HomeTaskFilterMetadata } from "@/session/homeTaskFilterMetadata";
+import { collectOrcaLeadsWithRunningWorkers, createOrcaWorkerRunningReader } from "@/session/orcaLeadRunning";
 import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { RemoteSession } from "@/session/types";
 import { homeNavigationOwner } from "@/session/useHomeMode";
-import { startForegroundTaskActivity } from "./foregroundTaskActivity";
+import { forgetForegroundTaskActivity, startForegroundTaskActivity } from "./foregroundTaskActivity";
 import {
   createMobileLiveActivityScopeMatcher,
   projectAgentActivity,
@@ -218,6 +219,7 @@ export function AgentActivityBridge() {
   const refreshRoster = useRef<() => void>(() => {});
   useEffect(() => {
     const write = native?.updateForeground?.bind(native);
+    if (!isAuthenticated) forgetForegroundTaskActivity();
     if (
       !write ||
       !scope ||
@@ -248,6 +250,7 @@ export function AgentActivityBridge() {
         url: (deviceId, sessionId) => Linking.createURL(`/sessions/${encodeURIComponent(sessionId)}`, { queryParams: { deviceId } }),
         rootUrl: Linking.createURL("/"),
         ongoingOnly: isAndroid,
+        memoryKey: registrationKey,
         write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
       });
     };
@@ -331,10 +334,13 @@ export function AgentActivityBridge() {
         (session) => !!session.deviceLinkDeviceId && isDeviceOnline(session.deviceLinkDeviceId),
       );
       const onlineRows = new Set(online);
+      const canReadSignals = (session: RemoteSession) =>
+        onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation;
+      const leadsWithRunningWorkers = collectOrcaLeadsWithRunningWorkers(sessions.filter(canReadSignals), createOrcaWorkerRunningReader(remoteSessionStore, () => false));
       const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
         sessions,
         remoteSessionStore,
-        (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
+        canReadSignals,
       );
       const projected = projectAgentActivity(
         online,
@@ -361,6 +367,7 @@ export function AgentActivityBridge() {
           scope: currentScope,
           ongoingOnly: isAndroid,
           isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
+          hasRunningWorker: (session) => leadsWithRunningWorkers.has(session.id),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
           projectAliases: aliases,

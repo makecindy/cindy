@@ -1,3 +1,5 @@
+import { commentAnchor, type Side } from './commentAnchor';
+import type { ReviewAnchor } from '../ReviewComments';
 import { CHAT_CODE_CLASS } from '@/components/chat/chatChrome';
 import { Button } from '@/components/ui/button';
 import { useEffect, useMemo, useRef } from 'react';
@@ -125,26 +127,30 @@ function HunkActionPill({
   );
 }
 
+type CommentGutter = (line: DiffLine, side: Side) => React.ReactNode;
+
 function UnifiedLineRow({
   line,
   html,
   inlineRanges,
   noNewlineLabel,
+  gutter,
   wordWrap,
 }: {
   line: DiffLine;
   html?: string;
   inlineRanges?: readonly InlineDiffRange[];
   noNewlineLabel: string;
+  gutter?: CommentGutter;
   wordWrap: boolean;
 }) {
   return (
     <div className={cn('flex min-h-[20px] w-full', lineClass(line.type))}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        <span className="text-11">{line.oldLineNumber ?? ''}</span>
+        <span className="text-11">{gutter ? gutter(line, 'old') : line.oldLineNumber ?? ''}</span>
       </span>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        <span className="text-11">{line.newLineNumber ?? ''}</span>
+        <span className="text-11">{gutter ? gutter(line, 'new') : line.newLineNumber ?? ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{prefix(line.type)}</span>
       <CodeContent line={line} html={html} inlineRanges={inlineRanges} noNewlineLabel={noNewlineLabel} wordWrap={wordWrap} />
@@ -159,6 +165,7 @@ function SplitLineRow({
   highlights,
   inlineDiffs,
   noNewlineLabel,
+  gutter,
   wordWrap,
 }: {
   hunkIndex: number;
@@ -167,11 +174,13 @@ function SplitLineRow({
   highlights: ReadonlyMap<string, string>;
   inlineDiffs: ReadonlyMap<string, readonly InlineDiffRange[]>;
   noNewlineLabel: string;
+  gutter?: CommentGutter;
   wordWrap: boolean;
 }) {
   return (
     <div className="grid min-h-[20px] w-full grid-cols-2">
       <SplitCell
+        gutter={gutter}
         cell={left}
         side="left"
         html={left ? highlights.get(highlightLineKey(hunkIndex, left.originalLineIndex)) : undefined}
@@ -180,6 +189,7 @@ function SplitLineRow({
         wordWrap={wordWrap}
       />
       <SplitCell
+        gutter={gutter}
         cell={right}
         side="right"
         html={right ? highlights.get(highlightLineKey(hunkIndex, right.originalLineIndex)) : undefined}
@@ -197,6 +207,7 @@ function SplitCell({
   html,
   inlineRanges,
   noNewlineLabel,
+  gutter,
   wordWrap,
 }: {
   cell: SplitDiffCell | null;
@@ -204,9 +215,12 @@ function SplitCell({
   html?: string;
   inlineRanges?: readonly InlineDiffRange[];
   noNewlineLabel: string;
+  gutter?: CommentGutter;
   wordWrap: boolean;
 }) {
   const line = cell?.line ?? null;
+  const column = side === 'left' ? 'old' : 'new';
+  const number = side === 'left' ? line?.oldLineNumber : line?.newLineNumber;
   const isEmpty = !line;
   const className = isEmpty
     ? 'bg-[var(--surface)] text-[var(--text-tertiary)]'
@@ -214,7 +228,7 @@ function SplitCell({
   return (
     <div className={cn('flex min-w-0 overflow-hidden border-r border-[var(--border-default)]', className)}>
       <span className="w-[3.5rem] shrink-0 select-none border-r border-[var(--border-default)] px-2 text-right text-[var(--diff-line-num)]">
-        <span className="text-11">{line ? side === 'left' ? line.oldLineNumber ?? '' : line.newLineNumber ?? '' : ''}</span>
+        <span className="text-11">{line && gutter ? gutter(line, column) : number ?? ''}</span>
       </span>
       <span className="w-5 shrink-0 select-none text-center">{line ? prefix(line.type) : ''}</span>
       {line ? (
@@ -227,6 +241,7 @@ function SplitCell({
             html={html}
             inlineRanges={inlineRanges}
             noNewlineLabel={noNewlineLabel}
+            side={column}
             compact
             splitScrollable
             wordWrap={wordWrap}
@@ -244,6 +259,7 @@ function CodeContent({
   html,
   inlineRanges,
   noNewlineLabel,
+  side,
   compact = false,
   splitScrollable = false,
   wordWrap,
@@ -252,6 +268,7 @@ function CodeContent({
   html?: string;
   inlineRanges?: readonly InlineDiffRange[];
   noNewlineLabel: string;
+  side?: Side;
   compact?: boolean;
   splitScrollable?: boolean;
   wordWrap: boolean;
@@ -276,11 +293,11 @@ function CodeContent({
       wordWrap ? 'flex-1 whitespace-pre-wrap break-words' : !splitScrollable && 'whitespace-pre',
       compact ? 'pr-3' : 'pr-4',
     )}>
-      {htmlContent ? (
+      <span data-review-code={line.index} data-side={side}>{htmlContent ? (
         <code className="font-mono" dangerouslySetInnerHTML={htmlContent} />
       ) : (
         line.content
-      )}
+      )}</span>
       {line.noTrailingNewLine && (
         <span className="ml-2 select-none text-[var(--text-tertiary)]">{noNewlineLabel}</span>
       )}
@@ -289,6 +306,7 @@ function CodeContent({
 }
 
 function renderRow({
+  comment,
   row,
   hunkAction,
   hunkActions,
@@ -297,6 +315,7 @@ function renderRow({
   noNewlineLabel,
   wordWrap,
 }: {
+  comment?: (row: Exclude<DiffRenderRow, { type: 'separator' }>) => CommentGutter;
   row: DiffRenderRow;
   hunkAction?: HunkAction;
   hunkActions?: HunkAction[];
@@ -306,10 +325,12 @@ function renderRow({
   wordWrap: boolean;
 }) {
   if (row.type === 'separator') return <HunkSeparator count={row.count} />;
+  const gutter = comment?.(row);
   if (row.type === 'line') {
     return (
-      <div className="relative overflow-visible">
+      <div data-review-hunk={row.hunk.index} className="relative overflow-visible">
         <UnifiedLineRow
+          gutter={gutter}
           line={row.line}
           html={highlights.get(highlightLineKey(row.hunk.index, row.originalLineIndex))}
           inlineRanges={inlineDiffs.get(highlightLineKey(row.hunk.index, row.originalLineIndex))}
@@ -321,8 +342,9 @@ function renderRow({
     );
   }
   return (
-    <div className="relative overflow-visible">
+    <div data-review-hunk={row.hunk.index} className="relative overflow-visible">
       <SplitLineRow
+        gutter={gutter}
         hunkIndex={row.hunk.index}
         left={row.left}
         right={row.right}
@@ -337,6 +359,7 @@ function renderRow({
 }
 
 export function PlainUnifiedDiff({
+  onComment,
   diff,
   hunkAction,
   hunkActions,
@@ -347,6 +370,7 @@ export function PlainUnifiedDiff({
   onImagePreviewLoad,
   onOpenFile,
 }: {
+  onComment?: (anchor: ReviewAnchor) => void;
   diff: FileDiff;
   hunkAction?: HunkAction;
   hunkActions?: HunkAction[];
@@ -377,6 +401,29 @@ export function PlainUnifiedDiff({
     [rows, useHorizontalMinWidth, viewMode],
   );
   const noNewlineLabel = t('rightSidebar.review.noNewlineAtEof');
+  const comment = onComment ? (row: Exclude<DiffRenderRow, { type: 'separator' }>): CommentGutter => (line, side) => {
+    const number = side === 'old' ? line.oldLineNumber : line.newLineNumber;
+    if (number == null) return null;
+    const label = t('rightSidebar.review.addComment') + ' · '
+      + t(side === 'old' ? 'rightSidebar.review.oldSide' : 'rightSidebar.review.newSide') + ' ' + number;
+    return (
+      <Tip text={label}>
+        <button type="button" className="group/comment relative w-full cursor-pointer text-right hover:underline"
+          aria-label={label} onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            if (!parentRef.current) return;
+            const anchor = commentAnchor(diff, row.hunk, line, side, parentRef.current);
+            if (anchor) {
+              window.getSelection()?.removeAllRanges();
+              onComment(anchor);
+            }
+          }}>
+          <Plus aria-hidden size={11} className="absolute -left-1 top-1 hidden group-hover/comment:block group-focus-visible/comment:block" />
+          {number}
+        </button>
+      </Tip>
+    );
+  } : undefined;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => parentRef.current,
@@ -452,7 +499,7 @@ export function PlainUnifiedDiff({
                 className="absolute left-0 top-0 w-full overflow-visible"
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                {renderRow({ row, hunkAction, hunkActions, highlights, inlineDiffs, noNewlineLabel, wordWrap })}
+                {renderRow({ row, comment, hunkAction, hunkActions, highlights, inlineDiffs, noNewlineLabel, wordWrap })}
               </div>
             );
           })}
@@ -476,7 +523,7 @@ export function PlainUnifiedDiff({
       >
         {rows.map((row) => (
           <div key={`${diff.id}-${row.key}`} className="overflow-visible">
-            {renderRow({ row, hunkAction, hunkActions, highlights, inlineDiffs, noNewlineLabel, wordWrap })}
+            {renderRow({ row, comment, hunkAction, hunkActions, highlights, inlineDiffs, noNewlineLabel, wordWrap })}
           </div>
         ))}
       </div>

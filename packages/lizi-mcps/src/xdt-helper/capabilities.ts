@@ -12,7 +12,7 @@ export interface CapabilityEntry {
 }
 
 const CROSS_DEVICE_DEV_TEST_GUIDE =
-  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限，开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
+  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限；新会话使用当前设置，支持自动更新的运行中会话会在空闲或下一轮时同步，不支持的会话需新建会话后生效；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
 
 export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
@@ -52,7 +52,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     detail: [
       '【状态】用 get_capabilities({scope:"runtime", server:"cindy_computer"}) 查询当前任务的工具状态。按宿主返回的状态和原因说明；仅凭工具缺失无法判断开关、驱动或系统权限。工具可用时，用 cindy_computer 的 status 和 check_permissions 查看驱动及权限。不要用 osascript 按键、cliclick、CGEvent 脚本或 cua-driver CLI 代替。',
       '【设置】需要用户检查时，调用 get_settings_link(page="computer-use")，展示返回的任务电脑 Markdown 链接。位置是「设置 → 自动操作 → 自动操作电脑」（Settings → Automation → Computer automation）。若宿主无法生成链接，说明原因。由用户本人操作开关，并按 macOS 页面提示授予辅助功能和屏幕录制权限。',
-      '【开启之后】Codex 任务的工具桥会自动刷新;Claude Code 任务的 MCP 列表在任务启动时固定,开启后让用户再发一条消息或新建任务,然后用 cindy_computer 的 list_tools 确认它已出现,再继续。',
+      '【开启之后】新会话使用当前设置；支持自动更新的运行中会话会在空闲或下一轮时自动同步。开启后让用户先等当前轮结束或在空闲时自动同步；若当前会话不支持自动更新，再让用户新建会话，然后用 cindy_computer 的 list_tools 确认它已出现，再继续。',
       '【能做什么】list_windows / get_window_state 读窗口与无障碍树和截图,click / set_value / type_text / press_key / hotkey / scroll 操作目标窗口。Electron 与网页里的文本用 set_value;iOS 模拟器窗口不接受合成输入,用 xcrun simctl 或 AXe;有人正在用电脑时前台输入会被拒(USER_INPUT_ACTIVE),此时先改走后台(后台点击、菜单、set_value、文件或命令行),都不行才等待或询问;锁屏类快捷键被拒(HOTKEY_BLOCKED)。',
       CROSS_DEVICE_DEV_TEST_GUIDE,
     ].join(' '),

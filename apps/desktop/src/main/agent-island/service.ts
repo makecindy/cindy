@@ -411,6 +411,17 @@ function isOrcaWorkerForActivity(sessionId: string): boolean {
   return isKnownOrcaWorkerSession(sessionId) || isPersistedOrcaWorkerSessionSync(sessionId);
 }
 
+interface AgentIslandOrcaWorkerSource {
+  leadOf(workerSessionId: string): Promise<string | null>;
+  runningRemoteLeads(): Iterable<string>;
+}
+
+let orcaWorkerSource: AgentIslandOrcaWorkerSource | null = null;
+
+export function registerAgentIslandOrcaWorkerSource(source: AgentIslandOrcaWorkerSource | null): void {
+  orcaWorkerSource = source;
+}
+
 function isLocalActivitySuppressed(sessionId: string): boolean {
   return isSessionNotificationsMutedSync(sessionId)
     || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorkerForActivity(sessionId));
@@ -436,7 +447,8 @@ export class AgentIslandService {
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
   private readonly inboxFacts = new Map<string, { stamp: string; facts: SessionInboxFacts | null }>();
-  private readonly inboxFactsLoading = new Map<string, string>();
+  private readonly inboxFactsLoading = new Map<string, { stamp: string; token: number }>();
+  private inboxFactsReadSeq = 0;
   private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private sidebarVisibility: {
     hiddenSessionIds: Set<string>;
@@ -488,6 +500,8 @@ export class AgentIslandService {
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly handedOffUnreadIds = new Set<string>();
   private readonly restoredAwaitingQuestions = new Map<string, number>();
+  private readonly orcaWorkerLeads = new Map<string, string | null>();
+  private readonly orcaWorkerLeadsLoading = new Set<string>();
   private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
@@ -1173,6 +1187,7 @@ export class AgentIslandService {
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
     clearTimeout(this.restoredAwaitingTimer);
+    this.orcaWorkerLeads.clear();
     this.userPromptRollbackTokens.clear();
     this.deferredCompletions.clear();
     for (const sessionId of this.deferredRemoteAuthErrors.keys()) {
@@ -1451,7 +1466,7 @@ export class AgentIslandService {
       hydrated.sessionId,
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
-    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
+    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt);
     if (changed && !isRealAutomationOrigin(debugMeta.origin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
@@ -2119,7 +2134,8 @@ export class AgentIslandService {
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
     if (!patched && !sidebarChanged) {
-      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)) this.notifyTaskOverview();
+      if (this.state.remoteUnreadTerminals.has(sessionId) || this.restoredAwaitingQuestions.has(sessionId)
+        || this.leadsWithRunningWorkers().has(sessionId)) this.notifyTaskOverview();
       return;
     }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
@@ -2442,7 +2458,7 @@ export class AgentIslandService {
   getForegroundTaskActivity() {
     const startup = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
       && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted : undefined;
-    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), {
+    const summary = projectHostTaskActivity(this.getPhoneTaskOverview(), {
       includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: [...startup?.awaitingAnswer ?? [], ...this.restoredAwaitingQuestionTasks()],
     });
     const key = JSON.stringify(summary);
@@ -2469,9 +2485,54 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now).filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId))], now);
+    const extra = new Map([...this.leadRunningRows(now), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
+    for (const row of rows) extra.delete(row.sessionId);
+    this.refreshInboxFacts([...rows, ...extra.values()], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
+  }
+
+  getPhoneTaskOverview(): AgentIslandSessionSnapshot[] {
+    const rows = this.getLocalTaskOverview();
+    const now = Date.now();
+    const leads = this.leadRunningRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
+      && !rows.some((row) => row.sessionId === sessionId));
+    return [...rows, ...keepInboxCountedTasks(leads, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)];
+  }
+
+  handleOrcaWorkerChanged(leadSessionId: string): void {
+    for (const [worker, lead] of this.orcaWorkerLeads) if (lead === leadSessionId) this.orcaWorkerLeads.delete(worker);
+    this.notifyTaskOverview();
+  }
+
+  private leadRunningRows(now: number): AgentIslandSessionSnapshot[] {
+    return [...this.leadsWithRunningWorkers()].flatMap((sessionId) => {
+      if (this.archivedSessionIds.has(sessionId) || isLocalActivitySuppressed(sessionId)) return [];
+      if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
+      return [{ sessionId, phase: 'running', attention: false, lastActivityAt: now,
+        title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot];
+    });
+  }
+
+  private leadsWithRunningWorkers(): Set<string> {
+    const leads = new Set(orcaWorkerSource?.runningRemoteLeads() ?? []);
+    for (const [sessionId, session] of this.state.sessions) {
+      if (!session.running || session.sourceDeviceId !== null || !isOrcaWorkerForActivity(sessionId)) continue;
+      const lead = this.orcaWorkerLeads.get(sessionId);
+      if (lead) leads.add(lead);
+      else if (lead === undefined) this.resolveOrcaWorkerLead(sessionId);
+    }
+    return leads;
+  }
+
+  private resolveOrcaWorkerLead(sessionId: string): void {
+    const source = orcaWorkerSource;
+    if (!source || this.orcaWorkerLeadsLoading.has(sessionId)) return;
+    this.orcaWorkerLeadsLoading.add(sessionId);
+    void source.leadOf(sessionId).then((lead) => {
+      this.orcaWorkerLeads.set(sessionId, lead);
+      if (lead) this.notifyTaskOverview();
+    }, () => undefined).finally(() => this.orcaWorkerLeadsLoading.delete(sessionId));
   }
 
   private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
@@ -2483,18 +2544,19 @@ export class AgentIslandService {
       const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
       const cached = this.inboxFacts.get(row.sessionId);
       if (cached?.facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(cached.facts, cached.facts.autoRuns, now));
-      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId) === stamp) continue;
-      this.inboxFactsLoading.set(row.sessionId, stamp);
+      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId)?.stamp === stamp) continue;
+      const token = ++this.inboxFactsReadSeq;
+      this.inboxFactsLoading.set(row.sessionId, { stamp, token });
       void readSessionInboxFacts(row.sessionId)
         .then((facts) => {
-          if (this.inboxFactsLoading.get(row.sessionId) !== stamp) return;
+          if (this.inboxFactsLoading.get(row.sessionId)?.token !== token) return;
           this.inboxFactsLoading.delete(row.sessionId);
           const previous = this.inboxFacts.get(row.sessionId);
           this.inboxFacts.set(row.sessionId, { stamp, facts });
           if (JSON.stringify(previous?.facts ?? null) !== JSON.stringify(facts)) this.notifyTaskOverview();
         })
         .catch((err) => {
-          if (this.inboxFactsLoading.get(row.sessionId) === stamp) this.inboxFactsLoading.delete(row.sessionId);
+          if (this.inboxFactsLoading.get(row.sessionId)?.token === token) this.inboxFactsLoading.delete(row.sessionId);
           log.warn('session inbox facts load failed', {
             sessionId: row.sessionId,
             error: err instanceof Error ? err.message : String(err),
@@ -2527,7 +2589,8 @@ export class AgentIslandService {
     }
     const cached = this.inboxFacts.get(sessionId);
     if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
+    const hadLoading = this.inboxFactsLoading.delete(sessionId);
+    const hadCachedOrLoading = Boolean(cached) || hadLoading;
     if (policyChanged) {
       this.publish();
     } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {

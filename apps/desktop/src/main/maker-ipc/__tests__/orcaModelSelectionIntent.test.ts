@@ -17,6 +17,7 @@ import { withScheduledModelDispatch } from '../../remote-agent/controller/schedu
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
 import { prepareImFreshStart } from '../imFreshStartPreparation';
+import { resolveModelGroupWithRemoteRecheck } from '../../model-groups/remoteRecheckCore';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -131,6 +132,7 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     runProviderGroupBeforeSend,
     prepareImFreshStart,
+    resolveModelGroupWithRemoteRecheck,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },
@@ -203,6 +205,44 @@ describe('Worker model-group account handoff', () => {
     expect(h.performSessionAgentSwitch).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining(axes));
     expect(h.settleAppliedModelChoice).toHaveBeenCalledExactlyOnceWith('worker-s1');
     expect(h.keepSessionTaskChoice).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks remote sources before failing a worker model-group switch', async () => {
+    let remoteReady = false;
+    const refreshAutoModelGroupRoutes = vi.fn(async (options?: { waitRemote?: boolean; forceRemote?: boolean }) => {
+      if (options?.forceRemote) remoteReady = true;
+    });
+    const resolve = vi.fn(async () => (remoteReady
+      ? { outcome: 'routed' as const, route: { agentKind: 'codex' as const, model: 'target', providerId: 'provider', accountId: 'next', effort: 'high' } }
+      : { outcome: 'unavailable' as const, groupName: 'group', trace: [{
+          agentKind: 'codex' as const, providerId: 'remote', model: 'target', agentDeviceId: 'studio', state: 'skipped' as const, why: 'unavailable' as const,
+        }] }));
+    const performSessionAgentSwitch = vi.fn(async () => ({ switched: true }));
+    const settleAppliedModelChoice = vi.fn();
+    const keepSessionTaskChoice = vi.fn();
+    const bindModelGroupSession = vi.fn();
+    const setWorkerRuntime = compile(workerRuntimeAdapter, {
+      ...axisCatalogBindings(),
+      captureOrcaTaskAuthority: async () => ({ assertCurrent: async () => {} }),
+      orcaTeamService: { resolveWorkerSession: async () => ({ ok: true, sessionId: 'worker-s1', workerId: 'w1' }) },
+      orcaRemoteWorkersForHost: undefined,
+      getSessionRowSnapshot: async () => ({ agentKind: 'codex' }),
+      getSessionRuntimeControlSnapshot: () => ({ generation: 1 }),
+      sessionRuntimeGenerationMatches: () => true,
+      refreshAutoModelGroupRoutes,
+      desktopModelGroupRuntime: { resolver: { resolve }, refreshAutoModelGroupRoutes },
+      withSendToSessionLock, readSessionBoundSubscriptionAccount: () => 'previous',
+      getMaker: () => ({ getSession: () => undefined }), isSessionInTurn: () => false,
+      modelChoiceStore: { read: async () => ({ choice: { kind: 'applied' } }) }, settleAppliedModelChoice,
+      resolveCatalogRuntimeAxes, modelGroupCandidateKey, performSessionAgentSwitch,
+      routedLocalAccountStep: vi.fn(), keepSessionTaskChoice, bindModelGroupSession,
+      recordUserSessionRuntimeMutation: () => 2,
+    });
+    expect(await setWorkerRuntime({ callerLeadSessionId: 'lead', workerId: 'w1', patch: { modelGroup: 'group' } }))
+      .toMatchObject({ ok: true, status: 'applied', modelGroup: 'group' });
+    expect(refreshAutoModelGroupRoutes).toHaveBeenCalledWith({ waitRemote: true, forceRemote: true });
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(performSessionAgentSwitch).toHaveBeenCalledOnce();
   });
 });
 

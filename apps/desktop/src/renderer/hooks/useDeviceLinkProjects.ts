@@ -116,7 +116,7 @@ export function useDeviceLinkProjects(
     const pending = pendingRemovalsRef.current.get(deviceId);
     const previous = snapshot?.rows?.filter(row => !pending?.has(row.path));
     commitRows(deviceId, previous ?? []);
-    setRequestState({ deviceId, status: previous ? 'ready' : 'loading', error: null });
+    setRequestState({ deviceId, status: previous?.length ? 'ready' : 'loading', error: null });
     void loadDeviceLinkExistingProjects(deviceId)
       .then((list) => {
         if (cancelled || requestIdRef.current !== requestId || snapshot !== recentProjectsSnapshot(deviceId)) return;
