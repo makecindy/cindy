@@ -1408,7 +1408,7 @@ function scheduleControlledRetryAfterBackoff(
   const timer = setTimeout(() => {
     if (controlledRetryTimers.get(retryKey) === timer) controlledRetryTimers.delete(retryKey);
     enqueueControlledRetry(retryKey, work);
-  }, Math.max(0, delayMs));
+  }, Math.max(0, Math.ceil(delayMs)));
   (timer as unknown as { unref?: () => void })?.unref?.();
   controlledRetryTimers.set(retryKey, timer);
 }

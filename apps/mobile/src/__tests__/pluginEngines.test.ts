@@ -1099,6 +1099,33 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it('rounds fractional controlled retry delays up to the next millisecond', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-07T00:00:00.000Z'));
+    setMobileAuthOwner('acct-fractional-backoff');
+    try {
+      const timeoutError = () => Object.assign(new Error('[DEVICE_LINK_TIMEOUT] slow'), { code: 'DEVICE_LINK_TIMEOUT' });
+      const invoke = vi.fn(async () => { throw timeoutError(); }) as unknown as RemoteInvoke;
+      await loadControlledPluginEngines('host-a', 'studio', invoke, { force: true, isActive: () => false });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      const monoNow = performance.now();
+      const perfSpy = vi.spyOn(performance, 'now').mockReturnValue(monoNow + 0.5);
+      const delays: number[] = [];
+      const fakeSetTimeout = globalThis.setTimeout;
+      const timerSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+        delays.push(delay ?? 0);
+        return fakeSetTimeout(fn, delay, ...args);
+      }) as typeof setTimeout);
+      await loadControlledPluginEngines('host-a', 'studio', invoke, { isActive: () => true });
+      expect(delays).toContain(5000);
+      timerSpy.mockRestore();
+      perfSpy.mockRestore();
+    } finally {
+      setMobileAuthOwner(null);
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['locations', false],
     ['catalog', false],
