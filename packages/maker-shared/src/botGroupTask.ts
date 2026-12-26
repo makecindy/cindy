@@ -143,18 +143,28 @@ function isPriceBeforeUrl(token: string): boolean {
   return /^\$\d/.test(token) && /https?:\/\//i.test(token) && !/\\[a-zA-Z\\]/.test(token);
 }
 
+function replyDollarMathEnd(input: string, index: number, delimiter: string): number | undefined {
+  const body = /((?:\\[^`]|[^\\`$])+)(\$+)/y;
+  body.lastIndex = index + delimiter.length;
+  const match = body.exec(input);
+  if (!match || match[2] !== delimiter || !/\S/.test(match[1])) return undefined;
+  if (delimiter === '$' && (/^\s|\s$/.test(match[1]) || /\d/.test(input.charAt(body.lastIndex)))) return undefined;
+  return body.lastIndex;
+}
+
 function indexReplyDollarMath(input: string, tokens: RegExp, ends: Map<number, number>): void {
   for (let match; (match = tokens.exec(input)); ) {
-    const { 0: token, index } = match;
-    if (/^https?:\/\//i.test(token)) {
-      const label = token.indexOf('[', token.lastIndexOf(']') + 1);
+    const { 0: opener, index } = match;
+    if (/^https?:\/\//i.test(opener)) {
+      const label = opener.indexOf('[', opener.lastIndexOf(']') + 1);
       if (label >= 0) tokens.lastIndex = index + label;
       continue;
     }
-    if (!token.startsWith('$')) continue;
-    tokens.lastIndex = index + 1;
+    if (!opener.startsWith('$')) continue;
+    const end = replyDollarMathEnd(input, index, opener);
+    if (end === undefined) continue;
+    const token = input.slice(index, end);
     if (isPriceBeforeUrl(token) || token.lastIndexOf('[') > token.lastIndexOf(']')) continue;
-    const end = index + token.length;
     const target = token.lastIndexOf('](');
     if (target >= 0) {
       const label = token.lastIndexOf('[', target);
@@ -182,7 +192,7 @@ function replyDelimiterEnds(input: string, tokens: RegExp): Map<number, number> 
     }
     ticks.set(token.length, index);
   }
-  const delimiters = /\\[\\$()\[\]`]|`+|[$()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
+  const delimiters = /\\[\\$()\[\]`]|`+|\$+|[()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
   if (input.includes('$') && input.includes('](')) indexReplyDollarMath(input, tokens, ends);
   if (input.includes('\\(') || input.includes('\\[')) {
     const targets = input.includes('](') ? new Map(ends) : undefined;
@@ -193,11 +203,12 @@ function replyDelimiterEnds(input: string, tokens: RegExp): Map<number, number> 
     for (let match; (match = delimiters.exec(input)); ) {
       const { 0: token, index } = match;
       if (token.startsWith('`')) {
+        const close = ends.get(index);
+        if (close === undefined) continue;
         beforeLabels.length = 0;
         mathStarts.clear();
-        const close = ends.get(index);
-        if (close !== undefined) delimiters.lastIndex = close + token.length;
-      } else if (token === '$' && !mathStarts.size) {
+        delimiters.lastIndex = close + token.length;
+      } else if (token.startsWith('$') && !mathStarts.size) {
         const close = ends.get(index);
         if (close !== undefined) delimiters.lastIndex = close + 1;
       } else if (token === '[' && targets?.has(index)) {
@@ -240,7 +251,7 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
     } else if (token.startsWith('`')) {
       const close = ends.get(index);
       if (destination < 0 && close !== undefined) delimiters.lastIndex = close + token.length;
-    } else if (destination < 0 && (token === '$' || token === '\\(' || token === '\\[')) {
+    } else if (destination < 0 && (token.startsWith('$') || token === '\\(' || token === '\\[')) {
       const close = ends.get(index);
       if (close !== undefined) delimiters.lastIndex = close + 1;
     } else if (token === ']' && input[index + 1] === '(') {
@@ -299,7 +310,7 @@ function plainReplyLine(input: string): string {
   let cursor = 0;
   let afterUrl = -1;
   const tokens =
-    /https?:\/\/(?:(?!\]\(|https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\(|https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$+|!?\[|\]|`+/gi;
   const ends = replyDelimiterEnds(scanWithMaskedUrlDollars, tokens);
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
@@ -340,12 +351,16 @@ function plainReplyLine(input: string): string {
       }
     }
     if (token.startsWith('$')) {
-      if (isPriceBeforeUrl(token) || closesInsideReplySpan(token, index, ends)) {
-        parts.push('$');
-        cursor = index + 1;
-        continue;
+      const end = replyDollarMathEnd(scanWithMaskedUrlDollars, index, token);
+      if (end !== undefined) {
+        const formula = input.slice(index, end);
+        if (!isPriceBeforeUrl(formula) && !closesInsideReplySpan(formula, index, ends)) {
+          parts.push(keep(formula));
+          cursor = end;
+          continue;
+        }
       }
-      parts.push(keep(token));
+      parts.push(token);
       continue;
     }
     if (token === '\\`' || token === '\\\\') {

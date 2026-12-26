@@ -246,6 +246,36 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    "\\[\\begin{matrix}1\\\\2\\end{matrix}\\text{``x''}\\]",
+    "\\(\\text{`x'}=\\begin{pmatrix}a\\\\b\\end{pmatrix}\\)",
+    "\\[f[i](t)=a\\\\b+\\text{``x'}\\]",
+  ])('keeps unmatched TeX quotes inside a backslash formula (case %#)', (formula) => {
+    expect(botGroupLiveTaskReplyLine('Vector ' + formula + '. [end](doc)')).toBe('Vector ' + formula + '. end');
+  });
+
+  it('still ends a pending formula at a paired code span', () => {
+    expect(botGroupLiveTaskReplyLine('\\[a=``x__y`` [docs](guide) **end**\\]')).toBe('\\[a=x__y docs end\\]');
+  });
+
+  it.each([
+    ['$$$x$$$+[docs](guide)=$y$', '$$$x$$$+docs=$y$'],
+    ['$$$x$$$+[docs](' + 'guide/'.repeat(20) + ')=$y$', '$$$x$$$+docs=$y$'],
+    ['$$$x__y$$$+![fig](v(2))=$$ z__w $$', '$$$x__y$$$+fig=$$ z__w $$'],
+    ['$$$$ x__y $$$$+[docs](ref)=$$$a**b$$$', '$$$$ x__y $$$$+docs=$$$a**b$$$'],
+    ['$$$P[X](<0)$$$ [docs](ref) $$$Q[Y](>0)$$$', '$$$P[X](<0)$$$ docs $$$Q[Y](>0)$$$'],
+    ['$$$x__y$$ [docs](ref)', '$$$xy$$ docs'],
+    ['$$x__y$$$ [docs](ref)', '$$xy$$$ docs'],
+    ['$x__y$$ [docs](ref)', '$xy$$ docs'],
+    ['$$$x__y$$+[link](r)=$z__a$', '$$$xy$$+link=$z__a$'],
+    ['\\$$$$x__y$$$+[a](r)=$z__a$', '\\$$$$x__y$$$+a=$z__a$'],
+    ['$x__y$2 [docs](ref)', '$xy$2 docs'],
+    ['$$$x__y$$$2 [docs](ref)', '$$$x__y$$$2 docs'],
+    ['`$$$x$$$+[docs](ref)` **ok**', '$$$x$$$+[docs](ref) ok'],
+  ])('matches complete equal-length dollar delimiters (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it.each(['$', '$$'])('keeps %s in URLs separate from math and links', (mark) => {
     const left = 'https://a.test/' + mark + 'x';
     const right = 'https://b.test/?v=' + mark + 'y';
