@@ -2807,7 +2807,13 @@ describe('adoptDbSlimmingBackup', () => {
     });
   });
 
-  it('reports auxiliary cleanup items in the completed result when no archived tasks are removed', async () => {
+  it.each([
+    { archived: 0, includeActiveTasks: false, messages: 0, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: false, messages: 1, auxiliary: 3 },
+    { archived: 1, includeActiveTasks: true, messages: 3, auxiliary: 2 },
+  ])('reports auxiliary cleanup with archived=$archived and includeActiveTasks=$includeActiveTasks', async ({
+    archived, includeActiveTasks, messages, auxiliary,
+  }) => {
     const db = new Database(dbFilePath);
     try {
       db.exec(`
@@ -2831,15 +2837,25 @@ describe('adoptDbSlimmingBackup', () => {
       );
       insertMessage.run('m-bot-tool-old', 'c-to', 'bot-active', 'tool_result', bigOutput, 200);
       insertMessage.run('m-bot-ctx', 'c-ctx', 'bot-active', 'context_rebuild', 'rebuild', 500);
+      if (archived) {
+        db.exec(`
+          INSERT INTO sessions VALUES ('archive', 'archived', 'desktop', 400);
+          INSERT INTO subagent_runs VALUES ('run-archive', 'archive', 'completed', 300, 300);
+          INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-archive', 'target-transcript');
+        `);
+        insertMessage.run('m-archive', 'c-archive', 'archive', 'user', 'hello', 200);
+      }
+      if (includeActiveTasks) db.exec("UPDATE sessions SET updated_at = 900 WHERE id = 'bot-active'");
     } finally {
       db.close();
     }
 
-    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 1_000, includeActiveTasks: false });
-    expect(scan.messageCount).toBe(0);
-    expect(scan.auxReclaimableCount).toBe(3);
+    const scan = readDbSlimmingScan({ dbFilePath, archivedBeforeMs: 1_000, includeActiveTasks });
+    expect(scan.messageCount).toBe(messages);
+    expect(scan.auxReclaimableCount).toBe(auxiliary);
     const req = request({
       archivedBeforeMs: 1_000,
+      includeActiveTasks,
       scannedAt: Date.now(),
       messageCount: scan.messageCount,
       estimatedMessageBytes: scan.estimatedMessageBytes,
@@ -2853,10 +2869,10 @@ describe('adoptDbSlimmingBackup', () => {
     });
     expect(outcome.result).toMatchObject({
       status: 'completed',
-      activeTaskCount: 0,
+      activeTaskCount: includeActiveTasks ? 1 : 0,
       deletedTaskCount: 0,
-      archivedTaskCount: 0,
-      messageCount: 3,
+      archivedTaskCount: archived,
+      messageCount: scan.messageCount + (scan.auxReclaimableCount ?? 0),
     });
   });
 });
