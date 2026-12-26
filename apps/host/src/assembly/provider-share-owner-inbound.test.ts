@@ -915,7 +915,6 @@ test('owner inbound assembly stays dormant with zero production importers and le
     readers.sort(),
     [
       'agent/wave4/providerShareOwnerInboundCore.ts',
-      // P7a1：联合会话适配核心仅以类型引用 Core，自身同样休眠、无生产导入方
       'agent/wave4/providerShareOwnerInboundJointCore.ts',
       'assembly/provider-share-owner-inbound.ts',
     ].map(f => path.normalize(f)),
