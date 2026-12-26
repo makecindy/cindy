@@ -188,6 +188,8 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       if (peer.unsupported !== undefined) {
         if (peer.unsupported === source.getSubscriptionIdentity?.(device, ['sessions'])) continue;
         peer.unsupported = undefined;
+        if (peer.retry !== undefined) clearTimeout(peer.retry);
+        peer.retry = undefined;
       }
       if (isFresh(device, peer)) {
         peer.staleSince = undefined;
@@ -338,12 +340,12 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     } catch (error) {
       if (peer) peer.reading = false;
       if (!current()) return;
-      if (peer && isUnsupportedQuery(error)) {
+      if (peer && !peer.report && isUnsupportedQuery(error)) {
         peer.unsupported = subscription;
-        peer.report = null;
         peer.verified = false;
-        if (peer.retry !== undefined) clearTimeout(peer.retry);
-        peer.retry = undefined;
+        peer.attemptIdentity = subscription;
+        peer.attempts = FOREGROUND_ACTIVITY_RETRY_DELAYS_MS.length;
+        retry(device);
         note('foreground activity read failed', 'unsupported', [...peers.values()].filter(row => row.unsupported !== undefined).length);
         publish();
         return;

@@ -308,7 +308,7 @@ it('keeps the same rules for the ongoing-only island on Android', async () => {
 
 const oldHost = () => new Error("[NOT_FOUND] no local IPC handler for channel 'agent-island:task-activity'");
 
-it('leaves out a computer that clearly cannot report, clears the blue dot at once and stops asking it', async () => {
+it('leaves out a computer that clearly cannot report, clears the blue dot at once and only asks it again every minute', async () => {
   const h = harness([device('a'), device('b')]);
   h.reject('a', oldHost());
   h.answer('b', report('b', 1, { waiting: 1 }));
@@ -316,9 +316,20 @@ it('leaves out a computer that clearly cannot report, clears the blue dot at onc
   expect(h.last()).toMatchObject({ status: 'attention', count: 1, attentionCount: 1 });
   receiveHostTaskActivity('b', report('b', 2, {}));
   expect(h.writes.at(-1)?.state).toBeNull();
-  await settle(180_000);
+  await settle(59_000);
   expect(h.readsOf('a')).toBe(1);
-  expect(diagnostics).toContainEqual(['foreground activity read failed', { reason: 'unsupported', count: 1 }]);
+  expect(diagnostics.filter(([, fields]) => (fields as { reason?: string }).reason === 'unsupported')).toEqual([
+    ['foreground activity read failed', { reason: 'unsupported', count: 1 }],
+  ]);
+  await settle(1_000);
+  expect(h.readsOf('a')).toBe(2);
+  const writes = h.writes.length;
+  receiveHostTaskActivity('b', report('b', 3, { running: 1 }));
+  expect(h.last()).toMatchObject({ status: 'running', count: 1 });
+  expect(h.writes).toHaveLength(writes + 1);
+  h.background();
+  await settle(180_000);
+  expect(h.readsOf('a')).toBe(2);
   h.session.dispose();
 });
 
@@ -366,10 +377,36 @@ it('writes nothing when no computer can report', async () => {
   const h = harness([device('a'), device('b')]);
   h.reject('a', oldHost());
   h.reject('b', new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'An account-owned link is required'));
-  await settle(120_000);
-  expect(h.writes).toEqual([]);
+  await settle(59_000);
   expect(h.readsOf('a')).toBe(1);
   expect(h.readsOf('b')).toBe(1);
+  await settle(120_000);
+  expect(h.writes).toEqual([]);
+  h.session.dispose();
+});
+
+it('keeps the blue dot of a computer that has reported before when it briefly answers not found', async () => {
+  const h = await twoHealthy({}, { running: 1 }, { waiting: 1 });
+  h.answer('a', report('a', 2, { running: 1 }));
+  h.reject('b', new Error('[NOT_FOUND] Host account changed'));
+  void h.session.recheck();
+  await settle();
+  expect(h.last()).toMatchObject({ status: 'attention', attentionCount: 1, count: 2 });
+  h.answer('b', report('b', 2, { waiting: 1, running: 1 }));
+  await settle(2_000);
+  expect(h.last()).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 2, count: 3 });
+  h.session.dispose();
+});
+
+it('counts a left-out computer again once it can answer on the minute retry', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.reject('a', oldHost());
+  h.answer('b', report('b', 1, { running: 1 }));
+  await settle();
+  expect(h.last()).toMatchObject({ status: 'running', count: 1 });
+  h.answer('a', report('a', 1, { waiting: 1 }));
+  await settle(60_000);
+  expect(h.last()).toMatchObject({ status: 'attention', count: 2, attentionCount: 1, runningCount: 1 });
   h.session.dispose();
 });
 
