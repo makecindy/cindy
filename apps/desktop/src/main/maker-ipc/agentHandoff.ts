@@ -1327,6 +1327,8 @@ const REPLAY_GAP_BYTES = utf8Bytes(REPLAY_GAP) + 1;
 const REPLAY_ATTACHMENT_OMITTED = '\n[Attachment references omitted]';
 
 interface ReplayEntry {
+  recovery?: 'edit' | 'check' | 'plan' | 'command' | 'background' | 'read';
+  command?: string;
   role: string;
   record?: ReplayRecord;
 }
@@ -1449,6 +1451,149 @@ interface SelectedLine {
   bytes: number;
 }
 
+function isOverflowRecovery(opts: BuildHandoffOptions): boolean {
+  return opts.reason === 'context-overflow' && opts.mode === 'full' && !opts.sqlTruncated &&
+    !opts.companion && opts.includeToolResults !== false;
+}
+
+function isRecoveryCheck(command: string): boolean {
+  const args = command.trim().split(/\s+/, 32);
+  const runner = args[0];
+  const node = runner === 'node';
+  const manager = runner === 'pnpm' || runner === 'npm' || runner === 'yarn' || runner === 'bun';
+  let i = 1;
+  if (node || manager) {
+    const option = node ? /^(?:--import|--require|--loader|-r)$/ : /^(?:--filter|-F|--workspace|-w|--dir|-C|--prefix)$/;
+    while (i < args.length) {
+      const arg = args[i]!;
+      const name = arg.split('=', 1)[0]!;
+      if (!option.test(name)) break;
+      i += arg === name ? 2 : 1;
+    }
+    if (node) return args[i] === '--test';
+    const script = args[i] === 'run' ? args[i + 1] : args[i];
+    if (script && /^(?:test|typecheck|check|lint|verify)(?::[\w.-]+)*$/.test(script)) return true;
+    if (runner !== 'pnpm' || args[i] !== 'exec') return false;
+    i++;
+  } else {
+    if (runner === 'cargo' || runner === 'go') return args[1] === 'test';
+    if (runner === 'python' || runner === 'python3') return args[1] === '-m' && (args[2] === 'pytest' || args[2] === 'unittest');
+    if (runner === 'pytest' || runner === 'unittest') return true;
+    if (runner !== 'npx') i = 0;
+  }
+  return args[i] === 'vitest' || args[i] === 'jest' || (args[i] === 'tsc' && args[i + 1] === '--noEmit');
+}
+
+function recoveryOperation(value: unknown): Pick<ReplayEntry, 'recovery' | 'command'> | undefined {
+  const content = asRecord(parseJsonObjectString(value));
+  if (!content) return;
+  const input = asRecord(content.input) ?? {};
+  const tool = typeof content.toolName === 'string' ? content.toolName.toLowerCase() : '';
+  const kind = typeof content.acpKind === 'string' ? content.acpKind.trim().toLowerCase() : '';
+  if (tool === 'bashoutput' || tool === 'taskoutput') return { recovery: 'background' };
+  if (tool === 'update_plan' && Array.isArray(input.plan)) return { recovery: 'plan' };
+  if (kind ? kind === 'read' : tool === 'read') return { recovery: 'read' };
+  if (kind ? ['edit', 'move', 'delete'].includes(kind) : FILE_EDIT_TOOL_NAMES_LOWER.has(tool)) return { recovery: 'edit' };
+  if (kind ? kind !== 'execute' : !COMMAND_TOOL_NAMES_LOWER.has(tool)) return;
+  if (input.run_in_background === true || input.background === true) return { recovery: 'background' };
+  const title = content.title ?? (kind === 'execute' ? content.toolName : undefined);
+  const command = commandTextOf(input, { title });
+  return { recovery: isRecoveryCheck(command) ? 'check' : 'command', command };
+}
+
+function overflowRecoveryIndexes(
+  entries: ReplayEntry[],
+  baseline: readonly (SelectedLine | undefined)[],
+  retainedOutcomes: Map<number, string>,
+): number[] {
+  const first = entries.findLastIndex(entry => isUserReplayRole(entry.role)) + 1;
+  const plan = entries.findLastIndex((entry, i) => i >= first && entry.recovery === 'plan');
+  type Pair = { call: number; result: number };
+  const pairs = new Map<string, Pair | null>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const id = entry.record?.toolId;
+    if (!id) continue;
+    if (i < first && entry.role === 'tool_result') {
+      pairs.delete(id);
+      continue;
+    }
+    const pair = pairs.get(id);
+    if (pair === undefined && entry.role === 'tool_use') pairs.set(id, { call: i, result: -1 });
+    else if (pair && pair.result < 0 && entry.role === 'tool_result') pair.result = i;
+    else pairs.set(id, null);
+  }
+  const inScope = (entry: ReplayEntry, i: number) => {
+    if (i >= first) return true;
+    const pair = pairs.get(entry.record?.toolId ?? '');
+    return !!pair && pair.call === i && pair.result >= first;
+  };
+  if (entries.some((entry, i) => entry.recovery === 'background' && inScope(entry, i))) return [];
+  const latest = (kind: 'edit' | 'check') => entries.findLastIndex(
+    (entry, i) => entry.recovery === kind && inScope(entry, i),
+  );
+  const edit = latest('edit');
+  const check = latest('check');
+  const priority = plan >= 0 ? [plan] : [];
+  const evidence = new Set<Pair>();
+  for (const call of [edit, check]) {
+    if (call < 0) continue;
+    const id = entries[call]!.record!.toolId;
+    const pair = id && pairs.get(id);
+    if (!pair || pair.result < 0) return [];
+    evidence.add(pair);
+  }
+  const lastFinished = new Map<'edit' | 'check' | 'nonfailedEdit', Pair>();
+  let failure: Pair | undefined;
+  for (const pair of pairs.values()) {
+    if (!pair || pair.result < first) continue;
+    const operation = entries[pair.call]!.recovery;
+    if (operation === 'edit' || operation === 'check') {
+      if (pair.result > (lastFinished.get(operation)?.result ?? -1)) lastFinished.set(operation, pair);
+    }
+    const failed = isFailedOutcome(entries[pair.result]!.record?.outcome);
+    if (operation === 'edit' && !failed && pair.result > (lastFinished.get('nonfailedEdit')?.result ?? -1)) {
+      lastFinished.set('nonfailedEdit', pair);
+    }
+    if (operation !== 'command' && operation !== 'check') continue;
+    if (pair.call === check || pair.result <= (failure?.result ?? check)) continue;
+    if (failed) failure = pair;
+  }
+  for (const pair of lastFinished.values()) evidence.add(pair);
+  if (failure) {
+    evidence.add(failure);
+    const command = entries[failure.call]!.command;
+    if (command) {
+      let retry = failure;
+      for (const pair of pairs.values()) {
+        if (!pair || pair.call <= failure.call || pair.result <= retry.result) continue;
+        if (entries[pair.call]!.command === command) retry = pair;
+      }
+      evidence.add(retry);
+    }
+  }
+  for (const { call, result } of evidence) priority.push(call, result);
+  if (!priority.length) return [];
+  let previousRead: { index: number; record: ReplayRecord; repeated: boolean } | undefined;
+  for (const [i, entry] of entries.entries()) {
+    const visible = baseline[i];
+    if (!visible || isUserReplayRole(entry.role) || entry.role === 'assistant') continue;
+    priority.push(i);
+    const record = entry.record;
+    const pair = record?.toolId && pairs.get(record.toolId);
+    if (!record || !pair || pair.result !== i || pair.call !== i - 1 || pair.call < first || !baseline[pair.call]) continue;
+    if (entries[pair.call]!.recovery !== 'read' || isFailedOutcome(record.outcome) || record.outcome === 'compacted') continue;
+    if (record.text.length >= visible.line.length || visible.line !== replayLine(record)) continue;
+    const repeated: boolean = previousRead !== undefined && i === previousRead.index + 2 &&
+      previousRead.record.text === record.text && previousRead.record.outcome === record.outcome;
+    if (repeated && previousRead?.repeated) {
+      retainedOutcomes.set(previousRead.index, `[Tool result id=${previousRead.record.toolId}; same output as preceding read]`);
+    }
+    previousRead = { index: i, record, repeated };
+  }
+  return priority;
+}
+
 function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   const latest = (role: string) => entries.findLastIndex(entry => entry.role === role && !!entry.record);
   const result = latest('tool_result');
@@ -1495,6 +1640,49 @@ function selectReplay(
   priority: readonly number[],
   prioritizeSources: boolean,
 ) {
+  const select = (indexes: readonly number[], retained?: ReadonlyMap<number, string>) =>
+    selectReplayWithinBudget(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, indexes, prioritizeSources, retained);
+  const baseline = select(priority);
+  if (priority.length || !entries.some(entry => entry.recovery)) return baseline;
+
+  const retainedOutcomes = new Map<number, string>();
+  const anchors = overflowRecoveryIndexes(entries, baseline.selected, retainedOutcomes);
+  if (!anchors.length) return baseline;
+  const protectedIndexes = [...new Set([...latestHandoffIndexes(entries), ...anchors])];
+  if (protectedIndexes.every(i => baseline.selected[i])) return baseline;
+
+  for (const i of protectedIndexes) {
+    const entry = entries[i]!;
+    const line = baseline.selected[i]?.line;
+    if (line && entry.role === 'tool_result' && entry.record?.outcome && line === toolReplayStub(entry, entry.record)) {
+      retainedOutcomes.set(i, line);
+    }
+  }
+  const candidate = select(protectedIndexes, retainedOutcomes);
+  for (const i of protectedIndexes) {
+    const line = candidate.selected[i]?.line;
+    if (line === undefined) return baseline;
+    if (line.length < (baseline.selected[i]?.line.length ?? 0) &&
+        line !== retainedOutcomes.get(i) && line !== replayLine(entries[i]!.record!)) return baseline;
+  }
+  for (const [i, entry] of entries.entries()) {
+    if (!isUserReplayRole(entry.role)) continue;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline;
+    if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) return baseline;
+  }
+  return candidate;
+}
+
+function selectReplayWithinBudget(
+  entries: ReplayEntry[],
+  charRoom: number,
+  effectiveCharScale: number,
+  unitRoom: number,
+  byteRoom: number,
+  priority: readonly number[],
+  prioritizeSources: boolean,
+  retainedOutcomes?: ReadonlyMap<number, string>,
+) {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
   const emptyChars = charRoom - (entries.length ? REPLAY_GAP_CHARS : 0);
   const emptyUnits = unitRoom - (entries.length ? REPLAY_GAP_UNITS : 0);
@@ -1520,6 +1708,7 @@ function selectReplay(
     };
   };
 
+  let attachmentReserve: { index: number; chars: number; units: number; bytes: number } | undefined;
   const keep = (index: number, line: string): boolean => {
     const overhead = lineOverhead(index);
     const lUnits = tokenUnits(line);
@@ -1528,6 +1717,12 @@ function selectReplay(
     const costUnits = lUnits + overhead.units;
     const costBytes = lBytes + overhead.bytes;
     if (costChars > remChars || costUnits > remUnits || costBytes > remBytes) return false;
+    if (attachmentReserve && attachmentReserve.index !== index && (
+      costChars > remChars - attachmentReserve.chars ||
+      costUnits > remUnits - attachmentReserve.units ||
+      costBytes > remBytes - attachmentReserve.bytes
+    )) return false;
+    if (attachmentReserve?.index === index) attachmentReserve = undefined;
     selected[index] = { line, units: lUnits, bytes: lBytes };
     remChars -= costChars;
     remUnits -= costUnits;
@@ -1546,6 +1741,8 @@ function selectReplay(
     if (index === scopedExcerpt) return false;
     const record = entries[index]!.record!;
     const previous = selected[index];
+    const summary = retainedOutcomes?.get(index);
+    if (summary !== undefined) return !previous && keep(index, summary);
     const overhead = lineOverhead(index);
     const availChars = remChars - reserveChars - overhead.chars;
     const availUnits = remUnits - reserveUnits - overhead.units;
@@ -1699,6 +1896,18 @@ function selectReplay(
   const largeRecordLimit = Math.floor(effectiveCharScale * HANDOFF_TOOL_RESULT_MAX_FRACTION);
   const assistantsToExpand: number[] = [];
   const toolsToExpand: number[] = [];
+  const latestUser = users.at(-1);
+  if (retainedOutcomes && !userOverflow && latestUser !== undefined) {
+    const marker = entries[latestUser]!.record?.marker;
+    if (marker && !selected[latestUser]?.line.endsWith(marker)) {
+      const chars = marker.length + 1;
+      const units = tokenUnits(marker) + ASCII_TOKEN_UNITS;
+      const bytes = utf8Bytes(marker) + 1;
+      if (chars <= remChars && units <= remUnits && bytes <= remBytes) {
+        attachmentReserve = { index: latestUser, chars, units, bytes };
+      }
+    }
+  }
   const keepAssistant = (index: number, recent: boolean) => {
     const entry = entries[index]!;
     if (entry.role !== 'assistant' || !entry.record) return;
@@ -1724,7 +1933,7 @@ function selectReplay(
   };
   const keepTool = (index: number, recent: boolean) => {
     const entry = entries[index]!;
-    if (!entry.record || isUserReplayRole(entry.role) || entry.role === 'assistant') return;
+    if (!entry.record || isUserReplayRole(entry.role) || entry.role === 'assistant' || retainedOutcomes?.has(index)) return;
     const record = entry.record;
     const limit = entry.role === 'tool_result' ? largeRecordLimit : Infinity;
     const full = replayLine(record);
@@ -1745,8 +1954,9 @@ function selectReplay(
     keptAttachment = keep(attachmentIndex, `${attachmentLine}\n${attachmentRecord.marker}`);
   }
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
-  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
-  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
+  const prioritized = new Set(priority);
+  for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, prioritized.has(index));
+  for (let index = recentStart - 1; index >= 0; index--) keepTool(index, prioritized.has(index));
   for (const index of assistantsToExpand) keepExcerpt(index, Infinity);
   for (const index of toolsToExpand) {
     keepExcerpt(index, largeRecordLimit - entries[index]!.record!.label.length - 1);
@@ -1886,7 +2096,9 @@ function buildHandoffWithReplayUser(
       if (typeof record.budgetClass === 'object') record.budgetClass.text = formatHistoricalImageMentions(record.budgetClass.text, opts);
     }
     if (record || (message.role === 'tool_result' && opts.includeToolResults === false)) {
-      entries.push({ role: message.role, record });
+      const recovery = message.role === 'tool_use' && isOverflowRecovery(opts)
+        ? recoveryOperation(message.content) : undefined;
+      entries.push({ role: message.role, record, ...recovery });
     }
   }
 
