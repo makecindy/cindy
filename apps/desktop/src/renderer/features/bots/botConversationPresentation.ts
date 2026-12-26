@@ -4,6 +4,7 @@ import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { orderPendingHandoffLiveMessages, precedingAssistantAnchors } from '@cindy/maker-shared/message-window';
 import { HISTORY_GAP_SPLIT_MS } from '@/lib/historyGap';
+import { isCloudScrollbackMessage, mergeCloudPrependMessages } from '@/features/bots/useCompanionCloudScrollback';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import {
@@ -373,6 +374,8 @@ function timelineOrderedMessages(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[],
   overlay?: BuddyHistoryOverlay,
+  cloudMessages: readonly ChatMessage[] = [],
+  historyClearedAtMs: number | null = null,
 ): ChatMessage[] {
   const tailById = new Map<string, ChatMessage>();
   for (const message of messages) {
@@ -425,11 +428,11 @@ function timelineOrderedMessages(
       .map((message, index) => ({ message, index, stamp: stamps[index]! }))
       .sort((a, b) => a.stamp - b.stamp || a.index - b.index)
       .map((entry) => entry.message);
-    return placeLocalHistoryRows(
+    return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
       placePrecedingAssistantRows(restorePendingOrder(sorted), orderedMessages, historyIds, overlay),
       tailMessages,
       historyIds,
-    );
+    ), historyClearedAtMs);
   }
   const historyIndex = new Map<string, number>();
   historyMessages.forEach((message, index) => {
@@ -445,11 +448,11 @@ function timelineOrderedMessages(
     }
   });
   if (anchors.length === 0) {
-    return placeLocalHistoryRows(
+    return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
       placePrecedingAssistantRows(restorePendingOrder(combined), orderedMessages, historyIds, overlay),
       tailMessages,
       historyIds,
-    );
+    ), historyClearedAtMs);
   }
   const ordered: ChatMessage[] = [];
   const emitted = new Set<string>();
@@ -477,11 +480,11 @@ function timelineOrderedMessages(
     if (!historyIds.has(message.clientId)) emit(message);
   }
   for (const message of combined) emit(message);
-  return placeLocalHistoryRows(
+  return mergeCloudPrependMessages(cloudMessages, placeLocalHistoryRows(
     placePrecedingAssistantRows(restorePendingOrder(ordered), orderedMessages, historyIds, overlay),
     tailMessages,
     historyIds,
-  );
+  ), historyClearedAtMs);
 }
 
 function placePrecedingAssistantRows(
@@ -557,12 +560,22 @@ export function buddyLetterReplyTargets(
   historyMessages: readonly ChatMessage[] = [],
   previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
   overlay?: BuddyHistoryOverlay,
+  historyClearedAtMs: number | null = null,
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
+  const cloudMessages = messages.filter(isCloudScrollbackMessage);
+  const localMessages = cloudMessages.length === 0
+    ? messages
+    : messages.filter((message) => !isCloudScrollbackMessage(message));
   const ordered = historyMessages.length === 0
-    ? overlay
-      ? messages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
-      : messages
-    : timelineOrderedMessages(messages, historyMessages, overlay);
+    ? mergeCloudPrependMessages(
+        cloudMessages,
+        overlay
+          ? localMessages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
+          : [...localMessages],
+        historyClearedAtMs,
+      )
+    : timelineOrderedMessages(
+        localMessages, historyMessages, overlay, cloudMessages, historyClearedAtMs);
   const byClientId = new Map(ordered.map((message) => [message.clientId, message]));
   const targets = new Map<string, BuddyLetterReplyTarget>();
   let turnOpener: ChatMessage | null = null;

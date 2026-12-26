@@ -12,6 +12,7 @@ import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProce
 import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
 import { confirmRemoteUsers, projectRemoteUsers, reserveRemoteUser } from '../../../lib/remoteUserHandoff';
+import { cloudTranscriptMessageToChatMessage } from '../useCompanionCloudScrollback';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
   extra: Partial<ChatMessage> = {}): MessageRenderItem => ({
@@ -1581,6 +1582,34 @@ describe('buddy letter reply capsule targets', () => {
     const overlay = { pending: state.pending, tail: state.tail };
     expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).has('answer')).toBe(false);
     expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
+  it('keeps a cloud-only prompt as the turn opener after local hot-window pruning', () => {
+    const oldLetter = letter('old-letter', {
+      createdAt: '2026-12-25T10:00:00.000Z',
+      files: [{ name: 'old.pdf', path: '/old.pdf' }],
+    });
+    const cloudPrompt = cloudTranscriptMessageToChatMessage({
+      id: 'prompt',
+      seq: '1',
+      role: 'user',
+      text: 'Please stop',
+      createdAt: Date.parse('2026-12-25T10:00:01.000Z'),
+    });
+    const steeredLetter = letter('steered-letter', {
+      createdAt: '2026-12-25T10:00:02.000Z',
+      delivery: 'steer',
+      files: [{ name: 'steer.pdf', path: '/steer.pdf' }],
+    });
+    const answer = reply('answer', 'steered-letter', {
+      createdAt: '2026-12-25T10:00:03.000Z',
+      turnCompleted: true,
+      files: [{ name: 'answer.pdf', path: '/answer.pdf' }],
+    });
+    const history = [oldLetter, steeredLetter, answer];
+    const displayed = [oldLetter, cloudPrompt, steeredLetter, answer];
+    const overlay = { pending: new Set<string>(), tail: new Set<string>() };
+    expect(buddyLetterReplyTargets(displayed, history, undefined, overlay).size).toBe(0);
   });
 
   it('does not mark replies that still need reply access from the owner', () => {

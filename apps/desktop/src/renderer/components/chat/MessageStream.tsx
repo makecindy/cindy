@@ -2642,6 +2642,7 @@ export function resolveBuddyReplyTargets(
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null | undefined,
   handoff: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null | undefined,
   previous?: ReadonlyMap<string, BuddyLetterReplyTarget>,
+  historyClearedAtMs: number | null = null,
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
   const ready = historySnapshot?.ready === true;
   const historyRows = ready && historySnapshot
@@ -2651,7 +2652,8 @@ export function resolveBuddyReplyTargets(
       ]
     : [];
   return buddyLetterReplyTargets(messages, historyRows, previous,
-    ready && handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined);
+    ready && handoff ? { pending: handoff.pending, tail: handoff.tail } : undefined,
+    historyClearedAtMs);
 }
 
 function pruneMarkdownImageTargetCache(
@@ -3680,10 +3682,10 @@ export function MessageStream({
   const buddyReplyTargets = useMemo(() => {
     if (!simplifiedBotConversation) return undefined;
     const targets = resolveBuddyReplyTargets(
-      displayMessages, historySnapshot, handoff, buddyReplyTargetsRef.current);
+      displayMessages, historySnapshot, handoff, buddyReplyTargetsRef.current, historyClearedAtMs ?? null);
     buddyReplyTargetsRef.current = targets;
     return targets;
-  }, [displayMessages, historySnapshot, handoff, simplifiedBotConversation]);
+  }, [displayMessages, historySnapshot, handoff, simplifiedBotConversation, historyClearedAtMs]);
   const allRenderItems = useMemo(() => {
     const grouped = insertForkOriginItem(
       workGroupProjection(
