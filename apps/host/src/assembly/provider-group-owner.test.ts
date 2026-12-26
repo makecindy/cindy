@@ -19,7 +19,7 @@ import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.ts';
 import {
-  createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner, type HostProviderGroupOwner,
+  createHostProviderGroupRemoteLinks, createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner, type HostProviderGroupOwner,
   type HostProviderGroupOwnerServices, type HostProviderGroupOwnerSources, type HostProviderGroupStore,
 } from './provider-group-owner.ts';
 import { createHostProviderGroupContinuityHoldHooks } from './provider-group-continuity-ports.ts';
@@ -131,6 +131,29 @@ test('retiring and closing the owner surface a relocation that never returned in
   assert.equal(f.owner.close(), f.owner.close(), 'close runs once');
   await assert.rejects(f.owner.close(), unsettled);
   assert.equal(clock.pending(), 0);
+});
+
+const REMOTE = 'provider-group:remote';
+const SHARE_LINK = [{ action: 'manage-share', command: { action: 'create-link', providerId: 'anthropic' } }];
+function remoteDevice(onRequest: (args: unknown[], check: () => void) => void) {
+  return {
+    getRemoteLinkCloseEpoch: () => 3,
+    async invokeRemoteWorker(_peer: string, _channel: string, args: unknown[], check: () => void) { onRequest(args, check); return { ok: true, result: null }; },
+  } as unknown as Parameters<ReturnType<typeof createHostProviderGroupRemoteLinks>>[0];
+}
+
+test('a device link keeps one remote port, so managing another computer works, and a share link is never asked for there', async () => {
+  const sent: unknown[] = [];
+  let checked = 0;
+  const device = () => remoteDevice((args, check) => { check(); sent.push(args); });
+  const links = createHostProviderGroupRemoteLinks(), link = device(), preSend = () => { checked++; };
+  const port = links(link);
+  assert.equal(links(link), port);
+  assert.notEqual(links(device()), port);
+  assert.equal(port.getRemoteLinkCloseEpoch('desk'), 3);
+  await port.invokeRemote('desk', REMOTE, [{ action: 'view' }], { preSend });
+  await assert.rejects(port.invokeRemote('desk', REMOTE, SHARE_LINK, { preSend }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual([sent, checked], [[[{ action: 'view' }]], 1]);
 });
 
 function accountAllocation(calls: string[]) {
@@ -277,6 +300,268 @@ test('the owner hands the account allocation its three injection points and clos
   await f.owner.close();
   await f.owner.close();
   assert.deepEqual(calls, ['wrap', 'facts close', 'base facts close', 'accounts close'], 'the pool closes first, the allocation once after it');
+});
+
+test('closing the owner waits for the account allocation to finish saving, and only then settles', async t => {
+  const calls: string[] = [];
+  const allocation = accountAllocation(calls);
+  let saved!: () => void;
+  const saving = new Promise<void>(resolve => { saved = resolve; });
+  const clock = manualTimers();
+  const f = wiredOwner(clock.timers, async () => {}, { pool: { legacyCanRun: () => true }, accountFacts: factsFactory(calls),
+    accounts: { ...allocation.accounts, close: () => { calls.push('accounts close'); return saving; } } });
+  t.after(() => f.cleanup());
+  let closed = false;
+  const closing = f.owner.close().then(() => { closed = true; });
+  for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
+  assert.equal(closed, false);
+  saved();
+  await closing;
+});
+
+test('owner close collects failures from accounts, relocator, and bounded share disposal without skipping peer cleanup or returning early on slow save', async t => {
+  function wiredWithRelocatorSpy(
+    clock: ReturnType<typeof manualTimers>,
+    extra: Partial<HostProviderGroupOwnerSources>,
+    wrapRelocatorClose: (orig: () => Promise<void>) => () => Promise<void>,
+  ) {
+    const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'provider-group-owner-close-'));
+    t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+    configureUserDataDir(profileDir);
+    const store = createHostProviderGroupStore(clock.timers);
+    const services = ownerServices(profileDir);
+    const origAttach = store.execution.attach.bind(store.execution);
+    store.execution.attach = next => {
+      const relocator = next.relocator as { close: () => Promise<void> } | undefined;
+      if (relocator) {
+        const origClose = relocator.close.bind(relocator);
+        relocator.close = wrapRelocatorClose(origClose);
+      }
+      return origAttach(next);
+    };
+    const owner = wireHostProviderGroupOwner(services, store, {
+      codexRuntime: () => null,
+      nativeHistoryLink: () => null,
+      deviceLink: () => null,
+      isProfileHeld: () => false,
+      isMakerTurnRunning: () => false,
+      isRemoteProviderInvocationAllowed: () => false,
+      hostUsageService: () => null,
+      withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+      executionGate: OPEN_EXECUTION_GATE,
+      executionPrerequisites: { acquireAccount: () => (async () => null) as never, sessionSwitch: () => async () => {} },
+      ...extra,
+    });
+    return { owner };
+  }
+
+  {
+    const calls: string[] = [];
+    const allocation = accountAllocation(calls);
+    const clock = manualTimers();
+    const relocatorGate = Promise.withResolvers<void>();
+    t.after(() => { relocatorGate.resolve(); });
+    const { owner } = wiredWithRelocatorSpy(
+      clock,
+      {
+        pool: { legacyCanRun: () => true },
+        accountFacts: factsFactory(calls),
+        accounts: {
+          ...allocation.accounts,
+          close: () => {
+            calls.push('accounts sync throw');
+            throw new Error('accounts-sync-boom');
+          },
+        },
+      },
+      origClose => async () => {
+        calls.push('relocator close start');
+        await relocatorGate.promise;
+        await origClose();
+        calls.push('relocator close reject');
+        throw new Error('relocator-async-boom');
+      },
+    );
+    let settled = false;
+    const closing = owner.close().finally(() => { settled = true; });
+    closing.catch(() => undefined);
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(
+      calls,
+      ['wrap', 'facts close', 'base facts close', 'accounts sync throw', 'relocator close start'],
+      'sync accounts.close failure must still close pool first and start relocator.close()',
+    );
+    assert.equal(settled, false, 'sync accounts.close failure must still wait for slow relocator.close()');
+    relocatorGate.resolve();
+    await assert.rejects(closing, error => {
+      assert.ok(error instanceof AggregateError, 'both sync accounts failure and relocator failure must be collected');
+      assert.equal(error.errors.length, 2);
+      assert.match(String(error.errors[0]), /accounts-sync-boom/);
+      assert.match(String(error.errors[1]), /relocator-async-boom/);
+      return true;
+    });
+    assert.equal(calls.at(-1), 'relocator close reject');
+    assert.equal(clock.pending(), 0);
+  }
+
+  {
+    const calls: string[] = [];
+    const allocation = accountAllocation(calls);
+    const clock = manualTimers();
+    const saving = Promise.withResolvers<void>();
+    t.after(() => { saving.resolve(); });
+    const { owner } = wiredWithRelocatorSpy(
+      clock,
+      {
+        pool: { legacyCanRun: () => true },
+        accountFacts: factsFactory(calls),
+        accounts: {
+          ...allocation.accounts,
+          close: async () => {
+            calls.push('accounts close start');
+            await saving.promise;
+            calls.push('accounts close done');
+          },
+        },
+      },
+      origClose => async () => {
+        await origClose();
+        calls.push('relocator close reject');
+        throw new Error('relocator-fail-first');
+      },
+    );
+    let settled = false;
+    const closing = owner.close().finally(() => { settled = true; });
+    closing.catch(() => undefined);
+    for (let turn = 0; turn < 30; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false, 'relocator.close() failing first must NOT let owner.close() return before slow accounts.close() finishes');
+    assert.deepEqual(calls, ['wrap', 'facts close', 'base facts close', 'accounts close start', 'relocator close reject']);
+    saving.resolve();
+    await assert.rejects(closing, /relocator-fail-first/);
+    assert.deepEqual(calls, ['wrap', 'facts close', 'base facts close', 'accounts close start', 'relocator close reject', 'accounts close done']);
+    assert.equal(clock.pending(), 0);
+  }
+
+  {
+    const calls: string[] = [];
+    const allocation = accountAllocation(calls);
+    const clock = manualTimers();
+    const shareDispose = Promise.withResolvers<void>();
+    const saving = Promise.withResolvers<void>();
+    t.after(() => { shareDispose.resolve(); saving.resolve(); });
+    const { owner } = wiredWithRelocatorSpy(
+      clock,
+      {
+        pool: { legacyCanRun: () => true },
+        accountFacts: factsFactory(calls),
+        accounts: {
+          ...allocation.accounts,
+          close: async () => {
+            calls.push('accounts close start');
+            await saving.promise;
+            calls.push('accounts close reject');
+            throw new Error('accounts-async-boom');
+          },
+        },
+        shareExecution: () => ({
+          handoff: {
+            unreachable: () => new Set(),
+            admit: () => ({ kind: 'own' as const }),
+            handoff: async () => false,
+            authorized: () => { throw new Error('unused'); },
+            release: async () => {},
+            leave: () => {},
+          },
+          shareAccess: () => null,
+          dispose: async () => {
+            calls.push('share dispose start');
+            await shareDispose.promise;
+          },
+        }),
+      },
+      origClose => async () => {
+        await origClose();
+        calls.push('relocator close done');
+      },
+    );
+    let settled = false;
+    const closing = owner.close().finally(() => { settled = true; });
+    closing.catch(() => undefined);
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ['wrap', 'share dispose start'], 'bounded share disposal runs before pool and accounts close');
+    assert.equal(settled, false);
+    clock.fire(10_000);
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(
+      calls,
+      ['wrap', 'share dispose start', 'facts close', 'base facts close', 'accounts close start', 'relocator close done'],
+      'bounded share disposal timeout still closes pool before starting accounts.close() and relocator.close()',
+    );
+    assert.equal(settled, false, 'owner.close() must still wait for slow accounts.close() after share disposal timeout');
+    saving.resolve();
+    await assert.rejects(closing, error => {
+      assert.ok(error instanceof AggregateError, 'both bounded share disposal timeout and async accounts.close() rejection must be collected');
+      assert.equal(error.errors.length, 2);
+      assert.match(String(error.errors[0]), /dispose timed out/i);
+      assert.match(String(error.errors[1]), /accounts-async-boom/);
+      return true;
+    });
+    assert.equal(calls.at(-1), 'accounts close reject');
+    assert.equal(clock.pending(), 0);
+  }
+});
+
+test('owner startup rollback closes pool before accounts and absorbs async rejection from accounts.close()', async t => {
+  const calls: string[] = [];
+  const allocation = accountAllocation(calls);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => { process.off('unhandledRejection', onUnhandled); });
+
+  const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'provider-group-owner-rollback-'));
+  t.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  const clock = manualTimers();
+  const store = createHostProviderGroupStore(clock.timers);
+  const services = ownerServices(profileDir);
+  const originalAttach = store.remote.attach.bind(store.remote);
+  store.remote.attach = () => {
+    calls.push('remote attach throw');
+    throw new Error('startup-remote-attach-boom');
+  };
+  t.after(() => { store.remote.attach = originalAttach; });
+
+  assert.throws(
+    () => wireHostProviderGroupOwner(services, store, {
+      codexRuntime: () => null,
+      nativeHistoryLink: () => null,
+      deviceLink: () => null,
+      isProfileHeld: () => false,
+      isMakerTurnRunning: () => false,
+      isRemoteProviderInvocationAllowed: () => false,
+      hostUsageService: () => null,
+      withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+      pool: { legacyCanRun: () => true },
+      accountFacts: factsFactory(calls),
+      accounts: {
+        ...allocation.accounts,
+        close: async () => {
+          calls.push('accounts rollback close');
+          throw new Error('rollback-accounts-async-boom');
+        },
+      },
+    }),
+    /startup-remote-attach-boom/,
+  );
+  for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(
+    calls,
+    ['wrap', 'remote attach throw', 'facts close', 'base facts close', 'accounts rollback close'],
+    'startup rollback closes pool before accounts.close()',
+  );
+  assert.deepEqual(unhandled, [], 'startup rollback must not leak unhandledRejection when accounts.close() rejects asynchronously');
 });
 
 test('an owner retirement over a relocation that never returned is logged and finishes, while any other retirement failure still throws', async t => {

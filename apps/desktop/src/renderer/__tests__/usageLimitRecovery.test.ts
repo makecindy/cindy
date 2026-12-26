@@ -34,6 +34,29 @@ describe('usage limit recovery detection', () => {
     ).toEqual({ resetAtMs: NOW + 75 * 60_000, isAccountUsageLimit: true });
   });
 
+  it('parses short, full and combined relative retry units including milliseconds', () => {
+    const cases: Array<[string, number]> = [
+      ['Retry after 248ms.', 248],
+      ['Try again in 1.5s.', 1_500],
+      ['Try again in 20s.', 20_000],
+      ['Try again in 6m0s.', 6 * 60_000],
+      ['Try again in 1h2m.', 62 * 60_000],
+      ['Try again in 5 minutes.', 5 * 60_000],
+      ['Retry after 1500 milliseconds.', 1_500],
+      ['Try again in 2 hours 3 minutes 4 seconds 5 milliseconds.', 2 * 3_600_000 + 3 * 60_000 + 4_000 + 5],
+      ['Try again in 1 day 2 hours 3 minutes 4 seconds.', 86_400_000 + 2 * 3_600_000 + 3 * 60_000 + 4_000],
+      ['Try again in 0.25s.', 250],
+      ['Resets in 1m 30s.', 90_000],
+      ['Try again in ~12 min.', 12 * 60_000],
+      ['Try again in 1h 15m.', 75 * 60_000],
+    ];
+    for (const [message, delayMs] of cases) {
+      expect(
+        extractUsageLimitRecoveryHint({ message: `Usage limit reached. ${message}` }, NOW)?.resetAtMs,
+      ).toBe(NOW + delayMs);
+    }
+  });
+
   it('parses the Codex app-server "try again at" wording in local time', () => {
     const sameDay = new Date(NOW);
     sameDay.setHours(23, 30, 0, 0);
