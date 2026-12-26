@@ -123,7 +123,7 @@ export interface PrStatusServiceDeps {
   readToken: (
     q: PrStatusQuery,
   ) => Promise<GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }>;
-  recoverToken?: (
+  recoverToken: (
     q: PrStatusQuery,
     failedToken: string,
     signal?: AbortSignal,
@@ -721,7 +721,7 @@ export class PrStatusService {
         signal.throwIfAborted();
         await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
           const { q } = items[entries[0]!.idx]!;
-          const alt = await this.deps.recoverToken?.(q, token, signal).catch(() => null);
+          const alt = await this.deps.recoverToken(q, token, signal).catch(() => null);
           if (signal.aborted) return;
           if (alt && !alt.ok) {
             for (const { idx } of entries) {
@@ -926,7 +926,7 @@ export class PrStatusService {
       return await fetchPr(token, q, signal, authHeader);
     } catch (err) {
       if (gitlab || (err as { status?: unknown })?.status !== 404) throw err;
-      const alt = await this.deps.recoverToken?.(q, token, signal).catch(() => null);
+      const alt = await this.deps.recoverToken(q, token, signal).catch(() => null);
       signal.throwIfAborted();
       if (alt && !alt.ok) throw new RecoveryInconclusiveError('repo account recovery was inconclusive');
       if (!alt) throw err;
