@@ -265,7 +265,6 @@ export async function recordTurnUsageOnMessage(
     let persistedTurnUsageDetails = turnUsageDetails;
     const outcome = await deps.enqueue(`turn-usage:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
-      // A terminal usage update can reuse the assistant message that already owns the charge.
       const round = prior.targetCost
         ? userRoundCostProjection(prior, prior.targetCost, turnUsageDetails)
         : null;
