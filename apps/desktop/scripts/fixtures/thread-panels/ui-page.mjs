@@ -5,11 +5,13 @@ export default {
   real: 'BotDmThreadPanel, ChatThreadPanel, shared ThreadPanel/ThreadPanelRoot, BotGroupTimelineItem, Markdown, wallpaper, theme and translations',
   notCovered: 'Private ready-state task runtime, model execution, real media upload, server persistence and attachment IO, microphone/ASR and native voice shortcuts; attachment selection and layout use scenario host data',
   stubs: {
+    'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ user: { id: "thread-fixture" } });' },
     'src/renderer/features/cc-agent/CCAgentSessionView': 'export const CCAgentSessionView = () => { throw new Error("Use full Desktop for ready-state task verification"); };',
     'src/renderer/lib/makerChatStore': { partial: 'export const makerChatStore = { subscribe: () => () => {}, getSnapshot: () => window.__threadRoot };' },
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {
+    'group-locked-card': { about: 'A locked topic keeps the AI card visible with its send button disabled' },
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
     'group-quote-selected-text': { about: 'Selected topic text goes into the topic composer and is sent as a topic reply' },
@@ -51,6 +53,14 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-locked-card') {
+      const button = panel.getByRole('button', { name: '确认安排' });
+      await button.waitFor();
+      await panel.getByTestId('bot-group-thread-locked-notice').waitFor();
+      await ui.capture('locked-card');
+      if (ui.role === 'after') assert.equal(await button.isDisabled(), true);
+      return;
+    }
     if (ui.case === 'group-topic-rename') {
       await panel.getByText('临时合同名').first().waitFor();
       await panel.getByText('请法务同事核对付款条款与违约责任，确认后定稿。', { exact: true }).waitFor();
