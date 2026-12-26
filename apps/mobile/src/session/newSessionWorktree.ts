@@ -238,6 +238,92 @@ export function initialWorktreeProbeEligibility(input: {
   return { status: 'probing' };
 }
 
+export const WORKTREE_PROBE_MAX_RETRIES = 6;
+
+const WORKTREE_PROBE_RETRY_BASE_MS = 1_500;
+const WORKTREE_PROBE_RETRY_MAX_MS = 12_000;
+
+export function nextWorktreeProbeRetryMs(attempt: number, active: boolean): number | null {
+  if (!active || attempt >= WORKTREE_PROBE_MAX_RETRIES) return null;
+  return Math.min(WORKTREE_PROBE_RETRY_BASE_MS * 2 ** attempt, WORKTREE_PROBE_RETRY_MAX_MS);
+}
+
+export interface WorktreeProbeRetryTracker {
+  sync(key: string | null): void;
+  begin(): void;
+  succeeded(): void;
+  failed(): void;
+  resume(): boolean;
+  dispose(): void;
+}
+
+export function createWorktreeProbeRetryTracker(input: {
+  isActive: () => boolean;
+  shouldRetry?: () => boolean;
+  onRetry: () => void;
+}): WorktreeProbeRetryTracker {
+  let key: string | null = null;
+  let attempt = 0;
+  let pending = false;
+  let live = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimer = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const stillNeeded = () => !input.shouldRetry || input.shouldRetry();
+  return {
+    sync(next) {
+      if (next === key) return;
+      key = next;
+      attempt = 0;
+      pending = false;
+    },
+    begin() {
+      live = true;
+      clearTimer();
+      pending = false;
+    },
+    succeeded() {
+      attempt = 0;
+      pending = false;
+    },
+    failed() {
+      if (!live || timer) return;
+      const delay = nextWorktreeProbeRetryMs(attempt, input.isActive());
+      if (delay === null) {
+        pending = true;
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        if (!live) return;
+        if (!input.isActive()) {
+          pending = true;
+          return;
+        }
+        if (!stillNeeded()) {
+          pending = false;
+          return;
+        }
+        attempt += 1;
+        input.onRetry();
+      }, delay);
+    },
+    resume() {
+      if (!pending || !input.isActive()) return false;
+      pending = false;
+      if (!stillNeeded()) return false;
+      input.onRetry();
+      return true;
+    },
+    dispose() {
+      live = false;
+      clearTimer();
+    },
+  };
+}
+
 export function seedWorktreeEnabled(
   defaults: MobileNewMakerDefaults | null | undefined,
 ): boolean | null {

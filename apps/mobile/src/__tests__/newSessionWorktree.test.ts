@@ -1,19 +1,22 @@
 import { onDemandWorktreeRequest } from '@cindy/maker-shared/worktree-paths';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileWorktreeDetectCwdResult } from '@/device-link/mobileMakerTransport';
 import { worktreeBranchGroups } from '@/session/worktreeBranchGroups';
 import { parseReleasedMobileWorktreeCreateResult } from './releasedMobileWorktreeCreateParser';
 import {
+  WORKTREE_PROBE_MAX_RETRIES,
   applyWorktreePreferenceOnHost,
   buildWorktreeCreateRequest,
   canSelectOnDemandWorktree,
   classifyWorktreePreferenceSeed,
+  createWorktreeProbeRetryTracker,
   fallbackWorktreeName,
   formatWorktreeCreateFailure,
   initialWorktreeProbeEligibility,
   isExactRemoteSessionClaimed,
   isValidWorktreeBranchPreferenceSnapshot,
   isWorktreeChannelNotAllowedError,
+  nextWorktreeProbeRetryMs,
   normalizeSuggestedWorktreeName,
   parseWorktreeCreateResult,
   probeExactRemoteSessionClaim,
@@ -395,6 +398,202 @@ describe('initialWorktreeProbeEligibility(#4046 完全断网时探测起始态)'
       eligibility: offline,
       preferenceSaving: false,
     })).toBe(true);
+  });
+});
+
+describe('worktree 探测定时重试(退避 / 上限 / 前台门控)', () => {
+  const RETRY_DELAYS = [1500, 3000, 6000, 12_000, 12_000, 12_000];
+
+  it('nextWorktreeProbeRetryMs:1.5s 起按 2 倍退避到 12s 封顶;满 6 次或页面不活跃 → null', () => {
+    expect(WORKTREE_PROBE_MAX_RETRIES).toBe(6);
+    expect(nextWorktreeProbeRetryMs(0, true)).toBe(1500);
+    expect(nextWorktreeProbeRetryMs(2, true)).toBe(6000);
+    expect(nextWorktreeProbeRetryMs(6, true)).toBeNull();
+    expect(nextWorktreeProbeRetryMs(0, false)).toBeNull();
+    expect([0, 1, 2, 3, 4, 5, 6, 50].map((attempt) => nextWorktreeProbeRetryMs(attempt, true)))
+      .toEqual([...RETRY_DELAYS, null, null]);
+    expect([0, 2, 6].map((attempt) => nextWorktreeProbeRetryMs(attempt, false)))
+      .toEqual([null, null, null]);
+  });
+
+  describe('createWorktreeProbeRetryTracker', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function mountTracker(active = true, shouldRetry?: () => boolean) {
+      const host = { active };
+      const onRetry = vi.fn();
+      const tracker = createWorktreeProbeRetryTracker({
+        isActive: () => host.active,
+        ...(shouldRetry ? { shouldRetry } : {}),
+        onRetry,
+      });
+      const probe = (key: string | null, outcome: 'failed' | 'succeeded' | 'in-flight' = 'failed') => {
+        tracker.sync(key);
+        tracker.begin();
+        if (outcome === 'failed') tracker.failed();
+        if (outcome === 'succeeded') tracker.succeeded();
+        if (outcome !== 'in-flight') tracker.dispose();
+      };
+      return { host, onRetry, probe, tracker };
+    }
+
+    it('连续失败按 1.5s / 3s / 6s / 12s / 12s / 12s 重试,共 6 次后不再排定时器', async () => {
+      const { onRetry, probe, tracker } = mountTracker();
+      for (const [index, delay] of RETRY_DELAYS.entries()) {
+        probe('dev-a', 'in-flight');
+        tracker.failed();
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(onRetry).toHaveBeenCalledTimes(index);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(onRetry).toHaveBeenCalledTimes(index + 1);
+        tracker.dispose();
+      }
+      probe('dev-a');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(onRetry).toHaveBeenCalledTimes(6);
+    });
+
+    it('页面不活跃时失败不排定时器;回到活跃后 resume 只补发一次', async () => {
+      const { host, onRetry, probe, tracker } = mountTracker(false);
+      probe('dev-a');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(onRetry).not.toHaveBeenCalled();
+      expect(tracker.resume()).toBe(false);
+      host.active = true;
+      expect(tracker.resume()).toBe(true);
+      expect(tracker.resume()).toBe(false);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('定时器在页面不活跃期间到点则跳过本次重试,回到活跃再补一次', async () => {
+      const { host, onRetry, probe, tracker } = mountTracker();
+      probe('dev-a', 'in-flight');
+      tracker.failed();
+      host.active = false;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(onRetry).not.toHaveBeenCalled();
+      host.active = true;
+      expect(tracker.resume()).toBe(true);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      tracker.dispose();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('退避额度按探测目标计数:换目标后从 1.5s 重新开始,同一目标继续退避', async () => {
+      const { onRetry, probe, tracker } = mountTracker();
+      for (const delay of [1500, 3000]) {
+        probe('dev-a', 'in-flight');
+        tracker.failed();
+        await vi.advanceTimersByTimeAsync(delay);
+        tracker.dispose();
+      }
+      expect(onRetry).toHaveBeenCalledTimes(2);
+      probe('dev-b', 'in-flight');
+      tracker.failed();
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(onRetry).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onRetry).toHaveBeenCalledTimes(3);
+      tracker.dispose();
+      probe('dev-b', 'in-flight');
+      tracker.failed();
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(onRetry).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onRetry).toHaveBeenCalledTimes(4);
+    });
+
+    it('探测成功即结束本次重试序列,之后的失败重新从 1.5s 开始', async () => {
+      const { onRetry, probe, tracker } = mountTracker();
+      for (const delay of [1500, 3000]) {
+        probe('dev-a', 'in-flight');
+        tracker.failed();
+        await vi.advanceTimersByTimeAsync(delay);
+        tracker.dispose();
+      }
+      probe('dev-a', 'succeeded');
+      probe('dev-a', 'in-flight');
+      tracker.failed();
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(onRetry).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onRetry).toHaveBeenCalledTimes(3);
+    });
+
+    it('到达上限后每次回到活跃只补探一次,期间不再排定时器', async () => {
+      const { host, onRetry, probe, tracker } = mountTracker();
+      for (const delay of RETRY_DELAYS) {
+        probe('dev-a', 'in-flight');
+        tracker.failed();
+        await vi.advanceTimersByTimeAsync(delay);
+        tracker.dispose();
+      }
+      probe('dev-a');
+      for (const count of [7, 8, 9]) {
+        host.active = false;
+        expect(tracker.resume()).toBe(false);
+        await vi.advanceTimersByTimeAsync(60 * 60_000);
+        expect(onRetry).toHaveBeenCalledTimes(count - 1);
+        host.active = true;
+        expect(tracker.resume()).toBe(true);
+        expect(onRetry).toHaveBeenCalledTimes(count);
+        probe('dev-a');
+      }
+    });
+
+    it('被取消的定时重试不消耗退避额度:次数在定时器真正触发时才累加', async () => {
+      const { onRetry, probe, tracker } = mountTracker();
+      probe('dev-a', 'in-flight');
+      tracker.failed();
+      await vi.advanceTimersByTimeAsync(1000);
+      tracker.dispose();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onRetry).not.toHaveBeenCalled();
+      probe('dev-a', 'in-flight');
+      tracker.failed();
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(onRetry).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('shouldRetry 在定时器触发时与恢复时都复核:已经不需要重试就不再补发', async () => {
+      let needed = true;
+      const { host, onRetry, probe, tracker } = mountTracker(true, () => needed);
+      probe('dev-a', 'in-flight');
+      tracker.failed();
+      needed = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onRetry).not.toHaveBeenCalled();
+      needed = true;
+      host.active = false;
+      probe('dev-a');
+      host.active = true;
+      needed = false;
+      expect(tracker.resume()).toBe(false);
+      expect(onRetry).not.toHaveBeenCalled();
+      needed = true;
+      expect(tracker.resume()).toBe(false);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
+
+    it('没有在途探测时 failed() 不排定时器;sync 到无目标会清掉上一目标留下的待重试状态', async () => {
+      const { host, onRetry, probe, tracker } = mountTracker(false);
+      tracker.failed();
+      probe('dev-a');
+      tracker.sync(null);
+      host.active = true;
+      expect(tracker.resume()).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onRetry).not.toHaveBeenCalled();
+    });
   });
 });
 
