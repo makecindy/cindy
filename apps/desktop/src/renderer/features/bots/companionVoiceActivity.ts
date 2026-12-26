@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { companionAvatarOwnerKey } from './animated-avatar/companionAvatarState';
 import { getVoiceCallStatus, subscribeVoiceCallStatus } from './voice/voiceCallStore';
 import type { VoiceCallStatus } from '@/../shared/voiceConversation';
 
@@ -23,7 +24,7 @@ function computeSnapshot(): ReadonlySet<string> {
     return EMPTY_SET;
   }
   const next = new Set<string>();
-  for (const id of composerVoiceSessions) next.add(id);
+  for (const id of composerVoiceSessions) next.add(`composer:${id}`);
   for (const key of readAloudKeys.keys()) next.add(key);
   if (voiceCallSessionId) next.add(voiceCallSessionId);
   if (voiceCallBotId) next.add(voiceCallBotId);
@@ -50,8 +51,10 @@ function applyVoiceCallStatus(status: VoiceCallStatus | null): void {
     status?.open &&
       (status.state.phase === 'listening' || status.state.phase === 'speaking'),
   );
-  const nextSession = active && status?.sessionId ? status.sessionId : null;
-  const nextBot = active && status?.bot?.id ? `bot:${status.bot.id}` : null;
+  const nextSession = active && status?.sessionId
+    ? companionAvatarOwnerKey({ id: status.sessionId, deviceId: status.bot.deviceId })
+    : null;
+  const nextBot = active && status?.bot?.id ? `bot:${companionAvatarOwnerKey(status.bot)}` : null;
   if (voiceCallSessionId === nextSession && voiceCallBotId === nextBot) return;
   voiceCallSessionId = nextSession;
   voiceCallBotId = nextBot;
@@ -111,10 +114,12 @@ export function isCompanionVoiceActive(
   activeIds: ReadonlySet<string>,
   sessionId?: string | null,
   botId?: string | null,
+  deviceId?: string | null,
 ): boolean {
   if (activeIds.size === 0) return false;
-  if (sessionId && activeIds.has(sessionId)) return true;
-  if (botId && activeIds.has(`bot:${botId}`)) return true;
+  if (sessionId && (activeIds.has(`composer:${sessionId}`) ||
+    activeIds.has(companionAvatarOwnerKey({ id: sessionId, deviceId })))) return true;
+  if (botId && activeIds.has(`bot:${companionAvatarOwnerKey({ id: botId, deviceId })}`)) return true;
   return false;
 }
 

@@ -1767,7 +1767,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           ('deviceId' in bot ? bot.generation?.phase : undefined) ??
           otherGeneration?.phase,
         online: !('deviceId' in bot) || bot.online,
-        voiceActive: isCompanionVoiceActive(voiceActiveIds, cindySessionId, bot.id),
+        voiceActive: isCompanionVoiceActive(voiceActiveIds, cindySessionId, bot.id, 'deviceId' in bot ? bot.deviceId : undefined),
         typingActive: isCompanionTypingActive(typingActiveIds, cindySessionId),
       });
       const cindyRowActive = selected && !hasActiveNestedTask('cindy-devices', selected);
@@ -1912,7 +1912,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                       activity: bot.teammateActivity,
                       workingPhase: bot.generation?.phase,
                       online: bot.online,
-                      voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
+                      voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id, bot.deviceId),
                       typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
                     }),
                     interactive: true,
@@ -2420,7 +2420,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                               activity: stripActivity,
                               workingPhase: stripWorking,
                               online: stripOnline,
-                              voiceActive: isCompanionVoiceActive(voiceActiveIds, stripSessionId, stripBot.id),
+                              voiceActive: isCompanionVoiceActive(voiceActiveIds, stripSessionId, stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined),
                               typingActive: isCompanionTypingActive(typingActiveIds, stripSessionId),
                             }),
                           })}
