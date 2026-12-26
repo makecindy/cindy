@@ -62,6 +62,7 @@ interface AppliedStyleRecord {
 interface InlineStyleBackup {
   cssText: string;
   expectedCssText: string;
+  hadStyleAttribute: boolean;
 }
 interface AppliedTextRecord {
   el: HTMLElement;
@@ -94,8 +95,15 @@ const originalInlineStyles = new Map<HTMLElement, InlineStyleBackup>();
 
 function ensureInlineStyleBackup(el: HTMLElement): void {
   if (originalInlineStyles.has(el) || activeStyleRecordsFor(el).length > 0) return;
-  const cssText = el.style.cssText;
-  originalInlineStyles.set(el, { cssText, expectedCssText: cssText });
+  const expectedCssText = el.style.cssText;
+  const hadStyleAttribute = el.hasAttribute('style');
+  const probe = document.createElement('div');
+  for (const cssText of [expectedCssText, el.getAttribute('style') ?? '']) {
+    probe.style.cssText = cssText;
+    if (probe.style.cssText !== expectedCssText) continue;
+    originalInlineStyles.set(el, { cssText, expectedCssText, hadStyleAttribute });
+    return;
+  }
 }
 
 function syncExpectedInlineStyle(el: HTMLElement): void {
@@ -137,6 +145,13 @@ function captureStyleSnapshot(el: HTMLElement, property: string): AppliedStyleSn
   return { value, priority, longhands };
 }
 
+function isParentShorthandSiblingProperty(parentProperty: string, property: string): boolean {
+  if (property === parentProperty) return false;
+  if (parentProperty === 'font') return property === 'line-height' || property.startsWith('font-');
+  if (parentProperty === 'background') return property.startsWith('background-');
+  return false;
+}
+
 function restoreParentShorthand(el: HTMLElement, property: string): void {
   const byParent = originalParentShorthands.get(el);
   const entry = byParent?.get(DESIGN_PROP_PARENT_SHORTHAND[property] ?? '');
@@ -150,8 +165,27 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
       priority: el.style.getPropertyPriority(r.property),
     }))
     .filter((style) => style.value !== '');
+  const preserved: StyleEntry[] = [];
+  let overwritten = true;
   try {
-    for (const style of [entry, ...active]) {
+    for (const sibling of Array.from(el.style)) {
+      if (sibling === entry.property) overwritten = false;
+      if (!isParentShorthandSiblingProperty(entry.property, sibling)) continue;
+      const value = el.style.getPropertyValue(sibling);
+      if (!value) {
+        overwritten = false;
+        continue;
+      }
+      preserved.push({
+        property: sibling,
+        value,
+        priority: el.style.getPropertyPriority(sibling),
+      });
+    }
+  } catch {
+  }
+  try {
+    for (const style of [entry, ...active, ...(overwritten ? [] : preserved)]) {
       el.style.setProperty(style.property, style.value, style.priority);
     }
   } catch {
@@ -197,6 +231,14 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
     if (untouched && (remaining.length === 0 || !originalParentShorthands.has(el))) {
       try {
         el.style.cssText = backup.cssText;
+        const restoredCssText = el.style.cssText;
+        if (restoredCssText !== backup.cssText) {
+          el.setAttribute('style', backup.cssText);
+          if (el.style.cssText !== restoredCssText) el.style.cssText = backup.cssText;
+        }
+        if (!backup.hadStyleAttribute && backup.cssText === '' && el.getAttribute('style') === '') {
+          el.removeAttribute('style');
+        }
         for (const r of remaining) applyRecordedStyle(r);
         if (remaining.length === 0) {
           originalInlineStyles.delete(el);
@@ -371,9 +413,19 @@ function applyDesignPreview(payload: BrowserCommentDesignPreviewPayload): void {
       };
       pendingStyleRecords.push(record);
     }
-    record.applied = { value, priority: 'important' };
+    const previousValue = el.style.getPropertyValue(property);
+    const previousPriority = el.style.getPropertyPriority(property);
     try {
-      el.style.setProperty(property, value, record.applied.priority);
+      el.style.setProperty(property, value, 'important');
+      const appliedValue = el.style.getPropertyValue(property);
+      const appliedPriority = el.style.getPropertyPriority(property);
+      const changed = appliedValue !== previousValue || appliedPriority !== previousPriority;
+      if (changed || (!record.applied && appliedValue && appliedPriority === 'important')) {
+        record.applied = {
+          value: appliedValue || value,
+          priority: appliedPriority || 'important',
+        };
+      }
     } catch {
     }
   }

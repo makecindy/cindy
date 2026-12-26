@@ -743,4 +743,449 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('color')).toBe('red');
     expect(target.style.getPropertyValue('margin-top')).toBe('3px');
   });
+
+  it('preserves page changes to non-target background longhands when restoring a var() shorthand', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'background: var(--card-bg); color: rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-background-parent',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-background-parent', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'background-color': 'rgb(0, 0, 255)' },
+      text: null,
+    });
+    target.style.setProperty('background-size', 'cover');
+    target.style.setProperty('background-position', 'center');
+    target.style.setProperty('background-repeat', 'no-repeat', 'important');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('background')).toBe('var(--card-bg)');
+    expect(target.style.getPropertyValue('background-color')).toBe('');
+    expect(target.style.getPropertyValue('background-size')).toBe('cover');
+    expect(target.style.getPropertyValue('background-position')).toBe('center center');
+    expect(target.style.getPropertyValue('background-repeat')).toBe('no-repeat');
+    expect(target.style.getPropertyPriority('background-repeat')).toBe('important');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+  });
+
+  it('preserves page changes to non-target font longhands when restoring a var() shorthand', async () => {
+    const target = document.createElement('p');
+    target.textContent = 'Body';
+    target.setAttribute('style', 'font: var(--body-font); color: rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-font-parent',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-font-parent', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    target.style.setProperty('line-height', '1.5');
+    target.style.setProperty('font-style', 'italic');
+    target.style.setProperty('font-family', 'Georgia, serif');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('font')).toBe('var(--body-font)');
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('line-height')).toBe('1.5');
+    expect(target.style.getPropertyValue('font-style')).toBe('italic');
+    expect(target.style.getPropertyValue('font-family')).toBe('Georgia, serif');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+  });
+
+  it('retains the last accepted preview value when replaying after an invalid edit', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Text';
+    target.setAttribute('style', 'font-size: 16px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-invalid-replay',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-invalid-replay', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px', 'font-weight': '700' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('font-size')).toBe('20px');
+    expect(target.style.getPropertyValue('font-weight')).toBe('700');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20p', 'font-weight': '700' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('font-size')).toBe('20px');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20p' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('font-size')).toBe('20px');
+    expect(target.style.getPropertyPriority('font-size')).toBe('important');
+    expect(target.style.getPropertyValue('font-weight')).toBe('');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('font-size')).toBe('16px');
+    expect(target.style.getPropertyPriority('font-size')).toBe('');
+    expect(target.style.getPropertyValue('font-weight')).toBe('');
+  });
+
+  it('preserves margin and border declarations while reverting padding and border-radius previews', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'padding: 10px; border: 1px solid rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-other-shorthands',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-other-shorthands', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '20px', 'border-radius': '12px' },
+      text: null,
+    });
+    target.style.setProperty('margin-top', '4px');
+    target.style.setProperty('border-top-width', '3px');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('padding-top')).toBe('10px');
+    expect(target.style.getPropertyValue('padding-left')).toBe('10px');
+    expect(target.style.getPropertyValue('border-top-left-radius')).toBe('');
+    expect(target.style.getPropertyValue('border-bottom-right-radius')).toBe('');
+    expect(target.style.getPropertyValue('margin-top')).toBe('4px');
+    expect(target.style.getPropertyValue('border-top-width')).toBe('3px');
+  });
+
+  it('preserves a separate longhand next to a font var() shorthand when reverting a partial preview', async () => {
+    const target = document.createElement('p');
+    target.textContent = 'Body';
+    target.setAttribute('style', 'font: var(--body-font); font-weight: 300;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-font-longhand',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-font-longhand', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'rgb(255, 0, 0)' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+      requestId: 'commit-font-longhand',
+      payload: { nextMarkerNumber: 2 },
+    });
+    await expectCommandResult('commit-font-longhand', true);
+
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '24px' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: {},
+      text: null,
+    });
+
+    expect(target.style.getPropertyValue('font')).toBe('var(--body-font)');
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('font-weight')).toBe('300');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(255, 0, 0)');
+    expect(target.style.getPropertyPriority('color')).toBe('important');
+  });
+
+  it('keeps a page font-weight change made while previewing only font-size', async () => {
+    const target = document.createElement('p');
+    target.textContent = 'Body';
+    target.setAttribute('style', 'font: var(--body-font); color: rgb(1, 2, 3);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-weight',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-weight', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    target.style.setProperty('font-weight', '300');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+
+    expect(target.style.getPropertyValue('font')).toBe('var(--body-font)');
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('font-weight')).toBe('300');
+    expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+  });
+
+  it('restores the original background when the page replaces the whole background during a preview', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'background: var(--grad);');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-background',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-background', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'background-color': 'rgb(0, 0, 255)' },
+      text: null,
+    });
+    target.style.setProperty('background', 'green');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+
+    expect(target.style.getPropertyValue('background')).toBe('var(--grad)');
+    expect(target.style.getPropertyValue('background-color')).toBe('');
+  });
+
+  it('keeps a same-value second annotation after deleting the first marker and clearing another preview', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Text';
+    target.setAttribute('style', 'font-size: 16px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-same-value',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-same-value', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+      requestId: 'commit-same-value-1',
+      payload: { nextMarkerNumber: 2 },
+    });
+    await expectCommandResult('commit-same-value-1', true);
+
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_PREPARE_SCREENSHOT_CHANNEL, {
+      requestId: 'prune-same-value',
+      payload: { validMarkerNumbers: [] },
+    });
+    await expectCommandResult('prune-same-value', true);
+    dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+      requestId: 'commit-same-value-2',
+      payload: { nextMarkerNumber: 3 },
+    });
+    await expectCommandResult('commit-same-value-2', true);
+
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-weight': '700' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: {},
+      text: null,
+    });
+
+    expect(target.style.getPropertyValue('font-size')).toBe('20px');
+    expect(target.style.getPropertyPriority('font-size')).toBe('important');
+    expect(target.style.getPropertyValue('font-weight')).toBe('');
+  });
+
+  it('keeps previews on two elements independent across partial reset and exit', async () => {
+    const first = document.createElement('div');
+    first.textContent = 'First';
+    first.setAttribute('style', 'color: rgb(1, 2, 3); padding: 4px;');
+    const second = document.createElement('div');
+    second.textContent = 'Second';
+    second.setAttribute('style', 'background-color: rgb(255, 0, 0);');
+    document.body.append(first, second);
+    let pointTarget: HTMLElement = first;
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [pointTarget]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-two-elements',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-two-elements', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'rgb(0, 0, 255)', padding: '20px' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+      requestId: 'commit-first-element',
+      payload: { nextMarkerNumber: 2 },
+    });
+    await expectCommandResult('commit-first-element', true);
+
+    pointTarget = second;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'background-color': 'rgb(0, 255, 0)' },
+      text: null,
+    });
+    expect(first.style.getPropertyValue('color')).toBe('rgb(0, 0, 255)');
+    expect(first.style.getPropertyPriority('color')).toBe('important');
+    expect(first.style.getPropertyValue('padding-top')).toBe('20px');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(first.style.getPropertyValue('color')).toBe('rgb(0, 0, 255)');
+    expect(first.style.getPropertyPriority('color')).toBe('important');
+    expect(first.style.getPropertyValue('padding-top')).toBe('20px');
+    expect(second.style.getPropertyValue('background-color')).toBe('rgb(255, 0, 0)');
+    expect(second.style.getPropertyValue('color')).toBe('');
+    dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-second-element' });
+    await expectCommandResult('cancel-second-element', true);
+
+    dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-two-elements' });
+    await expectCommandResult('exit-two-elements', true);
+    expect(first.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+    expect(first.style.getPropertyValue('padding-top')).toBe('4px');
+    expect(second.style.getPropertyValue('background-color')).toBe('rgb(255, 0, 0)');
+  });
+
+  it('does not leave an empty style attribute after resetting a preview on an element without style', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Plain';
+    document.body.appendChild(target);
+    expect(target.hasAttribute('style')).toBe(false);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-no-style',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-no-style', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { color: 'rgb(255, 0, 0)' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('color')).toBe('rgb(255, 0, 0)');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.hasAttribute('style')).toBe(false);
+    expect(target.getAttribute('style')).toBeNull();
+    expect(target.style.getPropertyValue('color')).toBe('');
+  });
+
+  it('restores the original inline style after three rounds of preview and reset', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute(
+      'style',
+      'font: var(--body-font); font-weight: 300; background: var(--grad); background-repeat: no-repeat; padding: 5px 7px; border-radius: 6px; color: rgb(1, 2, 3);',
+    );
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+    const initialCssText = target.style.cssText;
+    const initialOrder = Array.from(target.style);
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-three-rounds',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-three-rounds', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    for (const styles of [
+      { 'font-size': '20px', 'background-color': 'rgb(0, 0, 255)' },
+      { padding: '20px', 'border-radius': '9px', 'font-size': '20p' },
+      { color: 'rgb(255, 0, 0)', 'font-weight': '700', padding: '1px 2px 3px 4px' },
+    ]) {
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles, text: null });
+      dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+      expect(target.style.cssText).toBe(initialCssText);
+      expect(Array.from(target.style)).toEqual(initialOrder);
+      expect(target.style.getPropertyValue('font')).toBe('var(--body-font)');
+      expect(target.style.getPropertyValue('background')).toBe('var(--grad)');
+      expect(target.style.getPropertyValue('font-weight')).toBe('300');
+      expect(target.style.getPropertyValue('background-repeat')).toBe('no-repeat');
+      expect(target.style.getPropertyValue('padding-top')).toBe('5px');
+      expect(target.style.getPropertyValue('padding-left')).toBe('7px');
+      expect(target.style.getPropertyValue('border-radius')).toBe('6px');
+      expect(target.style.getPropertyValue('color')).toBe('rgb(1, 2, 3)');
+    }
+  });
 });
