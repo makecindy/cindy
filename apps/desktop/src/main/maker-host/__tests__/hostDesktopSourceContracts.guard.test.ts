@@ -151,6 +151,59 @@ it('gates every legacy-only provider share registration on the one cutover flag 
   expect(block).toContain('configureRemoteDecisionsAccess({');
 });
 
+it('gates every legacy-only provider group registration on the one cutover flag and uses the cutover nowhere else', () => {
+  const entry = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  expect(entry.split('createProviderGroupDesktopCutover(').length - 1).toBe(1);
+  expect(entry.split('\n').map(line => line.trim()).filter(line => /\bproviderGroup\./.test(line))).toEqual([
+    'if (providerGroup.receivePush(channel, payload, ownerStamp)) return;',
+    'if (!providerGroup.hostOwnsGroups) registerProviderGroupIpc({ reshare: providerGroupReshare });',
+    "registerProviderGroupRemoteHandler(providerGroup.remoteHandlerOptions(() => providerGroupReshare.kick('group')));",
+    'if (!providerGroup.hostOwnsGroups) registerProviderGroupReshare();',
+  ]);
+  for (const call of ['registerProviderGroupIpc(', 'registerProviderGroupRemoteHandler(', 'registerProviderGroupReshare(']) {
+    expect(entry.split(call).length - 1, call).toBe(1);
+  }
+  const pgDir = path.join(desktopMain, 'provider-group');
+  const predicate = read(path.join(pgDir, 'hostOwnedGroup.desktop.ts'));
+  expect(predicate).not.toMatch(/from ['"]electron['"]/);
+  expect(predicate).toContain('isProviderGroupHostOwned(isHostClientMode(), HOST_IPC_ENTRIES)');
+
+  const store = read(path.join(pgDir, 'store.ts'));
+  const bindings = read(path.join(pgDir, 'bindings.desktop.ts'));
+  const fastPolicy = read(path.join(pgDir, 'fastPolicyStore.ts'));
+  const sessionPrefs = read(path.join(pgDir, 'sessionPrefs.ts'));
+  const coolingStore = read(path.join(pgDir, 'coolingStore.ts'));
+  const registration = read(path.join(pgDir, 'remoteRegistration.ts'));
+
+  expect(store).toMatch(/hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned/);
+  for (const name of ['updateProviderGroup', 'completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) {
+    expect(store, name).toMatch(new RegExp(`${name}\\b[^\\n]*groupWrite\\(`));
+  }
+  expect(store).toMatch(/writeProviderGroup = hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned, desktopSubscriptionMutation\(view\.writeProviderGroup\)\)/);
+  expect(bindings).toMatch(/hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned/);
+  for (const name of ['markProviderGroupReleased', 'pruneProviderGroupBindings']) {
+    expect(bindings, name).toMatch(new RegExp(`${name}\\b[^\\n]*groupWrite\\(`));
+  }
+  expect(bindings).toMatch(/writeProviderGroupBinding = hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned, desktopSubscriptionMutation\(bindings\.writeProviderGroupBinding\)\)/);
+  expect(fastPolicy).toMatch(/hostOwnedGroupWrite\(hostOwned,/);
+  expect(fastPolicy.match(/barred\(createOverrideSettingsFile</g)?.length).toBe(2);
+  expect(fastPolicy.match(/\}\), hostOwned\);/g)?.length).toBe(2);
+  expect(fastPolicy).toMatch(/hostOwned:\s*isDesktopProviderGroupHostOwned/);
+  expect(sessionPrefs).toMatch(/const updateAtomically = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
+  expect(coolingStore).toMatch(/export const writeProviderGroupCooling = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
+  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value\)\.catch\(/);
+  expect(registration).toMatch(/rebalanceDecision:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
+  expect(registration).toMatch(/rebalancePreference:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
+  for (const kept of [
+    'replaceReportedUsage:',
+    "raw.action === 'receive-share'",
+    'handleProviderManagementRequest(raw, options)',
+    'continuity.handle(controller, raw)',
+  ]) {
+    expect(registration, kept).toContain(kept);
+  }
+});
+
 it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
   const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
   const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
