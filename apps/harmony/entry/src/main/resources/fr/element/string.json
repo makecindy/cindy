@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "Le brouillon contient déjà cette image"
     },
+    {"name": "feedback_resume_neutral", "value": "Se reconnecter"},
+    {"name": "feedback_resume_succeeded", "value": "Reconnecté"},
+    {"name": "feedback_resume_failed", "value": "Échec de la reconnexion"},
     {
       "name": "feedback_action_unavailable",
       "value": "Action indisponible pour cet ordinateur ou cette tâche"

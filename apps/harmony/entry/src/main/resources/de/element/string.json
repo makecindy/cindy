@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "Der Entwurf enthält dieses Bild bereits"
     },
+    {"name": "feedback_resume_neutral", "value": "Erneut verbinden"},
+    {"name": "feedback_resume_succeeded", "value": "Verbindung wiederhergestellt"},
+    {"name": "feedback_resume_failed", "value": "Erneute Verbindung fehlgeschlagen"},
     {
       "name": "feedback_action_unavailable",
       "value": "Aktion für diesen Computer oder diese Aufgabe nicht verfügbar"
