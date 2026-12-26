@@ -156,17 +156,29 @@ export async function runDbSlimmingMaintenance(
     let resumedDisplacedRollback = false;
     try {
       if (displacedRollbackVerified === true || hasDisplacedStaging(paths.work)) {
-        await verifyInterruptedDisplacedRollback(options.dbFilePath, paths, pending, options.log);
-        if (request.phase !== 'rollback-completed' || displacedRollbackVerified !== true) {
-          request = {
+        let verifiedRollbackPersisted =
+          request.phase === 'rollback-completed' && displacedRollbackVerified === true;
+        const persistVerifiedRollback = (): void => {
+          if (verifiedRollbackPersisted) return;
+          const nextRequest: RecoveryRequest = {
             ...request,
             phase: 'rollback-completed',
             rollbackFailureReason: request.rollbackFailureReason ?? 'cleanup-failed',
             originalDatabaseRestored: true,
             displacedRollbackVerified: true,
           };
-          writeDbSlimmingRequest(options.userDataDir, request);
-        }
+          writeDbSlimmingRequest(options.userDataDir, nextRequest);
+          request = nextRequest;
+          verifiedRollbackPersisted = true;
+        };
+        await verifyInterruptedDisplacedRollback(
+          options.dbFilePath,
+          paths,
+          pending,
+          options.log,
+          persistVerifiedRollback,
+        );
+        persistVerifiedRollback();
         resumedDisplacedRollback = true;
       }
     } catch (probeError) {
@@ -282,8 +294,9 @@ export async function runDbSlimmingMaintenance(
           { cause: restoreError },
         );
       }
+      const { replacementDigest: _staleReplacementDigest, ...scheduledBase } = request;
       const nextRequest: RecoveryRequest = {
-        ...request,
+        ...scheduledBase,
         phase: 'scheduled',
         originalDatabaseRestored: restored || request.originalDatabaseRestored === true,
       };
@@ -340,7 +353,8 @@ export async function runDbSlimmingMaintenance(
     reportProgress(options, 'preparing', 5, true);
 
     const beforeBytes = estimateDbFilesBytes(options.dbFilePath);
-    request = { ...request, beforeBytes };
+    const { replacementDigest: _staleReplacementDigest, ...freshRequest } = request;
+    request = { ...freshRequest, beforeBytes };
     writeDbSlimmingRequest(options.userDataDir, request);
 
     const source = openSourceDatabase(options.dbFilePath);
@@ -379,12 +393,13 @@ export async function runDbSlimmingMaintenance(
     }
 
     const targetCounts = compactWorkingCopy(paths.work, request, options);
+    const replacementDigest = await databaseFileDigest(paths.work);
     request = { ...request, ...targetCounts };
     writeDbSlimmingRequest(options.userDataDir, request);
 
     reportProgress(options, 'finalizing', 96, false);
     await options.beforeReplacement?.();
-    request = { ...request, phase: 'swap-prepared' };
+    request = { ...request, phase: 'swap-prepared', replacementDigest };
     writeDbSlimmingRequest(options.userDataDir, request);
     installReplacement(options.dbFilePath, paths);
     replacementInstalled = true;
@@ -1122,9 +1137,27 @@ async function databaseFileDigest(filePath: string): Promise<string> {
   return hash.digest('hex');
 }
 
-async function verifyLegacyDisplacedCopy(displaced: string, original: string, work: string): Promise<void> {
-  if (pathExistsNoFollow(work) || !isNonEmptyRegularFile(displaced) || !isNonEmptyRegularFile(original) ||
-      (await databaseFileDigest(displaced)) !== (await databaseFileDigest(original))) {
+async function verifyDisplacedCopy(
+  displaced: string,
+  original: string,
+  work: string,
+  expectedReplacementDigest?: string,
+): Promise<void> {
+  if (
+    pathExistsNoFollow(work) ||
+    !isNonEmptyRegularFile(displaced) ||
+    !isNonEmptyRegularFile(original)
+  ) {
+    throw new Error('displaced recovery database could contain different data');
+  }
+  const displacedDigest = await databaseFileDigest(displaced);
+  if (
+    expectedReplacementDigest !== undefined &&
+    displacedDigest === expectedReplacementDigest.toLowerCase()
+  ) {
+    return;
+  }
+  if (displacedDigest !== (await databaseFileDigest(original))) {
     throw new Error('displaced recovery database could contain different data');
   }
 }
@@ -1134,6 +1167,7 @@ async function verifyInterruptedDisplacedRollback(
   paths: MaintenancePaths,
   request: RecoveryRequest,
   log: DbSlimmingMaintenanceLog,
+  persistVerifiedRollback: () => void,
 ): Promise<void> {
   if (request.phase === 'committed') throw new Error('committed cleanup has unexpected displaced recovery files');
   const displaced = displacedStagingBase(paths.work);
@@ -1144,6 +1178,12 @@ async function verifyInterruptedDisplacedRollback(
   assertNoPendingDatabaseSidecars(displaced, 'displaced recovery database');
   assertNoPendingDatabaseSidecars(paths.work, 'database cleanup working copy');
   assertNoPendingDatabaseSidecars(paths.rollback, 'database rollback source');
+  const expectedReplacementDigest =
+    request.phase === 'swap-prepared' ||
+    request.phase === 'replacement-installed' ||
+    request.phase === 'rollback-completed'
+      ? request.replacementDigest
+      : undefined;
 
   if (!pathExistsNoFollow(dbFilePath)) {
     if (!displacedExists || request.displacedRollbackVerified === true || request.phase === 'rollback-completed' ||
@@ -1152,26 +1192,35 @@ async function verifyInterruptedDisplacedRollback(
     }
     const source = paths.defaultDirectoryBackup ? paths.backupFinal : paths.rollback;
     if (!source) throw new Error('missing live database has no rollback source');
-    await verifyLegacyDisplacedCopy(displaced, source, paths.work);
-    restoreOriginalDatabase(dbFilePath, paths, log);
+    await verifyDisplacedCopy(displaced, source, paths.work, expectedReplacementDigest);
+    restoreOriginalDatabase(dbFilePath, paths, log, persistVerifiedRollback);
     return;
   }
 
-  if (pathExistsNoFollow(paths.rollback)) {
+  if (
+    pathExistsNoFollow(paths.rollback) ||
+    (paths.defaultDirectoryBackup &&
+      request.displacedRollbackVerified !== true &&
+      (request.phase === 'swap-prepared' || request.phase === 'replacement-installed') &&
+      paths.backupFinal !== null &&
+      pathExistsNoFollow(paths.backupFinal))
+  ) {
     throw new Error('live database has a competing rollback source');
   }
   if (request.displacedRollbackVerified !== true) {
     assertNoPendingDatabaseSidecars(dbFilePath, 'live database');
-    await verifyLegacyDisplacedCopy(displaced, dbFilePath, paths.work);
+    await verifyDisplacedCopy(displaced, dbFilePath, paths.work, expectedReplacementDigest);
   }
   if (!verifyDatabaseFile(dbFilePath)) {
     throw new Error('live database failed integrity checks after interrupted rollback');
   }
+  restrictDbFilePermissions(dbFilePath);
   if (paths.defaultDirectoryBackup && paths.backupPrevious && pathExistsNoFollow(paths.backupPrevious)) {
     const backup = paths.backupFinal;
     if (!backup || pathExistsNoFollow(backup)) throw new Error('interrupted rollback has competing backup files');
     assertNoPendingDatabaseSidecars(backup, 'database backup');
     assertStandaloneDatabaseSnapshot(paths.backupPrevious, 'previous database backup');
+    persistVerifiedRollback();
     renameWithRetry(paths.backupPrevious, backup);
   }
 }
