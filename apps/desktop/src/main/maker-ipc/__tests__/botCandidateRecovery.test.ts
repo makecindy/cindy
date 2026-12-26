@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
@@ -32,6 +33,11 @@ import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
   message: '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+} as const;
+
+const unexecutedToolMarkup = {
+  reason: 'unexecuted-tool-markup',
+  message: '模型把工具调用写成了文本，无法确认执行结果，本轮未完成。',
 } as const;
 
 function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<InterruptedTurnAutoResumeHookPorts<object>, 'sleepGate' | 'isLocalSleepExecution'>) {
@@ -867,6 +873,25 @@ describe('model group failure handling', () => {
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
   });
 
+  it.each([false, true])('does not automatically resubmit Codex’s final tool-call warning (observed progress: %s)', async progress => {
+    const h = groupHarness();
+    if (progress) h.noteProgress();
+    const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false, error: { message, codexErrorInfo: 'other' } },
+      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', source: 'codex', data: { message, isTerminal: true, willRetry: false } });
+    const parsed = readTerminalTurnErrorSignals(events[0], events[0]);
+    expect(await h.fail({ message: parsed.message, ...parsed.signals })).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
   it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {
     const h = groupHarness();
     for (const attempt of [1, 2, 3, 1, 2, 3]) {
@@ -895,6 +920,57 @@ describe('model group failure handling', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(false);
     expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(true);
     expect(h.onResumableTurnError('s', signals, h.item)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
+    });
+    await h.run();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
+  it('recovers a Pi turn that wrote a tool call as plain text in a model group', async () => {
+    const logger: Parameters<typeof createPiTranslateContext>[0] = {
+      trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
+    };
+    const ctx = createPiTranslateContext(logger);
+    const queue = createAsyncQueue<AgentEvent>();
+    const markup = '<｜DSML｜ calls><｜DSML｜ invoke name="Read"><｜DSML｜ parameter name="path" string="true">a.txt</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>';
+    const text = `先读取文件。\n${markup}`;
+    try {
+      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      translatePiEvent({ type: 'message_start', message: { role: 'assistant' } }, queue, ctx);
+      translatePiEvent({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } }, queue, ctx);
+      translatePiEvent({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+        content: [{ type: 'text', text }], usage: { input: 10, output: 5 } } }, queue, ctx);
+      translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+      queue.end();
+      const errors = (await Array.fromAsync(queue)).filter(event => event.type === 'error');
+      expect(errors).toHaveLength(1);
+      const data = errors[0].data as { reason?: string; message?: string };
+      expect(data).toMatchObject(unexecutedToolMarkup);
+      expect(modelGroupFailureScope(data)).toBe('transient');
+      expect(isInterruptedTurnError(data)).toBe(true);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('keeps Pi unexecuted tool markup through visible text and starts fresh after switching sources', async () => {
+    const h = groupHarness();
+    for (const attempt of [1, 2, 3, 1, 2, 3]) {
+      const switching = attempt === 3;
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: switching ? 'switched' : 'unchanged' });
+      expect(await h.failAfterText(unexecutedToolMarkup)).toMatchObject({
+        progress: { attempt, recoveryAction: switching ? 'switch-source' : 'retry-source' },
+        requireRouteChange: switching,
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps Pi unexecuted tool markup on the existing non-model-group retry budget', async () => {
+    const h = harness(false);
+    expect(isBotCandidateUnavailable(unexecutedToolMarkup)).toBe(false);
+    expect(h.isResumableTurnErrorCandidate(unexecutedToolMarkup, h.item)).toBe(true);
+    expect(h.onResumableTurnError('s', unexecutedToolMarkup, h.item)).toMatchObject({
       recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
     });
     await h.run();

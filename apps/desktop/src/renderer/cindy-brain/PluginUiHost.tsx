@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { clearComposerVoiceDictation, getDraft, saveDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
 import {
-  pluginUiDraftSnapshot, subscribePluginUiDraft, replacePluginUiDraftSelection, readPluginUiDraftDocument, assertPluginUiDraftWritable,
+  pluginUiDraftSnapshot, pluginUiSelection, subscribePluginUiDraft, replacePluginUiDraftSelection, readPluginUiDraftDocument, assertPluginUiDraftWritable,
   startPluginUiComposerAction, assertPluginUiComposerActionStarted, finishPluginUiComposerAction, editPluginUiDraft, type PluginUiDraftWriteMode,
 } from './pluginUiContext';
 import type { JSONContent } from '@tiptap/core';
@@ -12,10 +12,29 @@ import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { toast } from '@/lib/toast';
 import { useTranslation } from 'react-i18next';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { applyPluginUiRegions } from './pluginUiVisibility';
+import { applyPluginUiRegions, isPluginUiElementVisible } from './pluginUiVisibility';
 import { applyPluginAppearanceInWindow } from './usePluginAppearance';
 import type { AppearanceSettings } from '../../shared/appearanceSettings';
 import { DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegions } from '../../shared/pluginUi';
+
+function messagePane(node: Node | null) {
+  const element = node?.parentElement;
+  if (!element?.isConnected || element.closest('[hidden], [inert], [aria-hidden="true"]') ||
+      !element.closest('[data-message-client-id], [data-message-client-ids]') ||
+      element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) === false ||
+      !isPluginUiElementVisible(element)) return null;
+  return element.closest<HTMLElement>('[data-plugin-ui-element="messages"]');
+}
+
+function selectedMessageTask(): string | null {
+  if (document.activeElement !== document.body || document.visibilityState === 'hidden') return null;
+  const selection = document.getSelection();
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+  const pane = messagePane(selection.anchorNode);
+  const sessionId = pane?.dataset.pluginUiSelectionTask;
+  if (!sessionId || pane !== messagePane(selection.focusNode)) return null;
+  return pluginUiSelection(sessionId).trim() ? sessionId : null;
+}
 
 export function PluginUiHost() {
   const commands = usePluginUiLaunchers();
@@ -27,7 +46,8 @@ export function PluginUiHost() {
       if (event.defaultPrevented || event.repeat || event.isComposing || isAppInteractionLocked() || document.body.dataset.appShortcutRecording === '1') return;
       const command = commands.find(command => command.shortcut && matchesPluginAppShortcut(event, command.shortcut));
       if (!command) return;
-      const sessionId = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-plugin-ui-task]')?.dataset.pluginUiTask ?? null;
+      const sessionId = document.activeElement?.closest<HTMLElement>('[data-plugin-ui-task]')?.dataset.pluginUiTask
+        ?? (command.scope === 'task' ? selectedMessageTask() : null);
       if (command.scope === 'task' && !sessionId) return;
       event.preventDefault();
       void runPluginUiLauncher(command, sessionId).catch(() => toast.error(t('pluginUi.actionFailed')));

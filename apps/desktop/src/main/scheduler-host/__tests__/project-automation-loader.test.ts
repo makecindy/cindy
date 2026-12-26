@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
+import { resolveSystemTimezone, Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
   __testing,
@@ -86,8 +86,19 @@ describe('project automation persistent task binding', () => {
   });
 });
 
+async function linkDirectory(target: string, link: string): Promise<boolean> {
+  try {
+    await fs.symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code && ['EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'].includes(code)) return false;
+    throw error;
+  }
+}
+
 describe('project automation working dir aliases', () => {
-  it('keeps an aliased spelling on the same project instead of asking again', async () => {
+  it('keeps an aliased spelling on the same project instead of asking again', async ({ skip }) => {
     const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
     const alias = `${real}-alias`;
     try {
@@ -95,12 +106,7 @@ describe('project automation working dir aliases', () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
       await fs.writeFile(file, content);
-      try {
-        await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
-      } catch (err) {
-        if ((err as { code?: string }).code === 'EPERM') return;
-        throw err;
-      }
+      if (!await linkDirectory(real, alias)) return skip();
 
       type Row = Parameters<typeof scheduleToCamel>[0];
       const rows = new Map<string, Row>();
@@ -160,6 +166,7 @@ async function withConcurrentProject(
     files: Map<string, string>;
     fileKey: (file: string) => string;
   }) => Promise<void>,
+  { realFiles = false } = {},
 ): Promise<void> {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-concurrency-'));
   const fileKey = (file: string) => process.platform === 'win32'
@@ -217,7 +224,10 @@ async function withConcurrentProject(
     getTeammateProjectState: async (folder: string) => fileKey(folder) === fileKey(dir)
       ? deleted ? 'deleted' as const : 'active' as const : null,
   });
+  const fixture = { dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+    setDeleted: () => { deleted = true; }, files, fileKey };
   try {
+    if (realFiles) return await run(fixture);
     vi.spyOn(fs, 'stat').mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
     vi.spyOn(fs, 'readFile').mockImplementation(async (file) => {
       const content = files.get(fileKey(String(file)));
@@ -231,13 +241,66 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
-      setDeleted: () => { deleted = true; }, files, fileKey });
+    await run(fixture);
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+for (const order of ['saved', 'discovered'] as const) {
+  it(`keeps separate manifests when the ${order} path ends in a directory link and ..`, async ({ skip }) => {
+    await withConcurrentProject(async ({ dir, loader, stored, sessionDirs }) => {
+      const first = path.join(dir, 'first');
+      const second = path.join(dir, 'second');
+      const child = path.join(second, 'child');
+      const link = path.join(first, 'link');
+      await fs.mkdir(first);
+      await fs.mkdir(child, { recursive: true });
+      if (!await linkDirectory(child, link)) return skip();
+      const viaParent = link + path.sep + '..';
+      const resolutions = vi.spyOn(fs, 'realpath');
+      const [saved, discovered] = order === 'saved' ? [viaParent, second] : [second, viaParent];
+      const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+      for (const project of [first, second]) {
+        const file = path.join(project, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, content);
+      }
+      const hash = loader.computeHash(content);
+      sessionDirs.push(saved, discovered);
+      expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([saved, discovered]);
+      expect((await loader.reconcile(saved, hash)).inserted).toBe(1);
+      expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([discovered]);
+      expect((await loader.reconcile(discovered, hash)).inserted).toBe(1);
+      expect(stored.size).toBe(2);
+      expect(await loader.listPendingImports()).toEqual([]);
+      expect(resolutions).not.toHaveBeenCalledWith(viaParent);
+    }, { realFiles: true });
+  });
+}
+
+it('checks the manifest root for managed worktrees before following a link and ..', async () => {
+  await withConcurrentProject(async ({ dir, loader, sessionDirs, files, fileKey }) => {
+    const project = path.join(dir, 'ordinary');
+    const worktree = path.join(project, '.cindy-worktrees', 'task');
+    const projectPath = path.join(project, 'link') + path.sep + '..';
+    const managedAlias = path.join(dir, 'managed-alias');
+    const managedPath = path.join(managedAlias, 'link') + path.sep + '..';
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+    for (const cwd of [project, managedAlias]) {
+      files.set(fileKey(path.join(cwd, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    }
+    vi.spyOn(fs, 'realpath').mockImplementation(async cwd => {
+      if (String(cwd) === projectPath) return worktree;
+      if (String(cwd) === managedPath) return project;
+      return String(cwd) === managedAlias ? worktree : String(cwd);
+    });
+    sessionDirs.push(projectPath, managedPath);
+    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([projectPath]);
+    expect((await loader.reconcile(managedPath, loader.computeHash(content))).inserted).toBe(0);
+  });
+});
 
 it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
   await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
@@ -599,7 +662,7 @@ function projectSchedule(notify: Schedule['notify']): Schedule {
     projectConfigId: 'daily',
     kind: 'cron',
     cronExpr: '0 9 * * *',
-    timezone: 'Asia/Shanghai',
+    timezone: resolveSystemTimezone(),
     recurring: true,
     manual: false,
     agentKind: 'claude-code',
@@ -875,4 +938,45 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('defaults project automations without a timezone to the system timezone', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-timezone-'));
+  const originalResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  const resolvedOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+    function (this: Intl.DateTimeFormat) {
+      return { ...originalResolvedOptions.call(this), timeZone: 'America/New_York' };
+    },
+  );
+  try {
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
+    await fs.writeFile(file, content);
+    const create = vi.fn(async (input: CreateScheduleInput) => ({
+      ...projectSchedule({ desktop: true, feishu: false }),
+      ...input,
+      id: 'schedule-timezone',
+    }));
+    const loader = new ProjectAutomationLoader({
+      scheduler: {
+        create,
+        update: vi.fn(),
+        delete: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      getTeammateProjectState: async () => 'active',
+    });
+
+    expect(await loader.reconcile(dir, loader.computeHash(content))).toMatchObject({ inserted: 1 });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ timezone: 'America/New_York' }));
+  } finally {
+    resolvedOptions.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

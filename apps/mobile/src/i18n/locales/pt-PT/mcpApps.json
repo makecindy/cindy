@@ -9,6 +9,7 @@
   "sessionOffline": "O computador que fornece esta página está offline.",
   "sharedTaskReadOnly": "Só o proprietário da tarefa pode interagir com este cartão.",
   "retry": "Recarregar",
+  "loading": "A carregar…",
   "viewLimit": "Há demasiadas páginas abertas. Desloque outra página para fora da área visível ou recolha-a para que esta se abra automaticamente.",
   "pluginRevoked": "O plugin foi desativado ou alterado. Esta página já não está disponível.",
   "loadFailed": "Não foi possível carregar a aplicação. Verifique a ligação e recarregue.",

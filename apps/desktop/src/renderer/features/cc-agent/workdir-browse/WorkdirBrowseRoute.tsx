@@ -37,7 +37,9 @@ import {
   compareSessionsByStatusThenSortTimeDesc,
   normalizeWorkingDir,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
 } from '../lib/projectGrouping';
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession, isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
@@ -108,19 +110,28 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
     return () => { cancelled = true; };
   }, [currentSession, deviceId, navigate, searchParams]);
 
+  const localPlatform = typeof window !== 'undefined' ? window.electronAPI?.platform ?? '' : '';
+  const projectKeyScope = useRemoteProjectKeyScope(localPlatform);
   const sortedWorkdirSessions = useMemo(() => {
     if (!browsableWorkdir) return [];
     const normWorkdir = normalizeWorkingDir(browsableWorkdir);
     if (!normWorkdir) return [];
     const currentProjectKey = currentSession ? projectIdentityKeyForSession(currentSession) : null;
-    if (!currentProjectKey) return [];
-    const list = sessionsHook.sessions.filter(
-      (s) =>
-        projectIdentityKeyForSession(s) === currentProjectKey &&
+    const currentProjectComparisonKey = currentProjectKey
+      ? (projectKeyComparisonKey(currentProjectKey, projectKeyScope) ?? currentProjectKey)
+      : null;
+    if (!currentProjectComparisonKey) return [];
+    const list = sessionsHook.sessions.filter((s) => {
+      const sessionProjectKey = projectIdentityKeyForSession(s);
+      return (
+        sessionProjectKey !== null &&
+        (projectKeyComparisonKey(sessionProjectKey, projectKeyScope) ?? sessionProjectKey) ===
+          currentProjectComparisonKey &&
         s.status === 'active' &&
         (CINDY_MAKE_ENABLED || !isCindyMakeSource(s.source)) &&
-        isTaskListSession(s),
-    );
+        isTaskListSession(s)
+      );
+    });
     return list.slice().sort((a, b) => {
       const aPinned = a.pinnedAt != null;
       const bPinned = b.pinnedAt != null;
@@ -129,7 +140,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         ? comparePinnedByStatusThenPinnedDesc(a, b)
         : compareSessionsByStatusThenSortTimeDesc(a, b);
     });
-  }, [sessionsHook.sessions, browsableWorkdir, currentSession]);
+  }, [sessionsHook.sessions, browsableWorkdir, currentSession, projectKeyScope]);
 
   const selectedPath = searchParams.get('file');
   const documentRouteSearch = searchParams.toString();
@@ -205,12 +216,14 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   );
 
   const handleActivateSession = useCallback(
-    (nextId: string) => {
+    async (nextId: string) => {
       if (nextId === sessionId) return;
+      const next = sessionsHook.sessions.find((s) => s.id === nextId);
+      if (next?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
       const search = searchParams.toString();
       navigate(`/cc-agent/files/${nextId}${search ? `?${search}` : ''}`, { replace: true });
     },
-    [navigate, searchParams, sessionId],
+    [navigate, searchParams, sessionId, sessionsHook.sessions, browsableWorkdir, confirmSwitchAway, selectedPath],
   );
 
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
@@ -267,6 +280,11 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
           ? 'ccAgent.workdirBrowse.archiveSession.attachedBlocked'
           : 'newChat.takeoverMask.bindingUnavailable'));
         return;
+      }
+
+      if (closingId === sessionId) {
+        const neighbor = sessionsHook.sessions.find((s) => s.id === neighborId);
+        if (neighbor?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
       }
 
       const boundSchedules =
@@ -326,7 +344,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         }
       }
     },
-    [confirmTaskArchive, navigate, searchParams, sessionId, sessionsHook, t],
+    [browsableWorkdir, confirmSwitchAway, confirmTaskArchive, navigate, searchParams, selectedPath, sessionId, sessionsHook, t],
   );
 
   const handleRenameSession = useCallback(

@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
@@ -29,6 +29,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpResumeUnavailableError,
+  isAcpAttachmentPathInsideCwd,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
@@ -1455,15 +1456,179 @@ describe('AcpSession turns', () => {
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'next' }]);
   });
 
-  it('passes attachments as resource links when the agent does not take images', async () => {
+  it('passes in-workspace attachments as resource links when the agent does not take images', async () => {
     const agent = createFakeAgent();
-    const { session } = await open(agent);
+    const { session } = await open(agent, { cwd: dirname(SHOT) });
     await session.send({ type: 'user', content: [{ type: 'image', path: SHOT }, { type: 'file', path: NOTES }] });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params.prompt).toEqual([
       { type: 'resource_link', uri: pathToFileURL(SHOT).href, name: 'shot.png', mimeType: 'image/png' },
       { type: 'resource_link', uri: pathToFileURL(NOTES).href, name: 'notes.md' },
     ]);
+  });
+
+  it('downgrades out-of-workspace and managed image attachments to text instead of file resource links when promptCapabilities.image is false', async () => {
+    const workspaceDir = resolve('workspace-only');
+    const blobPath = resolve('cindy-media-blobs', 'abc123.png');
+    const managedUrl = 'cindy-media://blobs/abc123.png';
+    const outsidePath = resolve('other-dir', 'diagram.png');
+    const inWorkspaceBlob = join(workspaceDir, 'pasted.png');
+    const workspacePrefix = pathToFileURL(workspaceDir).href;
+
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {} },
+      handlers: {
+        'session/prompt': (params) => {
+          const blocks = Array.isArray(params.prompt) ? (params.prompt as AcpRecord[]) : [];
+          for (const block of blocks) {
+            if (block.type === 'resource_link' && typeof block.uri === 'string' && block.uri.startsWith('file:')) {
+              if (!block.uri.startsWith(`${workspacePrefix}/`)) {
+                throw Object.assign(new Error('Invalid params: File resource must be inside the session working directory.'), { code: -32602 });
+              }
+            }
+          }
+          const settle = deferred<AcpRecord>();
+          agent.prompts.push({ params, settle });
+          return settle.promise;
+        },
+      },
+    });
+    const { session, events } = await open(agent, { cwd: workspaceDir });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'text', text: 'What is in this screenshot?' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const firstPrompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(firstPrompt).toHaveLength(2);
+      expect(firstPrompt[0]).toEqual({
+        type: 'text',
+        text: expect.stringContaining(managedUrl),
+      });
+      expect(String(firstPrompt[0]!.text)).toContain('abc123.png');
+      expect(String(firstPrompt[0]!.text)).not.toContain(blobPath);
+      expect(firstPrompt[1]).toEqual({ type: 'text', text: 'What is in this screenshot?' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: outsidePath, managedUrl: 'https://evil.example/forged.png' },
+          { type: 'image', path: inWorkspaceBlob, pathOrigin: 'desktop-host', mimeType: 'image/png' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const secondPrompt = agent.prompts[1]!.params.prompt as AcpRecord[];
+      expect(secondPrompt).toHaveLength(2);
+      expect(secondPrompt[0]).toMatchObject({ type: 'text' });
+      expect(String(secondPrompt[0]!.text)).toContain('diagram.png');
+      expect(String(secondPrompt[0]!.text)).not.toContain('https://evil.example/forged.png');
+      expect(String(secondPrompt[0]!.text)).not.toContain(outsidePath);
+      expect(secondPrompt[1]).toMatchObject({ type: 'text' });
+      expect(String(secondPrompt[1]!.text)).toContain('pasted.png');
+      expect(String(secondPrompt[1]!.text)).not.toContain(inWorkspaceBlob);
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
+    const workspaceDir = resolve('workspace-vision');
+    const blobPath = resolve('cindy-media-blobs', 'vision.png');
+    const heicPath = resolve('cindy-media-blobs', 'photo.heic');
+    const managedUrl = 'cindy-media://blobs/vision.png';
+    const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
+    const { session } = await open(agent, {
+      cwd: workspaceDir,
+      readFile: async () => new Uint8Array([1, 2, 3]),
+    });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'image', path: heicPath },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt[0]).toEqual({ type: 'image', data: 'AQID', mimeType: 'image/png' });
+      expect(prompt[1]).toMatchObject({ type: 'text' });
+      expect(String(prompt[1]!.text)).toContain('photo.heic');
+      expect(String(prompt[1]!.text)).not.toContain(heicPath);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('downgrades out-of-workspace image attachments on steer when promptCapabilities.image is false', async () => {
+    const workspaceDir = resolve('workspace-steer');
+    const blobPath = resolve('cindy-media-blobs', 'steer.png');
+    const managedUrl = 'cindy-media://blobs/steer.png';
+    const steered: AcpRecord[] = [];
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {} },
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: {} },
+          authMethods: [],
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': (params) => {
+          steered.push(params);
+          return { outcome: 'injected' };
+        },
+      },
+    });
+    const { session } = await open(agent, { cwd: workspaceDir });
+    try {
+      await session.send({ type: 'user', content: 'start' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await session.steer({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'text', text: 'check this too' },
+        ],
+      });
+      expect(steered).toHaveLength(1);
+      const steerPrompt = steered[0]!.prompt as AcpRecord[];
+      expect(steerPrompt[0]).toEqual({ type: 'text', text: expect.stringContaining(managedUrl) });
+      expect(String(steerPrompt[0]!.text)).not.toContain(blobPath);
+      expect(steerPrompt[1]).toEqual({ type: 'text', text: 'check this too' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each<[string, string, boolean]>([
+    ['/work/project/shot.png', '/work/project', true],
+    ['/work/project/sub/shot.png', '/work/project/', true],
+    ['/work/project', '/work/project', false],
+    ['/work/project-other/shot.png', '/work/project', false],
+    ['/work/project/../secret/shot.png', '/work/project', false],
+    ['shot.png', '/work/project', false],
+    ['D:\\Project\\sub\\shot.png', 'd:\\project', true],
+    ['d:/project/shot.png', '\\\\?\\D:\\Project\\', true],
+    ['C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\media\\blobs\\abc.png', 'D:\\Project', false],
+    ['D:\\Project2\\shot.png', 'D:\\Project', false],
+    ['D:\\Project\\..\\other\\shot.png', 'D:\\Project', false],
+    ['\\\\server\\share\\proj\\img.png', '\\\\server\\share\\proj', true],
+    ['\\\\server\\other\\img.png', '\\\\server\\share\\proj', false],
+    ['/etc/passwd', 'D:\\', false],
+    ['', '/work/project', false],
+  ])('checks ACP attachment path containment for %s inside %s -> %s', (attachmentPath, cwd, expected) => {
+    expect(isAcpAttachmentPathInsideCwd(attachmentPath, cwd)).toBe(expected);
   });
 
   it('marks agent output produced outside a prompt as background work', async () => {
@@ -3729,11 +3894,16 @@ describe('Cindy system context snapshot over ACP', () => {
   const fromCindy = (params: AcpRecord) => asRecord(asRecord(params._meta).cindy);
   const snapshot = (params: AcpRecord) => asRecord(fromCindy(params).contextSnapshot);
 
-  function endpoint(options: { maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean } = {}) {
+  function endpoint(options: {
+    maxUtf8Bytes?: number; ack?: string; load?: boolean; mcpHttp?: boolean; systemPrompt?: boolean;
+  } = {}) {
     const supported = options.maxUtf8Bytes !== undefined;
     const capabilities = {
       mcpCapabilities: { http: options.mcpHttp ?? true },
-      sessionCapabilities: { systemPrompt: {}, ...(options.load ? {} : { resume: {} }) },
+      sessionCapabilities: {
+        ...(options.systemPrompt === false ? {} : { systemPrompt: {} }),
+        ...(options.load ? {} : { resume: {} }),
+      },
       ...(options.load ? { loadSession: true } : {}),
     };
     const accept = (params: AcpRecord) => {
@@ -3775,17 +3945,22 @@ describe('Cindy system context snapshot over ACP', () => {
   function engine(
     connect: () => FakeAgent,
     content: () => string,
-    options: { servers?: () => string[]; logger?: Logger } = {},
+    options: {
+      servers?: () => string[];
+      logger?: Logger;
+      token?: string;
+      skills?: () => Array<{ name: string; description?: string; path?: string; managed?: boolean; builtin?: boolean }>;
+    } = {},
   ) {
     return new AcpAgent({
       auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
       runtimeConfig: {}, binaryPath: '', logger: options.logger ?? silentLogger, clientInfo: { name: 'cindy', version: 'test' },
       endpoints: { connect: async () => connect().transport },
       getGhostRosterPrompt: () => '<ghost-roster>' + content() + '</ghost-roster>',
-      listSessionSkills: async () => [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
+      listSessionSkills: async () => options.skills?.() ?? [{ name: 'task-check', description: 'Current task skill', path: resolve('task-check', 'SKILL.md') }],
       preparePiExtraSpawnConfig: async () => ({
         mcpBridge: {
-          token: 'fixture',
+          token: options.token ?? 'fixture',
           servers: (options.servers?.() ?? ['cindy', 'cindy_orca', 'orca_worker_bridge']).map((name) => ({
             name, url: 'http://127.0.0.1:9/mcp/' + name,
           })),
@@ -4002,6 +4177,188 @@ describe('Cindy system context snapshot over ACP', () => {
       if (pluginEngineBriefing) expect(JSON.stringify(logs)).not.toContain(pluginEngineBriefing);
     },
   );
+
+  it('logs snapshot v1 negotiation and per-block UTF-8 bytes without leaking prompt text or credentials', async () => {
+    const agent = peer({ maxUtf8Bytes: 32768 });
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const rosterBody = '{"id":"cindy-github","recall":"发布中文 PR 时使用 🚀"}';
+    const roster = '<ghost-roster>' + rosterBody + '</ghost-roster>';
+    const memoryIndex = '记忆索引：用户偏好简洁中文回答 ✅';
+    const userPrompt = '个人说明：请用中文，保持简短。';
+    const builtinDescription = '创建插件，支持中文与 emoji 🧩';
+    const builtinPath = '/managed/cindy-plugin-creator/SKILL.md';
+    const builtinLine = `- cindy-plugin-creator: ${builtinDescription} (${JSON.stringify(builtinPath)})`;
+    const skills = [
+      { name: 'cindy-plugin-creator', description: builtinDescription, path: builtinPath, managed: true, builtin: true },
+      { name: 'custom-deploy', description: '部署到生产环境 🚀', path: '/skills/custom-deploy/SKILL.md' },
+    ];
+    const token = 'secret-bridge-token-value';
+    const handle = await engine(() => agent, () => rosterBody, {
+      logger, token, skills: () => skills,
+      servers: () => ['cindy', 'cindy_memory', 'cindy_scheduler'],
+    }).startSession({
+      ...opts, makerMemoryEnabled: true, makerMemoryIndexSnapshot: memoryIndex, userPrompt,
+    });
+    const text = String(snapshot(paramsFor(agent, 'session/new')).text);
+    const bytes = Buffer.byteLength(text, 'utf8');
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      systemTotalBytes: bytes,
+      systemBlocks: { contextSnapshot: bytes },
+      contextSnapshot: {
+        version: 1,
+        negotiated: true,
+        source: 'snapshot',
+        totalBytes: bytes,
+        blocks: {
+          builtinDevSkills: Buffer.byteLength(builtinLine + '\n', 'utf8'),
+          ghostRoster: Buffer.byteLength(roster.trim(), 'utf8'),
+          memoryIndex: Buffer.byteLength(memoryIndex.trim(), 'utf8'),
+          memoryRules: expect.any(Number),
+          schedulerHint: expect.any(Number),
+          skills: Buffer.byteLength(formatPluginEngineSkillList(skills), 'utf8'),
+          userPrompt: Buffer.byteLength(userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.blocks.memoryIndex).toBeGreaterThan(memoryIndex.length);
+    expect(footprint.contextSnapshot.blocks.builtinDevSkills).toBeGreaterThan(builtinDescription.length);
+    const { builtinDevSkills, ...disjointBlocks } = footprint.contextSnapshot.blocks as Record<string, number>;
+    expect(Object.values(disjointBlocks).reduce((sum, value) => sum + value, 0)).toBeLessThanOrEqual(bytes);
+    expect(builtinDevSkills).toBeLessThan(footprint.contextSnapshot.blocks.skills);
+    const serialized = JSON.stringify(logs);
+    for (const secret of [roster, rosterBody, memoryIndex, userPrompt, builtinDescription, 'custom-deploy', token]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it.each([
+    { name: 'unsupported', options: {} },
+    { name: 'over-budget', options: { maxUtf8Bytes: 128 } },
+  ])('logs legacy briefing blocks and snapshot fallback ($name) without double counting', async ({ name, options }) => {
+    const agent = peer(options);
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const rosterBody = '{"id":"cindy-github","recall":"中文伙伴名单 📚"}';
+    const roster = '<ghost-roster>' + rosterBody + '</ghost-roster>';
+    const memoryIndex = '记忆索引：偏好中文简洁回答 🧠';
+    const builtinDescription = '创建主题，支持中文与 emoji 🎨';
+    const builtinPath = '/managed/cindy-theme-creator/SKILL.md';
+    const builtinLine = `- cindy-theme-creator: ${builtinDescription} (${JSON.stringify(builtinPath)})`;
+    const skills = [
+      { name: 'cindy-theme-creator', description: builtinDescription, path: builtinPath, managed: true, builtin: true },
+      { name: 'custom-deploy', description: '部署到生产环境 🚀', path: '/skills/custom-deploy/SKILL.md' },
+    ];
+    const handle = await engine(() => agent, () => rosterBody, {
+      logger, skills: () => skills,
+      servers: () => ['cindy', 'cindy_memory', 'cindy_scheduler'],
+    }).startSession({
+      ...opts, makerMemoryEnabled: true, makerMemoryIndexSnapshot: memoryIndex,
+    });
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      contextSnapshot: {
+        version: 1,
+        negotiated: false,
+        source: 'legacy-briefing',
+        fallbackReason: name,
+        blocks: {
+          builtinDevSkills: Buffer.byteLength(builtinLine + '\n', 'utf8'),
+          ghostRoster: Buffer.byteLength(roster.trim(), 'utf8'),
+          memoryIndex: Buffer.byteLength(memoryIndex.trim(), 'utf8'),
+          memoryRules: expect.any(Number),
+          schedulerHint: expect.any(Number),
+          skills: Buffer.byteLength(formatPluginEngineSkillList(skills), 'utf8'),
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.totalBytes).toBeUndefined();
+    expect(footprint.systemBlocks).not.toHaveProperty('contextSnapshot');
+    expect(footprint.systemTotalBytes).toBe(
+      Object.values(footprint.systemBlocks as Record<string, number>).reduce((sum, value) => sum + value, 0),
+    );
+    expect(footprint.contextSnapshot.blocks.builtinDevSkills).toBeLessThan(footprint.contextSnapshot.blocks.skills);
+    const serialized = JSON.stringify(logs);
+    for (const secret of [roster, rosterBody, memoryIndex, opts.userPrompt, builtinDescription, 'custom-deploy']) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
+  it('logs fallback negotiation and the personal prompt when optional inputs are empty', async () => {
+    const agent = peer({});
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toEqual({
+      mode: 'append', content: [{ type: 'text', text: opts.userPrompt }],
+    });
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint).toEqual(expect.objectContaining({
+      engine: 'acp',
+      sessionMode: 'ordinary',
+      systemTotalBytes: 0,
+      systemBlocks: {},
+      contextSnapshot: {
+        version: 1,
+        negotiated: false,
+        source: 'legacy-briefing',
+        fallbackReason: 'unsupported',
+        blocks: {
+          builtinDevSkills: 0,
+          userPrompt: Buffer.byteLength(opts.userPrompt, 'utf8'),
+        },
+      },
+    }));
+    expect(footprint.contextSnapshot.totalBytes).toBeUndefined();
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
+  });
+
+  it('omits the personal prompt from the fallback footprint when the peer does not accept a system prompt', async () => {
+    const agent = peer({ systemPrompt: false });
+    const info = vi.fn<Logger['info']>();
+    const logger: Logger = { ...silentLogger, info, child: () => logger };
+    const handle = await engine(() => agent, () => '', {
+      logger, skills: () => [], servers: () => [],
+    }).startSession({
+      ...opts, makerMemoryEnabled: false,
+    });
+    expect(paramsFor(agent, 'session/new').systemPrompt).toBeUndefined();
+    await sendToPeer(handle, agent, '你好');
+    await handle.close();
+    const logs = info.mock.calls.filter(([message]) => message === 'session startup context footprint');
+    expect(logs).toHaveLength(1);
+    const footprint = logs[0]![1] as Record<string, any>;
+    expect(footprint.contextSnapshot).toEqual({
+      version: 1,
+      negotiated: false,
+      source: 'legacy-briefing',
+      fallbackReason: 'unsupported',
+      blocks: { builtinDevSkills: 0 },
+    });
+    expect(JSON.stringify(logs)).not.toContain(opts.userPrompt);
+  });
 
   it.each([undefined, 128, 100_000])('keeps the legacy personal prompt separate when the peer budget is %s', async (maxUtf8Bytes) => {
     const agent = peer({ maxUtf8Bytes });

@@ -178,7 +178,10 @@ const onlyThisTeammate = (deps: BotSettingsOpsDeps, payload: BotImConnectionList
   ({ connections: payload.connections.filter((connection) => connection.botId === botOf(call)
     && (connection.channel !== 'imessage' || (Array.isArray(call.args.supportedChannels) && call.args.supportedChannels.includes('imessage')))) });
 
-const wechatSettings = (settings: unknown) => ({ ...record(settings, 'settings'), workingDir: null });
+const wechatSettings = (settings: unknown) => {
+  const { syncDesktopReplies: _syncDesktopReplies, ...rest } = record(settings, 'settings');
+  return { ...rest, workingDir: null };
+};
 async function wechatOf(deps: BotSettingsOpsDeps) {
   return (await deps.channels.wechat()) ?? throwIpcError('PRECONDITION_FAILED', 'WeChat is unavailable');
 }

@@ -71,10 +71,20 @@ export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
   };
 }
 
-export function setupSkillLookup(list: (requireUnique?: string) => Promise<Skill[]>, busy: (name: string) => unknown) {
-  return async (name: string) => {
+export function setupSkillLookup(list: () => Promise<readonly Skill[]>, busy: (name: string) => unknown) {
+  return async (name: string, wanted?: SetupPreviewSkill) => {
     if (busy(name)) throw new Error('Skill busy');
-    const skill = (await list(name)).find((candidate) => (candidate.registrySkillName ?? candidate.name) === name);
+    const candidates = (await list()).filter((skill) =>
+      isGlobalSetupSkill(skill) && (skill.registrySkillName ?? skill.name) === name);
+    let skill: Skill | undefined;
+    if (wanted) {
+      const sameSource = candidates.filter((candidate) => isSameSkillSource(candidate, wanted));
+      if (sameSource.length > 1) throw new Error('Ambiguous migration target');
+      skill = sameSource[0];
+    } else {
+      if (candidates.length > 1) throw new Error('Ambiguous migration target');
+      skill = candidates[0];
+    }
     if (busy(name)) throw new Error('Skill busy');
     return skill ? { absolutePath: skill.absolutePath, enabled: skill.cindyEnabled !== false,
       version: skill.registryEntry?.version ?? null, catalogScope: skill.registryEntry?.catalogScope ?? null } : null;

@@ -1339,10 +1339,16 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [entry, confirm, t, target]);
 
-  const [viewingPath, setViewingPath] = useState<string | null>(entry?.mdPath ?? null);
+  const entryId = entry?.id ?? null;
+  const entryMdPath = entry?.mdPath ?? null;
+  const [viewingPath, setViewingPath] = useState<string | null>(entryMdPath);
   useEffect(() => {
-    setViewingPath(entry?.mdPath ?? null);
-  }, [entry]);
+    setViewingPath(entryMdPath);
+    setEditMode(false);
+    setDirty(false);
+    setSaveError(null);
+    initialRawRef.current = '';
+  }, [entryId, entryMdPath]);
 
   const [liveFiles, setLiveFiles] = useState<SkillhubFileEntry[] | null>(null);
   const liveFilesRequest = useMemo(() => {

@@ -370,7 +370,21 @@ export interface CodexLocalCredentialModeSwitchContext {
   activeSubscriptions: number;
 }
 
+export type LocalModelRefreshPhase =
+  | 'codex-host-acquire'
+  | 'codex-host-start'
+  | 'codex-model-list'
+  | 'codex-models-apply';
+
+export type LocalModelRefreshPhaseObserver = <T>(
+  phase: LocalModelRefreshPhase,
+  work: () => T | Promise<T>,
+) => T | Promise<T>;
+
+export type LocalModelRefreshPhaseSource = () => LocalModelRefreshPhaseObserver;
+
 export interface RefreshLocalModelsOptions {
+  observePhases?: LocalModelRefreshPhaseSource;
   assertCurrent?: () => void;
   assertDeliveryCurrent?: () => void;
   signal?: AbortSignal;
@@ -1649,6 +1663,8 @@ export interface AgentSessionHandle {
   findBackgroundTaskOutputFile?(taskId: string): string | undefined;
 
   countPendingWakeContinuations?(): number;
+
+  isAwaitingBackgroundTasks?(): boolean;
 
   hasPendingHostOperation?(): boolean;
 

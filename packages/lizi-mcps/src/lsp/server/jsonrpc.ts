@@ -23,6 +23,7 @@ interface PendingRequest {
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 const MAX_HEADER_BYTES = 16 * 1024;
+const STDERR_TAIL_CHARS = 2_000;
 const HEADER_SEPARATOR = Buffer.from('\r\n\r\n', 'ascii');
 const ANSI_ESCAPE_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
 
@@ -65,6 +66,8 @@ export class LspJsonRpcClient {
   private readonly requestHandlers = new Map<string, JsonRpcRequestHandler>();
   private readonly notificationHandlers = new Map<string, JsonRpcNotificationHandler>();
   private closed = false;
+  private failure: string | null = null;
+  private stderrTail = '';
 
   constructor(
     private readonly opts: {
@@ -106,12 +109,16 @@ export class LspJsonRpcClient {
       }
     });
 
+    child.stdin.on('error', (err) => {
+      this.opts.logger.debug('lsp stdin error', { message: err.message });
+    });
     child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk));
 
     child.stderr.setEncoding('utf8');
     let stderrBuffer = '';
     child.stderr.on('data', (chunk: string) => {
       stderrBuffer += chunk;
+      this.stderrTail = (this.stderrTail + chunk).slice(-STDERR_TAIL_CHARS);
       const idx = stderrBuffer.lastIndexOf('\n');
       if (idx === -1) return;
       const lines = stderrBuffer.slice(0, idx).split('\n');
@@ -122,6 +129,17 @@ export class LspJsonRpcClient {
         this.opts.logger[classifyStderrLine(line)]('lsp stderr', { line: line.slice(0, 2_000) });
       }
     });
+  }
+
+  isUsable(): boolean {
+    return !this.closed && Boolean(this.child?.stdin.writable);
+  }
+
+  describeFailure(fallback: string): string {
+    const stderr = this.stderrTail.replace(ANSI_ESCAPE_RE, '').trim();
+    return [this.failure ?? fallback, stderr && `stderr:\n${stderr}`]
+      .filter(Boolean)
+      .join('\n');
   }
 
   request<R = unknown>(method: string, params?: unknown): Promise<R> {
@@ -388,6 +406,7 @@ export class LspJsonRpcClient {
   }
 
   private failTransport(err: Error): void {
+    this.failure ??= err.message;
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(err);

@@ -80,16 +80,21 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
         const retainedSources = merged.retainedSources ?? [];
         for (const [filename, expectedUpdatedAt] of foreign) {
           try {
-            await other!.delete(filename, expectedUpdatedAt);
+            await other!.deleteConsolidationSource(filename, expectedUpdatedAt);
             merged.deletedSources.push(filename);
           } catch (e) {
             if (e instanceof MemoryError && e.code === 'not-ready') throw e;
             if (e instanceof MemoryError && e.code === 'not-found') continue;
-            if (e instanceof MemoryError && e.code === 'version-conflict') {
-              retainedSources.push(filename);
-              continue;
-            }
-            throw e;
+            retainedSources.push(filename);
+            deps.logger?.warn('consolidate: source retained', { code: e instanceof MemoryError ? e.code : 'unknown' });
+          }
+        }
+        if (foreign.size > 0 && other) {
+          try {
+            await other.repairIndexIfDirty();
+          } catch (e) {
+            if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+            deps.logger?.warn('consolidate: index refresh failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
           }
         }
         if (ctx.scopes.user && !(project && destScope === 'project')) writtenScope = destScope;

@@ -439,6 +439,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       bindErrorPersistId: vi.fn(),
       noteSuppressedTerminalError: vi.fn(),
       onExternalTurnSettled: vi.fn(),
+      wakeSession: vi.fn(),
       isAutoResumePending: vi.fn(() => false),
       isAutoResumeDeferred: vi.fn(() => false),
       isExecutionPaused: vi.fn(() => false),
@@ -551,6 +552,23 @@ describe('production Session event pipeline', () => {
         ([channel]) => channel === 'maker:event',
       );
       expect(delivered?.[1]).toMatchObject({ persistId: 'error-row' });
+    } finally { await current.dispose(); }
+  });
+
+  it('wakes queued input after the foreground ends with background work still running', async () => {
+    const current = harness();
+    const input = current.deps.agentInputCoordinatorHolder;
+    try {
+      current.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      current.emit(event('text', { text: 'waiting', isFinal: true }, { source: 'claude-code' }));
+      expect(input.wakeSession).not.toHaveBeenCalled();
+      current.emit(event('done', {}, { source: 'claude-code', turnContinuationId: 1 }));
+      expect(input.wakeSession.mock.calls).toEqual([['task', 'turn-continuation-boundary']]);
+      expect(input.onTurnEvent).not.toHaveBeenCalled();
+      expect(input.onExternalTurnSettled).not.toHaveBeenCalled();
+      current.emit(event('done', {}, { source: 'claude-code' }));
+      expect(input.wakeSession).toHaveBeenCalledTimes(1);
+      expect(input.onTurnEvent).toHaveBeenCalledTimes(1);
     } finally { await current.dispose(); }
   });
 

@@ -503,7 +503,12 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
 });
 
 describe('isSystemPermissionDenialReason', () => {
-  it.each(['owner_changed', 'session_replaced'])('treats the Host boundary code %s as a system denial', (reason) => {
+  it.each([
+    'owner_changed', 'session_replaced', 'dingtalk_interaction_timeout_or_cancelled',
+    'desktop_confirmation_not_installed', 'imessage_owner_not_connected',
+    'interaction_unavailable', 'host_interaction_unavailable',
+    'overload_retry', 'maintenance_claim_expired', 'user_stop',
+  ])('treats the non-user denial code %s as a system denial', (reason) => {
     expect(isSystemPermissionDenialReason(reason)).toBe(true);
     expect(isPermissionConfirmationTimeoutReason(reason)).toBe(false);
     expect(formatPermissionDenial('system', reason)).toBe(`Cindy could not approve this tool call: ${reason}`);

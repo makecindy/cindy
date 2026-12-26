@@ -999,6 +999,79 @@ describe('MobileVoiceCallController', () => {
       expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|call-1|host-1|bot-1|sess-1/);
     });
 
+    const configChanged = () => new Error('Realtime audio route configuration changed.');
+    const droppedMeta = () => {
+      expect(sink).toHaveBeenCalledOnce();
+      return sink.mock.calls[0]?.[0].meta;
+    };
+
+    it('names the first and last failure once microphone recovery runs out', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(configChanged());
+      await vi.advanceTimersByTimeAsync(60);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.startAudioImpl.mockRejectedValueOnce(new Error('Failed to configure audio session: private words'));
+      h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(droppedMeta()).toEqual({
+        action: 'microphone', phase: 'listening', durationMs: expect.any(Number), stage: 'recovery_exhausted',
+        reason: 'audio_session_failed', source: 'engine_configuration_changed', capturedAudioMs: 0,
+      });
+      expect(JSON.stringify(sink.mock.calls)).not.toContain('private words');
+    });
+
+    it('counts only the audio the last capture delivered, muted or not', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(new Error('Realtime voice input was interrupted by the system.'), { canRetry: false });
+      expect(droppedMeta()).toMatchObject({
+        stage: 'not_resumable', reason: 'system_interruption', source: 'system_interruption', capturedAudioMs: 160,
+      });
+    });
+
+    it('tells a rejected first start from a start that never settles', async () => {
+      const rejected = makeHarness();
+      rejected.startAudioImpl.mockRejectedValueOnce(new Error('Failed to start realtime audio engine: private words'));
+      await rejected.controller.start();
+      expect(droppedMeta()).toMatchObject({
+        phase: 'microphone', stage: 'start_failed', reason: 'audio_engine_failed', capturedAudioMs: 0,
+      });
+
+      sink.mockClear();
+      const hung = makeHarness();
+      hung.startAudioImpl.mockReturnValueOnce(new Promise(() => {}));
+      void hung.controller.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(droppedMeta()).toEqual({
+        action: 'microphone', phase: 'microphone', durationMs: 60_000, stage: 'startup_timeout', capturedAudioMs: 0,
+      });
+    });
+
+    it('starts a fresh failure series after capture stayed healthy', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'), { canRetry: true, playbackFailed: true });
+      await vi.advanceTimersByTimeAsync(60);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(10_000);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.getAudioCallbacks()!.onError(new Error('Realtime voice input was interrupted by the system.'), { canRetry: false });
+      expect(droppedMeta()).toMatchObject({ stage: 'not_resumable', reason: 'system_interruption', source: 'system_interruption' });
+    });
+
+    it('adds no microphone fields when the connection ended the call', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onError(configChanged());
+      h.controller.handleHostDisconnected();
+      expect(droppedMeta()).toEqual({ action: 'host_offline', phase: 'listening', durationMs: 0 });
+    });
+
     it('separates a call lost while reconnecting from one that never connected', async () => {
       const h = makeHarness();
       await h.controller.start();

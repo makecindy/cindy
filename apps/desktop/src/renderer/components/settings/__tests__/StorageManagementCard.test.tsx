@@ -1299,6 +1299,34 @@ describe('StorageManagementCard database cleanup', () => {
     expect(document.body.dataset.appInteractionLocked).toBe('1');
   });
 
+  it('stops waiting, unlocks, and rereads the result when the account generation changes', async () => {
+    const maintenance = window.electronAPI.localDb.maintenance;
+    vi.mocked(maintenance.schedule).mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' });
+    vi.mocked(maintenance.restartOutcome).mockRejectedValueOnce(
+      new Error('Error invoking remote method: Error: [OWNER_CHANGED] The active account changed; try again'),
+    );
+    render(<StorageManagementCard />);
+    await confirmScheduledRestart();
+
+    await waitFor(() => expect(maintenance.restartOutcome).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('alertdialog', {
+          name: 'settings.about.storage.dbSlimmingExecutionLoading',
+        }),
+      ).toBeNull();
+    });
+    expect(document.body.dataset.appInteractionLocked).toBeUndefined();
+    expect(toast.error).not.toHaveBeenCalled();
+    await waitFor(() => expect(maintenance.getLastResult).toHaveBeenCalledTimes(2));
+    expect(maintenance.restartOutcome).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.about.storage.dbSlimmingScanButton' }),
+    );
+    await waitFor(() => expect(maintenance.scan).toHaveBeenCalledTimes(2));
+  });
+
   it('stays locked when the restart outcome cannot be confirmed', async () => {
     const maintenance = window.electronAPI.localDb.maintenance;
     vi.mocked(maintenance.schedule).mockResolvedValueOnce({ scheduled: true, restartAttempt: 'attempt-1' });

@@ -70,6 +70,16 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { message: 'x', receipt_status: 'maybe', target_session_id: UUID })).ok).toBe(false);
     expect(sendToSession).toHaveBeenCalledTimes(2);
   });
+  it('tells the child when its reply brought the dispatcher back from the archive', async () => {
+    const result = { ok: true as const, targetSessionId: UUID, agentKind: 'codex' as const, wakeKind: 'queued' as const,
+      targetTitle: 'Dispatcher', targetLastUserSendAt: null };
+    const reply = { message: 'done', receipt_status: 'done', target_session_id: UUID };
+    const restored = parse(await setup({ result: { ...result, restoredFromArchive: true } }).registry.call('send_to_session', reply));
+    expect(restored).toMatchObject({ ok: true, restored_from_archive: true, silent: true });
+    const ordinary = parse(await setup({ result }).registry.call('send_to_session', reply));
+    expect(ordinary).not.toHaveProperty('restored_from_archive');
+    expect(ordinary).not.toHaveProperty('silent');
+  });
   it('passes an absolute deadline to a local receiver and rejects unsupported routes', async () => {
     const { registry, sendToSession } = setup();
     const args = { message: 'fresh', expires_at: '2026-12-01T10:00:00+08:00' };

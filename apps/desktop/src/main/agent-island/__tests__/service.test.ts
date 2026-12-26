@@ -35,7 +35,7 @@ import {
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../displayConfig.js';
-import { handOffCompletedUnread } from '../completedUnreadHandoff.js';
+import { handOffCompletedUnread, registerAwaitingQuestionSource } from '../completedUnreadHandoff.js';
 import { clearOrcaManualInterruptTestingState, forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt.js';
 import { createSessionActivityReader } from '../../maker-ipc/sessionActivityProjection.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
@@ -112,6 +112,7 @@ const mocks = vi.hoisted(() => ({
   } | null>>(() => Promise.resolve(null)),
   readSessionInboxFacts: vi.fn<(sessionId: string) => Promise<import('../../localDb/sessionInboxFacts.js').SessionInboxFacts | null>>(() => Promise.resolve(null)),
   isSessionNotificationsMutedSync: vi.fn((_sessionId: string) => false),
+  isSessionHiddenSync: vi.fn((_sessionId: string) => false),
   readAgentIslandCompanion: vi.fn<(sessionId: string) => Promise<AgentIslandCompanionIdentity | null>>(() => Promise.resolve(null)),
   companionAvatarThumbnail: vi.fn<(avatar: string, deviceId?: string | null) => Promise<string | undefined>>(() => Promise.resolve(undefined)),
   primaryDisplay: {
@@ -194,6 +195,7 @@ vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mo
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
+  isSessionHiddenSync: mocks.isSessionHiddenSync,
   isPersistedOrcaWorkerSessionSync: () => false,
 }));
 
@@ -1739,6 +1741,71 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it.each(['stale-resolves-first', 'fresh-resolves-first', 'stale-rejects-first'] as const)(
+    're-reads inbox facts after a snooze patch when an older read is already in flight for the same stamp (%s)',
+    async (order) => {
+      vi.useFakeTimers();
+      const start = Date.parse('2026-01-01T00:00:00.000Z');
+      vi.setSystemTime(start);
+      try {
+        const { AgentIslandService } = await import('../service.js');
+        const activeFacts = {
+          status: 'active', kind: 'task' as const,
+          userSendAt: new Date(start).toISOString(), lastActivityAt: new Date(start).toISOString(),
+        };
+        const snoozedFacts = {
+          ...activeFacts,
+          snoozedUntil: new Date(start + 3_600_000).toISOString(), snoozedAt: new Date(start + 1000).toISOString(),
+        };
+        const staleRead = Promise.withResolvers<typeof activeFacts>();
+        const freshRead = Promise.withResolvers<typeof activeFacts>();
+        mocks.readSessionInboxFacts
+          .mockResolvedValueOnce(activeFacts)
+          .mockReturnValueOnce(staleRead.promise)
+          .mockReturnValueOnce(freshRead.promise);
+        const service = new AgentIslandService({
+          getMainWindow: () => null,
+          nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+        });
+        service.setEnabled(false);
+        const meta = { sessionId: 'stale-read', agentKind: 'codex' as const };
+        service.handleUserPrompt(meta, 'run tests');
+        service.handleAgentEvent(meta, textEvent('Tests pass.', true));
+        service.handleAgentEvent(meta, doneEvent());
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(start + 1000);
+        service.handleAgentEvent(meta, textEvent('More output.', true));
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(2);
+
+        const overview = vi.fn(() => { service.getForegroundTaskActivity(); });
+        service.subscribeTaskOverview(overview);
+        service.handleSessionInboxFactsChanged(meta.sessionId);
+        expect(overview).toHaveBeenCalled();
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(3);
+        if (order === 'fresh-resolves-first') {
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          if (order === 'stale-rejects-first') staleRead.reject(new Error('locked'));
+          else staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('re-reads cached phone-share facts when a completed task gains its first automatic run', async () => {
     vi.useFakeTimers();
     const start = Date.parse('2026-01-01T00:00:00.000Z');
@@ -2384,6 +2451,7 @@ describe('AgentIslandService native publishing', () => {
     });
 
     syncEnabledForTest(service, publish);
+    service.handleAgentEvent({ sessionId: 's1' }, { type: 'status', data: { isRunning: true }, source: 'claude-code' });
     service.handlePluginSetupInteraction('s1', 'setup-1', '连接 Google 账号');
     expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
       phase: 'needs-interaction',
@@ -9789,6 +9857,35 @@ describe('restored unread results in the phone share', () => {
     }
   });
 
+  it('reads a restored result again after its first lookup finds no row yet', async () => {
+    const service = await launch(await persistUnreadResults(['s1']));
+    mocks.getSessionRowSnapshot.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    changed.mockClear();
+    service.getForegroundTaskActivity();
+    await vi.waitFor(() => expect(service.getForegroundTaskActivity()).toMatchObject({
+      unreadCount: 1, selected: { sessionId: 's1', title: 'Weekly report' },
+    }));
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('keeps caching an empty lookup for a live task as before', async () => {
+    mocks.getSessionRowSnapshot.mockReset().mockResolvedValue(null);
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    const service = await launch(dir);
+    service.handleUserPrompt({ sessionId: 'live-1', agentKind: 'codex' }, 'write the report');
+    await settleAsyncReads();
+    const cache = (service as unknown as { metadataCache: Map<string, { title: unknown; companion?: unknown }> }).metadataCache;
+    expect(mocks.getSessionRowSnapshot).toHaveBeenCalledWith('live-1');
+    expect(cache.get('live-1')).toMatchObject({ title: null, companion: null });
+  });
+
   it.each([
     ['is missing', () => Promise.resolve(null)],
     ['cannot be read', () => Promise.reject(new Error('locked'))],
@@ -10121,5 +10218,413 @@ describe('completed unread handed off across a restart', () => {
       expect(view(restored)).toMatchObject({ unreadCount: 0, runningCount: 1 });
       expect(terminal(restored)?.completionToken).not.toBe(token);
     });
+  });
+});
+
+describe('async questions handed off across a restart', () => {
+  const storageDirs: string[] = [];
+  const meta = { sessionId: 's1', agentKind: 'codex' as const };
+  afterEach(() => {
+    registerAwaitingQuestionSource(() => []);
+    vi.useRealTimers();
+    for (const dir of storageDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function launch(dir: string, sounds = { native: vi.fn(() => true), helper: vi.fn() }) {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: sounds.native },
+      playSoundWithoutHelper: sounds.helper,
+      getManualUnreadStorageScope: () => ({ userDataDir: dir, ownerId: 'test-owner' }),
+    });
+    service.setEnabled(false);
+    return service;
+  }
+
+  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean; source?: () => { sessionId: string; minutes: number }[]; quitAfterMs?: number } = {}) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    const before = await launch(dir);
+    before.handleUserPrompt(meta, 'plan the report');
+    if (options.asking !== false) {
+      handleInteractionRequestForTest(before, meta, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    }
+    before.handleAgentEvent(meta, textEvent('Report outline ready.', true));
+    before.handleAgentEvent(meta, doneEvent());
+    if (!options.unread) before.handleSessionAttentionCleared('s1', 'explicit');
+    registerAwaitingQuestionSource(options.source ?? (() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120 }]));
+    const quitAt = Date.now() + (options.quitAfterMs ?? 0);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(quitAt);
+    try { handOffCompletedUnread(); } finally { clock.mockRestore(); }
+    registerAwaitingQuestionSource(() => []);
+    before.resetRuntimeState();
+    return dir;
+  }
+
+  async function restart(dir: string, sounds?: { native: ReturnType<typeof vi.fn>; helper: ReturnType<typeof vi.fn> }) {
+    const service = await launch(dir, sounds);
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    return service;
+  }
+
+  const view = (service: AgentIslandService) => {
+    const { waitingCount, unreadCount, runningCount } = service.getForegroundTaskActivity();
+    return { waitingCount, unreadCount, runningCount, restored: service.listRestoredAwaitingQuestions() };
+  };
+  const until = (service: AgentIslandService) =>
+    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.get('s1');
+
+  it('keeps an unanswered question waiting after a quit, and two restarts do not extend its deadline', async () => {
+    const dir = await quitAsking();
+    const first = await restart(dir);
+    expect(view(first)).toEqual({ waitingCount: 1, unreadCount: 0, runningCount: 0, restored: ['s1'] });
+    const deadline = until(first);
+    expect(deadline).toBeGreaterThan(Date.now() + 119 * 60_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 120 * 60_000);
+    handOffCompletedUnread();
+    first.resetRuntimeState();
+    const second = await restart(dir);
+    expect(until(second)).toBe(deadline);
+    expect(view(second).waitingCount).toBe(1);
+  });
+
+  it('expires on both sides at the deadline', async () => {
+    const dir = await quitAsking({ minutes: 1 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const service = await restart(dir);
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    expect(view(service).waitingCount).toBe(1);
+    vi.advanceTimersByTime(61_000);
+    expect(changed).toHaveBeenCalled();
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
+  it('stays through viewing, ordinary messages, automatic continuation and scheduled runs', async () => {
+    const service = await restart(await quitAsking());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
+    service.noteAskUserFollowUp('s1', 'user-1');
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleUserPrompt(meta, 'continue', { source: 'auto-resume' });
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleUserPrompt(meta, 'scheduled check', { origin: { kind: 'scheduler', scheduleId: 'follow-up', runId: 'r1' } as never });
+    service.noteAskUserFollowUp('s1', 'question-reply:history:abc');
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+  });
+
+  it('clears on a follow-up answer, also while the task is running', async () => {
+    const idle = await restart(await quitAsking());
+    idle.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(view(idle)).toMatchObject({ waitingCount: 0, restored: [] });
+    const running = await restart(await quitAsking());
+    running.handleUserPrompt(meta, 'keep going');
+    running.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:def');
+    expect(view(running)).toMatchObject({ waitingCount: 0, runningCount: 1, restored: [] });
+  });
+
+  it('clears when archived or deleted, and drops tasks that are no longer active at launch', async () => {
+    for (const status of ['archived', 'deleted'] as const) {
+      const service = await restart(await quitAsking());
+      service.handleSessionStatusChanged('s1', status);
+      expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+    }
+    const dir = await quitAsking();
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'archived', kind: 'task' } as never);
+    expect((await restart(dir)).listRestoredAwaitingQuestions()).toEqual([]);
+  });
+
+  it('counts a task with both an unread result and a question once', async () => {
+    const service = await restart(await quitAsking({ unread: true }));
+    expect(view(service)).toEqual({ waitingCount: 1, unreadCount: 0, runningCount: 0, restored: ['s1'] });
+  });
+
+  it('writes neither blocking questions nor Workers', async () => {
+    const blocking = await restart(await quitAsking({ asking: false }));
+    expect(view(blocking)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    markKnownOrcaWorkerSession('s1');
+    try {
+      expect((await restart(await quitAsking())).listRestoredAwaitingQuestions()).toEqual([]);
+    } finally {
+      forgetKnownOrcaWorkerSession('s1');
+    }
+  });
+
+  it('restores without a sound, a notification or relayed activity', async () => {
+    const dir = await quitAsking();
+    const sounds = { native: vi.fn(() => true), helper: vi.fn() };
+    mocks.tapWindowBroadcast.mockClear();
+    const service = await restart(dir, sounds);
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(sounds.native).not.toHaveBeenCalled();
+    expect(sounds.helper).not.toHaveBeenCalled();
+    expect(mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')).toEqual([]);
+  });
+
+  it('changes nothing when no question was restored', async () => {
+    const service = await restart(await quitAsking({ asking: false }));
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    const before = service.getForegroundTaskActivity();
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    service.noteAskUserFollowUp('s1', 'user-1');
+    expect(changed).not.toHaveBeenCalled();
+    expect(service.getForegroundTaskActivity()).toEqual(before);
+  });
+
+  it('still hands off unread results when the question list cannot be read', async () => {
+    const dir = await quitAsking({ asking: false, unread: true, source: () => { throw new Error('No active question session'); } });
+    const service = await restart(dir);
+    await vi.waitFor(() => expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 1, runningCount: 0, restored: [] }));
+  });
+
+  it('restores a question on a task whose model runs elsewhere, up to a day', async () => {
+    const service = await restart(await quitAsking({ minutes: 0 }));
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    expect(until(service)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+  });
+
+  it('does not extend the deadline when the result was viewed long before quitting', async () => {
+    const service = await restart(await quitAsking({
+      quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120 }, { sessionId: 'unknown', minutes: 120 }],
+    }));
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+    expect(until(service)).toBeLessThanOrEqual(Date.now() + 120 * 60_000);
+  });
+
+  it('leaves muted, hidden and snoozed tasks out of the phone count but keeps the sidebar list', async () => {
+    const muted = await restart(await quitAsking());
+    mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 's1');
+    try {
+      expect(view(muted)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    } finally {
+      mocks.isSessionNotificationsMutedSync.mockReturnValue(false);
+    }
+    const sidebarHidden = await restart(await quitAsking());
+    sidebarHidden.setSidebarVisibility({ hiddenSessionIds: ['s1'], knownSessionIds: ['s1'], fallbackRules: { hideAutomations: false, hideTaskCreated: false, hideTeammates: false } });
+    expect(view(sidebarHidden)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    const hidden = await restart(await quitAsking());
+    mocks.isSessionHiddenSync.mockImplementation((id: string) => id === 's1');
+    try {
+      expect(view(hidden)).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+    } finally {
+      mocks.isSessionHiddenSync.mockReturnValue(false);
+    }
+    const dir = await quitAsking();
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task', snoozedUntil: later, snoozedAt: new Date().toISOString() } as never);
+    expect(view(await restart(dir))).toMatchObject({ waitingCount: 0, restored: ['s1'] });
+  });
+
+  it('refreshes the phone once the restored task title is known', async () => {
+    const dir = await quitAsking();
+    let release!: () => void;
+    mocks.getSessionRowSnapshot.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    }) as never);
+    const service = await restart(dir);
+    service.getForegroundTaskActivity();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    release();
+    await settleAsyncReads();
+    expect(changed).toHaveBeenCalled();
+    expect(service.getForegroundTaskActivity().selected).toMatchObject({ sessionId: 's1', title: 'Weekly report' });
+  });
+
+  it('reads inbox facts a bounded number of times when the restored task runs again', async () => {
+    const service = await restart(await quitAsking());
+    service.handleUserPrompt(meta, 'pick up again');
+    await settleAsyncReads();
+    const before = mocks.readSessionInboxFacts.mock.calls.length;
+    for (let read = 0; read < 10; read += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    expect(mocks.readSessionInboxFacts.mock.calls.length - before).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('Leads with running Workers on the phone', () => {
+  const workerLeads = new Map<string, string>();
+  let remoteLeads: string[] = [];
+  const running = (): AgentEvent => ({ type: 'status', data: { isRunning: true, status: 'Running' } } as AgentEvent);
+  const silentDone = (): AgentEvent => ({ ...doneEvent(), agentMeta: { silentCompletion: true } } as AgentEvent);
+  const registerSource = (module: object, source: unknown) => {
+    if ('registerAgentIslandOrcaWorkerSource' in module) {
+      (module as { registerAgentIslandOrcaWorkerSource(source: unknown): void }).registerAgentIslandOrcaWorkerSource(source);
+    }
+  };
+  const counts = (service: AgentIslandService) => {
+    const { waitingCount, unreadCount, runningCount, selected } = service.getForegroundTaskActivity();
+    return { waitingCount, unreadCount, runningCount, selected: selected ? { sessionId: selected.sessionId, title: selected.title, status: selected.status } : null };
+  };
+
+  async function launch() {
+    const module = await import('../service.js');
+    registerSource(module, {
+      leadOf: async (workerSessionId: string) => workerLeads.get(workerSessionId) ?? null,
+      runningRemoteLeads: () => remoteLeads,
+    });
+    const service = new module.AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    service.setEnabled(false);
+    return service;
+  }
+
+  async function startWorker(service: AgentIslandService, workerSessionId: string, leadSessionId = 'lead') {
+    workerLeads.set(workerSessionId, leadSessionId);
+    markKnownOrcaWorkerSession(workerSessionId);
+    service.handleAgentEvent({ sessionId: workerSessionId, agentKind: 'codex' }, running());
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+  }
+
+  beforeEach(() => {
+    workerLeads.clear();
+    remoteLeads = [];
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' } as never);
+    mocks.getSessionRowSnapshot.mockImplementation(async (...args: unknown[]) => ({ status: 'active', title: args[0] === 'lead' ? 'Plan the release' : String(args[0]), archivedAt: null }) as never);
+  });
+
+  afterEach(async () => {
+    registerSource(await import('../service.js'), null);
+  });
+
+  it('keeps counting a Lead as running after its own turn ended silently while a Worker still runs', async () => {
+    const service = await launch();
+    service.setCompletionDeferResolver(() => true);
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'split the work');
+    await startWorker(service, 'w1');
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, silentDone());
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1, selected: { sessionId: 'lead', status: 'running' } });
+  });
+
+  it('counts a Lead whose Worker was woken by its own schedule, and after a restart when the Lead has no row', async () => {
+    const service = await launch();
+    await startWorker(service, 'w1');
+    await vi.waitFor(() => expect(counts(service)).toEqual({
+      waitingCount: 0, unreadCount: 0, runningCount: 1,
+      selected: { sessionId: 'lead', title: 'Plan the release', status: 'running' },
+    }));
+  });
+
+  it('counts one Lead once for several Workers, and returns to zero when the last Worker ends', async () => {
+    const service = await launch();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    await startWorker(service, 'w1');
+    await startWorker(service, 'w2');
+    expect(changed).toHaveBeenCalled();
+    expect(counts(service).runningCount).toBe(1);
+    changed.mockClear();
+    service.handleAgentEvent({ sessionId: 'w1', agentKind: 'codex' }, doneEvent());
+    expect(counts(service).runningCount).toBe(1);
+    service.handleAgentEvent({ sessionId: 'w2', agentKind: 'codex' }, doneEvent());
+    expect(changed).toHaveBeenCalled();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 0 });
+  });
+
+  it('does not count a running Lead twice when its Worker also runs', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'keep going');
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it('keeps an unanswered question blue while the Lead or only its Worker runs, and turns orange again once answered', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'ask me');
+    handleInteractionRequestForTest(service, { sessionId: 'lead' }, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, doneEvent());
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+    service.handleInteractionDismissed('lead', 'q1');
+    service.handleSessionAttentionCleared('lead', 'explicit');
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it('keeps an unread Lead green while its Worker runs, and turns it orange once viewed', async () => {
+    const service = await launch();
+    service.handleUserPrompt({ sessionId: 'lead', agentKind: 'codex' }, 'write the plan');
+    service.handleAgentEvent({ sessionId: 'lead', agentKind: 'codex' }, doneEvent());
+    await startWorker(service, 'w1');
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 1, runningCount: 0 });
+    service.handleSessionAttentionCleared('lead', 'explicit');
+    await settleAsyncReads();
+    expect(counts(service)).toMatchObject({ waitingCount: 0, unreadCount: 0, runningCount: 1 });
+  });
+
+  it.each([
+    ['archived', { status: 'archived', kind: 'task' }],
+    ['snoozed', { status: 'active', kind: 'task', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(), snoozedAt: new Date().toISOString() }],
+  ])('leaves out a %s Lead', async (_label, facts) => {
+    mocks.readSessionInboxFacts.mockImplementation(async (id: string) => (id === 'lead' ? facts : { status: 'active', kind: 'task' }) as never);
+    const service = await launch();
+    await startWorker(service, 'w1');
+    await settleAsyncReads();
+    expect(counts(service).runningCount).toBe(0);
+  });
+
+  it('leaves out a Lead with notifications muted, as for its own runs', async () => {
+    mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'lead');
+    try {
+      const service = await launch();
+      await startWorker(service, 'w1');
+      await settleAsyncReads();
+      expect(counts(service).runningCount).toBe(0);
+    } finally {
+      mocks.isSessionNotificationsMutedSync.mockImplementation(() => false);
+    }
+  });
+
+  it('counts a Lead whose Worker runs on another computer and refreshes when that Worker changes', async () => {
+    const service = await launch();
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    remoteLeads = ['lead'];
+    if ('handleOrcaWorkerChanged' in service) (service as { handleOrcaWorkerChanged(leadSessionId: string): void }).handleOrcaWorkerChanged('lead');
+    expect(changed).toHaveBeenCalled();
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(counts(service).runningCount).toBe(1);
+    remoteLeads = [];
+    expect(counts(service).runningCount).toBe(0);
+  });
+
+  it('reads the inbox facts of a Lead with a restored question and a running Worker a bounded number of times', async () => {
+    const service = await launch();
+    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.set('lead', Date.now() + 3_600_000);
+    await startWorker(service, 'w1');
+    for (let i = 0; i < 3; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    mocks.readSessionInboxFacts.mockClear();
+    for (let i = 0; i < 10; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    expect(mocks.readSessionInboxFacts.mock.calls.filter(([id]) => id === 'lead')).toHaveLength(0);
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+  });
+
+  it('keeps the Lead out of the unread handoff and other overview readers', async () => {
+    const service = await launch();
+    await startWorker(service, 'w1');
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(service.getLocalTaskOverview().map((row) => row.sessionId)).not.toContain('lead');
+    expect('getPhoneTaskOverview' in service ? (service as { getPhoneTaskOverview(): { sessionId: string }[] }).getPhoneTaskOverview().map((row) => row.sessionId) : []).toContain('lead');
   });
 });
