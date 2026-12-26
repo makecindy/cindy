@@ -1,5 +1,5 @@
 import type { TextInputInstance } from 'react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, StyleSheet, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -41,6 +41,16 @@ export function BotGroupCreateSheet(props: {
   return <CreateSheetContent key={String(accountGeneration)} {...props} />;
 }
 
+function useGroupDraftField<T extends string | string[]>(initial: T) {
+  const [value, setValue] = useState(initial);
+  const latest = useRef(value);
+  const update = useCallback((next: T | ((current: T) => T)) => {
+    latest.current = typeof next === 'function' ? next(latest.current) : next;
+    setValue(latest.current);
+  }, []);
+  return [value, update, latest] as const;
+}
+
 function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange, online, onClose, onClosed, onCreated }: Parameters<typeof BotGroupCreateSheet>[0]) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -48,19 +58,24 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
   const { invoke, openLink } = useDeviceLinkActions();
   const teammates = useHostTeammates(host, visible);
   const cloud = useCloudGroupCandidates(visible);
-  const [name, setName] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
+  const [name, setName, latestName] = useGroupDraftField<string>('');
+  const [selected, setSelected, latestSelected] = useGroupDraftField<string[]>([]);
   const [nameError, setNameError] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const nameInput = useRef<TextInputInstance>(null);
   const mounted = useRef(true);
+  const submitDevice = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    submitDevice.current = visible && online ? host?.deviceId : undefined;
+    return () => { submitDevice.current = undefined; };
+  }, [visible, online, host?.deviceId]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     if (!visible) return;
     setName(''); setSelected([]); setNameError(false); setSubmitError(null);
-  }, [visible]);
+  }, [visible, setName, setSelected]);
 
   const local = orderedTeammates(teammates.rows, '', i18n.language).map(row => ({
     id: row.item.ref.id, name: resolveRemoteText(row.item.display.title, i18n.language),
@@ -72,7 +87,8 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
     return { id: row.externalId, name: row.name, avatar: botGroupMemberAvatar({ ...avatar, name: row.name, avatarColor: '' }),
       avatarUrl: avatar.avatarUrl, deviceId: row.homeDeviceId! };
   })];
-  const ordered = candidates.map(row => row.id).filter(botId => selected.includes(botId));
+  const orderedMembers = (ids: readonly string[]) => candidates.map(row => row.id).filter(botId => ids.includes(botId));
+  const ordered = orderedMembers(selected);
   const atLimit = ordered.length >= BOT_GROUP_MAX_MEMBERS;
   const cloudHomeIds = new Set(cloud.rows.filter(row => isCloudDeviceId(row.homeDeviceId)).map(row => row.externalId));
   const selectedCloudBuddy = candidates.some(row => selected.includes(row.id) && (cloudHomeIds.has(row.id) || isCloudDeviceId(row.deviceId)));
@@ -108,11 +124,12 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
   };
 
   const submit = async () => {
-    if (busyRef.current || !host) return;
-    const trimmed = name.trim();
+    if (busyRef.current || !host || submitDevice.current !== host.deviceId) return;
+    const trimmed = latestName.current.trim();
+    const botIds = orderedMembers(latestSelected.current);
     const nameInvalid = trimmed.length === 0;
     setNameError(nameInvalid);
-    if (nameInvalid || ordered.length > BOT_GROUP_MAX_MEMBERS) return;
+    if (nameInvalid || botIds.length > BOT_GROUP_MAX_MEMBERS) return;
     busyRef.current = true;
     setBusy(true);
     setSubmitError(null);
@@ -121,7 +138,7 @@ function CreateSheetContent({ visible, host, deviceOptions = [], onDeviceChange,
       const response = await invokeRemoteResourceAction(invoke, host, {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
         actionId: 'create',
-        input: { name: trimmed, botIds: ordered },
+        input: { name: trimmed, botIds },
       }, i18n.language);
       if (!mounted.current) return;
       const groupId = createdBotGroupId(response.effects);
