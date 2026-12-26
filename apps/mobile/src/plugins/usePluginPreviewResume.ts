@@ -15,6 +15,7 @@ export function usePluginPreviewResume(id: string | undefined, expire: () => voi
   const reconnecting = !!id && suspended === id;
   const pending = useRef(reconnecting);
   pending.current = reconnecting;
+  const inactive = useRef(false);
   const settle = (error?: Error) => {
     const list = waiters.current;
     waiters.current = [];
@@ -25,14 +26,27 @@ export function usePluginPreviewResume(id: string | undefined, expire: () => voi
     expire();
   });
   const onAppState = useEffectEvent((state: AppStateStatus) => {
-    if (state === 'background' && native?.retainsPreviewOnBackground && id) {
+    if (state === 'inactive' && id) {
+      inactive.current = true;
+    } else if (state === 'background' && native?.retainsPreviewOnBackground && id) {
+      inactive.current = false;
       pending.current = true;
       setSuspended(id);
       setResuming(false);
     } else if (state === 'active' && id) {
-      setResuming(true);
+      inactive.current = false;
+      if (pending.current) setResuming(true);
+      else settle();
+    } else if (state !== 'active') {
+      inactive.current = false;
     }
   });
+  useEffect(() => {
+    if (!id) {
+      inactive.current = false;
+      settle(new Error('PLUGIN_PAGE_CLOSED'));
+    }
+  }, [id]);
   useEffect(() => {
     if (!suspended) return;
     if (suspended !== id) {
@@ -51,7 +65,7 @@ export function usePluginPreviewResume(id: string | undefined, expire: () => voi
   const confirmed = useCallback(async (signal?: AbortSignal) => {
     const closed = () => new Error('PLUGIN_PAGE_CLOSED');
     if (signal?.aborted) throw closed();
-    if (!pending.current) return;
+    if (!pending.current && !inactive.current && AppState.currentState !== 'inactive') return;
     await new Promise<void>((resolve, reject) => {
       const waiter = {
         resolve: () => { signal?.removeEventListener('abort', abort); resolve(); },

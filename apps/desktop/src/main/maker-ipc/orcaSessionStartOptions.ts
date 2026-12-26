@@ -370,6 +370,7 @@ export async function applyLeadVendorOptions(
     orcaRole: 'lead', orcaWorkflowId: teamId, orcaLeadSessionId: leadSessionId,
     ...(workerId && workerSessionId ? { initialWorker: { workerId, sessionId: workerSessionId } } : {}),
   };
+  let leadBriefingStaged = false;
   if (live?.agentKind === 'acp' && live.agentDeviceId) {
     const briefing = renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
@@ -377,16 +378,17 @@ export async function applyLeadVendorOptions(
     if (briefing) patch.pluginEngineRoleBriefing = briefing;
   } else if (agentKind === 'acp' && input.newTeam) {
     acpOrcaDiscoveryHandoff.consume(leadSessionId);
-    if (!liveAcpHasOrcaTools) clearOrcaMcpHydrated(leadSessionId);
     const briefing = live ? renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
     }) : undefined;
     const read = handoff.stage(leadSessionId, teamId, briefing ?? undefined);
     if (read) patch.pluginEngineRoleBriefing = read;
+    leadBriefingStaged = read !== undefined;
+    if (!liveAcpHasOrcaTools || !leadBriefingStaged) clearOrcaMcpHydrated(leadSessionId);
   }
   if (live) {
     await live.setVendorOptions(patch);
-    if (liveAcpHasOrcaTools) markOrcaMcpHydratedIfNeeded(leadSessionId, { vendorOptions: patch });
+    if (liveAcpHasOrcaTools && leadBriefingStaged) markOrcaMcpHydratedIfNeeded(leadSessionId, { vendorOptions: patch });
     else rememberOrcaSessionRole(leadSessionId, 'lead');
   }
 }

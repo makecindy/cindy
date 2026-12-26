@@ -8,6 +8,7 @@ export interface UseLoginReturn {
   errorCode: string | null;
   retryAt: number | undefined;
   loginState: ReturnType<typeof useAuth>['loginState'];
+  dataOwnerGeneration: ReturnType<typeof useAuth>['dataOwnerGeneration'];
   credentialStoreUnavailable: ReturnType<typeof useAuth>['credentialStoreUnavailable'];
   recoveringSession: ReturnType<typeof useAuth>['recoveringSession'];
   hostUnavailableReason: ReturnType<typeof useAuth>['hostUnavailableReason'];
@@ -27,6 +28,7 @@ export interface UseLoginReturn {
 export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseLoginReturn {
   const {
     loginState,
+    dataOwnerGeneration,
     credentialStoreUnavailable,
     recoveringSession,
     hostUnavailableReason,
@@ -157,6 +159,7 @@ export function useLogin({ autoLoad = true }: { autoLoad?: boolean } = {}): UseL
         ? loginState?.retryAt
         : undefined,
     loginState,
+    dataOwnerGeneration,
     credentialStoreUnavailable,
     recoveringSession,
     hostUnavailableReason,

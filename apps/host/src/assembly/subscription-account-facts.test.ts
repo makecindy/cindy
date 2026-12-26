@@ -445,6 +445,68 @@ function switchingSlots() {
   return { s, changes, source, read };
 }
 
+test('a late rejection of a token the slot no longer uses leaves the newer login signed in instead of marking it signed out', async () => {
+  for (const by of ['credential', 'token'] as const) {
+    const f = switchingSlots();
+    f.s.who.set('slot', 'a@example.invalid');
+    f.s.token = 'fake-token-old';
+    assert.equal((await f.read('openai'))?.authenticated, true, by);
+    f.s.token = 'fake-token-new';
+    assert.equal((await f.read('openai'))?.authenticated, true, by);
+    f.source.rejectCredential('openai', 'slot', by === 'token' ? { owner: 'owner-a', token: 'fake-token-old' }
+      : { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-old') });
+    assert.notEqual(f.source.known('openai', 'slot')?.authenticated, false, `${by}: what is known of the newer login never turns into signed out`);
+    assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, true, `${by}: the newer login is not marked signed out`);
+    f.source.rejectCredential('openai', 'slot', { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-new') });
+    assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, false, `${by}: rejecting the token in use still signs it out`);
+    f.source.close();
+  }
+});
+
+test('a late rejection of an old token never hides a newer login nobody has read yet: the next read looks at the login again, however often the old token fails', async () => {
+  for (const by of ['credential', 'token'] as const) {
+    const f = switchingSlots();
+    const reject = (token: string) => f.source.rejectCredential('openai', 'slot', by === 'token' ? { owner: 'owner-a', token }
+      : { owner: 'owner-a', credential: subscriptionCredentialFingerprint(token) });
+    const signedIn = async () => (await f.source.facts('openai', 'slot', ok))?.authenticated;
+    f.s.who.set('slot', 'a@example.invalid');
+    f.s.token = 'fake-token-old';
+    assert.equal((await f.read('openai'))?.authenticated, true, by);
+    reject('fake-token-old');
+    assert.equal(f.source.known('openai', 'slot')?.authenticated, false, `${by}: the rejected login shows as signed out at once`);
+    assert.equal(await signedIn(), false, `${by}: the same token stays rejected`);
+    f.s.token = 'fake-token-new';
+    reject('fake-token-old');
+    assert.equal(await signedIn(), true, `${by}: the newer login is usable on the next read`);
+    f.s.token = 'fake-token-newer';
+    reject('fake-token-new');
+    reject('fake-token-new');
+    assert.equal(await signedIn(), true, `${by}: repeated failures of the replaced token do not keep the newest login out`);
+
+    f.s.who.set('slot', 'b@example.invalid');
+    f.s.token = 'fake-token-b';
+    f.changes.length = 0;
+    reject('fake-token-newer');
+    assert.equal((await f.source.facts('openai', 'slot', ok))?.identity, 'b@example.invalid', `${by}: another account signed in is read at once`);
+    assert.deepEqual(f.changes, ['slot:token-invalidated', 'slot:account-switch'], `${by}: and its switch is announced once`);
+
+    f.s.held = true;
+    f.s.hold++;
+    reject('fake-token-b');
+    await assert.rejects(f.source.facts('openai', 'slot', ok), refused);
+    f.s.held = false;
+    assert.equal(await signedIn(), false, `${by}: a token rejected during a hold is still rejected after it`);
+    f.s.token = 'fake-token-b2';
+    reject('fake-token-b');
+    assert.equal(await signedIn(), true, `${by}: and only that token, once the login has moved on`);
+
+    f.s.owner = 'owner-b';
+    reject('fake-token-b2');
+    assert.equal(await signedIn(), true, `${by}: a failure from the previous owner rejects nothing for the new one`);
+    f.source.close();
+  }
+});
+
 test('a different account in a slot is announced once even after a sign-out, a failed read, a hold or an invalidation in between', async () => {
   for (const provider of ['openai', 'anthropic'] as const) {
     const f = switchingSlots();
@@ -644,6 +706,31 @@ test('a long-lived Claude token read without a plan is compared with the saved p
     kept[name] = facts?.usage?.claudeUsage?.fiveHour?.utilization;
   }
   assert.deepEqual(kept, Object.fromEntries(cases.map(([name, , , expected]) => [name, expected])));
+});
+
+test('the saved long-lived plan stands in only for a long-lived token read without an identity, so an empty quota read drops the quota after a real plan change, a read with an identity or an ordinary login', async t => {
+  const email = 'p@example.invalid';
+  const cases: [string, ClaudeStatus, ClaudeStatus, string | undefined][] = [
+    ['login on pro, then a bare token saved as max', { loggedIn: true, email, subscriptionType: 'pro' }, { loggedIn: true, longLivedToken: 'settings' }, email],
+    ['login on max, then a token with an identity and no plan', { loggedIn: true, email, subscriptionType: 'max' }, { loggedIn: true, longLivedToken: 'settings', email }, email],
+    ['ordinary login on max, then without identity or plan', { loggedIn: true, subscriptionType: 'max' }, { loggedIn: true }, undefined],
+  ];
+  const f = await fixture(t, { anthropic: cases.map(() => ({ lastConfirmedIdentity: email, longLivedToken: { verification: 'verified' as const, plan: 'max' } })) });
+  const slot = (index: number) => ({ id: f.ids[`anthropic${index}`]!, dir: path.join(os.homedir(), `.claude-${f.ids[`anthropic${index}`]}`) });
+  const resetsAt = Math.floor((START + 3_600_000) / 1000);
+  for (const [index, [name, first]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, first);
+    f.state.claudeUsage.set(dir, { rateLimits: { five_hour: { utilization: 40, resets_at: resetsAt } } } as unknown as ClaudeUsage);
+    assert.equal((await f.source.facts('anthropic', id, ok))?.usage?.claudeUsage?.fiveHour?.utilization, 40, name);
+  }
+  f.state.now = START + 180_000;
+  for (const [index, [name, , second, identity]] of cases.entries()) {
+    const { id, dir } = slot(index);
+    f.state.claude.set(dir, second);
+    f.state.claudeUsage.set(dir, null);
+    assert.deepEqual(await f.source.facts('anthropic', id, ok), { authenticated: true, ...(identity ? { identity } : {}) }, name);
+  }
 });
 
 test('a signed-out result from a rejected Claude login is cached only until the rejection window ends, after a hold or a cleared cache too', async t => {

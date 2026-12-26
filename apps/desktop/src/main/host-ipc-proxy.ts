@@ -194,6 +194,11 @@ const CONTEXT_LIMIT_V2_CHANNELS = new Set([
   'maker:model-context-limit:set',
 ]);
 
+const SHARED_PREFS_V2_CHANNELS = [
+  'maker:hook-control:shared-prefs-get',
+  'maker:hook-control:shared-prefs-set',
+];
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -833,6 +838,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
       entry = findHostIpcEntry('plugin-market:reviews:v2')!;
     }
+    if (entry.channel === 'maker:memory:tidy-status') {
+      const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
+    if (entry.channel === 'maker:schedule:test-pre-run-hook') {
+      const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (PRICE_OVERRIDE_V2_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
@@ -853,6 +866,26 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
           throw unsupported(extended ?? entry);
         }
+      }
+    }
+    if (SHARED_PREFS_V2_CHANNELS.includes(entry.channel)) {
+      const supportsSharedPrefsV2 = SHARED_PREFS_V2_CHANNELS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsSharedPrefsV2) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:hook-control:shared-prefs-set') {
+        const patch = (args[0] as { patch?: unknown } | undefined)?.patch;
+        if (patch && typeof patch === 'object' && 'worktreeMode' in patch && patch.worktreeMode !== undefined) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v2`) ?? entry);
+        }
+      }
+    }
+    if (entry.channel === 'local-db:messages:nav-index') {
+      const extended = findHostIpcEntry('local-db:messages:nav-index:v2');
+      if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
+        entry = extended;
       }
     }
     if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>

@@ -11,6 +11,14 @@ const prefs = {
   'result.prefs': { prefs: required } satisfies ResultFields<SharedProjectPrefsView>,
   'result.prefs.prefs[]': {
     teamId: optional, workspace: required, model: required, agentKind: required, effort: required, permissionMode: required,
+  } satisfies ResultFields<Omit<HookWorkspacePrefs, 'worktreeMode'>>,
+};
+const prefsV2 = {
+  result: { prefs: required } satisfies ResultFields<{ prefs: SharedProjectPrefsView }>,
+  'result.prefs': { prefs: required } satisfies ResultFields<SharedProjectPrefsView>,
+  'result.prefs.prefs[]': {
+    teamId: optional, workspace: required, model: required, agentKind: required, effort: required, permissionMode: required,
+    worktreeMode: optional,
   } satisfies ResultFields<HookWorkspacePrefs>,
 };
 const sources = {
@@ -39,7 +47,9 @@ export const hookControlsFamily = {
     'maker:hook-control:set-slack-communications': hookFields,
     'maker:hook-control:set-x-companion': hookFields,
     'maker:hook-control:shared-prefs-get': prefs,
+    'maker:hook-control:shared-prefs-get:v2': prefsV2,
     'maker:hook-control:shared-prefs-set': prefs,
+    'maker:hook-control:shared-prefs-set:v2': prefsV2,
     'maker:hook-control:telegram-behavior-set': behavior,
     'maker:hook-control:telegram-group-activation-set': behavior,
     'maker:hook-control:workspace-provider-source-set': sources,
@@ -51,7 +61,9 @@ export const hookControlsFamily = {
       'maker:hook-control:set-slack-communications': command('maker:hook-control:set-slack-communications'),
       'maker:hook-control:set-x-companion': command('maker:hook-control:set-x-companion'),
       'maker:hook-control:shared-prefs-get': command('maker:hook-control:shared-prefs-get'),
+      'maker:hook-control:shared-prefs-get:v2': command('maker:hook-control:shared-prefs-get:v2'),
       'maker:hook-control:shared-prefs-set': command('maker:hook-control:shared-prefs-set'),
+      'maker:hook-control:shared-prefs-set:v2': command('maker:hook-control:shared-prefs-set:v2'),
       'maker:hook-control:telegram-behavior-set': command('maker:hook-control:telegram-behavior-set'),
       'maker:hook-control:telegram-group-activation-set': command('maker:hook-control:telegram-group-activation-set'),
       'maker:hook-control:workspace-provider-source-set': command('maker:hook-control:workspace-provider-source-set'),
