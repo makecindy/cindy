@@ -88,6 +88,12 @@ const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
 const errorText = error => error instanceof Error ? error.message : String(error);
 
 const RUNTIME_RETIREMENT_FAILED_EN = 'Pi extensions could not be refreshed. Restart Cindy before using Pi again.';
+const RUNTIME_RECOVERY_EN = {
+  'settings.piPackages.failure.runtimeRetirementFailed': RUNTIME_RETIREMENT_FAILED_EN,
+  'chat.errorBanner.codexHelperUnavailable': 'cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable.',
+  'chat.errorBanner.codexHelperUnverified': 'Could not verify cindy_helper for this session. Session result reporting may be unavailable.',
+};
+const runtimeRecoveryText = key => uiText(key, RUNTIME_RECOVERY_EN[key] ?? RUNTIME_RETIREMENT_FAILED_EN);
 
 export function publishAgentEvent(hub, sessionId, event, fields) {
   const clientEvent = redactEventForRenderer(event);
@@ -101,6 +107,7 @@ export function createTurnExecutor(deps) {
   const histories = new Map();
   const errorReceipts = new HostTurnErrorReceipts();
   const bindings = new Map();
+  const liveGroupAccount = new WeakMap();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
   const installSessionReadHint = session => {
@@ -738,6 +745,7 @@ export function createTurnExecutor(deps) {
       }
       const prepared = !event.hostProjection && deps.isCurrent();
       if (prepared) {
+        event = localizeRuntimeRecoveryEvent(event, runtimeRecoveryText);
         if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
@@ -920,6 +928,7 @@ export function createTurnExecutor(deps) {
       const usageSlot = { consumed: undefined };
       if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
         && (event.turnScope === 'background' || isTurnContinuationBoundaryEvent(event))) settleTurnBoundary(sessionId, history, event, usageSlot);
+      if (event.type === 'done' && isTurnContinuationBoundaryEvent(event)) deps.onContinuationBoundary?.(sessionId);
       if ((event.type === 'done' || isTerminalTurnErrorEvent(event))
         && event.turnScope !== 'background' && !isTurnContinuationBoundaryEvent(event)) {
         if (silentStop?.isScheduled(event)) {
@@ -984,7 +993,7 @@ export function createTurnExecutor(deps) {
     });
     const unsubscribeRecovery = session.onRuntimeRecovery?.(event => {
       if (!deps.isCurrent() || bindings.get(sessionId)?.session !== session) return;
-      const localized = localizeRuntimeRecoveryEvent(event, key => uiText(key, RUNTIME_RETIREMENT_FAILED_EN));
+      const localized = localizeRuntimeRecoveryEvent(event, runtimeRecoveryText);
       const stream = history.event(session, localized);
       publishAgentEvent(deps.hub, sessionId, localized, stream);
     });
@@ -1243,6 +1252,7 @@ export function createTurnExecutor(deps) {
         const session = await (taskPlugins
           ? taskPlugins.createSessionWithRuntimePlugins({ ...opts }, signal)
           : deps.getMaker().createSession({ ...opts }, signal));
+        if (turn?.groupAccountKey) liveGroupAccount.set(session, turn.groupAccountKey);
         deps.assertCurrent();
         turn?.check();
         if (opts.requireRemoteRuntimeSelection) assertAccess?.();
@@ -1494,7 +1504,7 @@ export function createTurnExecutor(deps) {
     return turn;
   }
 
-  async function dispatchTurn(sessionId, turn, message, dispatch, onReserved) {
+  async function dispatchTurn(sessionId, turn, message, dispatch, onReserved, onRetry) {
     await turn.preparing;
     turn.check();
     return await dispatch(sessionId, message, turn.createOpts, {
@@ -1503,6 +1513,7 @@ export function createTurnExecutor(deps) {
         turn.vendorDispatchStarted = false;
         turn.providerDispatchRejected = false;
         turn.providerDispatchRejectionMessage = undefined;
+        onRetry?.();
         turn.sendOpts.onUndispatchedRetry?.();
       },
       onVendorTurnReserved: generation => {
@@ -1529,17 +1540,26 @@ export function createTurnExecutor(deps) {
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
     await turn.preparing;
-    if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    if (!turn.group) {
+      const live = deps.getMaker().getSession(sessionId);
+      if (live && liveGroupAccount.has(live)) {
+        await closeRuntime(sessionId);
+        turn.check();
+      }
+      return dispatchTurn(sessionId, turn, message, dispatch);
+    }
+    let committed = false;
     const checkGroupSend = () => {
       turn.check();
       if (turn.abortRequested) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+      if (!committed && turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+      if (!committed && deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
+      if (!committed && deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
     };
     return deps.providerGroupSend.run(turn.group, {
       sessionId, signal: sendOpts.signal, recovery: isStartupRecoveryRetry(sendOpts), check: checkGroupSend,
       async send(route, hooks) {
         checkGroupSend();
-        if (turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
-        if (deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
         turn.vendorDispatchStarted = false;
         turn.providerDispatchRejected = false;
         turn.providerDispatchRejectionMessage = undefined;
@@ -1547,8 +1567,13 @@ export function createTurnExecutor(deps) {
         turn.reportStartFailure = hooks.failedStart;
         turn.createOpts.providerId = route.providerId;
         turn.createOpts.agentDeviceId = route.agentDeviceId ?? undefined;
+        const accountKey = !route.agentDeviceId && (route.accountId !== undefined || route.apiConnectionId !== undefined)
+          ? JSON.stringify([route.accountId ?? null, route.apiConnectionId ?? null]) : null;
+        turn.groupAccountKey = accountKey;
         const live = deps.getMaker().getSession(sessionId);
-        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
+        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId
+          || (live.providerId ?? null) !== route.providerId
+          || (liveGroupAccount.get(live) ?? null) !== accountKey)) {
           await closeRuntime(sessionId);
           checkGroupSend();
         }
@@ -1556,11 +1581,18 @@ export function createTurnExecutor(deps) {
         if (!current.group) throw new Error('[UNSUPPORTED_CAPABILITY] Provider execution authority unavailable');
         assertHostTaskExecutionSupported(turn.createOpts, current.row);
         checkGroupSend();
-        if (turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
-        if (deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
         setSessionProvider(sessionId, route.providerId);
-        hooks.beforeSend();
-        return dispatchTurn(sessionId, turn, message, dispatch, hooks.reserved);
+        const result = await dispatchTurn(sessionId, turn, message, dispatch, () => {
+          committed = false;
+          checkGroupSend();
+          hooks.beforeSend();
+          hooks.reserved();
+          committed = true;
+        }, () => {
+          committed = false;
+        });
+        if (result?.accepted) committed = true;
+        return result;
       },
     });
   }
@@ -1762,11 +1794,12 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: wireNotes.reset,
-    closeRuntime(id, expected) {
+    closeRuntime(id, expected, opts) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
       if (maker.getSession(id) !== expected) return Promise.resolve('replaced');
-      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh', { onlyIfIdle: true });
+      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh',
+        opts?.retryFailedClose ? undefined : { onlyIfIdle: true });
       const live = maker.getSession(id);
       if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
       return closing;

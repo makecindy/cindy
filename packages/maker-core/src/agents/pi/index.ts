@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
@@ -5753,6 +5754,7 @@ export class PiAgent extends BaseAgent {
             }
             this.handleExtensionUiRequest(event, proc, () => ({
               resolver: interactionResolver,
+              isOrcaWorker: () => isOrcaWorkerVendorOptions(mutableVendorOptions),
               cindyQuestionSelect,
               permissionMode,
               currentModelIds: [mutableModel, mutableWireModel],
@@ -7732,7 +7734,12 @@ export class PiAgent extends BaseAgent {
         ) {
           return { status: 'requires-recycle' };
         }
-        const nextVendorOptions = buildProbeVendorOptions();
+        const nextVendorOptions = {
+          ...buildProbeVendorOptions(),
+          get orcaRole() { return mutableVendorOptions.orcaRole; },
+          get orcaRemoteWorker() { return mutableVendorOptions.orcaRemoteWorker; },
+          get orcaRemoteLead() { return mutableVendorOptions.orcaRemoteLead; },
+        } as Record<string, unknown>;
         const nextExtra = await this.deps.preparePiExtraSpawnConfig(
           this.deps.mcpProviders ?? [],
           buildContext(false, nextVendorOptions),
@@ -9111,6 +9118,7 @@ export class PiAgent extends BaseAgent {
     proc: PiRpcProcess,
     getPermissionCtx: () => {
       resolver: InteractionResolver | null;
+      isOrcaWorker?: () => boolean;
       cindyQuestionSelect: boolean;
       permissionMode: 'ask' | 'auto' | 'bypassPermissions';
       currentModelIds: readonly string[];
@@ -9600,6 +9608,16 @@ export class PiAgent extends BaseAgent {
         controlPlaneWrite = payload.controlPlaneWrite === true;
       } catch {
       }
+      if (toolName === 'cindy:ask_user_question_preflight') {
+        sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
+          ? piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL) : 'allow');
+        return;
+      }
+      if (getPermissionCtx().isOrcaWorker?.() && (toolName === 'mcp__cindy_helper__ask_user_question_async'
+        || toolName === 'mcp__cindy_helper__manage_user_questions')) {
+        sendPermissionResolution(piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL));
+        return;
+      }
       if (
         (toolName === 'read' || toolName === 'grep' || toolName === 'find' || toolName === 'ls' || toolName === 'bash' || toolName === 'powershell')
         && resolvedCredentialPaths === undefined
@@ -9850,6 +9868,10 @@ export class PiAgent extends BaseAgent {
 
     if (getPiExtensionUiCapability(method)?.handling === 'dialog') {
       const context = getPermissionCtx();
+      if (context.isOrcaWorker?.()) {
+        proc.send({ type: 'extension_ui_response', id, cancelled: true });
+        return;
+      }
       const timeout = typeof event.timeout === 'number' && Number.isFinite(event.timeout) ? event.timeout : undefined;
       if (timeout !== undefined) {
         this.deps.logger.warn('pi timed extension dialog auto-cancelled', {

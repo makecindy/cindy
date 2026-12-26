@@ -837,6 +837,44 @@ describe('agent input queue snapshot durability boundary', () => {
     await expect(readInputDeliveryReceipts('receipt-invalid', ['id-a'])).rejects.toThrow('db unavailable');
   });
 
+  it('only restores the legacy empty group reply slot for the original local message and a unique marker', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'target';
+    const origin = { kind: 'session' as const, senderSessionId: 'sender-a', displayText: 'Approved body' };
+    const item: AgentInputQueuedMessage = {
+      ...queued(origin.displayText, 'queued-before-upgrade'), origin, taskActionRequiresAuthorization: true,
+    };
+    const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+    const auth = { ...baseline, textDigest: 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f' };
+    const marker = { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth };
+    const load = async (rows: unknown[], target = sid) => {
+      sqlite.prepare('INSERT OR REPLACE INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(target, JSON.stringify(rows));
+      return (await loadAgentInputQueueSnapshotState(target)).items;
+    };
+    try {
+      expect(await load([item, marker])).toEqual([{
+        ...item, localTaskActionAuth: { ...baseline, textDigest: localTaskActionAuthDigest(sid, item, baseline) },
+      }]);
+      expect(await load([item, marker], 'other-target')).toEqual([item]);
+      expect(await load([item, marker, marker])).toEqual([item]);
+      expect(await load([item, item, marker])).toEqual([item, item]);
+      expect(await load([item, { ...marker, auth: { ...auth, senderClearBoundaryMs: 1 } }])).toEqual([item]);
+      for (const changed of [
+        { ...item, text: 'Changed' },
+        { ...item, origin: { ...origin, senderSessionId: 'sender-b' } },
+        { ...item, origin: { ...origin, groupReplyUnavailable: true } },
+        { ...item, origin: { ...origin, dispatchReceipt: {} } },
+        { ...item, sourcePlugin: { id: 'plugin' } },
+      ]) {
+        expect(await load([changed, marker])).toEqual([changed]);
+      }
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('round-trips local task action auth as a separate marker and ignores inline, tampered, or duplicate markers', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
