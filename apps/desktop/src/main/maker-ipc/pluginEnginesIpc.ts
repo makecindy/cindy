@@ -188,6 +188,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 export interface PluginEngineAccountProvidersAccess {
   refreshReports?(providerId: string): Promise<void>;
   sources(providerId: string): readonly {
+    paused?: boolean;
     admissible?: boolean;
     supportedModelIds?: ReadonlySet<string>;
     inheritsEngineModels?: true;
@@ -363,6 +364,23 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   });
 }
 
+function refreshPluginEngineAccountReportsForAdmission(providerId: string | null | undefined): Promise<void> | undefined {
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const accounts = accountProvidersAccess;
+  if (!key || !accounts?.refreshReports || pluginEngineHostProviderIdFromProviderId(providerId)) return;
+  const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
+  const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
+  if (!harness || !supportsAccountModels(harness) || pluginEngineSettingsOf({ key }).suspended) return;
+  const normalizedProviderId = pluginEngineProviderId(key);
+  if (!accounts.sources(normalizedProviderId)?.some(source => !source.paused && source.needsModelRefresh)) return;
+  const owner = getDataOwnerLifetime();
+  return accounts.refreshReports(normalizedProviderId).then(() => {
+    if (owner !== getDataOwnerLifetime() || isAppSessionBoundaryPending() || accounts !== accountProvidersAccess) {
+      throwIpcError('PERMISSION_DENIED', 'The account changed while checking plugin engine models');
+    }
+  });
+}
+
 function refreshListedPluginEngines(engines: readonly PluginEngineView[]) {
   const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
     .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
@@ -370,16 +388,26 @@ function refreshListedPluginEngines(engines: readonly PluginEngineView[]) {
   return pending.length ? Promise.all(pending) : undefined;
 }
 
+function refreshListedPluginEngineAccountReports(engines: readonly PluginEngineView[]) {
+  const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels && !engine.suspended)
+    .map(engine => refreshPluginEngineAccountReportsForAdmission(engine.providerId))
+    .filter(Boolean);
+  return pending.length ? Promise.all(pending) : undefined;
+}
+
 export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
   if (providerId === undefined) {
     const engines = listPluginEngineViews();
-    const refresh = refreshListedPluginEngines(engines);
-    if (!refresh) return engines;
-    await refresh;
+    const pending = [refreshListedPluginEngines(engines), refreshListedPluginEngineAccountReports(engines)].filter(Boolean);
+    if (!pending.length) return engines;
+    await Promise.all(pending);
     return listPluginEngineViews();
   }
-  const refresh = refreshPluginEngineModelsForAdmission(providerId);
-  if (refresh) await refresh;
+  const pending = [
+    refreshPluginEngineModelsForAdmission(providerId),
+    refreshPluginEngineAccountReportsForAdmission(providerId),
+  ].filter(Boolean);
+  if (pending.length) await Promise.all(pending);
   return listPluginEngineViews();
 }
 
@@ -533,7 +561,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     if (!accounts.refreshReports || !supportsAccountModels(harness)) return;
     if (requested?.every(id => harness.models?.some(model => model.id === id))) return;
     const providerId = pluginEngineProviderId(key);
-    if (!accounts.sources(providerId)?.some(source => source.needsModelRefresh)) return;
+    if (!accounts.sources(providerId)?.some(source => !source.paused && source.needsModelRefresh)) return;
     return accounts.refreshReports(providerId);
   }
   function assertCatalogOwner(stamp: DataOwnerPushStamp | undefined) {

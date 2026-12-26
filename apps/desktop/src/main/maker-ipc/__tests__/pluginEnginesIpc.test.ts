@@ -84,6 +84,7 @@ import {
 import { observePluginEngineModelDetails } from '../../maker-host/pluginEngineModelCache.js';
 import {
   listPluginEngineViews,
+  listPluginEngineViewsForAdmission,
   listPluginEngineViewsWithDetails,
   onPluginEnginesChanged,
   pluginEngineDescriptors,
@@ -741,6 +742,48 @@ describe('plugin engines with accounts', () => {
       expect(isPluginEngineModelTurnedOff(provider, 'neon')).toBe(mode === 'disable');
     }
     expect(refreshReports).toHaveBeenCalledExactlyOnceWith(provider);
+  });
+
+  it('refreshes expired account reports in listPluginEngineViewsForAdmission even when declared models have efforts', async () => {
+    const key = 'fixture:agy';
+    const baseProvider = 'acp-plugin:' + key;
+    const separateProvider = `${baseProvider}~ab12cd34`;
+    const stale = new Set([baseProvider, separateProvider]);
+    const refreshReports = vi.fn(async (id: string) => {
+      stale.delete(id);
+    });
+    register([dsh({
+      key,
+      ghostId: 'fixture',
+      harnessId: 'agy',
+      models: [{ id: 'hydrogen', name: 'Hydrogen', efforts: ['low', 'high'], defaultEffort: 'high' }],
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })], {
+      list: () => [{ suffix: 'ab12cd34' }],
+      models: () => [],
+      sources: id => [
+        { paused: true, admissible: false, needsModelRefresh: true },
+        stale.has(id)
+          ? { paused: false, admissible: true, needsModelRefresh: true }
+          : { paused: false, admissible: true, supportedModelIds: new Set(['hydrogen', 'neon']) },
+      ],
+      refreshReports,
+      onChange: () => () => {},
+    });
+
+    const single = await listPluginEngineViewsForAdmission(baseProvider);
+    expect(refreshReports).toHaveBeenCalledExactlyOnceWith(baseProvider);
+    expect(single.find(view => view.providerId === baseProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+    expect(single.find(view => view.providerId === separateProvider)?.models.map(model => model.id)).toEqual(['hydrogen']);
+
+    const all = await listPluginEngineViewsForAdmission();
+    expect(refreshReports).toHaveBeenCalledTimes(2);
+    expect(refreshReports).toHaveBeenLastCalledWith(separateProvider);
+    expect(all.find(view => view.providerId === baseProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+    expect(all.find(view => view.providerId === separateProvider)?.models.map(model => model.id)).toEqual(['hydrogen', 'neon']);
+
+    await listPluginEngineViewsForAdmission();
+    expect(refreshReports).toHaveBeenCalledTimes(2);
   });
 
   it('supplements a declared catalog alongside fresh inherited accounts only in the selected pool', async () => {

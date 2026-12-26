@@ -264,7 +264,8 @@ export function pluginEngineHasAccountPool(engineKey: string): boolean {
 
 export function pluginEnginePublishesModel(engineKey: string, model: string | undefined): boolean {
   const id = concretePluginQuotaModel(model);
-  return !!id && !!liveEngine(engineKey)?.models?.some(entry => entry.id === id);
+  return !!id && (!!liveEngine(engineKey)?.models?.some(entry => entry.id === id)
+    || pluginAccountModelSource(engineKey, id) === 'reported');
 }
 
 export function anyPluginEngineAccountPool(): boolean {
