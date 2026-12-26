@@ -168,7 +168,7 @@ export function PlanActionCard({
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (isEditing || submitted) return;
+      if (e.repeat || isEditing || submitted) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       if (shouldCardShortcutYield(e, e.key === 'Escape' ? 'dismiss' : 'activate', cardRef.current)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
@@ -260,10 +260,10 @@ export function PlanActionCard({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void handleSubmitFeedback();
+                  if (!e.repeat) void handleSubmitFeedback();
                 }
                 if (e.key === 'Escape') {
-                  if (voiceRef.current.isBusy || voiceSubmitRef.current) return;
+                  if (e.repeat || voiceRef.current.isBusy || voiceSubmitRef.current) return;
                   e.preventDefault();
                   setIsEditing(false);
                   setFeedback('');
