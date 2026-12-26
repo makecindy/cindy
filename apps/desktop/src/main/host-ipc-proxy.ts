@@ -961,7 +961,6 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         leaseId = caller.id;
         const confirmation = entry.channel === 'local-agent:confirmation:answer' || entry.channel === 'local-agent:confirmation:answer:v2';
         if (deps.windows && stream && (entry.channel === 'self-hosted-relay:command' || entry.channel === 'self-hosted-relay:handover')) {
-          // 接管与交还必须使用同一文档。中继先启动时为它单独开租约，保留原窗口的首次绑定机会。
           const relayId = relayDocuments.get(caller.id);
           if (relayId && connectedLeases.get(relayId)?.stream === stream) {
             leaseId = relayId;
