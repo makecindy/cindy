@@ -23479,7 +23479,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getPluginCaller: () => {
       const plugin = getPluginHostToolCaller();
       const source = hostPluginInputSource();
-      return plugin && source ? { source, assertCurrent: () => plugin.assertCurrent() } : undefined;
+      return plugin && source
+        ? {
+            source,
+            assertCurrent: () => plugin.assertCurrent(),
+            assertDeliveryCurrent: () => (plugin.assertDeliveryCurrent ?? plugin.assertCurrent)(),
+          }
+        : undefined;
     },
     sessionExists: async (sessionId) => (await maker.getSessionMeta(sessionId)) !== null,
     isPluginEngineTask: async (sessionId) => {
