@@ -16,11 +16,19 @@ const mock = vi.hoisted(() => ({
   readPreferences: vi.fn(async () => ({ device: mock.preferredDevice })),
   openLink: vi.fn(async () => undefined), owner: { generation: 1 },
   revoked: new Set<string>(),
+  platform: 'ios' as 'ios' | 'android',
+  snapshot: null as string | null,
+  clearSnapshot: vi.fn(),
+  discardSnapshot: vi.fn(),
+  shareContainer: 'file:///synthetic' as string | null,
+  deleteCopy: vi.fn<(uri: string) => Promise<void>>(),
+  shareStorage: new Map<string, string>(),
+  sharedCopies: new Map<string, string>(),
   roster: { items: [] as any[], groupTargets: [] as any[], loading: false, error: null, refresh: vi.fn() },
   groups: { items: [] as any[], loading: false, error: null, supported: true, isOnline: (_host: any) => true, refresh: vi.fn() },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 1 },
+  Platform: { get OS() { return mock.platform; } }, StyleSheet: { create: (x: unknown) => x, hairlineWidth: 1 },
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   ScrollView: ({ children }: any) => el('div', null, children),
   Image: ({ accessibilityLabel }: any) => el('img', { alt: accessibilityLabel }),
@@ -101,7 +109,42 @@ vi.mock('@/session/remoteSessionStore', () => ({
     isSessionRunning: (sessionId: string) => mock.runningSessions.has(sessionId),
   },
 }));
-vi.mock('expo-file-system/legacy', () => ({ deleteAsync: vi.fn(async () => undefined) }));
+vi.mock('expo-file-system/legacy', () => ({
+  deleteAsync: async (uri: string) => {
+    await mock.deleteCopy(uri);
+    mock.sharedCopies.delete(uri);
+  },
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: () => ({
+    getShareContainerUri: () => mock.shareContainer,
+    readSnapshot: () => mock.snapshot,
+    readSnapshotAsync: async () => mock.snapshot,
+    clearSnapshot: (raw: string) => mock.clearSnapshot(raw),
+    clearSnapshotAsync: (raw: string) => mock.clearSnapshot(raw),
+    discardSnapshot: (raw: string) => mock.discardSnapshot(raw),
+  }),
+}));
+vi.mock('expo-file-system', () => {
+  class Directory {
+    constructor(readonly uri: string) {}
+    get name() { return this.uri.split('/').at(-1)!; }
+    list() {
+      const file = mock.sharedCopies.get(this.uri);
+      if (file) return [{ uri: file, name: file.split('/').at(-1)! }];
+      return [...mock.sharedCopies.keys()]
+        .filter((directory) => directory.slice(0, directory.lastIndexOf('/')) === this.uri)
+        .map((directory) => new Directory(directory));
+    }
+  }
+  return { Directory };
+});
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: async (key: string) => mock.shareStorage.get(key) ?? null,
+    setItem: async (key: string, value: string) => { mock.shareStorage.set(key, value); },
+  },
+}));
 vi.mock('@/session/incomingShare', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/session/incomingShare')>();
   return {
@@ -125,9 +168,12 @@ import {
   __resetIncomingShareForTest,
   consumeIncomingShareBatch,
   discardIncomingShareBatch,
+  hydrateIncomingShareLedger,
   incomingShareGroupDestination,
+  receiveIncomingShare,
   stageIncomingShareBatch,
 } from '@/session/incomingShare';
+import * as nativeIncomingShare from '@/session/incomingShareNative';
 import IncomingShareScreen from '../../app/incoming-share';
 import { parseNewSessionDeviceOptions, pickNewSessionDefaultDevice } from '@/session/newSession';
 
@@ -145,6 +191,22 @@ beforeEach(() => {
   mock.routeIndex = undefined;
   mock.cachedSessions = [];
   mock.liveActivity = {};
+  mock.platform = 'ios';
+  mock.snapshot = null;
+  mock.shareContainer = 'file:///synthetic';
+  mock.shareStorage.clear();
+  mock.sharedCopies.clear();
+  mock.deleteCopy.mockReset().mockResolvedValue(undefined);
+  mock.clearSnapshot.mockReset().mockImplementation((raw: string) => {
+    if (mock.snapshot !== raw) return false;
+    mock.snapshot = null;
+    return true;
+  });
+  mock.discardSnapshot.mockReset().mockImplementation((raw: string) => {
+    if (mock.snapshot !== raw) return false;
+    mock.snapshot = null;
+    return true;
+  });
   mock.runningSessions = new Set();
   mock.preferredDevice = null;
   mock.invoke.mockResolvedValue([]);
@@ -480,4 +542,218 @@ it('advances to the next queued share instead of stranding it when cancelling on
   await act(() => cancelButton.click());
   expect(mock.acknowledge).toHaveBeenCalledOnce();
   expect(mock.back).toHaveBeenCalledOnce();
+});
+
+const firstShareDirectory = 'file:///synthetic/cindy-share-12345678-1234-1234-1234-123456789abc';
+const secondShareDirectory = 'file:///synthetic/cindy-share-22345678-1234-1234-1234-123456789abc';
+const sharedFiles = [
+  { type: 'file', value: firstShareDirectory + '/first.pdf', mimeType: 'application/pdf' },
+  { type: 'file', value: secondShareDirectory + '/second.pdf', mimeType: 'application/pdf' },
+];
+const removeSharedItem = (index: number) =>
+  container.querySelector<HTMLButtonElement>(`[data-testid="incomingShare.removeItem.${index}"]`)!;
+const releaseError = () => container.querySelector('[data-testid="incomingShare.releaseError"]');
+const newTaskButton = () => container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.newTask"]')!;
+
+async function openPersistedShare(platform: 'android' | 'ios' = 'android') {
+  mock.platform = platform;
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first')] });
+  __resetIncomingShareForTest();
+  mock.sharedCopies.set(firstShareDirectory, sharedFiles[0]!.value);
+  mock.sharedCopies.set(secondShareDirectory, sharedFiles[1]!.value);
+  const snapshot = JSON.stringify({ version: 1, id: 'persisted-two-files', createdAt: Date.now(), payloads: sharedFiles });
+  mock.snapshot = snapshot;
+  await act(async () => {
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(nativeIncomingShare);
+    root.render(el(IncomingShareScreen));
+  });
+  expect(container.textContent).toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  return snapshot;
+}
+
+async function reopenPersistedShare() {
+  await act(async () => root.unmount());
+  __resetIncomingShareForTest();
+  root = createRoot(container);
+  await act(async () => {
+    await hydrateIncomingShareLedger();
+    await receiveIncomingShare(nativeIncomingShare);
+    root.render(el(IncomingShareScreen));
+  });
+}
+
+it('keeps both Android files on transient removal failure, then retains only the remaining copy after retry and reopen', async () => {
+  const snapshot = await openPersistedShare();
+  mock.deleteCopy.mockRejectedValueOnce(new Error('fixture filesystem busy'));
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(mock.deleteCopy).toHaveBeenCalledWith(firstShareDirectory));
+  });
+  expect(releaseError()?.textContent).toBe('composer.attachments.tryAgain');
+  expect(container.textContent).toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(mock.snapshot).toBe(snapshot);
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+  expect(mock.discardSnapshot).not.toHaveBeenCalled();
+  expect(mock.back).not.toHaveBeenCalled();
+
+  await reopenPersistedShare();
+  expect(container.textContent).toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(mock.sharedCopies.has(firstShareDirectory)).toBe(false));
+  });
+  expect(releaseError()).toBeNull();
+  expect(container.textContent).not.toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(mock.snapshot).toBe(snapshot);
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+  expect(mock.discardSnapshot).not.toHaveBeenCalled();
+
+  await reopenPersistedShare();
+  expect(container.textContent).not.toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(mock.snapshot).toBe(snapshot);
+});
+
+it('blocks a repeated Android remove and destination handoff until the shared copy is gone', async () => {
+  const snapshot = await openPersistedShare();
+  let complete!: () => void;
+  mock.deleteCopy.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+  await act(async () => {
+    removeSharedItem(0).click();
+    removeSharedItem(1).click();
+    newTaskButton().click();
+    await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  });
+  expect(mock.deleteCopy).toHaveBeenCalledExactlyOnceWith(firstShareDirectory);
+  expect(removeSharedItem(0).disabled).toBe(true);
+  expect(removeSharedItem(1).disabled).toBe(true);
+  expect(mock.dismissTo).not.toHaveBeenCalled();
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+  expect(newTaskButton().disabled).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.cancel"]')?.disabled).toBe(false);
+  expect(container.textContent).toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+
+  await act(async () => { complete(); });
+  expect(container.textContent).not.toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(removeSharedItem(0).disabled).toBe(false);
+  expect(newTaskButton().disabled).toBe(false);
+  await act(() => newTaskButton().click());
+  expect(mock.select).toHaveBeenCalledExactlyOnceWith('persisted-two-files', 'new', undefined);
+  expect(mock.dismissTo).toHaveBeenCalledOnce();
+  await act(() => { expect(consumeIncomingShareBatch('persisted-two-files')).toBe(true); });
+  expect(mock.clearSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+});
+
+it('allows explicit Android Back while a partial cleanup is pending without touching the next queued share', async () => {
+  const snapshot = await openPersistedShare();
+  let fail!: () => void;
+  mock.deleteCopy.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+    fail = () => reject(new Error('fixture filesystem busy'));
+  }));
+  await act(() => {
+    stageIncomingShareBatch([{ value: 'https://example.invalid/next', shareType: 'url' } as any], mock.acknowledge, 'next-share');
+  });
+  expect(container.textContent).toContain('https://example.invalid/next');
+  await act(() => container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.queueSwitch"]')!.click());
+  expect(container.textContent).toContain('first.pdf');
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+  });
+  expect(mock.prevent).toBe(true);
+  const repeat = vi.fn();
+  await act(() => mock.onRemove!({ data: { action: { type: 'GO_BACK' } }, repeat }));
+  expect(repeat).toHaveBeenCalledOnce();
+  expect(mock.discardSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
+  await act(async () => { fail(); });
+  expect(releaseError()).toBeNull();
+  expect(container.textContent).toContain('https://example.invalid/next');
+  expect(mock.acknowledge).not.toHaveBeenCalled();
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+});
+
+it('keeps pending Android removals attached to their respective queued shares', async () => {
+  await openPersistedShare();
+  const thirdDirectory = 'file:///synthetic/cindy-share-32345678-1234-1234-1234-123456789abc';
+  const fourthDirectory = 'file:///synthetic/cindy-share-42345678-1234-1234-1234-123456789abc';
+  const otherFiles = [
+    { type: 'file', value: thirdDirectory + '/third.pdf', mimeType: 'application/pdf' },
+    { type: 'file', value: fourthDirectory + '/fourth.pdf', mimeType: 'application/pdf' },
+  ];
+  let completeFirst!: () => void;
+  let completeOther!: () => void;
+  mock.deleteCopy
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { completeFirst = resolve; }))
+    .mockImplementationOnce(() => new Promise<void>((resolve) => { completeOther = resolve; }));
+  const switchQueued = () => container.querySelector<HTMLButtonElement>('[data-testid="incomingShare.queueSwitch"]')!.click();
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(completeFirst).toBeTypeOf('function'));
+  });
+
+  mock.sharedCopies.set(thirdDirectory, otherFiles[0]!.value);
+  mock.sharedCopies.set(fourthDirectory, otherFiles[1]!.value);
+  const snapshot = JSON.stringify({ version: 1, id: 'next-persisted-share', createdAt: Date.now(), payloads: otherFiles });
+  mock.snapshot = snapshot;
+  await act(async () => { await receiveIncomingShare(nativeIncomingShare); });
+  expect(container.textContent).toContain('third.pdf');
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(completeOther).toBeTypeOf('function'));
+  });
+
+  await act(() => switchQueued());
+  expect(container.textContent).toContain('first.pdf');
+  expect(removeSharedItem(0).disabled).toBe(true);
+  await act(() => newTaskButton().click());
+  expect(releaseError()).toBeNull();
+  expect(mock.dismissTo).not.toHaveBeenCalled();
+  await act(async () => { completeFirst(); });
+  expect(container.textContent).not.toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(removeSharedItem(0).disabled).toBe(false);
+
+  await act(() => switchQueued());
+  expect(container.textContent).toContain('third.pdf');
+  expect(removeSharedItem(0).disabled).toBe(true);
+  await act(async () => { completeOther(); });
+  expect(container.textContent).not.toContain('third.pdf');
+  expect(container.textContent).toContain('fourth.pdf');
+  expect(mock.deleteCopy.mock.calls).toEqual([[firstShareDirectory], [thirdDirectory]]);
+  expect(mock.snapshot).toBe(snapshot);
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+  expect(mock.discardSnapshot).not.toHaveBeenCalled();
+});
+
+it('keeps the existing immediate staged removal on iOS while best-effort copy cleanup is pending', async () => {
+  await openPersistedShare('ios');
+  let complete!: () => void;
+  mock.deleteCopy.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+  await act(async () => {
+    removeSharedItem(0).click();
+    await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  });
+  expect(container.textContent).not.toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(removeSharedItem(0).disabled).toBe(false);
+  expect(mock.clearSnapshot).not.toHaveBeenCalled();
+  await act(async () => { complete(); });
+});
+
+it.each([null, 'file:///previous-app-intake'])('keeps Android attachments when the managed intake container is %s', async (containerUri) => {
+  const snapshot = await openPersistedShare();
+  mock.shareContainer = containerUri;
+  await act(async () => { removeSharedItem(0).click(); });
+  expect(releaseError()?.textContent).toBe('composer.attachments.tryAgain');
+  expect(container.textContent).toContain('first.pdf');
+  expect(container.textContent).toContain('second.pdf');
+  expect(mock.deleteCopy).not.toHaveBeenCalled();
+  expect(mock.snapshot).toBe(snapshot);
 });
