@@ -1163,6 +1163,35 @@ var cindyMail = (function () {
           !edit.sent &&
           !edit.deleting;
         try {
+          let rejectedAdmission;
+          while (attachmentAdmissionsByKey.get(key)?.size) {
+            const admissions = [...attachmentAdmissionsByKey.get(key)];
+            pending.waitingAttachments = true;
+            let outcomes;
+            try {
+              outcomes = await Promise.all(admissions);
+            } finally {
+              pending.waitingAttachments = false;
+            }
+            if (edit.pendingSend !== pending || pending.phase !== 'preparing') return;
+            rejectedAdmission = pending.attachmentFailure ?? outcomes.find(result => result?.accepted !== true);
+            delete pending.attachmentFailure;
+            if (rejectedAdmission) break;
+          }
+          if (!rejectedAdmission && pending.attachmentFailure) {
+            rejectedAdmission = pending.attachmentFailure;
+            delete pending.attachmentFailure;
+          }
+          if (rejectedAdmission) {
+            if (edit.pendingSend !== pending || pending.phase !== 'preparing') return;
+            edit.pendingSend = undefined;
+            const failCopy = copyOverride || initialCopy || await mailCopy();
+            const failure = rejectedAdmission ?? { ok: false, execution: 'not_executed', message: failCopy.failed };
+            if (mailEdits.get(key) === edit && !edit.sent && !edit.deleting && !edit.pendingSend)
+              await mailStatus(edit.callId, failure.message || failCopy.failed, "", false, sourceCallId, "error");
+            resolve(failure);
+            return;
+          }
           if (edit.restoredPreparing) {
             edit.preparingCard = pending;
             edit.restoredPreparing = undefined;
@@ -1232,7 +1261,40 @@ var cindyMail = (function () {
       void prepare();
       return promise;
     }
+    const attachmentAdmissionsByKey = new Map();
     async function handleMailCard(message) {
+      var match = /^mail:(change|send|continue|cancel|now|attach|image|delete|quote):([a-f0-9-]{36})$/.exec(
+        message.actionId || "",
+      );
+      if (!match || (message.formChange === true) !== (match[1] === "change"))
+        return;
+      if (!['attach', 'image'].includes(match[1]) || !message.mailAttachment)
+        return handleMailCardInner(message);
+      const admissionKey = match[2];
+      const admissions = attachmentAdmissionsByKey.get(admissionKey) ?? new Set();
+      attachmentAdmissionsByKey.set(admissionKey, admissions);
+      let settleAdmission;
+      const admission = new Promise(resolve => { settleAdmission = resolve; });
+      admissions.add(admission);
+      const existingPending = mailEdits.get(admissionKey)?.pendingSend;
+      if (existingPending && !existingPending.waitingAttachments) cancelMailSend(admissionKey);
+      let outcome;
+      try {
+        outcome = await handleMailCardInner(message);
+        return outcome;
+      } finally {
+        admissions.delete(admission);
+        if (!admissions.size) attachmentAdmissionsByKey.delete(admissionKey);
+        const result = outcome ?? { ok: false, execution: 'not_executed', message: (await mailCopy()).failed };
+        if (result.accepted !== true) {
+          const currentEdit = mailEdits.get(admissionKey);
+          if (currentEdit?.pendingSend?.waitingAttachments)
+            currentEdit.pendingSend.attachmentFailure ??= result;
+        }
+        settleAdmission(result);
+      }
+    }
+    async function handleMailCardInner(message) {
       var match = /^mail:(change|send|continue|cancel|now|attach|image|delete|quote):([a-f0-9-]{36})$/.exec(
         message.actionId || "",
       );
@@ -1301,16 +1363,6 @@ var cindyMail = (function () {
             if (!edit.error || edit.error.execution === 'not_executed') edit.error = await conflictError(merged.conflicts);
           }
         }
-      }
-      if (['attach', 'image'].includes(match[1]) && adapter.richText && edit && !edit.sent && !edit.sending && message.mailAttachment) {
-        cancelMailSend(key);
-        if (edit.error?.execution === 'not_executed' && !edit.error.stale) edit.error = undefined;
-        edit.additions = [...(edit.additions || []), message.mailAttachment];
-        if (message.mailAttachment.contentId) {
-          const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-          edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
-        }
-        edit.revision++;
       }
       let actionRevision = edit?.revision;
       const [records, copy] = await Promise.all([mailRecords(), mailCopy()]);
@@ -1404,6 +1456,74 @@ var cindyMail = (function () {
           return;
         }
       }
+      if (['attach', 'image'].includes(match[1]) && adapter.richText && !edit.sent && !edit.sending && message.mailAttachment) {
+        if (!edit.pendingSend?.waitingAttachments) cancelMailSend(key);
+        if (edit.error && edit.error.execution !== 'not_executed')
+          return { ok: false, execution: edit.error.execution || 'unknown', message: edit.error.message || copy.failed };
+        if (edit.error) edit.error = undefined;
+        clearTimeout(edit.timer);
+        edit.timer = undefined;
+        const liveForAttachment = () =>
+          mailEdits.get(key) === edit && !edit.sent && !edit.sending && !edit.deleting &&
+          (!edit.pendingSend || edit.pendingSend.waitingAttachments === true);
+        var selected = await adapter.selectAccount(record.account);
+        if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.error) {
+          const currentError = edit.error;
+          const currentRevision = edit.revision;
+          if (selected.ok)
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === currentError && edit.revision === currentRevision);
+          return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
+        }
+        if (!selected.ok) {
+          if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+            scheduleMailSave(key, record.callId, copy.failed);
+          return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
+        }
+        let nextBodyHtml = edit.fields.bodyHtml;
+        if (message.mailAttachment.contentId) {
+          const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+          nextBodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
+          if (nextBodyHtml.length > 64000) {
+            const tooLargeRevision = edit.revision;
+            const tooLargeError = { ok: false, execution: 'not_executed', message: copy.formatTooLarge || copy.failed };
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, tooLargeError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === undefined && edit.revision === tooLargeRevision);
+            return tooLargeError;
+          }
+        }
+        const previousBodyHtml = edit.fields.bodyHtml;
+        const previousRevision = edit.revision;
+        edit.additions = [...(edit.additions || []), message.mailAttachment];
+        edit.fields.bodyHtml = nextBodyHtml;
+        edit.revision++;
+        const attachmentRevision = edit.revision;
+        await showMailDraft(
+          { callId: record.callId },
+          selected,
+          edit.readBack,
+          copy.waiting,
+          key,
+          edit.fields,
+          true,
+          false,
+          undefined,
+          () => liveForAttachment() && !edit.error && edit.revision === attachmentRevision,
+        );
+        if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (edit.error) {
+          if (edit.revision === attachmentRevision) {
+            edit.revision = previousRevision;
+            edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+            if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+          }
+          const currentError = edit.error;
+          return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
+        }
+        scheduleMailSave(key, record.callId, copy.failed);
+        return { ok: true, accepted: true };
+      }
       if (["change", "attach", "image", "quote"].includes(match[1])) {
         if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;
         const canPublishEdit = () => isLiveDraft(key, edit) && edit.revision === actionRevision;
@@ -1426,6 +1546,8 @@ var cindyMail = (function () {
           );
         if (!canPublishEdit()) return;
         scheduleMailSave(key, record.callId, copy.failed);
+        if (['attach', 'image'].includes(match[1]))
+          return { ok: false, execution: 'not_executed', message: copy.failed };
         return;
       }
       clearTimeout(edit.timer);
@@ -1538,7 +1660,8 @@ var cindyMail = (function () {
       return operation === "send" || !result.ok ? result : null;
     }
     async function handleMailCardWithReceipt(message) {
-      const clickId = /^mail:(send|now):/.test(message.actionId) ? message.clickId : undefined;
+      const pickAction = /^mail:(attach|image):/.test(message.actionId);
+      const clickId = /^mail:(send|now):/.test(message.actionId) || pickAction ? message.clickId : undefined;
       let result;
       try {
         result = await handleMailCard(message);
@@ -1548,9 +1671,9 @@ var cindyMail = (function () {
         await mailStatus(message.callId, note).catch(() => {});
       }
       if (!clickId) return;
-      const rejected = result?.ok === false && !result.cancelled;
-      await cindy.send({ type: 'card-action-ack', clickId, status: rejected ? 'rejected' : 'done',
-        ...(rejected && result.message ? { note: result.message } : {}) }).catch(() => {});
+      const rejected = pickAction ? result?.accepted !== true : result?.ok === false && !result.cancelled;
+      await cindy.send({ type: 'card-action-ack', clickId, status: rejected ? 'rejected' : pickAction ? 'accepted' : 'done',
+        ...(rejected && result?.message ? { note: result.message } : {}) }).catch(() => {});
     }
     cindy.onHostMessage(async function (message) {
       if (message?.type !== "event" || message.name !== "card-action" || !message.actionId?.startsWith("mail:")) return;

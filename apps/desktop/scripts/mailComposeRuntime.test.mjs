@@ -43,6 +43,7 @@ function fixture({
     timerId = 0,
     clock = 100000,
     flow;
+  let hostMessageHandler;
   const cards = [],
     receipts = [],
     continuations = [],
@@ -167,7 +168,7 @@ function fixture({
       return { ok: true, json: async () => copy(kv) };
     },
     cindy: {
-      onHostMessage() {},
+      onHostMessage(handler) { hostMessageHandler = handler; },
       async send(card) {
         if (card.type === 'card-action-ack') {
           receipts.push(copy(card));
@@ -346,6 +347,7 @@ function fixture({
         formValues: fields,
         ...extra,
       }),
+    hostMessage: (message) => hostMessageHandler(message),
     waitCountdown: async () => {
       for (let i = 0; i < 300 && ![...timers.values()].some(t => t.at === clock + 10000); i++) await Promise.resolve();
       assert.ok([...timers.values()].some(t => t.at === clock + 10000), "countdown armed");
@@ -1959,4 +1961,794 @@ test('account failure during Send Now recovers card to retryable error state', a
   await f.card('now', undefined, { formValues: undefined });
   await retry;
   assert.equal(f.writes.filter(w => w.send).length, 1);
+});
+
+test('an accepted attachment reports its own click receipt and a rejected one is explicit', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const clickId = 'attach-click-0001';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts, [{ type: 'card-action-ack', clickId, status: 'accepted' }]);
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'notes.txt');
+  const rejectedId = 'attach-click-0002';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: rejectedId,
+    formValues: {},
+  });
+  assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: rejectedId, status: 'rejected' });
+});
+
+test('an attachment click is rejected when account selection fails before saving', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-0001';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  await f.advance(2000);
+  assert.equal(f.writes.filter(w => !w.send).length, 0);
+});
+
+test('a rejected attachment keeps an earlier unsaved edit scheduled for autosave', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const typed = { ...f.cardValues(), subject: '保存中的主题' };
+  await f.card('change', typed);
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-keep-save';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: typed,
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  rejectAccount = false;
+  await f.advance(2000);
+  assert.equal(f.writes.filter(w => !w.send).length, 1);
+  assert.equal(f.current().headers.subject, '保存中的主题');
+  assert.equal(f.current().attachments.length, 0);
+  const retryId = 'attach-select-retry';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: retryId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), { type: 'card-action-ack', clickId: retryId, status: 'accepted' });
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter(a => a.filename === 'notes.txt').length, 1);
+});
+
+test('a rejected attachment during an in-flight autosave still saves the newer edit', async () => {
+  let rejectAccount = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+    write: async (request, count) => {
+      if (count === 1 && !request.send) {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'First edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'Newer edit' });
+  rejectAccount = true;
+  const clickId = 'attach-select-fail-during-save';
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId,
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'notes.txt', bytes: 12 },
+  });
+  assert.deepEqual(f.receipts.at(-1), {
+    type: 'card-action-ack', clickId, status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  releaseWrite.resolve();
+  await saving;
+  await f.advance(2000);
+  assert.equal(f.current().headers.subject, 'Newer edit');
+});
+
+test('a rejected attachment does not restore an attachment consumed by an in-flight save', async () => {
+  let failAccount = false;
+  let writeCount = 0;
+  const aStarted = Promise.withResolvers();
+  const aRelease = Promise.withResolvers();
+  const bStarted = Promise.withResolvers();
+  const aSaved = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (failAccount) {
+        bStarted.resolve();
+        await aSaved.promise;
+        return { ok: false, message: 'Gmail 账号未授权' };
+      }
+      return null;
+    },
+    write: async (request) => {
+      if (writeCount++ === 0 && request.attachments.some(a => a.filename === 'a.txt')) {
+        aStarted.resolve();
+        await aRelease.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-a',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'a.txt', bytes: 10, contentId: 'cid-a' },
+  });
+  const saving = f.advance(2000);
+  await aStarted.promise;
+  failAccount = true;
+  const pendingB = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-b',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.txt', bytes: 6, contentId: 'cid-b' },
+  });
+  await bStarted.promise;
+  aRelease.resolve();
+  await saving;
+  aSaved.resolve();
+  await pendingB;
+  await f.advance(2000);
+  assert.deepEqual(
+    f.receipts.find(receipt => receipt.clickId === 'attach-b'),
+    { type: 'card-action-ack', clickId: 'attach-b', status: 'rejected', note: 'Gmail 账号未授权' },
+  );
+  assert.deepEqual(f.current().attachments.map(a => a.filename), ['a.txt']);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-a'), true);
+  assert.equal(f.current().editor.bodyHtml.includes('cid-b'), false);
+});
+
+test('an attachment discarded by a fresh draft present is reported rejected', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let gate = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (gate) {
+        gate = false;
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-replaced',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'gone.txt', bytes: 6 },
+  });
+  await started.promise;
+  await f.present();
+  release.resolve();
+  await pending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-replaced')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(a => a.filename === 'gone.txt'), false);
+});
+
+test('a queued attachment stays accepted when another edit advances the revision', async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let gate = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (gate) {
+        gate = false;
+        started.resolve();
+        await release.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-race',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  await started.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'Other edit' });
+  release.resolve();
+  await pending;
+  assert.deepEqual(f.receipts.find(receipt => receipt.clickId === 'attach-race'), {
+    type: 'card-action-ack', clickId: 'attach-race', status: 'accepted',
+  });
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'race.txt');
+  assert.equal(f.current().headers.subject, 'Other edit');
+});
+
+test('an attachment selection rejects and keeps the conflict banner when an autosave reports a conflict', async () => {
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return undefined;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local conflict' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-conflict',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'conflict.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  f.externalEdit({ body: 'Remote conflict' });
+  releaseWrite.resolve();
+  await saving;
+  releaseSelect.resolve();
+  await pending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-conflict')?.status, 'rejected');
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  assert.match(f.cards.at(-1).draft?.status ?? '', /正文/);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(a => a.filename === 'conflict.txt'), false);
+});
+
+test('an attachment pick is rejected when the previous save result is unconfirmed', async () => {
+  const f = fixture({
+    richText: true,
+    write: async () => { throw new Error('lost response'); },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Unconfirmed edit' });
+  await f.advance(2000);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-unconfirmed',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'blocked.txt', bytes: 7 },
+  });
+  const receipt = f.receipts.find(receipt => receipt.clickId === 'attach-unconfirmed');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /无法确认邮箱操作结果/);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+});
+
+test('a send waits for an in-flight attachment pick and includes the file', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  holdSelect = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-before-send',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'early.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseSelect.resolve();
+  await attach;
+  await sending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-before-send')?.status, 'accepted');
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.ok(f.writes.some(write => write.attachments.some(file => file.filename === 'early.txt')));
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /early\.txt/);
+});
+
+test('concurrent attachment picks both complete before a waiting send', async () => {
+  const selections = [];
+  let armed = 2;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armed > 0) {
+        armed--;
+        const gate = Promise.withResolvers();
+        selections.push(gate);
+        await gate.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = filename => f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-' + filename,
+    formValues: f.cardValues(),
+    mailAttachment: { filename, bytes: 5 },
+  });
+  const first = attach('one.txt');
+  while (selections.length < 1) await new Promise(resolve => setImmediate(resolve));
+  const second = attach('two.txt');
+  while (selections.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  selections[0].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  selections[1].resolve();
+  await Promise.all([first, second, sending]);
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-one.txt')?.status, 'accepted');
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-two.txt')?.status, 'accepted');
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /one\.txt/);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /two\.txt/);
+});
+
+test('a send waiting for attachment selection can be cancelled by an edit', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cancel-wait',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'wait.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'Edited while waiting' });
+  releaseSelect.resolve();
+  await attach;
+  const result = await sending;
+  assert.equal(result.cancelled, true);
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+});
+
+test('a rejected attachment admission fails a waiting send', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let first = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (first) {
+        first = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+        return { ok: false, message: '账号暂时不可用' };
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-reject-wait',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseSelect.resolve();
+  await attach;
+  const result = await sending;
+  assert.equal(result.ok, false);
+  assert.equal(result.message, '账号暂时不可用');
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-reject-wait')?.status, 'rejected');
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+});
+
+test('an attachment pick registered before initial reads still blocks an overlapping send', async () => {
+  const contextStarted = Promise.withResolvers();
+  const releaseContext = Promise.withResolvers();
+  let holdContext = false;
+  const f = fixture({
+    richText: true,
+    appContext: async () => {
+      if (holdContext) {
+        holdContext = false;
+        contextStarted.resolve();
+        await releaseContext.promise;
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  holdContext = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-early',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'early-register.txt', bytes: 9 },
+  });
+  await contextStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseContext.resolve();
+  await attach;
+  await sending;
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /early-register\.txt/);
+});
+
+test('an attachment pick rejects when a non-stale save error arrives during selection', async () => {
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'not_executed', message: '保存失败' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'unwritten.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  releaseWrite.resolve();
+  await saving;
+  releaseSelect.resolve();
+  await pending;
+  const receipt = f.receipts.find(receipt => receipt.clickId === 'attach-save-error');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /保存失败/);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(file => file.filename === 'unwritten.txt'), false);
+});
+
+test('an attachment render does not republish a stale card after a concurrent edit', async () => {
+  const held = [];
+  let holdAfter = -1;
+  let armOnSelect = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armOnSelect) {
+        armOnSelect = false;
+        holdAfter = 0;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => held.push(resolve));
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-stale-render',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  assert.deepEqual(f.receipts.find((receipt) => receipt.clickId === 'attach-stale-render'), {
+    type: 'card-action-ack', clickId: 'attach-stale-render', status: 'accepted',
+  });
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
+  await f.advance(2000);
+  assert.equal(f.current().headers.subject, 'New subject');
+  assert.equal(f.current().attachments[0]?.filename, 'race.txt');
+});
+
+test('an attachment click cancels an already-armed send before its initial reads', async () => {
+  const contextStarted = Promise.withResolvers();
+  const releaseContext = Promise.withResolvers();
+  let holdContext = false;
+  const f = fixture({
+    richText: true,
+    autoSend: false,
+    appContext: async () => {
+      if (holdContext) {
+        holdContext = false;
+        contextStarted.resolve();
+        await releaseContext.promise;
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const sending = f.tool('send');
+  await f.waitCountdown();
+  holdContext = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-during-countdown',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 6 },
+  });
+  await contextStarted.promise;
+  await f.advance(10000);
+  releaseContext.resolve();
+  const sendResult = await sending;
+  await attach;
+  assert.equal(sendResult.cancelled, true);
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-during-countdown')?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.current().attachments[0]?.filename, 'late.txt');
+});
+
+test('a save-error rejection render does not republish after a concurrent edit', async () => {
+  const held = [];
+  let armHold = false;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!armHold) return;
+      armHold = false;
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'unknown', message: '结果未知' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error-stale',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  releaseWrite.resolve();
+  await saving;
+  armHold = true;
+  releaseSelect.resolve();
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  held.shift()();
+  await pending;
+  const shown = f.cards.findLast((card) => card.draft).draft.fields;
+  assert.equal(shown.find((field) => field.name === 'subject').value, 'New subject');
+});
+
+test('an attachment pick rejected by a save error during its waiting render is not accepted', async () => {
+  const held = [];
+  let holdAfter = -1;
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    appContext: async () => {
+      if (holdAfter < 0) return;
+      if (holdAfter > 0) { holdAfter--; return; }
+      holdAfter = -1;
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'not_executed', message: '保存失败' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdAfter = 1;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error-render',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  while (held.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  releaseWrite.resolve();
+  await saving;
+  held.shift()();
+  await pending;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-save-error-render');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /保存失败/);
+  assert.equal(f.writes.filter((write) => write.send).length, 0);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'race.txt'), false);
 });
