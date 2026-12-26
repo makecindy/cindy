@@ -4754,26 +4754,33 @@ test('keep a silently completed home task out of Pending from its persisted poli
   assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
-test('keep a home result in Pending at the same place while an automatic follow-up runs', async t => {
+test('move a home result to Working while an automatic follow-up runs and back to the same place after it', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
   const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#background-run');
   const now = Date.UTC(2026, 11, 24, 12);
   const ago = minutes => new Date(now - minutes * 60_000).toISOString();
   const row = (id, patch, signal, schedule) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
-    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), ...patch }, signal, schedule);
+    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), inboxHandledAt: null, ...patch }, signal, schedule);
   const sections = (signal, schedule, patch) => Object.fromEntries(inboxGroups([
     row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
     row('second', { lastActivityAt: ago(60), ...patch }, signal, schedule),
     row('first', { lastActivityAt: ago(30) }),
+    { ...row('watched', { lastActivityAt: ago(45), inboxHandledAt: ago(40) }), followingSchedule: true },
+    { ...row('quiet', { lastActivityAt: ago(90), inboxHandledAt: ago(80) }), followingSchedule: true },
   ], now).map(section => [section.key, section.rows.map(item => item.id)]));
   const running = { isTurnRunning: true, activityPhase: 'running' };
-  const settled = ['first', 'second', 'silent'];
-  assert.deepEqual(sections()['inbox-inbox'], settled);
-  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now })['inbox-inbox'], settled);
-  assert.deepEqual(sections(undefined, { running: true, latestRunAt: now })['inbox-inbox'], settled);
-  assert.deepEqual(sections(running)['inbox-working'], ['second']);
-  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
+  const expectSections = (actual, inbox, working) => {
+    assert.deepEqual(actual['inbox-inbox'], inbox);
+    assert.deepEqual(actual['inbox-working'], working);
+  };
+  const settled = [['first', 'second', 'silent'], ['watched', 'quiet']];
+  const during = [['first', 'silent'], ['watched', 'second', 'quiet']];
+  expectSections(sections(), ...settled);
+  expectSections(sections(running), ...during);
+  expectSections(sections({ ...running, autoRunStartedAtMs: now }), ...during);
+  expectSections(sections(undefined, { running: true, latestRunAt: now }), ...during);
+  expectSections(sections({ isTurnRunning: false, activityPhase: 'completed', turnInboxPolicy: 'silent' }), ...settled);
 });
 
 test('hold a home result in Working until its next automatic run is overdue', async t => {
@@ -7572,8 +7579,7 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   for (const sessionId of ['silent-turn', 'silent-after-delivery']) {
     app.home.push(host, 'local-db:sessions:activity', { sessionId, phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
   }
-  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
-    autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
   assert.equal(byId('orca-worker-follow'), undefined);
@@ -7590,8 +7596,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
   const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
   assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
-  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run', 'bound-unhandled']);
-  assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run']);
+  assert.deepEqual(ids('inbox-working'), ['bound-unhandled', 'bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
 });
@@ -7780,6 +7786,7 @@ async function openGroupOutsideHomeFilter(t, tag, respond) {
     openLink: async host => { links.push(['open', host]); linked = true; return { capabilities: [] }; },
     closeLink: host => { links.push(['close', host]); linked = false; },
     invoke: async (host, { channel, args }) => {
+      if (host === 'mac-a' && channel === 'device-link:media:fetch') return respond('media', args[0]);
       if (host !== 'mac-a' || !channel.startsWith('maker:remote-resources:')) return { ok: true, result: [] };
       const action = channel.split(':').at(-1);
       calls.push(action);
@@ -7801,8 +7808,8 @@ async function openGroupOutsideHomeFilter(t, tag, respond) {
   await app.openCompanion(key);
   return { app, key, links, calls, listed: () => app.state.companions.some(row => row.key === key) };
 }
-const localGroupPage = ref => ({ ok: true, result: { ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'local', name: 'Mac A Group',
-  members: [], messages: [{ id: 'm1', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Writer', content: 'hello', createdAt: 100 }] } }] } });
+const localGroupPage = (ref, members = []) => ({ ok: true, result: { ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'local', name: 'Mac A Group',
+  members, messages: [{ id: 'm1', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Writer', content: 'hello', createdAt: 100 }] } }] } });
 const hostFailure = code => ({ ok: false, error: { code, message: code } });
 
 test('a local group outside the home filter opens, and a reply survives leaving or failing', async t => {
@@ -7869,6 +7876,22 @@ test('a local group outside the home filter closes when its computer revokes acc
   assert.equal(listed(), false);
   assert.deepEqual(app.state.cloudMessages, []);
   assert.deepEqual(app.state.devices.map(device => device.id), ['mac-b']);
+});
+
+test('a hosted member portrait outside the home filter loads from that computer', async t => {
+  const managed = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const media = [];
+  const { app } = await openGroupOutsideHomeFilter(t, 'local-group-portrait', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref, [{ botId: 'writer', name: 'Writer', avatar: managed }]);
+    if (action === 'media') { media.push(request); return { ok: true, result: { size: png.length, mimeType: 'image/png', inlineBase64: png.toString('base64') } }; }
+    return hostFailure('NOT_FOUND');
+  });
+  const member = app.state.cloudProfile.members.find(item => item.id === 'writer');
+  assert.equal(member.avatarImage, managed);
+  assert.equal(await app.companionAvatar(member, () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.deepEqual(media, [{ url: managed, thumbnail: true, prepareOnly: false }]);
+  assert.equal(app.home.peers.has('mac-a'), false);
 });
 
 test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {

@@ -79,8 +79,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
   useAgentIslandActivitiesFor: () => mocks.islandActivity,
   useLocalTurnInboxPolicies: () => new Map(),
-  useLocalAutoRunStarts: () => new Map(),
-  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: (sessionId: string | undefined) => {

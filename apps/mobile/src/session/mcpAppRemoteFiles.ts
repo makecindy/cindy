@@ -18,6 +18,10 @@ export class McpAppRemoteFiles {
 
   constructor(private readonly viewId: string, private readonly read: ReadMcpAppFileBlock) {}
 
+  hasTokens(message: unknown): boolean {
+    return collectMcpAppFileTokens(message, this.viewId).size > 0;
+  }
+
   async resolve<T>(message: T): Promise<T> {
     const tokens = collectMcpAppFileTokens(message, this.viewId);
     if (!tokens.size) return message;
