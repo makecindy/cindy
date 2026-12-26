@@ -201,8 +201,8 @@ export function useSessionMessageNavigation(
           });
         return;
       }
-      changeReadingLocation(null);
       if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+        changeReadingLocation(null);
         requestFocusMessage(clientId);
         return;
       }
@@ -211,6 +211,7 @@ export function useSessionMessageNavigation(
         .then((message) => {
           if (!current()) return;
           if (message || hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(message?.clientId ?? clientId);
             return;
           }
@@ -219,6 +220,7 @@ export function useSessionMessageNavigation(
         .catch((err) => {
           if (!current()) return;
           if (hasChatTaskFocusTarget(makerChatStore.getSnapshot(sessionId), clientId)) {
+            changeReadingLocation(null);
             requestFocusMessage(clientId);
             return;
           }
