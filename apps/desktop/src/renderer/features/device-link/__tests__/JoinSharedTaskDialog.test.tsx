@@ -623,6 +623,38 @@ it('does not carry an incoming invitation into another account', async () => {
   expect((screen.getByLabelText('sharedTask.invitation') as HTMLInputElement).value).toBe('');
 });
 
+it.each(['during request', 'during cooldown'])('preserves a tab refresh %s until vault recovery', async timing => {
+  vi.useFakeTimers();
+  const emitVault = mockSharingVaultState();
+  const background = Promise.withResolvers<unknown>();
+  const original = state.account.getMockImplementation()!;
+  let attempts = 0;
+  state.account.mockImplementation(command =>
+    command.action === 'owned' && ++attempts === 2 ? background.promise : original(command));
+  state.rawSessions.mockReturnValue([]);
+  let probes = 0;
+  state.invoke.mockImplementation(async (peer: string, _channel: string, [id]: [string]) => {
+    if (peer === 'other-pc' && ++probes === 1) throw new Error('[DEVICE_LINK_REMOTE_DISABLED] disabled');
+    return { id, source: 'desktop' };
+  });
+  render(<MemoryRouter><SharedTaskDialog open presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(2);
+  expect(probes).toBe(1);
+  expect(screen.queryByText(owned[1].title)).toBeNull();
+  await act(async () => { emitVault(true); });
+  if (timing === 'during request') tab('owned');
+  await act(async () => { background.reject(new Error('AGENT_NET_SHARING_VAULT_UNREADABLE')); });
+  if (timing === 'during cooldown') tab('owned');
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(2);
+  await act(async () => { emitVault(false); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts).toBe(3);
+  expect(probes).toBe(2);
+  expect(screen.getByText(owned[1].title)).toBeTruthy();
+});
+
 it('re-runs an explicit bypass refresh queued while a background list poll is in flight', async () => {
   vi.useFakeTimers();
   state.rawSessions.mockReturnValue([]);

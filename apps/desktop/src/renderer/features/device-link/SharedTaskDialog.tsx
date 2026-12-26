@@ -122,15 +122,14 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     setListErrors({ owned: null, joined: null });
     setStandby(true);
   }, [invalidateLists]);
-  const loadList = useCallback(async (kind: 'owned' | 'joined', bypassRemoteDisabledCooldown = false) => {
+  const loadList = useCallback(async (kind: 'owned' | 'joined', requestBypass = false) => {
     const slot = lists.current[kind];
-    if (slot.loading) {
-      if (bypassRemoteDisabledCooldown) slot.pendingBypass = true;
-      return;
-    }
+    if (requestBypass) slot.pendingBypass = true;
+    if (slot.loading) return;
     if (sharingVaultUnreadableRef.current && Date.now() < slot.retryAt) return;
     slot.retryAt = 0;
     slot.loading = true;
+    const bypassRemoteDisabledCooldown = slot.pendingBypass;
     slot.pendingBypass = false;
     const sequence = ++slot.sequence;
     const captured = epoch.current;
@@ -162,10 +161,9 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
       if (sequence === slot.sequence) {
         slot.loading = false;
         rerunBypass = slot.pendingBypass && current();
-        slot.pendingBypass = false;
       }
     }
-    if (rerunBypass) void loadList(kind, true);
+    if (rerunBypass) void loadList(kind);
   }, [embedded, enterStandby]);
   useEffect(() => subscribeOwnedShareClosure(() => {
     setOwned(items => items && excludeClosedOwnedShares(items));
