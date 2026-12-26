@@ -18,6 +18,7 @@ import { providerGroupMemberKey, type ProviderGroupMember } from '../../../deskt
 import { createProviderGroupDeviceDispatch } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { ProviderGroupShareAdmission } from '../agent/wave4/providerGroup/shareHandoffCore.js';
 import { createHostProviderGroupShareOutbound } from '../assembly/provider-group-share-outbound.js';
+import type { HostProviderShareBoundary } from '../assembly/provider-share-boundary.js';
 import { createHostProviderShareCommand } from '../assembly/provider-share-command.js';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.js';
@@ -44,7 +45,11 @@ export function receivedShare(patch: Partial<ProviderShareReceived> = {}) {
   return { ...parityRow(SHARE, 'member-1'), hostDeviceId: OWNER_DEVICE, ...patch } as ProviderShareReceived;
 }
 
-export async function groupShareAccess(context: TestContext) {
+export interface GroupShareAccessOptions {
+  boundary?(state: { connected: boolean; held: boolean; hold: number }): Pick<HostProviderShareBoundary, 'lifecycle' | 'relay'>;
+}
+
+export async function groupShareAccess(context: TestContext, options: GroupShareAccessOptions = {}) {
   const t = lifoCleanup(context);
   const { profile } = await providerGroupFixture(t);
   const workDir = fs.mkdtempSync(profile + '-share-work-');
@@ -78,30 +83,38 @@ export async function groupShareAccess(context: TestContext) {
     evidence: { format: DEVICE_LINK_REVOCATION_COUNTS_V1, counts: { [deviceLinkRevocationKey(['share', SHARE])]: state.closes } },
   });
   const boundaries = new Set<() => void>();
+  const supplied = options.boundary?.(state);
+  const lifecycle = supplied?.lifecycle ?? {
+    connected: () => state.connected,
+    onBoundary(listener: () => void) {
+      boundaries.add(listener);
+      const offs = [onAppSessionInvalidated(listener), onAppSessionStable(listener)];
+      return () => { boundaries.delete(listener); for (const off of offs) off(); };
+    },
+    lists: {
+      endpoint: () => PARITY_ENDPOINT, authRealm: () => 'global' as const,
+      authorityOwnerKey: () => JSON.stringify([getDataOwnerLifetime(), getActiveDataOwnerPushStamp().dataOwnerId]),
+      ownerScopeKey: activeOwnerScopeKey, ownerLifetime: getDataOwnerLifetime, ownerPushStamp: getActiveDataOwnerPushStamp,
+      shareOwnerKey: () => `cloud:${getActiveDataOwnerPushStamp().dataOwnerId}`,
+      isAuthenticated: () => true, isBoundaryPending: isAppSessionBoundaryPending, isProfileHeld: () => state.held,
+      encryptedSharing: () => false, sharingPolicyGeneration: () => state.policy,
+    },
+    owned: { selfDeviceId: () => 'this-mac', profileHoldGeneration: () => state.hold },
+  };
   const command = createHostProviderShareCommand({
     lifecycle: {
+      ...lifecycle,
       userDataDir: profile,
-      connected: () => state.connected,
-      onBoundary(listener) {
-        boundaries.add(listener);
-        const offs = [onAppSessionInvalidated(listener), onAppSessionStable(listener)];
-        return () => { boundaries.delete(listener); for (const off of offs) off(); };
-      },
       onMembershipChange: () => () => {},
       effects: {
         activeControllers: () => [], async forgetDirect() { return false; }, async abortControllers() {}, async purgeControllers() {},
         async pruneReshares() {}, async reconcileLinked() {}, async withWriter(work) { await work(() => {}); },
       },
       lists: {
+        ...lifecycle.lists,
         serverApi: createHostServerApi({ token: () => 'synthetic-group-share-token', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }),
-        endpoint: () => PARITY_ENDPOINT, authRealm: () => 'global',
-        authorityOwnerKey: () => JSON.stringify([getDataOwnerLifetime(), getActiveDataOwnerPushStamp().dataOwnerId]),
-        ownerScopeKey: activeOwnerScopeKey, ownerLifetime: getDataOwnerLifetime, ownerPushStamp: getActiveDataOwnerPushStamp,
-        shareOwnerKey: () => `cloud:${getActiveDataOwnerPushStamp().dataOwnerId}`,
-        isAuthenticated: () => true, isBoundaryPending: isAppSessionBoundaryPending, isProfileHeld: () => state.held,
-        encryptedSharing: () => false, sharingPolicyGeneration: () => state.policy,
       },
-      owned: { selfDeviceId: () => 'this-mac', remoteControlEnabled: () => true, providerRemote: () => true, profileHoldGeneration: () => state.hold },
+      owned: { ...lifecycle.owned, remoteControlEnabled: () => true, providerRemote: () => true },
       directory: {
         revocation: () => ({
           capture: target => captureRevocation(target, settings(), scope()),
@@ -111,7 +124,7 @@ export async function groupShareAccess(context: TestContext) {
       },
     },
     authority: { lease: () => ({ profile, assertCurrent() {} }), leaseProfile: () => profile },
-    relay: { online: () => state.connected, onChanged: () => () => {} },
+    relay: supplied?.relay ?? { online: () => state.connected, onChanged: () => () => {} },
   });
   t.after(() => command.stop());
 
