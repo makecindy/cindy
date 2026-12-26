@@ -261,6 +261,9 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
     finiteNumber(usage.rawMaxTokens) || finiteNumber(usage.maxTokens),
     0,
   );
+  const engineUsageUnavailable = rawMaxTokens <= 0 && usage.textEstimate != null
+    && typeof usage.textEstimate === 'object' && 'scope' in usage.textEstimate
+    && usage.textEstimate.scope === 'acp-host';
   const pct =
     rawMaxTokens > 0
       ? Math.min(
@@ -397,7 +400,7 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
           {t('chat.systemCard.context.title')}
         </span>
         <span className="shrink-0 text-12 font-medium tabular-nums text-[var(--msg-tool-text)]">
-          {t('chat.systemCard.context.tokensSummary', {
+          {engineUsageUnavailable ? t('chat.systemCard.context.estimate.engineUsageUnavailable') : t('chat.systemCard.context.tokensSummary', {
             used: fmtContextTokens(totalTokens),
             total: fmtContextTokens(rawMaxTokens),
             pct: Math.round(pct),
@@ -413,27 +416,29 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
         />
       </button>
 
-      <div
-        className="mt-2 flex h-[7px] w-full overflow-hidden rounded-full bg-[var(--msg-tool-card-bg)]"
-        aria-label={t('chat.systemCard.context.barAria')}
-      >
-        {visibleCategories.length === 0 && totalTokens > 0 && (
-          <div className="h-full bg-[var(--msg-tool-text)]" style={{ width: `${pct}%` }} />
-        )}
-        {visibleCategories
-          .filter((cat) => !cat.isDeferred)
-          .map((cat) => (
-            <div
-              key={cat.name}
-              className="h-full shrink-0"
-              style={{
-                width: `${rawMaxTokens > 0 ? Math.max((cat.tokens / rawMaxTokens) * 100, cat.tokens > 0 ? 0.6 : 0) : 0}%`,
-                backgroundColor: contextColor(cat),
-                opacity: cat.name === 'Free space' ? 0.24 : 1,
-              }}
-            />
-          ))}
-      </div>
+      {!engineUsageUnavailable && (
+        <div
+          className="mt-2 flex h-[7px] w-full overflow-hidden rounded-full bg-[var(--msg-tool-card-bg)]"
+          aria-label={t('chat.systemCard.context.barAria')}
+        >
+          {visibleCategories.length === 0 && totalTokens > 0 && (
+            <div className="h-full bg-[var(--msg-tool-text)]" style={{ width: `${pct}%` }} />
+          )}
+          {visibleCategories
+            .filter((cat) => !cat.isDeferred)
+            .map((cat) => (
+              <div
+                key={cat.name}
+                className="h-full shrink-0"
+                style={{
+                  width: `${rawMaxTokens > 0 ? Math.max((cat.tokens / rawMaxTokens) * 100, cat.tokens > 0 ? 0.6 : 0) : 0}%`,
+                  backgroundColor: contextColor(cat),
+                  opacity: cat.name === 'Free space' ? 0.24 : 1,
+                }}
+              />
+            ))}
+        </div>
+      )}
 
       <Collapse open={expanded}>
         <div className="mt-2">
@@ -564,11 +569,11 @@ function ContextCard({ data }: { data?: Record<string, unknown> }) {
                     [t('chat.systemCard.context.inputTokens'), usage.apiUsage.input_tokens],
                     [
                       t('chat.systemCard.context.cacheCreate'),
-                      usage.apiUsage.cache_creation_input_tokens,
+                      usage.apiUsage.cacheUsageUnavailable ? null : usage.apiUsage.cache_creation_input_tokens,
                     ],
                     [
                       t('chat.systemCard.context.cacheRead'),
-                      usage.apiUsage.cache_read_input_tokens,
+                      usage.apiUsage.cacheUsageUnavailable ? null : usage.apiUsage.cache_read_input_tokens,
                     ],
                     [t('chat.systemCard.context.outputTokens'), usage.apiUsage.output_tokens],
                   ]}
@@ -628,7 +633,7 @@ interface ContextUsageData {
     userMessageTokens: number;
   };
   apiUsage: {
-    input_tokens: number;
+    cacheUsageUnavailable?: true;    input_tokens: number;
     output_tokens: number;
     cache_creation_input_tokens: number;
     cache_read_input_tokens: number;
@@ -641,10 +646,10 @@ function ContextDetailSection({
   showZeroRows = false,
 }: {
   title?: string;
-  rows: Array<[string, number]>;
+  rows: Array<[string, number | null]>;
   showZeroRows?: boolean;
 }) {
-  const visibleRows = rows.filter(([, tokens]) => showZeroRows || finiteNumber(tokens) > 0);
+  const visibleRows = rows.filter(([, tokens]) => showZeroRows || tokens === null || finiteNumber(tokens) > 0);
 
   return (
     <div>
@@ -654,7 +659,7 @@ function ContextDetailSection({
           <div key={label} className="flex items-baseline justify-between gap-3 text-12">
             <span className="min-w-0 flex-1 truncate text-[var(--msg-tool-text)]">{label}</span>
             <span className="shrink-0 font-medium tabular-nums text-[var(--msg-tool-text)]">
-              {fmtContextTokens(tokens)}
+              {tokens === null ? '—' : fmtContextTokens(tokens)}
             </span>
           </div>
         ))}

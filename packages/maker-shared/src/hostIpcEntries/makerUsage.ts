@@ -314,7 +314,16 @@ const USAGE_HISTORY_DAY: HostIpcSchema = {
   },
 };
 
-const USAGE_HISTORY_MODEL: HostIpcSchema = {
+const USAGE_HISTORY_CACHE_RATE_BASIS: HostIpcSchema = {
+  type: 'object',
+  optional: true,
+  properties: {
+    read: { type: 'number' },
+    prompt: { type: 'number' },
+  },
+};
+
+const USAGE_HISTORY_MODEL = {
   type: 'object',
   properties: {
     providerId: { type: 'string', optional: true },
@@ -330,9 +339,9 @@ const USAGE_HISTORY_MODEL: HostIpcSchema = {
     cacheReadTokens: { type: 'number' },
     cacheCreateTokens: { type: 'number' },
   },
-};
+} satisfies HostIpcSchema;
 
-const USAGE_HISTORY_MODEL_DAY: HostIpcSchema = {
+const USAGE_HISTORY_MODEL_DAY = {
   type: 'object',
   properties: {
     providerId: { type: 'string', optional: true },
@@ -354,7 +363,7 @@ const USAGE_HISTORY_MODEL_DAY: HostIpcSchema = {
     cacheReadTokens: { type: 'number' },
     cacheCreateTokens: { type: 'number' },
   },
-};
+} satisfies HostIpcSchema;
 
 const USAGE_DEVICE_SUMMARY: HostIpcSchema = {
   type: 'object',
@@ -398,7 +407,7 @@ const USAGE_HISTORY_TASK: HostIpcSchema = {
   },
 };
 
-const USAGE_HISTORY_PAYLOAD: HostIpcSchema = {
+const USAGE_HISTORY_PAYLOAD = {
   type: 'object',
   properties: {
     currencies: { type: 'array', items: MONEY_CURRENCY, optional: true },
@@ -446,7 +455,7 @@ const USAGE_HISTORY_PAYLOAD: HostIpcSchema = {
     taskDaily: { type: 'array', items: USAGE_HISTORY_TASK_DAY, optional: true },
     tasks: { type: 'array', items: USAGE_HISTORY_TASK, optional: true },
   },
-};
+} satisfies HostIpcSchema;
 
 const SUBSCRIPTION_CAPACITY_ESTIMATE: HostIpcSchema = {
   type: 'object',
@@ -484,6 +493,46 @@ const AGENT_TODAY_USAGE: HostIpcSchema = {
     cacheCreationTokens: { type: 'number', optional: true },
   },
 };
+
+const USAGE_HISTORY_ENTRY = {
+  channel: 'maker:usage:history',
+  contractVersion: 1,
+  audience: ['local'],
+  access: 'read',
+  sender: 'trusted-app-renderer',
+  params: [{
+    type: 'object',
+    optional: true,
+    properties: {
+      days: {
+        type: 'oneOf',
+        optional: true,
+        variants: [{ type: 'string', enum: ['all'] }, { type: 'number' }],
+      },
+      modelDays: {
+        type: 'oneOf',
+        optional: true,
+        variants: [{ type: 'string', enum: ['all'] }, { type: 'number' }],
+      },
+      device: { type: 'string', maxLength: 128, optional: true },
+      currency: { type: 'string', enum: ['USD', 'CNY'], optional: true },
+      includeTasks: { type: 'boolean', optional: true },
+      forceRefresh: { type: 'boolean', optional: true },
+    },
+  }],
+  result: USAGE_HISTORY_PAYLOAD,
+} satisfies HostIpcEntry;
+
+function extendUsageHistoryModel(schema: typeof USAGE_HISTORY_MODEL | typeof USAGE_HISTORY_MODEL_DAY): HostIpcSchema {
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      cacheUsageUnavailable: { type: 'boolean', optional: true },
+      cacheRateBasis: USAGE_HISTORY_CACHE_RATE_BASIS,
+    },
+  };
+}
 
 export const MAKER_USAGE_IPC: readonly HostIpcEntry[] = [
   {
@@ -563,33 +612,18 @@ export const MAKER_USAGE_IPC: readonly HostIpcEntry[] = [
     }],
     result: USAGE_DEVICE_ROWS_RESPONSE,
   },
+  USAGE_HISTORY_ENTRY,
   {
-    channel: 'maker:usage:history',
-    contractVersion: 1,
-    audience: ['local'],
-    access: 'read',
-    sender: 'trusted-app-renderer',
-    params: [{
-      type: 'object',
-      optional: true,
+    ...USAGE_HISTORY_ENTRY,
+    channel: 'maker:usage:history:v2',
+    result: {
+      ...USAGE_HISTORY_PAYLOAD,
       properties: {
-        days: {
-          type: 'oneOf',
-          optional: true,
-          variants: [{ type: 'string', enum: ['all'] }, { type: 'number' }],
-        },
-        modelDays: {
-          type: 'oneOf',
-          optional: true,
-          variants: [{ type: 'string', enum: ['all'] }, { type: 'number' }],
-        },
-        device: { type: 'string', maxLength: 128, optional: true },
-        currency: { type: 'string', enum: ['USD', 'CNY'], optional: true },
-        includeTasks: { type: 'boolean', optional: true },
-        forceRefresh: { type: 'boolean', optional: true },
+        ...USAGE_HISTORY_PAYLOAD.properties,
+        modelDaily: { type: 'array', items: extendUsageHistoryModel(USAGE_HISTORY_MODEL_DAY) },
+        models: { type: 'array', items: extendUsageHistoryModel(USAGE_HISTORY_MODEL) },
       },
-    }],
-    result: USAGE_HISTORY_PAYLOAD,
+    },
   },
   {
     channel: 'maker:usage:subscription-capacity',

@@ -164,3 +164,18 @@ describe('Usage History model colors', () => {
     expect(swatch.style.backgroundColor).toBe(segment.style.backgroundColor);
   });
 });
+
+it('renders a dash for missing ACP cache usage and 0% for an explicit zero', () => {
+  const base = {
+    agentKind: 'acp' as const, tokens: 100, inputTokens: 100, outputTokens: 0,
+    cacheReadTokens: 0, cacheCreateTokens: 0, share: 0.5,
+  };
+  const rows: ModelTokenRow[] = [
+    { ...base, key: 'unknown', model: 'unknown', cacheUsageUnavailable: true, cacheHitRate: null },
+    { ...base, key: 'zero', model: 'zero', cacheHitRate: 0 },
+  ];
+  const view = render(<UsageModelTable rows={rows} colorOrder={['unknown', 'zero']} rangeLabel="all" />);
+  const [unknown, zero] = view.container.querySelectorAll('tbody tr');
+  expect(unknown?.lastElementChild?.textContent).toBe('—');
+  expect(zero?.lastElementChild?.textContent).toBe('0%');
+});

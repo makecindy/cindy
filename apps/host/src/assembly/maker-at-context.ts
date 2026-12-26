@@ -62,8 +62,18 @@ export const makerAtContextAssembly = {
   family: 'maker-at-context', ports: { atContext: 'lazy' }, resultFields: AT_CONTEXT_RESULT_FIELDS,
   bind: ctx => ({
     'maker:scan-at-resources': ([kind, input], request) => assembleAtContext(ctx, request).scan(kind, input),
-    'maker:get-context-usage': ([id, options], request) => assembleAtContext(ctx, request).usage(id, options != null),
+    'maker:get-context-usage': async ([id, options], request) => {
+      const result = await assembleAtContext(ctx, request).usage(id, options != null);
+      const { textEstimate, apiUsage, ...base } = result;
+      const { cacheUsageUnavailable: _cacheUsageUnavailable, ...legacyApiUsage } = apiUsage ?? {};
+      return {
+        ...base,
+        ...(textEstimate && { textEstimate: { method: textEstimate.method, items: textEstimate.items } }),
+        apiUsage: apiUsage ? legacyApiUsage : null,
+      };
+    },
+    'maker:get-context-usage:v2': ([id, options], request) => assembleAtContext(ctx, request).usage(id, options != null),
   }),
-  replyChannels: ['maker:get-context-usage', 'maker:scan-at-resources'],
+  replyChannels: ['maker:get-context-usage', 'maker:get-context-usage:v2', 'maker:scan-at-resources'],
   replyScope: ctx => captureReplyIdentity(getCurrentDbClientSnapshot, ctx.profileHoldGeneration),
 } satisfies HostFamilyAssembly;

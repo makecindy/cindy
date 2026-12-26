@@ -193,6 +193,7 @@ export interface AcpConfigOption {
 export type AcpStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
 
 export interface AcpTurnUsage {
+  cacheUsageUnavailable?: true;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -462,12 +463,15 @@ function classifyAcpUsageAccounting(usage: Record<string, unknown>): {
 }
 
 export function normalizeTurnUsage(raw: unknown): AcpTurnUsage | undefined {
-  const classified = classifyAcpUsageAccounting(asRecord(asRecord(raw).usage));
+  const usage = asRecord(asRecord(raw).usage);
+  const classified = classifyAcpUsageAccounting(usage);
   if (!classified) return undefined;
   const cached = classified.cacheReadTokens + classified.cacheCreationTokens;
   return {
     inputTokens: classified.inputIncludesCache ? Math.max(0, classified.input - cached) : classified.input,
     outputTokens: classified.outputExcludesThought ? classified.output + classified.thoughtTokens : classified.output,
+    ...(tokenCount(usage.cachedReadTokens) === null || tokenCount(usage.cachedWriteTokens) === null
+      ? { cacheUsageUnavailable: true } : {}),
     cacheReadTokens: classified.cacheReadTokens,
     cacheCreationTokens: classified.cacheCreationTokens,
   };

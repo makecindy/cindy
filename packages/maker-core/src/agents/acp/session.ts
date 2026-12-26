@@ -17,6 +17,7 @@ import {
   type SendOptions,
   type StartSessionOptions,
   type TakeMcpToolResult,
+  type ReadMcpCatalogFootprint,
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
@@ -223,8 +224,12 @@ export interface AcpContextWatermarkStore {
   delete?(nativeSessionId: string): void;
 }
 
-export interface AcpDurableBriefingRefreshResult {
+interface AcpBriefingText {
   text: string;
+  contextBytes?: Record<string, number>;
+}
+
+export interface AcpDurableBriefingRefreshResult extends AcpBriefingText {
   skillCommandNames?: readonly string[];
   footprintBlocks?: AcpStartupFootprintBlocks;
 }
@@ -259,15 +264,13 @@ export interface AcpStartupFootprintBlocks {
 
 export type AcpContextSnapshotNegotiation = 'accepted' | ContextSnapshotFallbackReason;
 
-export interface AcpContextSnapshot {
+export interface AcpContextSnapshot extends AcpBriefingText {
   snapshotId: string;
-  text: string;
   skillCommandNames: readonly string[];
   footprintBlocks?: AcpStartupFootprintBlocks;
 }
 
-export interface AcpBriefingWithFootprint {
-  text: string;
+export interface AcpBriefingWithFootprint extends AcpBriefingText {
   footprintBlocks?: AcpStartupFootprintBlocks;
 }
 
@@ -352,6 +355,7 @@ export interface OpenAcpSessionOptions {
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   turnChangeCapture?: TurnChangeCaptureHooks;
   takeMcpToolResult?: TakeMcpToolResult;
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   openToolQuietCapMs?: number;
   compactTimeoutMs?: number;
   commandListGraceMs?: number;
@@ -528,13 +532,25 @@ function authAware(error: unknown, init: AcpInitializeResult, logger: Logger | u
   return error;
 }
 
+function promptTextBytes(blocks: readonly AcpContentBlock[]): number {
+  return blocks.reduce((sum, block) => sum +
+    (block.type === 'text' ? Buffer.byteLength(block.text, 'utf8') : 0), 0);
+}
+
+function conversationUpdateBytes(update: AcpRecord): number {
+  const content = asRecord(update.content);
+  return content.type === 'text' && typeof content.text === 'string'
+    ? Buffer.byteLength(content.text, 'utf8') : 0;
+}
+
 class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
   private announced = new Set<string>();
 
-  constructor(private readonly hostToolsOnly: boolean) {}
+  constructor(private readonly hostToolsOnly: boolean, private readonly loadingSessionId?: string) {}
+  historyTextBytes = 0;
 
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
@@ -543,6 +559,10 @@ class AcpRouter {
     }
     if (method !== 'session/update') return;
     const update = asRecord(params.update);
+    if (this.loadingSessionId && params.sessionId === this.loadingSessionId
+      && (update.sessionUpdate === 'user_message_chunk' || update.sessionUpdate === 'agent_message_chunk')) {
+      this.historyTextBytes += conversationUpdateBytes(update);
+    }
     if (update.sessionUpdate === 'subagent_update') {
       const childId = asNonEmptyString(update.sessionId);
       if (childId && this.announced.size < 1024) this.announced.add(childId);
@@ -662,7 +682,7 @@ export function canonicalAcpCwd(cwd: string): string {
 }
 
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
-  const router = new AcpRouter(!!opts.hostToolsOnly);
+  const router = new AcpRouter(!!opts.hostToolsOnly, opts.reviewMode ? undefined : opts.resumeSessionId);
   const connection = new AcpConnection(opts.transport, {
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
@@ -817,12 +837,15 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       acceptedMcpServers,
       acceptedMcpFingerprints: buildAcpMcpFingerprints(accepted, opts.initialMcpProviderFingerprints),
       droppedMcpServers: dropped,
-      briefing: typeof briefingResult === 'string' ? briefingResult : briefingResult.text,
+      briefing: briefingResult,
       briefingBlocks: typeof briefingResult === 'string' ? undefined : briefingResult.footprintBlocks,
       sentPersonalSystemPrompt,
       snapshotBytes,
       snapshotNegotiation,
       snapshotBlocks: snapshot?.footprintBlocks,
+      initialVisibleMessageBytes: outcome === 'new' ? 0 : router.historyTextBytes,
+      initialHostContextBytes: snapshot?.contextBytes ?? { user: snapshotBytes ?? (outcome === 'new' && sessionParams.systemPrompt
+        ? Buffer.byteLength(opts.personalSystemPrompt ?? '', 'utf8') : 0) },
       onRestoredLegacyBriefing: restoreLegacyBriefing ? snapshotSource?.onLegacyBriefingSent : undefined,
       options: snapshot ? { ...opts, skillCommandNames: snapshot.skillCommandNames } : opts,
     });
@@ -997,12 +1020,14 @@ interface AcpSessionInit {
   acceptedMcpServers: string[];
   acceptedMcpFingerprints: Map<string, string>;
   droppedMcpServers: string[];
-  briefing: string;
+  briefing: string | AcpBriefingText;
   briefingBlocks?: AcpStartupFootprintBlocks;
   sentPersonalSystemPrompt?: string;
   snapshotBytes?: number;
   snapshotNegotiation: AcpContextSnapshotNegotiation;
   snapshotBlocks?: AcpStartupFootprintBlocks;
+  initialHostContextBytes: Record<string, number>;
+  initialVisibleMessageBytes: number;
   onRestoredLegacyBriefing?: () => void;
   options: OpenAcpSessionOptions;
 }
@@ -1147,6 +1172,14 @@ export class AcpSession {
   private turn: ActiveTurn | null = null;
   private turnSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
+  private readonly readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
+  private readonly hostContextBytes = new Map<string, number>();
+  private libraryNativeReadBytes = 0;
+  private baseBriefingContextBytes: Record<string, number> = {};
+  private visibleMessageBytes: number;
+  private readonly initialHostContextBytes: Record<string, number>;
+  private initialBriefingContextBytes?: Record<string, number>;
+  private refreshBriefingContextBytes?: Record<string, number>;
   private lastTurnUsage: AcpTurnUsage | null = null;
   private readonly generationTiming: AcpGenerationTiming;
   private title: string | undefined;
@@ -1239,7 +1272,9 @@ export class AcpSession {
     const briefing = this.reviewMode
       ? ''
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
-    this.pendingBriefing = briefing?.trim() ? briefing : null;
+    const briefingText = typeof briefing === 'string' ? briefing : briefing?.text;
+    this.pendingBriefing = briefingText?.trim() ? briefingText : null;
+    this.initialBriefingContextBytes = typeof briefing === 'object' ? briefing.contextBytes : undefined;
     this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
     this.pendingSnapshotFootprint = init.snapshotBytes !== undefined
       ? { bytes: init.snapshotBytes, ...(init.snapshotBlocks ? { blocks: init.snapshotBlocks } : {}) }
@@ -1247,6 +1282,10 @@ export class AcpSession {
     this.snapshotNegotiation = init.snapshotNegotiation;
     this.pendingBriefingBlocks = init.briefingBlocks;
     this.sentPersonalSystemPrompt = init.sentPersonalSystemPrompt;
+    this.readMcpCatalogFootprint = init.options.readMcpCatalogFootprint;
+    this.initialHostContextBytes = init.initialHostContextBytes;
+    this.visibleMessageBytes = init.initialVisibleMessageBytes;
+    this.pendingSnapshotFootprintBytes = init.snapshotBytes;
     this.hasContextSnapshot = init.snapshotBytes !== undefined;
     this.pendingLegacyFootprint = !this.reviewMode && !this.hasContextSnapshot
       && (init.resumeOutcome === 'new' || Boolean(this.pendingBriefing));
@@ -1584,6 +1623,7 @@ export class AcpSession {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
+            this.visibleMessageBytes += promptTextBytes(prompt);
             this.clearInTurnTextIdleClose();
             const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
@@ -1840,17 +1880,25 @@ export class AcpSession {
 
   async getContextUsage(): Promise<ContextUsageData> {
     const { contextTokens, contextWindow } = this.usage;
-    if (contextWindow <= 0) {
-      throw new NotSupportedError('contextUsage', {
-        supported: false,
-        reason: 'sdk-missing',
-        message: 'This plugin engine has not reported context window usage for the current session yet.',
-      });
+    const percentage = contextWindow > 0 ? Math.min(100, (contextTokens / contextWindow) * 100) : 0;
+    const catalog = this.readMcpCatalogFootprint?.(this.acceptedMcpServers);
+    const blocks = new Map(this.hostContextBytes);
+    if (this.libraryNativeReadBytes) {
+      blocks.set('directories', (blocks.get('directories') ?? 0) + this.libraryNativeReadBytes);
     }
-    const percentage = Math.min(100, (contextTokens / contextWindow) * 100);
+    for (const groups of [this.initialHostContextBytes, this.baseBriefingContextBytes]) {
+      for (const [source, bytes] of Object.entries(groups)) {
+        if (bytes) blocks.set(source, (blocks.get(source) ?? 0) + bytes);
+      }
+    }
+    const items = [...blocks, ['messages', this.visibleMessageBytes] as const, ['tools', catalog?.bytes ?? 0] as const]
+      .filter(([, bytes]) => bytes > 0)
+      .map(([source, bytes]) => ({ source, tokens: Math.ceil(bytes / 4) }));
     return {
+      textEstimate: { method: 'text-heuristic', scope: 'acp-host', items,
+        ...(catalog ? { mcpCatalogTrimmed: catalog.trimmed } : {}) },
       categories: [],
-      totalTokens: contextTokens,
+      totalTokens: contextWindow > 0 ? contextTokens : 0,
       maxTokens: contextWindow,
       rawMaxTokens: contextWindow,
       percentage,
@@ -1862,6 +1910,7 @@ export class AcpSession {
       isAutoCompactEnabled: true,
       apiUsage: this.lastTurnUsage
         ? {
+            ...(this.lastTurnUsage.cacheUsageUnavailable ? { cacheUsageUnavailable: true } : {}),
             input_tokens: this.lastTurnUsage.inputTokens,
             output_tokens: this.lastTurnUsage.outputTokens,
             cache_creation_input_tokens: this.lastTurnUsage.cacheCreationTokens,
@@ -2206,6 +2255,9 @@ export class AcpSession {
         const wasTrackedToolBeforeUpdate = Boolean(
           updatedToolCallId && this.translator.getToolCall(updatedToolCallId),
         );
+        if (update.sessionUpdate === 'agent_message_chunk' && !replay) {
+          this.visibleMessageBytes += conversationUpdateBytes(update);
+        }
         const translatedEvents = this.translator.handleUpdate(update, !!this.turn && !replay);
         this.emit(translatedEvents);
         if (this.turn) {
@@ -2446,12 +2498,19 @@ export class AcpSession {
       cancelTimer: null,
       gate: next.gate,
     };
+    const messageBlockCount = next.blocks.length;
+    let directoryBytes = 0;
+    let dynamicBriefingBytes = 0;
     const firstText = next.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
     const ordinary = !isLeadingSlashCommand(firstText);
     const roleBriefing = ordinary ? this.readRoleBriefing?.() : undefined;
     const discovery = ordinary ? this.readOrcaDiscoveryBriefing?.() : undefined;
     const consumedInitialBriefing = ordinary && Boolean(this.pendingBriefing);
     const refreshText = ordinary && this.durableBriefingRefreshPending ? this.pendingDurableBriefingRefresh : null;
+    const baseBriefing = ordinary ? refreshText ?? this.pendingBriefing : null;
+    const baseBriefingBytes = Buffer.byteLength(baseBriefing ?? '', 'utf8');
+    const briefingContext = refreshText ? this.refreshBriefingContextBytes
+      : consumedInitialBriefing ? this.initialBriefingContextBytes : undefined;
     const consumedDurableRefresh = ordinary && this.durableBriefingRefreshPending
       && (Boolean(refreshText) || this.durableBriefingRefreshResolvedEmpty);
     const deliveredRoleText = [this.pendingLegacyRoleBriefing, roleBriefing?.text]
@@ -2460,7 +2519,6 @@ export class AcpSession {
       .join('\n\n');
     let hasDynamicBriefing = false;
     if (ordinary) {
-      const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
       const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
       const restoredRoleText = this.compactionDynamicBriefingPending
@@ -2524,10 +2582,14 @@ export class AcpSession {
         });
       }
       if (briefing) {
+        directoryBytes = Buffer.byteLength(directoryGrantsText, 'utf8');
+        dynamicBriefingBytes = Buffer.byteLength(briefing, 'utf8') - directoryBytes - baseBriefingBytes;
         hasDynamicBriefing = true;
         next.blocks.unshift({ type: 'text', text: defusePluginEngineSlashMentions(briefing, this.commandNames) });
       }
     }
+    const messageBlockEnd = next.blocks.length;
+    const messageBlockStart = messageBlockEnd - messageBlockCount;
     if (!this.reviewMode && this.libraryRoot !== undefined) {
       const promptText = next.blocks
         .filter((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')
@@ -2589,6 +2651,15 @@ export class AcpSession {
         this.onPromptSent?.(options?.origin?.kind, options?.[MAIN_OWNED_SEND_CONTEXT]?.origin.kind,
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
+      this.visibleMessageBytes += promptTextBytes(
+        fitted.blocks.slice(messageBlockStart, messageBlockEnd),
+      );
+      this.libraryNativeReadBytes = promptTextBytes(fitted.blocks.slice(messageBlockEnd));
+      if (directoryBytes) this.hostContextBytes.set('directories', directoryBytes);
+      if (baseBriefingBytes || consumedDurableRefresh) {
+        this.baseBriefingContextBytes = briefingContext ?? { host: baseBriefingBytes };
+      }
+      if (dynamicBriefingBytes > 0) this.hostContextBytes.set('other', dynamicBriefingBytes);
       if (!ordinary) return;
       if (this.pendingSnapshotFootprint !== undefined) {
         const firstBlock = fitted.blocks[0];
@@ -2638,6 +2709,7 @@ export class AcpSession {
           turn.usage = prior ? {
             inputTokens: prior.inputTokens + usage.inputTokens,
             outputTokens: prior.outputTokens + usage.outputTokens,
+            ...(prior.cacheUsageUnavailable || usage.cacheUsageUnavailable ? { cacheUsageUnavailable: true } : {}),
             cacheReadTokens: prior.cacheReadTokens + usage.cacheReadTokens,
             cacheCreationTokens: prior.cacheCreationTokens + usage.cacheCreationTokens,
           } : usage;
@@ -3028,6 +3100,7 @@ export class AcpSession {
         const trimmedText = text.trim();
         this.pendingDurableBriefingRefresh = trimmedText ? text : null;
         this.pendingDurableBriefingRefreshBlocks = typeof result === 'string' ? undefined : result.footprintBlocks;
+        this.refreshBriefingContextBytes = typeof result === 'object' ? result.contextBytes : undefined;
         this.durableBriefingRefreshResolvedEmpty = !trimmedText;
       })
       .catch((error) => {

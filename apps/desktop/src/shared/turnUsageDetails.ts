@@ -25,6 +25,7 @@ export interface TurnUsageDetails extends UsageBillingSource {
   durationMs?: number;
   turnDurationMs?: number;
   cacheHitRate: number | null;
+  cacheUsageUnavailable?: true;
   steps?: number;
   stepContextTokens?: number;
   maxRequestInputTokens?: number;
@@ -46,6 +47,7 @@ export interface BuildTurnUsageDetailsInput extends UsageBillingSource {
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
+  cacheUsageUnavailable?: true;
   cacheCreateTokens?: number;
   steps?: number;
   stepContextTokens?: number;
@@ -189,6 +191,7 @@ export function aggregateTurnUsageDetails(
   return buildTurnUsageDetails({
     inputTokens: details.reduce((sum, item) => sum + item.inputTokens, 0),
     outputTokens: details.reduce((sum, item) => sum + item.outputTokens, 0),
+    cacheUsageUnavailable: details.some(item => item.cacheUsageUnavailable) ? true : undefined,
     cacheReadTokens: details.reduce((sum, item) => sum + item.cacheReadTokens, 0),
     cacheCreateTokens: details.reduce((sum, item) => sum + item.cacheCreateTokens, 0),
     durationMs,
@@ -251,10 +254,10 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
   const perModelCost = sanitizePerModelCost(input.perModelCost, input.costUsdIsEstimate);
   const videoSettlements = normalizeVideoSettlementDisplays(input.videoSettlements);
   const additionalCosts = input.additionalCosts?.map(normalizeRegionalMoney).filter((money): money is RegionalMoney => !!money);
-  if (totalTokens <= 0 && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
+  if (totalTokens <= 0 && !input.cacheUsageUnavailable && turnDurationMs === undefined && !additionalCosts?.length && !estimatedAmounts?.length && !actualAmounts?.length && !userTurnAmounts?.length && !perModelCost?.length && !videoSettlements?.length) return null;
 
   const cacheDenominator = inputTokens + cacheReadTokens + cacheCreateTokens;
-  const cacheHitRate = cacheDenominator > 0 ? cacheReadTokens / cacheDenominator : null;
+  const cacheHitRate = !input.cacheUsageUnavailable && cacheDenominator > 0 ? cacheReadTokens / cacheDenominator : null;
   const model = sanitizeModel(input.model);
   const models = uniqueModels(input.models);
   const perModelTokens = normalizeModelTokenRows(input.perModelTokens, { inputTokens, outputTokens, cacheReadTokens, cacheCreateTokens });
@@ -273,6 +276,7 @@ export function buildTurnUsageDetails(input: BuildTurnUsageDetailsInput): TurnUs
     cacheCreateTokens,
     totalTokens,
     cacheHitRate,
+    ...(input.cacheUsageUnavailable ? { cacheUsageUnavailable: true } : {}),
     ...(steps > 0 && stepContextTokens > 0 ? { steps, stepContextTokens } : {}),
     ...(maxRequestInputTokens > 0 ? { maxRequestInputTokens } : {}),
     ...(durationMs ? { durationMs } : {}),
@@ -301,6 +305,7 @@ export function normalizeTurnUsageDetails(value: unknown, costUsdIsEstimate = fa
       additionalCosts: Array.isArray(raw.additionalCosts) ? raw.additionalCosts as RegionalMoney[] : undefined,
       inputTokens: typeof raw.inputTokens === 'number' ? raw.inputTokens : undefined,
       outputTokens: typeof raw.outputTokens === 'number' ? raw.outputTokens : undefined,
+      cacheUsageUnavailable: raw.cacheUsageUnavailable === true ? true : undefined,
       cacheReadTokens: typeof raw.cacheReadTokens === 'number' ? raw.cacheReadTokens : undefined,
       cacheCreateTokens:
         typeof raw.cacheCreateTokens === 'number' ? raw.cacheCreateTokens : undefined,
