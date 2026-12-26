@@ -356,14 +356,17 @@ describe('active-catalog discovered augment', () => {
     }
   });
 
-  it('keeps MiniMax plan specs for a new OAuth seed built from a lean published preset', () => {
+  it.each([undefined, 262_144])('keeps MiniMax plan specs for a lean OAuth seed with Codex ceiling %s', ceiling => {
     const id = 'MiniMax-M2.7';
     const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
     const leanPreset = {
       ...preset,
       runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
         agent,
-        runtime && { ...runtime, models: runtime.models.map(model => ({ id: model.id, name: model.name })) },
+        runtime && { ...runtime, models: runtime.models.map(model => ({
+          id: model.id, name: model.name,
+          ...(agent === 'codex' && ceiling ? { contextWindowMax: ceiling } : {}),
+        })) },
       ])),
     };
     const published = { ...BUNDLED_CATALOG, presets: [leanPreset] };
@@ -379,7 +382,10 @@ describe('active-catalog discovered augment', () => {
       for (const agent of ['claude-code', 'codex', 'pi'] as const) {
         expect(getActiveCatalog().providers.find(provider => provider.id === config.id)!
           .models[agent]!.find(model => model.id === id)).toMatchObject({
-          contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+          ...(agent === 'codex' && ceiling
+            ? { contextWindow: ceiling, contextWindowMax: ceiling }
+            : { contextWindow: 1_000_000 }),
+          maxOutput: 524_288, supportsImageInput: true,
         });
       }
     } finally {
