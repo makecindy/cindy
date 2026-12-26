@@ -436,6 +436,70 @@ describe('active-catalog discovered augment', () => {
     })).toMatchObject({
       contextWindow: 204_800, maxOutput: 131_072, supportsImageInput: false,
     });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: false,
+      discoveredMetadata: { contextWindowMax: 262_144 },
+    })).toMatchObject({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    });
+  });
+
+  it('keeps published MiniMax image capabilities when backfilling a preset without top-level contextWindow', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const baseUrl = preset.runtimes['claude-code']!.baseUrl;
+    const route = { baseUrl, wireProtocol: 'anthropic-messages' as const };
+    const apiKeyConfig = {
+      id: 'minimax-apikey', name: 'MiniMax API',
+      auth: { method: 'api-key' as const },
+      runtimes: {
+        'claude-code': {
+          catalogPresetId: 'minimax-cn',
+          baseUrl,
+          wireProtocol: 'anthropic-messages' as const,
+          models: [{ id, name: id }],
+        },
+      },
+    };
+    const project = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: {
+            'claude-code': {
+              ...preset.runtimes['claude-code']!,
+              models: [{ id, name: id, route, ...model }],
+            },
+          },
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        setCustomProviderConfigs([apiKeyConfig]);
+        return getActiveCatalog().providers.find(provider => provider.id === apiKeyConfig.id)!
+          .models['claude-code']!.find(entry => entry.id === id)!;
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    expect(project({ discoveredMetadata: { supportsImageInput: true } })).toMatchObject({
+      supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(project({
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    })).toMatchObject({
+      supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(project({
+      discoveredMetadata: { modalities: { input: ['text', 'image'], output: ['text'] } },
+    })).toMatchObject({
+      supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
   });
 
   it('keeps a saved MiniMax context window when supportsImageInput is not declared', () => {

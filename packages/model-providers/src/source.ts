@@ -366,13 +366,18 @@ function backfillPresetMetadata(
         bundledContextWindow === undefined
       )
         return model;
+      const hasPublishedImageMetadata =
+        model.supportsImageInput !== undefined ||
+        model.modalities !== undefined ||
+        model.discoveredMetadata?.supportsImageInput !== undefined ||
+        model.discoveredMetadata?.modalities !== undefined;
       runtimeChanged = true;
       changed = true;
       return {
         ...model,
         contextWindow: bundledContextWindow,
         ...(primary.id === "minimax-cn" &&
-        model.supportsImageInput === undefined &&
+        !hasPublishedImageMetadata &&
         bundledModel?.supportsImageInput !== undefined &&
         isMiniMaxChinaPlanModel(model.id)
           ? { supportsImageInput: bundledModel.supportsImageInput }

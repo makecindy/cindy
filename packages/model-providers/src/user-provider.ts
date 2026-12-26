@@ -674,7 +674,7 @@ export function buildUserProvider(
           if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
               route.wireProtocol !== planRoute.wireProtocol ||
               !miniMaxPlanModelMetadata(m.id, oauth, route)) continue;
-          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, stripLegacyMiniMaxPlanMetadata(pickModelMetadata({
+          publishedPlanDefaults = stripLegacyMiniMaxPlanMetadata(mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
             ...model,
             efforts: model.reasoning === false ? [] : model.reasoningEfforts,
             defaultEffort: model.reasoningDefaultEffort,
