@@ -1112,25 +1112,33 @@ export default {
       assert.ok(geo.barRightRelBubble <= -34, `corner-row toolbar anchors to the bubble and leaves room for the read receipt: ${JSON.stringify(geo)}`);
       assert.equal(geo.overlapReceipt, false, `corner-row toolbar avoids the read receipt: ${JSON.stringify(geo)}`);
       await ui.capture('hover-corner-row');
-      await page.mouse.move(0, 0);
-      const toolbar = row.locator('[data-bot-group-message-actions]');
-      await toolbar.evaluate(bar => {
-        for (const title of ['Translate this message', 'Save message to notebook']) {
-          const button = document.createElement('button');
-          button.textContent = title;
-          button.style.whiteSpace = 'nowrap';
-          bar.firstElementChild.append(button);
+      for (const { id, actions } of [
+        { id: 'mk-corner-row', actions: ['Translate this message', 'Save message to notebook'] },
+        // Fits the long bubble until the receipt inset is applied.
+        { id: 'mk-long', actions: ['Translate'] },
+      ]) {
+        const message = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await page.mouse.move(0, 0);
+        const toolbar = message.locator('[data-bot-group-message-actions]');
+        await toolbar.evaluate((bar, titles) => {
+          for (const title of titles) {
+            const button = document.createElement('button');
+            button.textContent = title;
+            button.style.whiteSpace = 'nowrap';
+            if (titles.length === 1) button.style.width = '100px';
+            bar.firstElementChild.append(button);
+          }
+        }, actions);
+        await message.hover({ position: { x: 5, y: 5 } });
+        assert.ok(await toolbar.evaluate(bar => {
+          const layout = bar.closest('.chat-bubble-layout').getBoundingClientRect();
+          const mark = bar.closest('.chat-bubble-layout').querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+          const rect = bar.getBoundingClientRect();
+          return rect.left >= layout.left - 1 && rect.right <= mark.left;
+        }), `Extra plugin actions must fit between the row edge and the receipt for ${id}`);
+        for (const button of await toolbar.locator('button:visible').all()) {
+          await button.click({ trial: true, timeout: 3000 });
         }
-      });
-      await row.hover({ position: { x: 5, y: 5 } });
-      assert.ok(await toolbar.evaluate(bar => {
-        const layout = bar.closest('.chat-bubble-layout').getBoundingClientRect();
-        const mark = bar.closest('.chat-bubble-layout').querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
-        const rect = bar.getBoundingClientRect();
-        return rect.left >= layout.left - 1 && rect.right <= mark.left;
-      }), 'Extra plugin actions must fit between the row edge and the receipt');
-      for (const button of await toolbar.locator('button:visible').all()) {
-        await button.click({ trial: true, timeout: 3000 });
       }
       return;
     }

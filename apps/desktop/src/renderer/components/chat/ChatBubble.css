@@ -74,7 +74,11 @@
       box-shadow: var(--shadow-menu);
     }
 
-    [data-bot-group-message-id] > .chat-bubble-layout[data-narrow-toolbar="corner-row"]
+    /* A toolbar that fits the bubble can still exceed the row after the receipt shifts it left. */
+    [data-bot-group-message-id] > .chat-bubble-layout:is(
+      [data-narrow-toolbar="corner-row"],
+      :is([data-narrow-toolbar="corner"], :not([data-narrow-toolbar]):not(:has(> .chat-bubble-author))):has([data-testid="read-receipt"])
+    )
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
       max-width: calc(100cqi - var(--chat-receipt-inset, 0px));
 
