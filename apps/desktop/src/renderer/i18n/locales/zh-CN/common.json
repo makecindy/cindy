@@ -15405,6 +15405,29 @@
       "threadClosed": "本轮伙伴对话已结束 · 只供查看"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "发起分工",
+          "apply": "申请认领",
+          "assign": "确认负责人",
+          "deliver": "提交成果",
+          "revise": "退回修改",
+          "accept": "验收通过",
+          "publish": "发布汇总"
+        },
+        "state": {
+          "offer": "等待认领",
+          "apply": "申请中",
+          "assign": "已确认负责人",
+          "deliver": "待验收",
+          "revise": "待修改",
+          "accept": "已验收",
+          "publish": "已发布汇总"
+        },
+        "send": "发送到群聊",
+        "notice": "将引用这条消息发送到群聊。只填写愿意公开给群成员的内容。",
+        "stale": "分工有变化，请关闭后查看最新消息。"
+      },
       "mask": {
         "toolAccess": "工具权限",
         "catchup": {

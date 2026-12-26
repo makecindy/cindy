@@ -15405,6 +15405,29 @@
       "threadClosed": "本轮同伴言谈已毕 · 仅供览"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "发起分工",
+          "apply": "请领",
+          "assign": "定人选",
+          "deliver": "交成果",
+          "revise": "退修改",
+          "accept": "验收",
+          "publish": "发汇总"
+        },
+        "state": {
+          "offer": "待领",
+          "apply": "请领中",
+          "assign": "人选已定",
+          "deliver": "待验",
+          "revise": "待改",
+          "accept": "已验",
+          "publish": "汇总已发"
+        },
+        "send": "发至群中",
+        "notice": "将引此言发至群中，惟录愿与众人共览之文。",
+        "stale": "分工有变，请关闭后阅新讯。"
+      },
       "mask": {
         "toolAccess": "工具权柄",
         "catchup": {

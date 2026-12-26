@@ -15405,6 +15405,29 @@
       "threadClosed": "本輪同伴言談已畢 · 僅供覽"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "發起分工",
+          "apply": "請領",
+          "assign": "定人選",
+          "deliver": "交成果",
+          "revise": "退修改",
+          "accept": "驗收",
+          "publish": "發彙總"
+        },
+        "state": {
+          "offer": "待領",
+          "apply": "請領中",
+          "assign": "人選已定",
+          "deliver": "待驗",
+          "revise": "待改",
+          "accept": "已驗",
+          "publish": "彙總已發"
+        },
+        "send": "發至群中",
+        "notice": "將引此言發至群中，惟錄願與眾人共覽之文。",
+        "stale": "分工有變，請關閉後閱新訊。"
+      },
       "mask": {
         "toolAccess": "工具權柄",
         "catchup": {

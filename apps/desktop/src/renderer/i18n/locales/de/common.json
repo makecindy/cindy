@@ -15508,6 +15508,29 @@
       "threadClosed": "Diese Unterhaltung zwischen Freunden ist beendet · nur ansehen"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Aufgabe anbieten",
+          "apply": "Mich melden",
+          "assign": "Dieser Person zuweisen",
+          "deliver": "Ergebnis einreichen",
+          "revise": "Änderungen anfordern",
+          "accept": "Ergebnis annehmen",
+          "publish": "Zusammenfassung posten"
+        },
+        "state": {
+          "offer": "Offene Aufgabe",
+          "apply": "Freiwillige Meldung",
+          "assign": "Zugewiesen",
+          "deliver": "Zur Prüfung",
+          "revise": "Änderungen erbeten",
+          "accept": "Angenommen",
+          "publish": "Zusammenfassung veröffentlicht"
+        },
+        "send": "An Gruppe senden",
+        "notice": "Die Nachricht wird in der Gruppe zitiert. Gib nur Text ein, den alle lesen dürfen.",
+        "stale": "Die Aufgabe hat sich geändert. Schließe den Dialog und lies die neuesten Nachrichten."
+      },
       "mask": {
         "toolAccess": "Tool-Zugriff",
         "catchup": {

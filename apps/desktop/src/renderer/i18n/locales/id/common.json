@@ -15458,6 +15458,29 @@
       "threadClosed": "Obrolan Rekan di giliran ini telah berakhir · hanya untuk dilihat"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Tawarkan tugas",
+          "apply": "Ajukan diri",
+          "assign": "Tugaskan ke orang ini",
+          "deliver": "Kirim hasil",
+          "revise": "Minta revisi",
+          "accept": "Terima hasil",
+          "publish": "Terbitkan ringkasan"
+        },
+        "state": {
+          "offer": "Tugas tersedia",
+          "apply": "Pengajuan diri",
+          "assign": "Sudah ditugaskan",
+          "deliver": "Menunggu tinjauan",
+          "revise": "Perlu revisi",
+          "accept": "Diterima",
+          "publish": "Ringkasan diterbitkan"
+        },
+        "send": "Kirim ke grup",
+        "notice": "Pesan ini akan dikutip di grup. Tulis hanya teks yang ingin dibagikan kepada semua anggota grup.",
+        "stale": "Tugas berubah. Tutup dialog dan baca pesan terbaru."
+      },
       "mask": {
         "toolAccess": "Izin tool",
         "catchup": {

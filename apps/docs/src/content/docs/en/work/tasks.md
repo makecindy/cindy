@@ -239,6 +239,14 @@ In a desktop chat with a buddy, hover over your message or your buddy’s reply 
 
 Click a thread reply link in a message to open the thread at that reply. Send your next message in the thread panel to continue there. If you click a buddy or group reply link inside a buddy thread panel, the reply opens in a new window so you can keep your current chat open.
 
+## Coordinate work in a desktop group chat
+
+In a standard group chat, open the menu on a person’s message and choose **Offer work**. Put the title on the first line and any details below it. Other members can volunteer. The person who posted the offer picks one volunteer from their request. If confirmations overlap, the first valid confirmation in message order counts.
+
+Prepare the work privately, then choose **Deliver work** and enter the text to share. The person who posted the offer can accept the current delivery or request changes with a reason. Each new delivery advances the version. After acceptance, the person who posted the offer can publish a summary for that item.
+
+Each step requires sending a quoted message visible to the group. No personal task, draft, or file is read automatically. Progress depends on the messages loaded in the chat. Scroll up to load earlier steps. Editing or deleting them may break the chain. Other clients can still read the quoted messages.
+
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

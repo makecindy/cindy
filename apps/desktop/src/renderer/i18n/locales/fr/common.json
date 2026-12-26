@@ -15670,6 +15670,29 @@
       "exchangeCountShort_many": "{{count}} messages"
     },
     "groupChat": {
+      "handoff": {
+        "action": {
+          "offer": "Proposer une tâche",
+          "apply": "Me proposer",
+          "assign": "Attribuer à cette personne",
+          "deliver": "Livrer le travail",
+          "revise": "Demander des modifications",
+          "accept": "Accepter la livraison",
+          "publish": "Publier le bilan"
+        },
+        "state": {
+          "offer": "Tâche disponible",
+          "apply": "Candidature",
+          "assign": "Tâche attribuée",
+          "deliver": "À vérifier",
+          "revise": "Modifications demandées",
+          "accept": "Livraison acceptée",
+          "publish": "Bilan publié"
+        },
+        "send": "Envoyer au groupe",
+        "notice": "Ce message sera cité dans le groupe. Saisissez uniquement le texte à partager avec tous les membres.",
+        "stale": "La tâche a changé. Fermez cette fenêtre et consultez les derniers messages."
+      },
       "mask": {
         "toolAccess": "Accès aux outils",
         "catchup": {
