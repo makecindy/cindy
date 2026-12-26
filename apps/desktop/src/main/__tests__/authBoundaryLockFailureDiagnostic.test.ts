@@ -76,6 +76,40 @@ async function writeHeldLock(lockPath: string, stale: boolean): Promise<string> 
 }
 
 describe('ghost skill projection boundary lock failure diagnostics', () => {
+  it.each(['verified', 'unknown', 'mismatch', 'dead'])('checks a %s holder before suggesting exit', async (kind) => {
+    const file = __testing.lockPath();
+    await writeHeldLock(file, true);
+    const pid = process.ppid;
+    const startedAt = Date.now() - 120_000;
+    fs.writeFileSync(file, JSON.stringify({
+      ...JSON.parse(fs.readFileSync(file, 'utf8')), pid, startedAt: startedAt + 1000,
+      processStartIdentity: `start-ms:${startedAt}`,
+    }));
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, old, old);
+    const dir = path.join(userDataDir, 'diagnostics', 'run-markers');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `run-${pid}.json`), JSON.stringify({
+      pid, state: 'running', startedAt: new Date(kind === 'mismatch' ? 1 : startedAt).toISOString(),
+    }));
+    lockTesting.setProcessIdentityProbeOverride(async () => {
+      if (kind === 'unknown') return { status: 'unavailable' };
+      if (kind === 'dead') return { status: 'missing' };
+      return { status: 'found', identity: { key: `start-ms:${startedAt}`, startedAtMs: startedAt } };
+    });
+    const attempt = withGhostSkillProjectionOwnerCommit({
+      previousOwnerId: null, nextOwnerId: 'original', prepareTransition: async () => {}, commit: () => true,
+    });
+    if (kind === 'dead') {
+      await expect(attempt).resolves.toBe(true);
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        localSessionBlock: kind === 'verified' ? 'other-instance' : 'unavailable',
+      });
+      expect(fs.existsSync(file)).toBe(true);
+    }
+  });
+
   it('logs a fixed stage and reason when a live owner stopped refreshing the lock', async () => {
     const nonce = await writeHeldLock(__testing.lockPath(), true);
     await expect(

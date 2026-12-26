@@ -1244,6 +1244,19 @@ async function pathMatchesStaleCandidate(
   }
 }
 
+// Diagnostic only. Never use this result to authorize takeover.
+export async function verifiedLockHolder(lockPath: string) {
+  const record = await readLockRecord(lockPath, true);
+  if (typeof record === 'string' || record.state !== 'held' || record.pid === process.pid ||
+    !record.processStartIdentity) return null;
+  const probe = await (processIdentityProbeOverride ?? probeProcessIdentity)(record.pid);
+  if (probe.status !== 'found' || probe.identity.startedAtMs === null ||
+    !processIdentitiesMatch(record.processStartIdentity, probe.identity)) return null;
+  const current = await readLockRecord(lockPath, true);
+  if (typeof current === 'string' || !sameRecord(record, current)) return null;
+  return { pid: record.pid, startedAtMs: probe.identity.startedAtMs, acquiredAtMs: record.startedAt };
+}
+
 async function isRecordOwnerActive(
   record: LockRecord,
   lockCreatedAtMs: number | null,

@@ -113,7 +113,7 @@ let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCreden
 let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
 let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
-let coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
+let localSessionBlock, coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
 const COLD_START_CREDENTIAL_RECOVERY_KEY = '__reconcile__';
 let credentialEncryptionUnavailable = false;
 let lastAcceptedRefreshToken = null, persistedRefreshTokenNeedsIdentityCheck = false;
@@ -148,11 +148,11 @@ const credentialStoreHealth = {
   noteStartupFailure() { this.unavailable = true; },
 };
 const coldStartTimeoutFallbacks = new ColdStartAuthFallbackRegistry();
-const snapshotAuthState = () => ({ isAuthenticated: !!accessToken, user: currentUser, recoveringSession: isRecoveringSavedSession() });
+const snapshotAuthState = () => ({ isAuthenticated: !!accessToken, user: currentUser, localSessionBlock, recoveringSession: isRecoveringSavedSession() });
 const snapshotLoggedOutAuthState = (ownerBoundaryPending = false) => ({
   isAuthenticated: false,
   user: null,
-  recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
+  localSessionBlock, recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
 });
 const readPersistedAuthSession = () => saved.session;
 let readStoredRefreshTokenCandidates = () => [saved.session?.refreshToken];
@@ -567,6 +567,32 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
     expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
     expect(h.saved.session).toBeNull();
+  });
+
+  it.each([false, true])('keeps a blocked saved login retryable (timeout=%s)', async (timeout) => {
+    const h = setup();
+    const busy = Object.assign(new Error('Ghost skill projection boundary lock is busy or unavailable'), {
+      localSessionBlock: 'other-instance',
+    });
+    const refresh = Promise.withResolvers<typeof h.ok>();
+    h.request.mockReturnValueOnce(refresh.promise).mockResolvedValue(h.ok);
+    h.deps.withCloudOwnerCommit.mockRejectedValueOnce(busy);
+    if (timeout) h.deps.onStartupFallback.mockRejectedValueOnce(busy);
+    const startup = h.start();
+    if (timeout) {
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(startup).resolves.toMatchObject({ localSessionBlock: 'other-instance' });
+    }
+    refresh.resolve(h.ok);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(startup).resolves.toMatchObject({ recoveringSession: true });
+    expect(h.state()).toMatchObject({ localSessionBlock: 'other-instance', recoveringSession: true });
+    expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(timeout ? 1 : 0);
+    expect(h.saved.session.refreshToken).toBe('test-rotated');
+    await expect(h.reset()).resolves.toMatchObject({ success: true, state: { step: 'completed' } });
+    expect(h.state()).toMatchObject({ user: { id: 'original' }, recoveringSession: false });
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.deps.notifyAuthListeners).toHaveBeenCalled();
   });
 
   it('retains the volatile fallback when the timeout itself fails to commit signed-out mode', async () => {

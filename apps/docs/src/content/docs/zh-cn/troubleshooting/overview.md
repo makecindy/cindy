@@ -4,6 +4,7 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/login/LoginPage.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -28,6 +29,7 @@ verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
 
+- **本地数据暂时不可用。** 如果提示另一个 Cindy 正在使用本地数据，请先退出旧实例，再点「重试」恢复原账号。否则请稍后重试。也可以选择其他方式登录。
 - **任务启动时自定义 MCP 连接失败。** 在桌面设置中打开「外部工具」。遇到 HTTP 401，请检查凭据。如果该连接可使用 OAuth 且服务器要求 Bearer 授权，请检查 OAuth 令牌或重新登录。遇到 HTTP 5xx，请稍后重试。若提示连接失败，请检查网络和服务器地址。初始化成功后提示会消失。
 - **桌面端读不到远程或共享模型**：打开任务输入框旁的模型选择器，选中原来的共享来源。连接恢复后，Cindy 会重新读取未加载成功的模型。暂时无法确认共享授权时，之前的模型名称可能仍然显示。你可以点 **重新读取模型**。如果提示对方电脑离线，请等它上线。如果分享已移除，请换一个可用来源或请对方重新分享。
 - **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。

@@ -272,6 +272,7 @@ export interface AuthState {
   accountDeletionRestored: boolean;
   credentialStoreUnavailable: boolean;
   recoveringSession?: boolean;
+  localSessionBlock?: 'other-instance' | 'unavailable';
   hostUnavailable?: HostUnavailable | null;
 }
 
@@ -2993,6 +2994,7 @@ async function finishColdStartSignedOut(
   credentialStoreUnavailable = false,
   opts: { preserveResourceRefreshUncertainty?: boolean } = {},
 ): Promise<AuthState> {
+  localSessionBlock = undefined;
   coldStartRecoveryActive = false;
   await recoverAccountFreeOwnerAtStartup('signed-out', reason, credentialStoreUnavailable, opts);
   return snapshotLoggedOutAuthState();
@@ -3361,6 +3363,7 @@ function scheduleNonXdOrgBetaDefault(input: {
 }
 
 let coldStartAuthInFlight: Promise<AuthState> | null = null;
+let localSessionBlock: AuthState['localSessionBlock'];
 let coldStartRecoveryActive = false;
 let coldStartGateTimedOut = false;
 let coldStartRecoveryStopped = false;
@@ -3378,10 +3381,9 @@ let coldStartRetryWait: ((cancel?: boolean) => void) | null = null;
 
 function isRecoveringSavedSession(): boolean {
   return (
-    coldStartRecoveryActive &&
+    (localSessionBlock !== undefined || (coldStartRecoveryActive && coldStartAuthInFlight !== null)) &&
     accessToken === null &&
     !coldStartRecoveryStopped &&
-    coldStartAuthInFlight !== null &&
     !credentialStoreHealth.unavailable
   );
 }
@@ -3413,6 +3415,7 @@ function nudgeColdStartNetworkRecovery(): boolean {
 }
 
 function startColdStartRecoveryTask(run: () => Promise<AuthState>): Promise<AuthState> {
+  localSessionBlock = undefined;
   coldStartRecoveryActive = true;
   coldStartGateTimedOut = false;
   ensureColdStartNetworkWatch();
@@ -3467,6 +3470,7 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
 
 function stopColdStartRecovery(notify = true): void {
   const wasRecovering = isRecoveringSavedSession();
+  localSessionBlock = undefined;
   coldStartRecoveryStopped = true;
   coldStartRecoveryActive = false;
   clearColdStartNetworkWatch();
@@ -3831,6 +3835,7 @@ function broadcastToRenderers(channel: string, payload: unknown): void {
 
 function snapshotAuthState(): AuthState {
   if (delegatedHostAuth.state) return delegatedHostAuth.state;
+  if (localSessionBlock && isRecoveringSavedSession()) return snapshotLoggedOutAuthState();
   const appSession = getActiveAppSession();
   const isCloudAuthenticated =
     appSession.mode === 'cloud' && accessToken !== null && currentUser !== null;
@@ -3883,6 +3888,7 @@ function snapshotLoggedOutAuthState(ownerBoundaryPending = false): AuthState {
     hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: false,
     credentialStoreUnavailable: false,
+    ...(!ownerBoundaryPending && localSessionBlock ? { localSessionBlock } : {}),
     recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
   };
 }
@@ -4039,6 +4045,7 @@ function clearAuth(
     coldStartTimeoutFallbacks.record(epochBeforeClear, authStateEpoch);
   } else {
     coldStartTimeoutFallbacks.clear();
+    localSessionBlock = undefined;
     coldStartRecoveryActive = false;
     clearColdStartNetworkWatch();
     coldStartRetryWait?.(true);
@@ -5245,7 +5252,17 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           recover: () =>
             recoverAccountFreeOwnerAtStartup('signed-out', 'cold-start-timeout-recovery', false, {
               coldStartTimeoutRecovery: true,
-            }).then(() => snapshotAuthState()),
+            }).then(() => snapshotAuthState(), (error: unknown) => {
+              const block = error instanceof Error && 'localSessionBlock' in error && error.localSessionBlock;
+              if (block !== 'other-instance' && block !== 'unavailable') throw error;
+              if (coldStartAuthInFlight !== coldStartCompletion || coldStartRecoveryStopped || accessToken ||
+                !coldStartTimeoutFallbacks.containsOnlyFallbacks(initializeStartEpoch, authStateEpoch)) {
+                return snapshotAuthState();
+              }
+              localSessionBlock = block;
+              notifyRenderer();
+              return snapshotLoggedOutAuthState();
+            }),
         });
         if (recovery.ownerBoundaryPending) {
           log.warn(
@@ -5856,6 +5873,7 @@ async function runColdStartRefreshFlow(
           activateClientEndpointRealm(storedRealm);
           activeAuthRealm = storedRealm;
         }
+        localSessionBlock = undefined;
         coldStartRecoveryActive = false;
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
@@ -5906,6 +5924,12 @@ async function runColdStartRefreshFlow(
       resetActiveAuthRealmToBuild();
     }
     if (epochChanged('catch-return')) return snapshotAuthState();
+    const block = err instanceof Error && 'localSessionBlock' in err && err.localSessionBlock;
+    if (!publishedByThisFlow && (block === 'other-instance' || block === 'unavailable')) {
+      localSessionBlock = block;
+      if (!coldStartGateTimedOut) notifyRenderer();
+      return snapshotLoggedOutAuthState();
+    }
     await finishColdStartSignedOut('cold-start-local-state-sync-failed', false, {
       preserveResourceRefreshUncertainty: true,
     });
@@ -6268,6 +6292,7 @@ async function runLoginAction(
       if (
         !accessToken &&
         (coldStartAuthInFlight ||
+          localSessionBlock ||
           credentialStoreHealth.unavailable ||
           readPersistedAuthSession() ||
           hasPotentiallyPersistedAuthCredentials())
@@ -6283,7 +6308,7 @@ async function runLoginAction(
         await initialize();
         if (coldStartRecoveryStopped) assertLoginFlowCurrent(actionLoginFlowEpoch);
         if (!accessToken && credentialStoreHealth.unavailable) return getLoginState();
-        if (!accessToken && coldStartAuthInFlight) {
+        if (!accessToken && (coldStartAuthInFlight || localSessionBlock)) {
           notifyRenderer();
           return {
             success: false,

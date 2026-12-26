@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { openFirstRunGuide, parkFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 
-import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { LocalDbGate } from '@/components/auth/LocalDbGate';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,9 +23,10 @@ const mocks = vi.hoisted(() => ({
   unhandled: [] as unknown[],
 }));
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t }) };
+});
 vi.mock('@/lib/authService', () => ({ createAuthService: () => mocks.service }));
 vi.mock('@/lib/makerChatStore', () => ({
   cancelRemoteOptimisticSendsForDataOwnerBoundary: vi.fn(),
@@ -32,6 +35,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { reset: vi.fn() } }));
 vi.mock('@/features/cc-agent/hooks/useWorkers', () => ({ clearWorkersCache: vi.fn() }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => {}) }),
 }));
 vi.mock('@/lib/logger', () => ({
@@ -107,6 +111,43 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+  it('keeps a rejected boundary initialization retryable', async () => {
+    mocks.service.initialize.mockRejectedValue(new Error(
+      "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",
+    ));
+    const ensureReady = vi.fn(async () => ({ ready: true }));
+    Object.assign(window.electronAPI, { localDb: { ensureReady }, appReadyForBot: vi.fn(async () => {}) });
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, mode: 'cloud', isAuthenticated: true, canEnterApp: true,
+        dataOwnerId: 'original', ownerGeneration: 2, user: {
+          id: 'original', name: 'Original', avatar: null, email: null, defaultModel: '', defaultEffort: 'medium',
+          membershipKind: 'personal', membershipRole: 'owner', orgId: null, orgName: null,
+          orgSlug: null, orgLogoUrl: null, passportId: 'original',
+        } });
+      return { success: true, state: { step: 'entry' } };
+    });
+    function RecoveryGate() {
+      const auth = useAuth();
+      if (auth.recoveringSession) {
+        return <button onClick={() => void auth.dispatchLoginAction({ type: 'reset' })}>{auth.localSessionBlock}</button>;
+      }
+      return auth.canEnterApp ? <LocalDbGate /> : null;
+    }
+    render(<AuthProvider><MemoryRouter><Routes>
+      <Route element={<RecoveryGate />}><Route index element={<div>ready</div>} /></Route>
+    </Routes></MemoryRouter></AuthProvider>);
+    const retry = await screen.findByRole('button', { name: 'unavailable' });
+    expect(ensureReady).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    expect(await screen.findByText('ready')).toBeTruthy();
+    expect(ensureReady).toHaveBeenCalledExactlyOnceWith('original');
+  });
+
   it('publishes the real provider device identity to readers outside AuthProvider', async () => {
     setCurrentAuthDeviceId(null);
     let push!: (state: AuthState) => void;

@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 
-import { withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
+import { verifiedLockHolder, withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
 import { createLogger } from './logger.js';
 import { getUserDataDir } from './userDataPath.js';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
@@ -270,6 +270,23 @@ function clearQuarantineState(transitionId: string): void {
 
 type StrictLock = <T>(task: () => Promise<T>) => Promise<T>;
 
+async function heldByAnotherInstance(target: string): Promise<boolean> {
+  try {
+    const holder = await verifiedLockHolder(target);
+    if (!holder) return false;
+    const file = path.join(getUserDataDir(), 'diagnostics', 'run-markers', `run-${holder.pid}.json`);
+    const bytes = readBoundedFileNoFollowSync(file, MAX_BYTES, { nonBlocking: true });
+    if (!bytes) return false;
+    const marker = JSON.parse(bytes.toString('utf8'));
+    const started = typeof marker?.startedAt === 'string' ? Date.parse(marker.startedAt) : NaN;
+    return marker?.pid === holder.pid && (marker.state === 'running' || marker.state === 'shutdown-begin')
+      && Math.abs(holder.startedAtMs - started) <= 2_000 && started <= holder.acquiredAtMs;
+  } catch {
+    // Missing or unreadable diagnostics cannot establish which application owns the lock.
+    return false;
+  }
+}
+
 function createStrictLock(
   label: 'ghost-skill-projection-boundary' | 'shared-skill-roots',
   resolveLockPath: () => string,
@@ -285,12 +302,14 @@ function createStrictLock(
     try {
       const target = resolveLockPath();
       fs.mkdirSync(path.dirname(target), { recursive: true });
+      let checkHolder = false;
       return await withSecurityBoundaryLock(
         target,
         {
           label,
           waitMs: strictLockWaitMs,
           onFailure: (failure) => {
+            checkHolder = failure.code === 'owner-active-stale-heartbeat' || failure.code === 'lock-fresh';
             log.warn(
               'Ghost skill projection boundary lock failure',
               `stage=${label}`,
@@ -300,7 +319,10 @@ function createStrictLock(
         },
         async (status) => {
           if (!status.held) {
-            throw new Error('Ghost skill projection boundary lock is busy or unavailable');
+            const verified = checkHolder && await heldByAnotherInstance(target);
+            throw Object.assign(new Error('Ghost skill projection boundary lock is busy or unavailable'), {
+              localSessionBlock: verified ? 'other-instance' : 'unavailable',
+            });
           }
           return task();
         },
