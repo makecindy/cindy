@@ -1223,7 +1223,6 @@ async function copyRelocatedSymlink(
   assertWriteAllowed?: () => void,
 ): Promise<boolean> {
   const target = await fs.readlink(srcPath);
-  // fs.cp creates ordinary symlinks, which can require Developer Mode even for directories.
   const needsJunction = process.platform === 'win32' && !assertWriteAllowed
     && await isDirectorySymlinkTarget(srcPath, destPath, target);
   if (path.isAbsolute(target) && !needsJunction) return false;
