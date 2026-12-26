@@ -131,9 +131,21 @@ export class CardActionPendingTracker {
     return false;
   }
 
-  releaseRestoreHold(callId: string, clickId: string): void {
+  releaseRestoreHold(callId: string, clickId: string, label?: string): void {
     const entry = this.byCall.get(callId);
-    if (entry?.record.clickId === clickId) entry.holdingForRestore = false;
+    if (entry?.record.clickId !== clickId) return;
+    entry.holdingForRestore = false;
+    if (!isGhostCardPendingLocking(entry.record) || entry.record.label === label) return;
+    const next = { ...entry.record };
+    if (label) next.label = label;
+    else {
+      delete next.label;
+      delete next.acceptedAt;
+      next.phase = 'pending';
+    }
+    entry.record = next;
+    this.schedule(callId, entry);
+    this.emit(callId, entry);
   }
 
   cardUpdated(callId: string, html: string): void {
