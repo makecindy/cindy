@@ -436,6 +436,9 @@ export class Session {
   getPluginEngineCommandNames(): readonly string[] {
     return this.handle.getPluginEngineCommandNames?.() ?? [];
   }
+  canExpandPluginEngineSkillInvocation(): boolean {
+    return this.handle.canExpandPluginEngineSkillInvocation?.() ?? false;
+  }
   hasAcceptedMcpServer(name: string): boolean | undefined {
     return this.handle.hasAcceptedMcpServer?.(name);
   }

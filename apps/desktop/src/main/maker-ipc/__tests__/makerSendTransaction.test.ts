@@ -19,7 +19,7 @@ import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { messages, sessions } from '../../localDb/schema.js';
 import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
@@ -145,7 +145,10 @@ import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js'
 import { createRuntimeContextProviders } from '../../cindy-brain/runtimeContext.js';
 import { createTaskRuntimePlugins } from '../runtimePlugins.js';
 import * as mcpApps from '../../mcp-apps/runtime.js';
+import { createAcpSkillCommandMatcher } from '../makerSendTransaction';
 import { createWireNoteMemory } from '../wireNoteMemory';
+import { buildBotDmThreadContextNote } from '../botDmThreadContext.js';
+import type { PrivateChatContext } from '../privateChatContext.js';
 import { createMakerSteerTransaction } from '../makerSteerTransaction';
 import { createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent } from '../automaticContinueEligibility';
 import {
@@ -11350,6 +11353,312 @@ describe('sendToAgentAccepted lock stage reporting', () => {
       expect(sendStageAtCall).toBe('send-to-provider');
     } finally {
       stageSpy.mockRestore();
+    }
+  });
+});
+
+describe('ACP companion DM thread first-turn slash skill context (#26198)', () => {
+  function setupAcpThread(options: {
+    parentText?: string | null;
+    imageUrls?: string[];
+    commandNames?: readonly string[];
+    canExpandSkills?: boolean | 'omit';
+    extraDeps?: Partial<MakerSendTransactionDeps>;
+  } = {}) {
+    setCurrentDbClient({ drizzle: {} } as unknown as DbClient, 'acp-thread-owner');
+    const owner = getCurrentDbClientSnapshot()!;
+    const memory = createWireNoteMemory();
+    const canExpandSkills = options.canExpandSkills;
+    const session = createSession({
+      agentKind: 'acp',
+      ...(options.commandNames ? { getPluginEngineCommandNames: () => options.commandNames! } : {}),
+      ...(canExpandSkills === 'omit'
+        ? {}
+        : { canExpandPluginEngineSkillInvocation: () => canExpandSkills ?? true }),
+    });
+    const note: PrivateChatContext = {
+      owner,
+      sourceSessionId: 'root-session-1',
+      imageUrls: options.imageUrls ?? [],
+      text: buildBotDmThreadContextNote({
+        author: 'companion',
+        text: options.parentText === undefined ? '原始文稿正文：第一段产品方案细节' : options.parentText,
+      }),
+    };
+    const readBotThreadNote = vi.fn(async () => note);
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      readBotThreadNote,
+      planRepeatableWireNotes: memory.reserve,
+      ...options.extraDeps,
+    }, session);
+    return {
+      session,
+      deps,
+      memory,
+      note,
+      readBotThreadNote,
+      transaction: createMakerSendTransaction(deps),
+    };
+  }
+
+  it('appends bot-thread parent context after leading explicit ACP skill command with user request while keeping persisted wire content clean', async () => {
+    try {
+      const { session, deps, transaction } = setupAcpThread({
+        parentText: '原始文稿正文：先用 /plan 拆解，再用 /compact 总结',
+      });
+      const input = { type: 'user' as const, content: '/skill:polish 请根据上面的文稿精简一下' };
+      await transaction.sendToAgentAccepted('session-1', input, undefined, {
+        persistUserMessage: {
+          clientId: 'thread-turn-1',
+          content: '{"text":"/skill:polish 请根据上面的文稿精简一下","images":[],"files":[],"slashCommandRanges":[{"start":0,"end":13}]}',
+          agentFacingWireContent: input,
+        },
+      });
+      const outgoing = vi.mocked(session.send).mock.calls[0]?.[0] as { type: 'user'; content: string };
+      expect(outgoing.content.startsWith('/skill:polish 请根据上面的文稿精简一下\n\n')).toBe(true);
+      expect(outgoing.content).toContain('[话题说明]');
+      expect(outgoing.content).toContain('原始文稿正文：先用 plan 拆解，再用 compact 总结');
+      expect(outgoing.content).not.toContain('/plan');
+      expect(outgoing.content).not.toContain('/compact');
+      const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]?.[1];
+      expect(persisted?.agentMeta?.agentFacingWireContent).toEqual(input);
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it('appends bot-thread parent context for proven bare active ACP skill commands and ignores native/unknown/bare commands', async () => {
+    try {
+      const matcher = createAcpSkillCommandMatcher(async () => ({
+        skills: [
+          { name: 'polish', path: '/skills/polish/SKILL.md', enabled: true },
+          { name: 'disabled-skill', path: '/skills/disabled/SKILL.md', enabled: false },
+          { name: 'pathless-skill', enabled: true },
+        ],
+      }));
+      const { session, transaction } = setupAcpThread({
+        commandNames: ['release-check'],
+        extraDeps: { isAcpSkillCommand: matcher },
+      });
+
+      for (const untouched of [
+        '/compact',
+        '/compact focus on decisions',
+        '/clear',
+        '/learn 记住这条流程',
+        '/skill:learn 记住这条流程',
+        '/cindy:learn 记住这条流程',
+        '/plan 重构登录流程',
+        '/review auth.ts',
+        '/release-check --dry-run',
+        '/unknown-cmd --flag',
+        '/disabled-skill 请润色',
+        '/pathless-skill 请润色',
+        '/skill:polish',
+        '/polish',
+        '/polish   ',
+      ]) {
+        await transaction.sendToAgentAccepted('session-1', { type: 'user', content: untouched });
+        const sent = vi.mocked(session.send).mock.calls.at(-1)?.[0] as { type: 'user'; content: string };
+        expect(sent).toEqual({ type: 'user', content: untouched });
+      }
+
+      await transaction.sendToAgentAccepted('session-1', {
+        type: 'user',
+        content: '/polish 请根据上面的文稿润色一下',
+      });
+      const outgoing = vi.mocked(session.send).mock.calls.at(-1)?.[0] as { type: 'user'; content: string };
+      expect(outgoing.content.startsWith('/polish 请根据上面的文稿润色一下\n\n')).toBe(true);
+      expect(outgoing.content).toContain('[话题说明]');
+      expect(outgoing.content).toContain('原始文稿正文：第一段产品方案细节');
+
+      const sshSession = createSession({
+        agentKind: 'acp',
+        remoteHostId: 'ssh-1',
+        canExpandPluginEngineSkillInvocation: () => true,
+      });
+      await expect(matcher(sshSession, 'polish')).resolves.toBe(false);
+
+      const listSpy = vi.fn(async () => ({
+        skills: [{ name: 'polish', path: '/skills/polish/SKILL.md', enabled: true }],
+      }));
+      const gatedMatcher = createAcpSkillCommandMatcher(listSpy);
+      for (const canExpandSkills of [false, 'omit'] as const) {
+        const isolated = setupAcpThread({
+          canExpandSkills,
+          extraDeps: { isAcpSkillCommand: gatedMatcher },
+        });
+        await expect(gatedMatcher(isolated.session, 'polish')).resolves.toBe(false);
+        for (const text of ['/polish 请根据上面的文稿润色一下', '/skill:polish 请根据上面的文稿润色一下']) {
+          await isolated.transaction.sendToAgentAccepted('session-1', { type: 'user', content: text });
+          expect(vi.mocked(isolated.session.send).mock.calls.at(-1)?.[0]).toEqual({
+            type: 'user',
+            content: text,
+          });
+        }
+      }
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it('preserves ordinary first-turn prepend order and deduplicates bot-thread across skill and ordinary turns without clobbering other repeatable notes', async () => {
+    try {
+      const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+      const host = { deviceId: 'mac-1', name: 'Mac' };
+      const first = setupAcpThread({
+        extraDeps: {
+          readHostDeviceIdentity: vi.fn(() => host),
+          readTaskSource: vi.fn(async () => 'side-chat'),
+        },
+      });
+      await first.transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/skill:polish 精简一下' }, undefined, {
+        sourceDevice: phone,
+        persistUserMessage: { clientId: 't1', content: '/skill:polish 精简一下' },
+      });
+      const firstOutgoing = vi.mocked(first.session.send).mock.calls[0]?.[0] as { type: 'user'; content: string };
+      expect(firstOutgoing.content.startsWith('/skill:polish 精简一下\n\n')).toBe(true);
+      expect(firstOutgoing.content).toContain('[话题说明]');
+      expect(firstOutgoing.content).not.toContain('[客户端说明]');
+
+      await first.transaction.sendToAgentAccepted('session-1', { type: 'user', content: '再短一半' }, undefined, {
+        sourceDevice: phone,
+        persistUserMessage: { clientId: 't2', content: '再短一半' },
+      });
+      const secondOutgoing = vi.mocked(first.session.send).mock.calls[1]?.[0] as { type: 'user'; content: string };
+      expect(secondOutgoing.content).toContain('[客户端说明]');
+      expect(secondOutgoing.content).not.toContain('[话题说明]');
+      expect(secondOutgoing.content.endsWith('\n\n再短一半')).toBe(true);
+
+      const second = setupAcpThread({
+        extraDeps: {
+          readHostDeviceIdentity: vi.fn(() => host),
+          readTaskSource: vi.fn(async () => 'side-chat'),
+        },
+      });
+      await second.transaction.sendToAgentAccepted('session-1', { type: 'user', content: '先总结一下' }, undefined, {
+        sourceDevice: phone,
+        persistUserMessage: { clientId: 'r1', content: '先总结一下' },
+      });
+      const ordinaryFirst = vi.mocked(second.session.send).mock.calls[0]?.[0] as { type: 'user'; content: string };
+      expect(ordinaryFirst.content.startsWith('[话题说明]')).toBe(true);
+      expect(ordinaryFirst.content.endsWith('\n\n先总结一下')).toBe(true);
+
+      await second.transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/cindy-plugin-github:pr 再润色' }, undefined, {
+        sourceDevice: phone,
+        persistUserMessage: { clientId: 'r2', content: '/cindy-plugin-github:pr 再润色' },
+      });
+      expect(vi.mocked(second.session.send).mock.calls[1]?.[0]).toEqual({
+        type: 'user',
+        content: '/cindy-plugin-github:pr 再润色',
+      });
+
+      await second.transaction.sendToAgentAccepted('session-1', { type: 'user', content: '继续' }, undefined, {
+        sourceDevice: phone,
+        persistUserMessage: { clientId: 'r3', content: '继续' },
+      });
+      expect(vi.mocked(second.session.send).mock.calls[2]?.[0]).toEqual({
+        type: 'user',
+        content: '继续',
+      });
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it('retries uncommitted bot-thread context after a failed ACP skill dispatch', async () => {
+    try {
+      const { session, transaction } = setupAcpThread();
+      vi.mocked(session.send).mockRejectedValueOnce(new Error('transient send failure'));
+      await expect(
+        transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/skill:polish 润色' }),
+      ).rejects.toThrow('transient send failure');
+
+      await transaction.sendToAgentAccepted('session-1', { type: 'user', content: '/skill:polish 润色' });
+      const retryOutgoing = vi.mocked(session.send).mock.calls[1]?.[0] as { type: 'user'; content: string };
+      expect(retryOutgoing.content.startsWith('/skill:polish 润色\n\n')).toBe(true);
+      expect(retryOutgoing.content).toContain('[话题说明]');
+    } finally {
+      clearCurrentDbClient();
+    }
+  });
+
+  it('preserves parent image materialization, permission isolation, owner check, deleted anchor, truncation, and multi-block user input', async () => {
+    const tempDir = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-acp-thread-img-'));
+    try {
+      const imgPath = path.join(tempDir, 'chart.png');
+      await attachmentFs.writeFile(imgPath, Buffer.from('png-bytes'));
+      const allowedUrl = 'xdt-image://root-session-1/chart.png';
+      const deniedUrl = 'xdt-image://other-session/secret.png';
+      const preparedImage = { type: 'image', path: imgPath, mimeType: 'image/png', managedUrl: allowedUrl };
+      const prepareSendUserMessage = vi.fn(async (_sid: string, msg: unknown) => {
+        const content = typeof msg === 'object' && msg && 'content' in msg ? (msg as { content: unknown }).content : null;
+        if (Array.isArray(content) && content[0]?.path === allowedUrl) {
+          return { type: 'user' as const, content: [preparedImage] };
+        }
+        return msg as { type: 'user'; content: string };
+      });
+
+      const withImages = setupAcpThread({
+        parentText: '附带图表的父回复，注意 /plan 不会被误触发',
+        imageUrls: [allowedUrl, deniedUrl],
+        extraDeps: { prepareSendUserMessage },
+      });
+      await withImages.transaction.sendToAgentAccepted('session-1', {
+        type: 'user',
+        content: [{ type: 'image', path: '/tmp/user-shot.png' }, { type: 'text', text: '/skill:polish 结合图表分析' }],
+      });
+      const blockOutgoing = vi.mocked(withImages.session.send).mock.calls[0]?.[0] as {
+        type: 'user';
+        content: Array<{ type: string; text?: string; path?: string; managedUrl?: string }>;
+      };
+      expect(blockOutgoing.content[0]).toEqual({ type: 'image', path: '/tmp/user-shot.png' });
+      expect(blockOutgoing.content[1]).toEqual({ type: 'text', text: '/skill:polish 结合图表分析' });
+      expect(blockOutgoing.content[2]).toEqual(preparedImage);
+      expect(blockOutgoing.content[3]?.text).toContain('[话题说明]');
+      expect(blockOutgoing.content[3]?.text).toContain('注意 plan 不会被误触发');
+      expect(blockOutgoing.content[3]?.text).toContain('部分背景图片未随本轮送达。');
+      expect(prepareSendUserMessage).not.toHaveBeenCalledWith('session-1', {
+        type: 'user',
+        content: [{ type: 'image', path: deniedUrl }],
+      });
+
+      const deletedAnchor = setupAcpThread({ parentText: null });
+      await deletedAnchor.transaction.sendToAgentAccepted('session-1', {
+        type: 'user',
+        content: '/skill:polish 总结父消息',
+      });
+      const deletedOutgoing = vi.mocked(deletedAnchor.session.send).mock.calls[0]?.[0] as { type: 'user'; content: string };
+      expect(deletedOutgoing.content.startsWith('/skill:polish 总结父消息\n\n')).toBe(true);
+      expect(deletedOutgoing.content).toContain('已不可用(可能已被删除)');
+
+      const truncatedAnchor = setupAcpThread({ parentText: '长'.repeat(4_050) });
+      await truncatedAnchor.transaction.sendToAgentAccepted('session-1', {
+        type: 'user',
+        content: '/skill:polish 提炼要点',
+      });
+      const truncatedOutgoing = vi.mocked(truncatedAnchor.session.send).mock.calls[0]?.[0] as { type: 'user'; content: string };
+      expect(truncatedOutgoing.content).toContain('\n…(后文已省略)');
+      expect(truncatedOutgoing.content).not.toContain('长'.repeat(4_001));
+
+      const ownerChanged = setupAcpThread();
+      ownerChanged.readBotThreadNote.mockImplementationOnce(async () => {
+        const snapshot = ownerChanged.note;
+        setCurrentDbClient({ drizzle: {} } as unknown as DbClient, 'other-owner');
+        return snapshot;
+      });
+      await expect(
+        ownerChanged.transaction.sendToAgentAccepted('session-1', {
+          type: 'user',
+          content: '/skill:polish 润色',
+        }),
+      ).rejects.toThrow('OWNER_CHANGED');
+      expect(ownerChanged.session.send).not.toHaveBeenCalled();
+    } finally {
+      clearCurrentDbClient();
+      await attachmentFs.rm(tempDir, { recursive: true, force: true });
     }
   });
 });

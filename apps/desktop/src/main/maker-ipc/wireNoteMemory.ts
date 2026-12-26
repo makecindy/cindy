@@ -92,10 +92,15 @@ export function createWireNoteMemory(): WireNoteMemory {
           if (remote) lastDeviceWasRemote.add(sessionId);
           else if (opts?.confirmedLocal) lastDeviceWasRemote.delete(sessionId);
           if (compactEpochOf(sessionId) !== compactVersion) return;
+          const previousCommitted = lastSent.get(sessionId);
           const next = new Map<RepeatableWireNoteKind, string | null>();
-          for (const kind of KINDS) next.set(kind, notes[kind] ?? null);
-          if (remote == null && !opts?.confirmedLocal) {
-            next.set('client-environment', lastSent.get(sessionId)?.get('client-environment') ?? null);
+          for (const kind of KINDS) {
+            next.set(kind, notes[kind] !== undefined ? notes[kind]! : (previousCommitted?.get(kind) ?? null));
+          }
+          if (remote == null && opts?.confirmedLocal) {
+            next.set('client-environment', null);
+          } else if (remote == null && !opts?.confirmedLocal) {
+            next.set('client-environment', previousCommitted?.get('client-environment') ?? null);
           }
           lastSent.set(sessionId, next);
         },

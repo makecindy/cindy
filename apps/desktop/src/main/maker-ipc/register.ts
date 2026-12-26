@@ -1453,6 +1453,7 @@ import { approveSavedTeamBatch, startOrcaTeamWithPermissionGate } from './orcaSt
 import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
+  createAcpSkillCommandMatcher,
   createMakerSendTransaction,
   isSubscriptionAccountUnavailableError,
   liveSharedNativeId,
@@ -25342,6 +25343,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readTaskSource: readSessionSource,
     readReplyQuoteNote,
     readBotThreadNote: readBotDmThreadContextNote,
+    isAcpSkillCommand: createAcpSkillCommandMatcher((session) =>
+      maker.listAgentSkills('acp', { workingDir: session.workDir, sessionId: session.id }),
+    ),
     readInputHandoffOwnerNote: (sessionId) =>
       getDeviceLinkInvokeContext()?.sharedTask ? null : (getInputHandoffService()?.ownerMessageNote(sessionId) ?? null),
     inputHandoffOwnerNoteDelivered: (sessionId) => getInputHandoffService()?.ownerMessageNoteDelivered(sessionId),

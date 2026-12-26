@@ -18,7 +18,7 @@ import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatRepl
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
-import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { createAcpSkillCommandMatcher, createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
@@ -1278,6 +1278,9 @@ export function createTurnExecutor(deps) {
     broadcastSessionCreated: id => deps.hub.publish({ type: 'session_changed', sessionId: id }),
     readReplyQuoteNote,
     readBotThreadNote: readBotDmThreadContextNote,
+    isAcpSkillCommand: createAcpSkillCommandMatcher(session =>
+      deps.getMaker?.()?.listAgentSkills('acp', { workingDir: session.workDir, sessionId: session.id }) ?? Promise.resolve({ skills: [] }),
+    ),
     prepareSendUserMessage: deps.prepareUserMessage ?? prepareHostUserMessage,
     captureCindyLearnInvocation: deps.captureCindyLearnInvocation ?? createHostLearnInvocationCapture({ getMaker: deps.getMaker }),
     createDbMessage: async (id, message, options) => {

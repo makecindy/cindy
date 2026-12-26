@@ -117,7 +117,8 @@ import {
   turnClassicalStyleFromSendOpts,
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
-import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
+import { leadingSlashInvocation } from '@cindy/maker-shared';
+import { appendPrivateChatContext, prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
 import { setSendToSessionLockStage } from './sendToSessionLock.js';
 import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
@@ -363,6 +364,7 @@ export interface MakerSendTransactionSession {
   hasPendingAsyncQuestions?(): boolean;
   hasAcceptedMcpServer?(name: string): boolean | undefined;
   getPluginEngineCommandNames?(): readonly string[];
+  canExpandPluginEngineSkillInvocation?(): boolean;
   hasRecyclableProjectResourceDrift?(): boolean;
   send(message: UserMessage | string, opts?: SessionSendOptions): Promise<SessionSendResult>;
 }
@@ -560,6 +562,7 @@ export interface MakerSendTransactionDeps {
   readTaskSource?(sessionId: string): Promise<string | null>;
   readReplyQuoteNote?(sessionId: string, persistedContent: string | undefined): Promise<PrivateChatContext | null>;
   readBotThreadNote?(sessionId: string): Promise<PrivateChatContext | null>;
+  isAcpSkillCommand?(session: MakerSendTransactionSession, commandName: string): Promise<boolean>;
   readInputHandoffOwnerNote?(sessionId: string): string | null;
   inputHandoffOwnerNoteDelivered?(sessionId: string): void;
   planRepeatableWireNotes?(
@@ -584,6 +587,73 @@ export interface MakerSendTransaction {
   ): Promise<void>;
   prewarmSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
   hydrateActiveOrcaSession(sessionId: string, createOpts: CreateOpts): Promise<boolean>;
+}
+
+const ACP_EXPLICIT_SKILL_PREFIX_RE = /^(?:skill|cindy|cindy-plugin-[^\s:/]+):(?=\S+$)/i;
+
+function parseAcpSlashSkillCandidate(
+  message: HandoffWireMessage,
+): { name: string; hasExplicitSkillPrefix: boolean } | null {
+  if (isPureControlSlashCommand(message)) return null;
+  let openingText: string | null = null;
+  let hasOtherUserContent = false;
+  if (typeof message === 'string') {
+    openingText = message;
+  } else if (typeof message.content === 'string') {
+    openingText = message.content;
+  } else if (Array.isArray(message.content)) {
+    const openingIndex = message.content.findIndex(
+      (part) =>
+        (part.type === 'text' || part.type === 'input_text' || part.type === 'output_text')
+        && typeof part.text === 'string',
+    );
+    if (openingIndex < 0) return null;
+    openingText = message.content[openingIndex]!.text as string;
+    hasOtherUserContent = message.content.some(
+      (part, index) =>
+        index !== openingIndex
+        && (part.type === 'text' || part.type === 'input_text' || part.type === 'output_text'
+          ? typeof part.text === 'string' && part.text.trim().length > 0
+          : true),
+    );
+  }
+  if (openingText === null) return null;
+  const leading = leadingSlashInvocation(openingText);
+  if (!leading) return null;
+  const hasUserRequest = openingText.slice(leading.end).trim().length > 0 || hasOtherUserContent;
+  if (!hasUserRequest) return null;
+  return {
+    name: leading.name,
+    hasExplicitSkillPrefix: ACP_EXPLICIT_SKILL_PREFIX_RE.test(leading.name),
+  };
+}
+
+export function createAcpSkillCommandMatcher(
+  listSkills: (session: Pick<MakerSendTransactionSession, 'id' | 'workDir'>) => Promise<{
+    skills: ReadonlyArray<{
+      name: string;
+      runtimeCommandName?: string;
+      path?: string;
+      enabled?: boolean;
+    }>;
+  }>,
+): (session: MakerSendTransactionSession, commandName: string) => Promise<boolean> {
+  return async (session, commandName) => {
+    if (session.agentKind !== 'acp' || session.remoteHostId) return false;
+    if (session.canExpandPluginEngineSkillInvocation?.() !== true) return false;
+    const wanted = commandName.trim().toLowerCase();
+    if (!wanted) return false;
+    const { skills } = await listSkills(session);
+    return skills.some(
+      (skill) =>
+        skill.enabled !== false
+        && Boolean(skill.path?.trim())
+        && (
+          skill.name.trim().toLowerCase() === wanted
+          || skill.runtimeCommandName?.trim().toLowerCase() === wanted
+        ),
+    );
+  };
 }
 
 export function liveSharedNativeId(session: Pick<MakerSendTransactionSession,
@@ -2112,7 +2182,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : withReplyQuoteNote;
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
       const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
-      const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && !so.origin && isDeviceInputSource(so.persistUserMessage)
+      const deviceInput = allowsEnvironmentNotes && so[DEVICE_INPUT_ORIGIN] !== 'unknown' && !so.origin && isDeviceInputSource(so.persistUserMessage)
         && !so.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] && !so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && !so[MCP_APP_MESSAGE_GUARD];
       const mobileClientNote = allowsEnvironmentNotes && deviceInput
@@ -2135,17 +2205,34 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             classicalStyle: turnClassicalStyleFromSendOpts(so, deps.getMainClassicalStyle()),
           })
         : null;
-      const botThreadNote = allowsEnvironmentNotes
+      const acpSkillBotThreadCandidate = !allowsEnvironmentNotes
+        && sess.agentKind === 'acp'
+        && sess.canExpandPluginEngineSkillInvocation?.() === true
+        ? parseAcpSlashSkillCandidate(normalized as HandoffWireMessage)
+        : null;
+      const rawBotThreadNote = allowsEnvironmentNotes || acpSkillBotThreadCandidate
         ? ((await deps.readBotThreadNote?.(sessionId).catch(() => null)) ?? null)
         : null;
-      const repeatableNotes: RepeatableWireNotes = {
-        'side-chat': allowsEnvironmentNotes && taskSource === 'side-chat'
-          ? SIDE_CHAT_CONTEXT : null,
-        'bot-thread': botThreadNote ? JSON.stringify([botThreadNote.text, botThreadNote.imageUrls]) : null,
-        'client-environment': mobileClientNote,
-        'cindy-make': cindyMakeNote,
-      };
-      using wireNotePlan = allowsEnvironmentNotes
+      const appendBotThreadNote = Boolean(
+        rawBotThreadNote
+        && acpSkillBotThreadCandidate
+        && (
+          acpSkillBotThreadCandidate.hasExplicitSkillPrefix
+          || await deps.isAcpSkillCommand?.(sess, acpSkillBotThreadCandidate.name).catch(() => false) === true
+        ),
+      );
+      const botThreadNote = allowsEnvironmentNotes || appendBotThreadNote ? rawBotThreadNote : null;
+      const repeatableNotes: RepeatableWireNotes = allowsEnvironmentNotes
+        ? {
+            'side-chat': taskSource === 'side-chat' ? SIDE_CHAT_CONTEXT : null,
+            'bot-thread': botThreadNote ? JSON.stringify([botThreadNote.text, botThreadNote.imageUrls]) : null,
+            'client-environment': mobileClientNote,
+            'cindy-make': cindyMakeNote,
+          }
+        : {
+            'bot-thread': botThreadNote ? JSON.stringify([botThreadNote.text, botThreadNote.imageUrls]) : null,
+          };
+      using wireNotePlan = allowsEnvironmentNotes || appendBotThreadNote
         ? (await deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {
             force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local',
           }) ?? null)
@@ -2170,7 +2257,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, plannedNotes['side-chat']);
       }
       if (plannedNotes['bot-thread'] && botThreadNote) {
-        outgoing = await prependPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, deps.prepareSendUserMessage);
+        outgoing = appendBotThreadNote
+          ? await appendPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, deps.prepareSendUserMessage)
+          : await prependPrivateChatContext(outgoing as HandoffWireMessage, botThreadNote, sessionId, deps.prepareSendUserMessage);
       }
       const pendingOwnerNote = deps.readInputHandoffOwnerNote?.(sessionId) ?? null;
       const inputHandoffOwnerNote = allowsEnvironmentNotes ? pendingOwnerNote : null;

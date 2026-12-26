@@ -6,6 +6,7 @@ import { listHostedPluginEngineSkills } from './hosted-skills.js';
 import { AcpAgent } from './acp-agent.js';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { LOCAL_AGENT_CLIENT } from '../base-agent.js';
+import { Session } from '../../session.js';
 
 const silentLogger = {
   trace: () => {},
@@ -279,6 +280,7 @@ describe('listHostedPluginEngineSkills', () => {
       },
     });
     try {
+      expect(handle.canExpandPluginEngineSkillInvocation?.()).toBe(allowed);
       await handle.send({ type: 'user', content: '/poteto-mode align check this' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
       expect(hostSkills).not.toHaveBeenCalled();
@@ -340,12 +342,56 @@ describe('listHostedPluginEngineSkills', () => {
       },
     });
     try {
+      expect(handle.canExpandPluginEngineSkillInvocation?.()).toBe(false);
       await handle.send({ type: 'user', content: '/poteto-mode hi' });
       await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
       const blocks = fake.prompts[0]!.params.prompt as Array<{ text: string }>;
       expect(blocks).toEqual([{ type: 'text', text: '/poteto-mode hi' }]);
     } finally {
       await handle.close();
+    }
+  });
+
+  it('reports skill expansion eligibility accurately through Session for isolated vs non-isolated ACP companions', async () => {
+    const workDir = await makeTempDir('cindy-acp-companion-skill-gate-');
+    const policy = { mode: 'allowlist' as const, configured: [], catalog: [] };
+    for (const [projectContext, expected] of [[false, false], [true, true]] as const) {
+      const fake = createFakeTransport();
+      const engine = new AcpAgent({
+        auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        endpoints: { connect: async () => fake.transport },
+      });
+      const handle = await engine.startSession({
+        workingDir: workDir,
+        model: '',
+        providerId: 'acp-plugin:antigravity:agy',
+        botRuntimeProfile: {
+          botId: 'mika',
+          profileVersion: 1,
+          ...(projectContext ? { projectContext: true } : {}),
+          skillPolicy: policy,
+          mcpPolicy: policy,
+          toolsetPolicy: policy,
+        },
+      });
+      const session = new Session({
+        id: `companion-${String(projectContext)}`,
+        workDir,
+        agentKind: 'acp',
+        handle,
+        capabilities: handle.negotiatedCapabilities ?? engine.capabilities,
+        logger: silentLogger,
+      });
+      try {
+        expect(handle.canExpandPluginEngineSkillInvocation?.()).toBe(expected);
+        expect(session.canExpandPluginEngineSkillInvocation()).toBe(expected);
+      } finally {
+        await session.close();
+      }
     }
   });
 });

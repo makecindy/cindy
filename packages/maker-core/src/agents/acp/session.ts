@@ -1306,6 +1306,10 @@ export class AcpSession {
     return [...this.commandNames];
   }
 
+  canExpandPluginEngineSkillInvocation(): boolean {
+    return this.expandSlashInvocation !== undefined;
+  }
+
   hasAcceptedMcpServer(name: string): boolean {
     return this.acceptedMcpServers.includes(name);
   }
