@@ -63,7 +63,7 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { SessionStackActions, SessionStackHeader } from '@/session/SessionStackHeader';
 import { HomeNewTaskButton } from '@/session/HomeNewTaskButton';
-import { RecentMessageHistories, MessageHistoryOverlay } from '@/session/RecentMessageHistories';
+import { RecentMessageHistories, MessageHistoryOverlay, messageHistoryOverlayStaysMounted } from '@/session/RecentMessageHistories';
 import { confirmRestoredSession, isRestoringSession } from '@/session/mobileSessionResume';
 import { useViewedSession } from '@/session/useViewedSession';
 import { rememberRecentTask } from '@/session/recentTasks';
@@ -172,6 +172,7 @@ import {
 } from 'expo-audio';
 import { renderConversationShareHtmlToPng } from 'xdt-screenshot-monitor';
 import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS, stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useTaskLiveScreens } from '@/remote-desktop/useTaskLiveScreens';
 import { liveScreenParam } from '@/remote-desktop/liveScreen';
 import { memo, forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type RefObject, type SetStateAction } from 'react';
@@ -1082,6 +1083,8 @@ import {
   type RewindPreviewState,
 } from '@/session/rewindPreview';
 import { useTaskPluginShortcuts } from '@/plugins/useTaskPluginShortcuts';
+import { OpenTaskPluginShortcut } from '@/plugins/openTaskPluginShortcut';
+import { MinimizedPlayBar } from '@/plugins/MinimizedPlayBar';
 import { useTaskShortcuts, shortcutTestId, type TaskShortcut } from '@/session/taskShortcuts';
 import { taskShortcutIcon } from '@/session/taskShortcutIcon';
 import {
@@ -3673,7 +3676,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const canUsePluginShortcuts = canUseLiveScreens && !isDeviceAccessRevoked
     && !isScopedPeer(deviceId) && !sessionManagedByHost;
   const taskLiveScreens = useTaskLiveScreens(deviceId, sessionId, liveScreensFocused && canUseLiveScreens);
-  const taskPlugins = useTaskPluginShortcuts({ deviceId, sessionId, enabled: liveScreensFocused && canUsePluginShortcuts });
+  const taskPlugins = useTaskPluginShortcuts({ deviceId, sessionId, enabled: canUsePluginShortcuts,
+    keepMinimized: messageHistoryOverlayStaysMounted });
   const taskTools = useTaskShortcuts(shortcutScope, !canOpenTaskTools ? [] : [
     {
       id: 'remoteDesktop', label: t('remoteDesktop.title'), icon: 'desktop',
@@ -12186,6 +12190,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               readSwitchOfferProviders: () => switchOfferCatalogProviders(offer, switchOfferScope, liveSwitchOfferRef.current),
               isSwitchOfferCurrent: () => switchOfferStillCurrent(offer, switchOfferScope, liveSwitchOfferRef.current),
             },
+            modelSelectionCapabilityReader(deviceId, loadComposerAgentCapabilities),
           );
       if (!applied || liveSwitchOfferRef.current.accountGeneration !== accountGeneration) return;
       await maker.bindModelGroupSession({
@@ -12216,7 +12221,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, updateSafetyRefusalEpisode, currentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     auth.accountGeneration, switchOfferScope, tailBannerBusy,
-    continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
+    continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError,
+    deviceId, loadComposerAgentCapabilities]);
   const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
     ? `${activeSessionModelGroupBinding.selection.type}:${activeSessionModelGroupBinding.selection.id}`
     : null;
@@ -13838,7 +13844,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const companionHeaderShown = companionChat && !!companionResource && !shareSelectionActive;
   const headerNode = (
     <>
-    <Stack.Screen options={{ gestureEnabled: stackGestureEnabled }} />
+    <Stack.Screen options={stackGestureOptions(stackGestureEnabled)} />
     {companionHeaderShown ? (
         <>
       {horizontalSystemHeader || adaptiveWindow.barEdge !== 'none' ? null : (
@@ -13948,6 +13954,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         rateStartedAt={remoteSessionRunStatus.startedAt}
         streaming={isSessionStreaming}
         tokenUsage={composerActivityTokenUsage}
+        agentKind={currentSession?.agentKind}
         outputTokens={remoteSessionRunStatus.outputTokens}
         generationDurationMs={remoteSessionRunStatus.generationDurationMs}
         generationReliable={remoteSessionRunStatus.generationReliable}
@@ -14894,6 +14901,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   bottomInset={androidFrostedComposer ? 0 : bottomOverlayHeight}
                   interactive={!sessionListDrawerOverlayMounted}>
 
+                <OpenTaskPluginShortcut.Provider value={taskPlugins.open}>
                 <SessionPluginCallProvider value={canUseComposer && !isSharedTaskPeer(deviceId) ? callAnswerPlugin : null}>
                 <SessionGestureLockProvider value={setAnswerGestureLock}>
                 <SessionQuickSendProvider value={canUseComposer ? quickSendText : null}>
@@ -15116,6 +15124,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 </SessionQuickSendProvider>
                 </SessionGestureLockProvider>
                 </SessionPluginCallProvider>
+                </OpenTaskPluginShortcut.Provider>
                 </RecentMessageHistories>
               ) : null}
 
@@ -15304,6 +15313,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </RenderDiagnosticBoundary>
           ) : null}
 
+          {taskPlugins.minimized ? (
+            <MinimizedPlayBar {...taskPlugins.minimized}
+              style={{ marginHorizontal: composerTouchLayout.composerPaddingHorizontal }} />
+          ) : null}
           {shareSelectionActive ? null : sessionOperationLayout.composerSlot === 'pending-interaction' ? (
             companionInlineInteraction ? null : (
             <RenderDiagnosticBoundary key="pending-interaction" name="session-interaction">
@@ -16160,7 +16173,7 @@ function SessionHeaderBar({
         ]}
         testID="session.summary"
       >
-        <Stack.Screen options={{ headerShown: false }} />
+        <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />
         {shareSelectAllNode}
       </View>
     );
@@ -17615,6 +17628,7 @@ function ComposerActivityStatus({
   rateStartedAt = startedAt,
   streaming = false,
   tokenUsage,
+  agentKind,
   outputTokens: reportedOutputTokens,
   generationDurationMs: reportedGenerationDurationMs,
   generationReliable: reportedGenerationReliable,
@@ -17636,6 +17650,7 @@ function ComposerActivityStatus({
   rateStartedAt?: number | null;
   streaming?: boolean;
   tokenUsage: number;
+  agentKind?: string | null;
   outputTokens: number;
   generationDurationMs: number;
   generationReliable: boolean;
@@ -17724,6 +17739,11 @@ function ComposerActivityStatus({
       && generationDurationMs > 0));
   const rateText = rateValue ? t('session.screen.tokenRate', { rate: rateValue }) : null;
   const showUsageMeta = !showElapsedOnly && (Boolean(rateText) || tokenUsage > 0);
+  const showTokenCount = !showElapsedOnly && tokenUsage > 0 && !rateText
+    && (!inline || (!compact && !canShowRateDetails));
+  const tokenCountHint = showTokenCount && agentKind === 'cc'
+    ? t('session.screen.claudeTokenCountHint')
+    : undefined;
   const usageMeta = (
     <View style={[pillStyles.composerActivityPill, styles.composerActivityMeta]}>
       <BlurBackdrop intensity={FLOATING_CHROME_BLUR_INTENSITY} overlayColor={composerActivityPillOverlayColor(colors)} style={pillStyles.composerActivityPillBackdrop} />
@@ -17782,6 +17802,8 @@ function ComposerActivityStatus({
         measuredAverage={tokenSpeed?.measurement?.average}
         generationDurationMs={generationDurationMs}
         generationReliable={(tokenSpeed ? true : generationReliable) && !showElapsedOnly}
+        tokenCountHint={tokenCountHint}
+        tokenCountText={tokenText}
         label={[label, attempt ?? elapsedText, rateText, showUsageMeta && tokenUsage > 0 && tokenA11yText].filter(Boolean).join(' · ')}
       >
         <View style={styles.composerProgressLine} testID="session.composerActivityStatus">
@@ -17818,6 +17840,8 @@ function ComposerActivityStatus({
         measuredAverage={tokenSpeed?.measurement?.average}
         generationDurationMs={generationDurationMs}
         generationReliable={(tokenSpeed ? true : generationReliable) && !showElapsedOnly}
+        tokenCountHint={tokenCountHint}
+        tokenCountText={tokenText}
         label={showUsageMeta ? `${elapsedText} · ${rateText ?? tokenA11yText}` : elapsedText}
       >
         {usageMeta}

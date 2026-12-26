@@ -424,6 +424,7 @@ interface SessionState {
   pendingTranspondTokenRate: number | null;
   pendingTranspondFinals: number;
   relayedTurn: boolean;
+  mirrorLocalTurn: boolean;
   suppressChannelOutput?: boolean;
   finalRouteCurrent?: () => Promise<boolean>;
   replyInputBound?: boolean;
@@ -538,7 +539,7 @@ export interface ImTurnRunner {
   attachSessionOutput(
     session: MakerSession,
     userId: string,
-    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; finalRouteCurrent?: () => Promise<boolean>; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
+    route?: { attached: boolean; scopeKey?: string; nativeChannel?: boolean; companionChannel?: boolean; mirrorLocal?: boolean; finalRouteCurrent?: () => Promise<boolean>; replyInputBound?: boolean; replyRequest?: ChannelReplyRequest },
     source?: ChannelTurnSource,
   ): void;
   noteChannelTurnSource(session: MakerSession, source: ChannelTurnSource | undefined, request?: ChannelReplyRequest): boolean;
@@ -3466,6 +3467,7 @@ export function createTurnRunner(
       pendingTranspondTokenRate: null,
       pendingTranspondFinals: 0,
       relayedTurn: false,
+      mirrorLocalTurn: false,
     };
     sessionStates.set(row.id, state);
 
@@ -3767,6 +3769,8 @@ export function createTurnRunner(
           transpondScheduledEvent(state, event);
         }
         if (isProductTurnDoneEvent(event) || isTerminalAgentErrorEvent(event)) {
+          if (state.mirrorLocalTurn) state.finalRouteCurrent = undefined;
+          state.mirrorLocalTurn = false;
           state.relayedTurn = false;
           updateReplyMediaScope(state);
           maybeDispatchNextQueued(state, userId);
@@ -4264,6 +4268,7 @@ export function createTurnRunner(
   }
 
   function transpondScheduledEvent(state: SessionState, event: AgentEvent): void {
+    if (state.mirrorLocalTurn && event.type !== 'text' && event.type !== 'done' && event.type !== 'error') return;
     if (event.type === 'status') {
       if (state.scheduledTranspond) {
         applyStatusTokenRate(state.scheduledTranspond.activity, event.data);
@@ -4352,6 +4357,14 @@ export function createTurnRunner(
       }
       case 'done':
         if ((event.data as { silentStop?: boolean } | null)?.silentStop === true) {
+          if (state.mirrorLocalTurn) {
+            state.scheduledTranspond = null;
+            clearSilentStopSettleWait(t);
+            clearTranspondTicker(t);
+            clearRunningIndicators(t.activity);
+            t.streamingHandle?.close();
+            return;
+          }
           waitForSilentStopSettled(state, t, (reason) => {
             if (state.scheduledTranspond !== t) return;
             void finalizeTranspond(
@@ -4382,6 +4395,7 @@ export function createTurnRunner(
     const deliveryGeneration = captureImAccountGeneration();
     const t = state.scheduledTranspond;
     if (!t) return;
+    const mirrorLocal = state.mirrorLocalTurn;
     state.scheduledTranspond = null;
     const silenced = !errMsg && state.botLane !== 'channel' &&
       isSilencedTurnEvent(state.makerSession.id, completion ?? { turnOrigin: t.origin });
@@ -4399,6 +4413,27 @@ export function createTurnRunner(
     const completionPlan = completionData?.plan;
     if (Array.isArray(completionPlan)) applyPlanTerminalSnapshot(t.activity, completionPlan);
     try {
+      if (mirrorLocal) {
+        if (errMsg || aborted) return;
+        const body = composeOutboundBody(t.buffer, true).trim();
+        if (!body) return;
+        const peerId = state.userId;
+        const threadTs = state.scopeKey;
+        if (sessionStates.get(state.makerSession.id) !== state) return;
+        if (t.finalRouteCurrent && !(await t.finalRouteCurrent())) return;
+        if (sessionStates.get(state.makerSession.id) !== state) return;
+        try {
+          const sent = await im.sendMarkdownText(peerId, body, { threadTs });
+          if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;
+        } catch (error) {
+          const code = error && typeof error === 'object' && 'code' in error
+            && typeof (error as { code?: unknown }).code === 'string'
+            && /^[A-Za-z0-9_.:-]{1,64}$/.test((error as { code: string }).code)
+            ? (error as { code: string }).code : 'SEND_FAILED';
+          log.warn(`mirrored local reply send failed (non-fatal): ${code}`);
+        }
+        return;
+      }
       if (silenced && !t.streamingHandlePromise) return;
       if (t.planHistoryReady) await t.planHistoryReady;
       if (sessionStates.get(state.makerSession.id) !== state) return;
@@ -4504,12 +4539,13 @@ export function createTurnRunner(
       else if (structuredTranspondPlan) await handle.finalize(body, { plan: structuredTranspondPlan });
       else await handle.finalize(body);
     } catch (err) {
-      if (deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
+      if (!mirrorLocal && deliveryGeneration !== null && isImAccountGenerationCurrent(deliveryGeneration) &&
           sessionStates.get(state.makerSession.id) === state) {
         try { await adapter.reportDeliveryFailure?.(state.makerSession.id); }
         catch { log.warn('channel delivery failure notice could not be persisted'); }
       }
-      log.warn(
+      if (mirrorLocal) log.warn('mirrored local reply finalize failed (non-fatal)');
+      else log.warn(
         `transpond finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
@@ -6743,11 +6779,15 @@ export function createTurnRunner(
   return {
     attachSessionOutput: (session, userId, route, source) => {
       const existing = sessionStates.get(session.id);
+      const mirrorLocal = route?.mirrorLocal === true;
       if (existing) {
+        if (mirrorLocal && (existing.queue.length > 0 || existing.scheduledTranspond ||
+            existing.pendingTranspondFinals > 0)) return;
         const changesDestination = existing.userId !== userId ||
           ((route?.attached || route?.replyInputBound || route?.nativeChannel || route?.companionChannel) && existing.scopeKey !== route.scopeKey);
         if (changesDestination && (existing.scheduledTranspond || existing.pendingTranspondFinals > 0 ||
             existing.queue.length > 0 || existing.makerSession.isTurnRunning({ excludePreparingSend: true }))) {
+          if (mirrorLocal) return;
           throw new ChannelReplyUnavailableError();
         }
         existing.finalRouteCurrent = route?.finalRouteCurrent;
@@ -6756,7 +6796,8 @@ export function createTurnRunner(
         existing.replyInputBound = route?.replyInputBound === true;
         existing.replyInputRequest = route?.replyRequest;
         existing.replyInputGeneration = route?.replyInputBound ? captureImAccountGeneration() : undefined;
-        existing.relayedTurn = isRelayedChannelTurnSource(source);
+        existing.mirrorLocalTurn = mirrorLocal;
+        existing.relayedTurn = isRelayedChannelTurnSource(source) || mirrorLocal;
         const userChanged = existing.userId !== userId;
         if (route?.nativeChannel) {
           existing.preserveSessionConfig = false;
@@ -6810,7 +6851,8 @@ export function createTurnRunner(
         scheduledTranspond: null,
         pendingTranspondTokenRate: null,
         pendingTranspondFinals: 0,
-        relayedTurn: isRelayedChannelTurnSource(source),
+        relayedTurn: isRelayedChannelTurnSource(source) || mirrorLocal,
+        mirrorLocalTurn: mirrorLocal,
       };
       sessionStates.set(session.id, state);
       state.unsubscribers.push(session.onEvent(handleEventFor(session.id, userId)));
@@ -6834,6 +6876,8 @@ export function createTurnRunner(
           .catch(() => log.warn('provider wake delivery notice could not be persisted'));
       }
       if (source !== 'provider-wake') state.replyRequesterIsOwner = undefined;
+      if (state.mirrorLocalTurn) state.finalRouteCurrent = undefined;
+      state.mirrorLocalTurn = false;
       state.relayedTurn = isRelayedChannelTurnSource(source);
       updateReplyMediaScope(state);
       return true;

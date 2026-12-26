@@ -460,6 +460,26 @@ describe('make_xlsx', () => {
     expect(wb.worksheets.map((w) => w.name)).toEqual(['a_b_c', 'a_b_c_2']);
   });
 
+  it('工作表重名追加后缀时不截断字符，返回的表名能从文件原样读回', async () => {
+    const client = await connect();
+    const prefix = 'A'.repeat(28);
+    const apple = `${prefix}🍎`;
+    const smile = `${prefix}😀`;
+    const fits = `${prefix.slice(1)}🍎`;
+    const names = [apple, apple, smile, smile, fits, fits];
+    const expected = [apple, `${prefix}_2`, smile, `${prefix}_3`, fits, `${fits}_2`];
+    const result = await callTool(client, 'make_xlsx', {
+      sheets: names.map((name, i) => ({ name, rows: [[i + 1]] })),
+      outPath: 'unique-names.xlsx',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.sheets).toEqual(expected.map(name => ({ name, rows: 1 })));
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(result.path as string);
+    expect(wb.worksheets.map(sheet => sheet.name)).toEqual(expected);
+    expect(wb.worksheets.map(sheet => sheet.getCell('A1').value)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
   it('工作表名按 Excel 的大小写不敏感语义去重,保留展示名称', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_xlsx', {

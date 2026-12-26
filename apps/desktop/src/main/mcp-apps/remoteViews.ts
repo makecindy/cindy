@@ -23,6 +23,7 @@ const fileBlockSchema = z.object({
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const documentSchema = z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
+  htmlRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   sdk: z.object({
     source: z.string().max(MCP_APPS_MAX_BYTES),
     addons: z.object({

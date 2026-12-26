@@ -351,7 +351,7 @@ describe('explicit task search', () => {
       const querySpy = vi.spyOn(client, 'query');
       const capped = await searchConversations({ query: '+ wide' });
       expect(capped.poolCapped).toBe(true);
-      expect(querySpy).toHaveBeenCalledTimes(5);
+      expect(querySpy).toHaveBeenCalledTimes(6);
     } finally { clearCurrentDbClient(client); db.close(); }
   });
 
@@ -1275,6 +1275,60 @@ it('matches quoted CJK+Latin prefixes, cloud-history split Chinese without globa
       { remoteVisibleOnly: true },
     );
     expect(greekAliasHit.results.map((item) => item.session.id)).toContain('zh-noise');
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
+it('matches cloud-history multi-block replies whose Latin text is split across blocks in explicit search', async () => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  db.exec("CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content, tokenize='porter unicode61')");
+  const addMsg = (id: string, sessionId: string, content: string, createdAt: number, clientId = id) => {
+    db.prepare('INSERT INTO messages(id,client_id,session_id,role,content,created_at,rewind_at) VALUES(?,?,?,?,?,?,?)')
+      .run(id, clientId, sessionId, 'assistant', content, createdAt, null);
+    db.prepare('INSERT INTO messages_fts(message_id,content) VALUES(?,?)').run(id, cjkSeg(content));
+  };
+  try {
+    insertSearchSession(db, 'cloud-en', 4000, null);
+    insertSearchSession(db, 'cloud-mixed-split', 3900, null);
+    insertSearchSession(db, 'cloud-miss', 3800, null);
+    addMsg(
+      'm-cloud-en',
+      'cloud-en',
+      JSON.stringify([{ type: 'text', text: 'run bui' }, { type: 'text', text: 'ld step' }]),
+      4000,
+      'cloud-history:m-cloud-en',
+    );
+    addMsg(
+      'm-cloud-mixed',
+      'cloud-mixed-split',
+      JSON.stringify([
+        { type: 'text', text: '登' },
+        { type: 'text', text: '录er' },
+        { type: 'text', text: 'ror occurred' },
+      ]),
+      3900,
+      'cloud-history:m-cloud-mixed',
+    );
+    addMsg(
+      'm-cloud-miss',
+      'cloud-miss',
+      JSON.stringify([{ type: 'text', text: 'run bui' }, { type: 'text', text: 'lt step' }]),
+      3800,
+      'cloud-history:m-cloud-miss',
+    );
+
+    const quoted = await searchConversations({ query: '"build"' });
+    expect(quoted.results.map((item) => item.session.id)).toEqual(['cloud-en']);
+
+    const allTokens = await searchConversations({ query: '+ build' });
+    expect(allTokens.results.map((item) => item.session.id)).toEqual(['cloud-en']);
+
+    const mixed = await searchConversations({ query: '"登录err"' });
+    expect(mixed.results.map((item) => item.session.id)).toEqual(['cloud-mixed-split']);
   } finally {
     clearCurrentDbClient(client);
     db.close();
