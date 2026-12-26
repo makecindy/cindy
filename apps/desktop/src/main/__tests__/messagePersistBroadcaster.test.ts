@@ -1777,6 +1777,7 @@ describe('agent task terminal persistence', () => {
   });
 
   it.each([
+    ['completed', 'Background command "echo exit code 9: x" completed (exit code 2))', undefined],
     ['completed', 'Background command "search" completed (exit code 1: No matches found)', 'exit code 1'],
     ['completed', 'Background command "compare" completed (exit code 1: Files differ)', 'exit code 1'],
     ['completed', 'Background command "sync" completed (exit code 0: No files copied (already in sync))', 'exit code 0'],
@@ -1801,6 +1802,21 @@ describe('agent task terminal persistence', () => {
     const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
     expect(replay.completed).toMatchObject([{ kind: 'bash', status, toolUseId }]);
     expect(replay.completed[0].update?.summary).toBe(expected);
+  });
+
+  it('rejects long stopped Bash descriptions without repeatedly scanning exit code suffixes', async () => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    const description = 'exit code 1: '.repeat(6000) + 'exit code 1: (x) '.repeat(6000) + 'exit code 1:' + ' '.repeat(50000);
+    const summary = `Background command "${description}" was stopped`;
+    const start = performance.now();
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'stopped', summary });
+    const elapsed = performance.now() - start;
+    await flushWrites();
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2]).toEqual({
+      agentTaskStatus: 'stopped', backgroundBashResult: { taskId },
+    });
+    expect(elapsed).toBeLessThan(250);
   });
 
   it('does not infer a terminal state from a Bash launch receipt alone', () => {
