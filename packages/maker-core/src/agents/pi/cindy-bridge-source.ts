@@ -265,6 +265,7 @@ const SECRET_ENV_NAMES = new Set<string>([
   PI_BASH_PACKAGE_HOME_ENV,
   MANAGED_RG_PATH_ENV,
   SUBAGENT_RUN_DIR_ENV,
+  'CINDY_PI_CONFIG_HOME_ALIAS',
   'PI_CODING_AGENT_DIR',
   'CINDY_PI_HOSTED',
 ]);
@@ -5251,6 +5252,18 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  // The runtime directory name is random per launch. Show the model the per-task link beside it, so the
+  // prompt (and the provider's cached prefix) survives a restart. Children use another parent directory.
+  // Edit the structured paths: returning a whole systemPrompt makes Pi drop its cache-preserving tool updates.
+  const configHome = process.env.PI_CODING_AGENT_DIR;
+  const configHomeAlias = process.env.CINDY_PI_CONFIG_HOME_ALIAS;
+  if (configHome && configHomeAlias && path.resolve(path.dirname(configHome)) === path.resolve(path.dirname(configHomeAlias))) {
+    const stable = (value: string) => value.replaceAll(path.basename(configHome), path.basename(configHomeAlias));
+    pi.on('before_agent_start', (event: any) => {
+      for (const file of event.systemPromptOptions?.contextFiles ?? []) file.path = stable(file.path);
+      for (const skill of event.systemPromptOptions?.skills ?? []) skill.filePath = stable(skill.filePath);
+    });
+  }
   if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
     && !currentPermissionState().reviewOnly) {
     pi.on('context_with_system', (event: any) => {
@@ -6380,9 +6393,11 @@ export default async function cindyBridge(piApi: any) {
     ) {
       return { block: true, reason: 'Cindy could not verify the real file-write target.' };
     }
+    const agentHomeAlias = process.env.CINDY_PI_CONFIG_HOME_ALIAS;
     const writeInsideAgentHome = agentHomeDir
       && (
         isInsideRoot(targetPath, agentHomeDir)
+        || Boolean(agentHomeAlias && isInsideRoot(targetPath, agentHomeAlias))
         || (writeTargetResolved !== null && isInsideRoot(writeTargetResolved, agentHomeDir))
       );
     const writeInsideSubagentRun = subagentRunDir
