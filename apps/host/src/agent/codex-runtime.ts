@@ -1,4 +1,3 @@
-import { commitRenewedCodexLogin } from './codexRenewedLoginCore.js';
 import { createCodexLocalModelSink } from '../../../desktop/src/main/maker-host/codexLocalModelSink.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
@@ -246,7 +245,6 @@ export function createHostCodexRuntime(options: {
       isProfileHeld: options.isProfileHeld, refusals: heldLogins }),
     isOpenAiSubscriptionProviderId: (...args) => accounts.isOpenAiSubscriptionProviderId(...args),
     recordXaiRateLimitSnapshot: (...args) => usage.recordXaiRateLimitSnapshot(...args),
-    commitRenewedCodexLogin,
   });
   const piWebSocket = createPiSubscriptionWebSocket({
     subscriptionRequestAllowsFast: (...args) => requestPolicy.subscriptionRequestAllowsFast(...args),

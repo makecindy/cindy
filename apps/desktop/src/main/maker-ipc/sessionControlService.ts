@@ -165,6 +165,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionTitle?: string;
       senderMessageClientId?: string;
       replyUnavailable?: true;
+      groupReplyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {

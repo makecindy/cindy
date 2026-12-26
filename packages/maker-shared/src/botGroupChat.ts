@@ -131,7 +131,7 @@ export const BOT_GROUP_CAPABILITY_NOTICE_CODES = [
   'GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE',
   'ATTACHMENTS_DOWNLOAD_FAILED', 'ATTACHMENTS_LIMIT_REACHED', 'ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED',
   'GROUP_ASSISTANT_UNAVAILABLE', 'GROUP_ASSISTANT_DEVICE_REQUIRED', 'GROUP_ASSISTANT_DEVICE_OFFLINE',
-  'READ_ONLY_ENGINE_UNSUPPORTED',
+  'READ_ONLY_ENGINE_UNSUPPORTED', 'CHAT_ONLY_ENGINE_UNSUPPORTED',
 ] as const;
 export type BotGroupCapabilityNoticeCode = typeof BOT_GROUP_CAPABILITY_NOTICE_CODES[number];
 export const BOT_GROUP_PICTURE_AVATAR_KIND = 'image';
@@ -1782,6 +1782,27 @@ export function readGroupRepository(value: unknown): GroupRepository | null {
     return parsed?.kind === 'git' ? parsed : null;
   }
   return null;
+}
+
+export function limitBotGroupTopicTitleEdit(value: string, previous = '', unchangedSuffix?: string): string {
+  const text = value.replace(/[\uD800-\uDFFF]/gu, '');
+  const limit = BOT_GROUP_TOPIC_TITLE_MAX_CHARS;
+  if (text.length <= limit) return text;
+  const head = Array.from(text.slice(0, limit * 2));
+  if (head.length <= limit && text.length <= limit * 2) return text;
+
+  let suffix = unchangedSuffix;
+  if (suffix === undefined || !previous.endsWith(suffix) || !text.endsWith(suffix) || /^[\uDC00-\uDFFF]/.test(suffix)) {
+    const before = Array.from(previous);
+    const tail = Array.from(text.slice(-limit * 2));
+    let start = 0;
+    while (start < before.length && before[start] === head[start]) start++;
+    let kept = 0;
+    while (kept < before.length - start && before.at(-kept - 1) === tail.at(-kept - 1)) kept++;
+    suffix = before.slice(before.length - kept).join('');
+  }
+  const remaining = limit - Array.from(suffix).length;
+  return remaining < 0 ? head.slice(0, limit).join('') : head.slice(0, remaining).join('') + suffix;
 }
 
 export function normalizeBotGroupTopicTitle(raw: string | null | undefined): string | null {
