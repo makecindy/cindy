@@ -4,6 +4,7 @@ import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-iden
 
 import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
@@ -14,6 +15,7 @@ import { AuthApiError, CindyAuthClient, discoverSsoOrgRealm, parseAuthSessionRec
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { runHostLogin } from './auth/login.mjs';
 import { hostPackageRegion } from './auth/region-policy.ts';
+import { hasLocalModeTransition, leaveLocalStartup } from './auth/local-mode.ts';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import {
   applyLoginCredentialsToVault,
@@ -263,6 +265,8 @@ export async function runLoginCommand(argv, io = {}) {
       if (now.running === true && now.runtime?.owner && !isGhostSkillProjectionBoundaryStableForOwner(membership.id)) {
         throw new Error('Stop Cindy Host (cindy-host stop), run cindy-host login again, then start it: this sign-in needs to set up the account\'s Skills.');
       }
+      if (hasLocalModeTransition(userDataDir))
+        throw new Error('A switch to or from the local space has not finished. Start Cindy Host to finish it, then run cindy-host login again.');
       const stable = readGhostSkillProjectionBoundaryState();
       const previousOwnerId = stable?.phase === 'stable' ? stable.ownerId : discoverHostOwner(userDataDir).ownerId;
       await commitLoginSessionAndOwner({
@@ -286,6 +290,8 @@ export async function runLoginCommand(argv, io = {}) {
         } : undefined,
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
+      try { leaveLocalStartup(userDataDir, { profile: fs.realpathSync.native(userDataDir), assertCurrent() {} }); }
+      catch { err('Signed in, but the startup mode could not be updated. If Cindy Host still opens the local space after a restart, sign in again.'); }
     },
     authApiBaseUrl: endpoints.authApiBaseUrl,
     readSecret: label => readSecret(io, label),

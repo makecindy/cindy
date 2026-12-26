@@ -9,7 +9,7 @@ import { ownerDatabasePath } from '../../../desktop/src/main/localDb/modelDefaul
 import { configureUserDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createOwnerBoundaryStop, runOwnerBoundary } from '../agent/owner-boundary.ts';
 import { finishHostShutdown } from '../finish-host-shutdown.ts';
-import { createHostLocalMode, readHostStartupMode } from './local-mode.ts';
+import { createHostLocalMode, leaveLocalStartup, readHostStartupMode, readsLocalStartup } from './local-mode.ts';
 
 const noop = () => {};
 type Mode = 'signed-out' | 'local' | 'cloud';
@@ -439,4 +439,43 @@ test('supports local-mode profile operations under a startup-approved linked or 
     fs.symlinkSync(alternateTarget, linkToRetarget, dirLinkType);
     assert.throws(() => readHostStartupMode(configuredProfile, lease), /Local profile transition requires recovery|Directory is redirected|Directory changed|HANDOVER_UNVERIFIED/);
   }
+});
+
+test('signing in retires only the local startup marker and never touches a pending switch or a damaged marker', async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(f.intent, '{}');
+  const local = fs.readFileSync(f.session, 'utf8');
+  assert.throws(() => leaveLocalStartup(f.profile, f.lease), { code: 'PRECONDITION_FAILED' });
+  assert.equal(fs.readFileSync(f.session, 'utf8'), local);
+  fs.unlinkSync(f.intent);
+
+  leaveLocalStartup(f.profile, f.lease);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.session, 'utf8')), { activeMode: 'cloud', extra: 'preserve me' });
+  assert.equal(readsLocalStartup(f.profile, f.lease), false);
+
+  for (const kept of ['{"activeMode":"signed-out"}', '{"activeMode":"cloud"}']) {
+    fs.writeFileSync(f.session, kept);
+    leaveLocalStartup(f.profile, f.lease);
+    assert.equal(fs.readFileSync(f.session, 'utf8'), kept);
+  }
+  for (const damaged of ['{"activeMode":', '{"activeMode":"other"}']) {
+    fs.writeFileSync(f.session, damaged);
+    assert.throws(() => leaveLocalStartup(f.profile, f.lease));
+    assert.equal(fs.readFileSync(f.session, 'utf8'), damaged);
+  }
+  fs.unlinkSync(f.session);
+  leaveLocalStartup(f.profile, f.lease);
+  assert.equal(fs.existsSync(f.session), false);
+});
+
+test('a crash while returning to local still starts local although the account is still saved', async t => {
+  const f = await fixture(t);
+  leaveLocalStartup(f.profile, f.lease);
+  await f.core.exitLocal(noop);
+  await f.login('A');
+  f.setFault('committed');
+  await assert.rejects(f.core.enterLocal(noop), /crash/);
+  assert.throws(() => leaveLocalStartup(f.profile, f.lease), { code: 'PRECONDITION_FAILED' });
+  assert.equal((await f.restart().recover()).mode, 'local');
+  assert.equal(readsLocalStartup(f.profile, f.lease), true);
 });

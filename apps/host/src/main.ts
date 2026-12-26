@@ -135,7 +135,7 @@ import { createHostAccountSwitcher } from './auth/account-switch.ts';
 import { createHostLoginFlow } from './auth/login-flow.ts';
 import { resolveHostStartupOwner } from './auth/startup-owner.ts';
 import {
-  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
+  hasLocalModeTransition, isHostOwnerReady, isHostRuntimeLivenessOpen, leaveLocalStartup, LOCAL_PROFILE_DATA_OWNER_ID, readsLocalStartup,
   verifyPersistedCloudOwner,
 } from './auth/local-mode.ts';
 import { createLocalModeCutover } from './agent/m8/localModeCutover.ts';
@@ -5496,6 +5496,10 @@ const accountSwitcher = createHostAccountSwitcher({
     runtime.state = 'error';
     runtime.detail = reason;
     runtime.unavailable = reason;
+  },
+  hasLocalModeTransition: () => !!localAdmission && hasLocalModeTransition(localAdmission.profile),
+  leaveLocalStartup: () => {
+    if (localAdmission && getActiveAppSession().mode === 'cloud') leaveLocalStartup(localAdmission.profile, localAdmission);
   },
   clearUnavailable: () => { runtime.unavailable = null; },
   clearEvents: () => eventHub.clear(),

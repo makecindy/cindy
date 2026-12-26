@@ -160,6 +160,16 @@ export function hasLocalModeTransition(profile: string) {
   return fs.lstatSync(path.join(profile, intentFile), { bigint: true, throwIfNoEntry: false }) !== undefined;
 }
 
+export function leaveLocalStartup(profile: string, lease: Lease): void {
+  const disk = openProfile(profile, lease, true);
+  try {
+    const settled = () => { if (disk.read(intentFile)) unavailable(); };
+    settled();
+    if (disk.mode() !== 'local') return;
+    disk.write(sessionFile, { ...disk.read(sessionFile), activeMode: 'cloud' }, settled);
+  } finally { disk.close(); }
+}
+
 export function readsLocalStartup(profile: string, lease: Lease) {
   try { return readHostStartupMode(profile, lease) === 'local'; } catch { return false; }
 }

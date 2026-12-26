@@ -255,6 +255,11 @@ async function createSwitchHarness(t, opts = {}) {
       currentAccount = null;
       hasActiveRuntime = false;
     },
+    hasLocalModeTransition: () => opts.localTransition ?? false,
+    leaveLocalStartup: () => {
+      trace.push('hook:leaveLocalStartup');
+      opts.onLeaveLocalStartup?.();
+    },
     clearUnavailable: () => {
       trace.push('hook:clearUnavailable');
       errorState = null;
@@ -1033,3 +1038,32 @@ test('activateRuntime and reopenPreviousRuntime run after app-session boundary r
   await assert.rejects(h2b.switcher.switchAccount({ accountKey: h2b.keyB }));
   assert.equal(reopen2bBoundaryPending, false, 'Tier 2(b) reopenPreviousRuntime must run after rollback app-session boundary releases');
 });
+
+const loginToA = (h) => h.switcher.adoptCompletedLogin({
+  outcome: { status: 'ok', accessToken: 'acc-a-fresh', refreshToken: 'ref-a-fresh', membership: makeMembership('owner-a') },
+  realm: 'global',
+  accountRefreshToken: 'pass-ref-a-fresh',
+  memberships: [makeMembership('owner-a')],
+});
+
+for (const initialOwner of [null, 'owner-b']) {
+  test(`login from ${initialOwner ? 'a running' : 'no'} runtime leaves local startup only after the account runtime opens`, async (t) => {
+    const h = await createSwitchHarness(t, { initialOwner });
+    await loginToA(h);
+    assert.equal(h.trace.filter(step => step === 'hook:leaveLocalStartup').length, 1);
+    assert.ok(h.trace.indexOf('hook:leaveLocalStartup') > h.trace.indexOf('hook:activateRuntime:owner-a'));
+
+    const failed = await createSwitchHarness(t, { initialOwner, onActivateRuntime: () => { throw new Error('cannot open'); } });
+    await assert.rejects(loginToA(failed));
+    assert.equal(failed.trace.includes('hook:leaveLocalStartup'), false);
+
+    const pending = await createSwitchHarness(t, { initialOwner, localTransition: true });
+    const before = new Map(pending.records);
+    await assert.rejects(loginToA(pending), { code: 'PRECONDITION_FAILED' });
+    assert.deepEqual([pending.trace, pending.records], [[], before]);
+
+    const unwritable = await createSwitchHarness(t, { initialOwner, onLeaveLocalStartup: () => { throw new Error('damaged'); } });
+    await loginToA(unwritable);
+    assert.deepEqual(unwritable.authChangedEvents.at(-1), { owner: 'owner-a', errorState: null });
+  });
+}

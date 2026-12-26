@@ -395,6 +395,44 @@ test('phone CLI login saves a reusable session without browser authorization or 
   assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800138000|012345|fixture-access|fixture-refresh/);
 });
 
+test('CLI login after local mode starts the account next time and a later logout starts signed out', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { hasLocalModeTransition } = await import('./auth/local-mode.ts');
+  const { resolveHostStartupOwner } = await import('./auth/startup-owner.ts');
+  const { projectAdoptedSession } = await import('./credentials/session.mjs');
+  const signIn = () => login({}, undefined, ['--method=phone'], phoneTerminal(['13800138000', '012345'], []));
+  const session = path.join(profile, 'app-session.json');
+  const intent = path.join(profile, '.host-local-mode-transition.json');
+  const mode = () => JSON.parse(fs.readFileSync(session, 'utf8')).activeMode;
+  fs.writeFileSync(session, '{"activeMode":"local"}');
+
+  fs.writeFileSync(intent, '{}');
+  assert.equal(hasLocalModeTransition(profile), true);
+  await assert.rejects(signIn(), /has not finished/);
+  assert.deepEqual([mode(), records.size], ['local', 0]);
+  fs.unlinkSync(intent);
+
+  await signIn();
+  assert.equal(mode(), 'cloud');
+  const restart = () => resolveHostStartupOwner({
+    userDataDir: profile, localAdmission: { profile: fs.realpathSync.native(profile), assertCurrent() {} },
+    readAdoptedSessionState: async () => projectAdoptedSession({ read: key => records.get(key) ?? null }),
+    setAccountRealm() {}, resolveAccountUser: async () => ({ id: 'member-a' }), scanDesktops: async () => [],
+    reconcileOwner: async () => ({ reconciled: true }),
+  });
+  assert.deepEqual([(await restart()).mode, (await restart()).ownerId], ['session', 'member-a']);
+  records.clear();
+  assert.equal((await restart()).mode, 'signed-out');
+
+  fs.writeFileSync(session, '{"activeMode":');
+  await signIn();
+  assert.equal(fs.readFileSync(session, 'utf8'), '{"activeMode":');
+  assert.match(diagnostics.join('\n'), /startup mode could not be updated/);
+});
+
 test('phone CLI gates SMS on a valid challenge and handles cancellation and service errors', async t => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth();
