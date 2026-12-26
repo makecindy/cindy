@@ -1086,7 +1086,6 @@ async function processClaimedMessage(
   let directScope: string | undefined;
   const directTopics = getScope().directTopics;
   if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
-    // Only the initial delivery chooses the route. Older topics keep their thread-based key.
     const initial = !root && !thread && !parentMessageId;
     const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
     if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
