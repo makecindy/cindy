@@ -18,6 +18,7 @@ describe('resolveSessionExpiredReason', () => {
     expect(resolveSessionExpiredReason('INVALID_REFRESH_TOKEN')).toBe('replaced-elsewhere');
     expect(resolveSessionExpiredReason('REFRESH_TOKEN_EXPIRED')).toBe('expired');
     expect(resolveSessionExpiredReason('DEVICE_MISMATCH')).toBe('device-mismatch');
+    expect(resolveSessionExpiredReason('ACCOUNT_UNAVAILABLE')).toBe('account-unavailable');
     expect(resolveSessionExpiredReason('MEMBERSHIP_DISABLED')).toBe('account-unavailable');
   });
 
@@ -37,6 +38,16 @@ describe('isDefinitiveRefreshFailure', () => {
     for (const code of ['REFRESH_TOKEN_EXPIRED', 'INVALID_REFRESH_TOKEN', 'MEMBERSHIP_DISABLED']) {
       expect(isDefinitiveRefreshFailure({ ok: false, data: { error: { code } } })).toBe(true);
     }
+  });
+
+  it.each([401, 403])('treats ACCOUNT_UNAVAILABLE as a definitive refusal on %s', status => {
+    const response = { ok: false, status, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } };
+    expect(resolveRefreshFailureAction(response, 'fixture', 'other')).toEqual({ kind: 'definitive-failure' });
+  });
+
+  it.each([undefined, 0, 200, 408, 429, 500, 502, 503, 504])('keeps an unconfirmed ACCOUNT_UNAVAILABLE transient on %s', status => {
+    const response = { ok: false, status, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } };
+    expect(isDefinitiveRefreshFailure(response)).toBe(false);
   });
 
   it('DEVICE_MISMATCH 不是确定性失效,不得授权删盘', () => {
@@ -69,6 +80,7 @@ describe('isDefinitiveRefreshFailure', () => {
 
   it('确定性错误码集合保持冻结(防止误增删改变删除语义)', () => {
     expect([...DEFINITIVE_REFRESH_FAILURE_CODES].sort()).toEqual([
+      'ACCOUNT_UNAVAILABLE',
       'INVALID_REFRESH_TOKEN',
       'MEMBERSHIP_DISABLED',
       'REFRESH_TOKEN_EXPIRED',

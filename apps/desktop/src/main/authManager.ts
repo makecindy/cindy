@@ -6845,6 +6845,18 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
         const action: RefreshFailureAction = failureAction ?? { kind: 'transient-failure' };
         const code = getRefreshErrorCode(result);
         if (action.kind === 'definitive-failure') {
+          if (
+            code === 'ACCOUNT_UNAVAILABLE' &&
+            currentUser &&
+            requestedToken !== lastAcceptedRefreshToken &&
+            (refreshRealm !== activeAuthRealm ||
+              readAuthAccountVault({ allowUnreadable: true }).resources[
+                accountVaultKey(activeAuthRealm, currentUser.id)
+              ]?.refreshToken !== requestedToken)
+          ) {
+            scheduleRefreshRetryAfterTransientFailure(refreshEpoch);
+            return false;
+          }
           log.warn(
             `runtime refresh: definitive credential failure code=${code} — clearing auth, notifying session expired`,
           );
