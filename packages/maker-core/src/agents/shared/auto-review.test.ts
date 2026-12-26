@@ -5048,6 +5048,54 @@ describe('findCatastrophicDeleteTarget', () => {
     });
   });
 
+  it('treats trailing-slash directory globs like the bare globs they expand from', () => {
+    const macOpts = { platform: 'darwin' as const, cwd: '/Users/qa21026/parent/project', homeDir: '/Users/qa21026' };
+    const macRoots = ['/Users/qa21026/parent/project'];
+    for (const [command, resolvedPath, reason] of [
+      ['cd .. && rm -rf */', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf **/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf .*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf ./*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd .. && rm -rf *//', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['rm -rf ../*/', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['bash -c "cd .. && rm -rf */"', '/Users/qa21026/parent', 'workspace-ancestor'],
+      ['cd ~ && rm -rf */', '/Users/qa21026', 'home-dir'],
+      ['rm -rf ~/*/', '/Users/qa21026', 'home-dir'],
+      ['cd / && rm -rf */', '/', 'filesystem-root'],
+      ['rm -rf /*/', '/', 'filesystem-root'],
+    ] as const) {
+      const bare = command.replace(/\/+(?=$|")/, '');
+      expect(findCatastrophicDeleteTarget(bare, macRoots, macOpts), bare).toMatchObject({ resolvedPath, reason });
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toMatchObject({ resolvedPath, reason });
+    }
+
+    const winOpts = { platform: 'win32' as const, cwd: 'C:\\qa21026\\parent\\project', homeDir: 'C:\\Users\\qa21026' };
+    const winRoots = ['C:\\qa21026\\parent\\project'];
+    for (const command of [
+      'cd .. && rm -rf */',
+      'Set-Location ..; Remove-Item -Recurse -Force *\\',
+      'Remove-Item -Recurse -Force ..\\*\\',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, winRoots, winOpts), command).toMatchObject({
+        resolvedPath: 'C:/qa21026/parent',
+        reason: 'workspace-ancestor',
+      });
+    }
+
+    for (const command of [
+      'rm -rf */',
+      'rm -rf ./*/',
+      'rm -rf dist/*/',
+      'cd dist && rm -rf */',
+      'cd .. && rm -rf *.tmp/',
+      'cd .. && rm -rf project/*/',
+      'cd .. && rm -f */',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, macRoots, macOpts), command).toBeNull();
+    }
+    expect(findCatastrophicDeleteTarget('rm -rf */', macRoots, { ...macOpts, cwd: '/Users/qa21026/parent', cwdUnknown: true })).toBeNull();
+  });
+
   it('allows normal workspace, temp and non-recursive delete commands without false positives', () => {
     const winOpts = { platform: 'win32' as const, cwd: 'C:\\Users\\yaobo\\Desktop\\my-app', homeDir: 'C:\\Users\\yaobo' };
     const winRoots = ['C:\\Users\\yaobo\\Desktop\\my-app'];
