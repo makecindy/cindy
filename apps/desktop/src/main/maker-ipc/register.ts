@@ -17250,7 +17250,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: steerOutcome.message,
           };
         }
-        steerFallbackReason = steerOutcome.steerFallbackReason;
+        steerFallbackReason = steerOutcome.steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY';
       }
       const reconnectTarget = localSessionTool ? maker.getSession(targetSessionId) : undefined;
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
@@ -24027,7 +24027,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: `queue restore incomplete for ${sessionId}`,
         };
       }
-      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
+      const scope = captureDataOwnerBroadcastScope();
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getQueueStall(sessionId) : undefined,
+        () => getSessionRowSnapshotStrict(sessionId),
+      );
+      if (!isDataOwnerBroadcastScopeCurrent(scope)) {
+        return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Session owner changed' };
+      }
+      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId), ...(queueStall && { queueStall }) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return {

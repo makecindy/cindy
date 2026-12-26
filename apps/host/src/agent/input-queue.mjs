@@ -2033,6 +2033,10 @@ export function createInputQueue(deps) {
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
+            if (handoff?.delivery === 'steer' && !handoffSteerFallbackReason
+              && (coordinator.shouldQueueNewTurn(id) || !mayStartQueuedDispatch(id))) {
+              handoffSteerFallbackReason = 'INPUT_BOUNDARY_BUSY';
+            }
             pausedBeforeWrite = pauseForWrite(id);
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
