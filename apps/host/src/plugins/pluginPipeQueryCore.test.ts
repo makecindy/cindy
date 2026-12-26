@@ -36,7 +36,6 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import type { PluginTaskRun } from '../../../desktop/src/shared/pluginTasks.js';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
-import { buildRegistry, type Catalog, type CatalogModel, type Provider, type ProviderView } from '@cindy/model-providers';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
 import assert from 'node:assert/strict';
@@ -47,40 +46,24 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { chromium } from 'playwright-core';
 
-import {
-  beginAppSessionBoundary,
-  commitVolatileAppSession,
-  getActiveDataOwnerPushStamp,
-  ownerScopedUserDataPath,
-  LOCAL_DATA_OWNER_ID,
-} from '../../../desktop/src/main/appSessionState.js';
+import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
-import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { setOrgImLaneSource } from '../../../desktop/src/main/cindy-brain/orgImHostRequestCore.js';
 import { companionHomes, companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
-import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
-import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
-import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import type { PluginTargetReceipt } from '../../../desktop/src/main/cindy-brain/pluginTargetSlot.js';
 import { SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/cindy-brain/pluginTargetReview.js';
 import { AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/localDb/autoReviewProjection.js';
-import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import {
   ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { SLOW_FS_MARK } from '../loaders/test-slow-fs.js';
-import { createHostGhostManager } from '../plugins-installed.js';
-import { createSnapshotProcess } from '../snapshot-process.mjs';
-import { lifoCleanup } from '../test-support/cleanup.mjs';
 import {
   createHostPluginPipeQueryCore,
   HOST_PLUGIN_TASK_OPERATIONS,
@@ -88,325 +71,25 @@ import {
   type HostPluginPipeQueryPorts,
 } from './pluginPipeQueryCore.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
-import { createHostPluginRuntime } from './runtime.js';
 import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE, provideHostPluginTargetReview } from '../agent/review-context.js';
 import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE } from './pluginInvocationGateCore.js';
 import { bindPluginInvocations, createHostPluginInvocationAssembly, hostPluginMarketBaseUrl } from '../assembly/plugin-invocations.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
-import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
-import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginCapabilityAnswer } from './pluginCapabilityConsentCore.js';
-import type { GhostInstallConsentFacts } from '../../../desktop/src/shared/ghostInstallConsent.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { interactionRef } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
 import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
 import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
 import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
 import { generateDeviceSyncIdentity } from '../../../desktop/src/main/device-sync-keys/crypto.js';
-
-const HOLD_MESSAGE = 'HOST_PROFILE_IN_USE_BY_DESKTOP: query fixture hold';
-const silentLog = {
-  trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
-  child() { return silentLog; },
-};
-
-interface SubstitutePage {
-  isClosed(): boolean;
-  url(): string;
-  disappear(): void;
-  send(kind: 'ping' | 'send', payload?: unknown): Promise<unknown>;
-}
-
-function assertSlowFsObserved(t: TestContext): void {
-  if (process.env.CINDY_TEST_SLOW_FS !== '1') return;
-  const stats = (globalThis as unknown as Record<PropertyKey, { first?: number[] } | undefined>)[SLOW_FS_MARK];
-  assert.ok(stats && Array.isArray(stats.first) && stats.first.length > 0, 'slow-fs must intercept real business fs calls');
-  const maxDelay = Math.max(...stats.first);
-  assert.ok(maxDelay > 0, `expected positive slow-fs delay, observed max=${maxDelay}ms`);
-  t.diagnostic(`positive slow-fs delay max=${maxDelay}ms count=${stats.first.length}`);
-}
-
-function installSandboxSubstitute(t: TestContext) {
-  const received = new Map<string, (call: string) => void>();
-  const pages: SubstitutePage[] = [];
-  const companionPushes: GhostPipeCompanionsChanged[] = [];
-  const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
-  const notifyLoaded = (page: SubstitutePage) => {
-    for (let i = waiters.length - 1; i >= 0; i -= 1) {
-      if (pages.length >= waiters[i]!.count) {
-        const waiter = waiters.splice(i, 1)[0]!;
-        waiter.resolve(page);
-      }
-    }
-  };
-  t.mock.method(chromium, 'launch', async () => {
-    const browser = {
-      once() {},
-      isConnected: () => true,
-      async close() {},
-      async newContext() {
-        return {
-          once() {}, on() {}, route() {}, routeWebSocket() {},
-          browser: () => browser,
-          async close() {},
-          async newPage() {
-            let closed = false;
-            let loadUrl = '';
-            let binding: ((source: { page: unknown; frame: unknown }, kind: string, payload?: unknown) => Promise<unknown>) | null = null;
-            let scriptCalls = 0;
-            const frame = { url: () => loadUrl };
-            const closeListeners: Array<() => void> = [];
-            const page = {
-              on(event: string, listener: () => void) { if (event === 'close') closeListeners.push(listener); },
-              disappear() {
-                closed = true;
-                for (const listener of closeListeners) listener();
-              },
-              isClosed: () => closed,
-              url: () => loadUrl,
-              mainFrame: () => frame,
-              route() {},
-              async close() { closed = true; },
-              async exposeBinding(_name: string, fn: NonNullable<typeof binding>) { binding = fn; },
-              async goto(url: string) { loadUrl = url; },
-              async addScriptTag() {
-                scriptCalls += 1;
-                if (scriptCalls === 2) notifyLoaded(page);
-              },
-              async evaluateHandle() {
-                return { async evaluate(_send: unknown, payload: { type?: string; callId: string; args: { label: string } }) {
-                  if (payload?.type === 'tool-call') received.get(payload.args.label)?.(payload.callId);
-                  if (payload?.type === 'companions-changed') companionPushes.push(payload as unknown as GhostPipeCompanionsChanged);
-                  return true;
-                } };
-              },
-              send(kind: 'ping' | 'send', payload?: unknown) {
-                assert.ok(binding, 'binding must be exposed');
-                return binding({ page, frame }, kind, payload);
-              },
-            };
-            pages.push(page);
-            return page;
-          },
-        };
-      },
-    };
-    return browser;
-  });
-  return {
-    pages, received, companionPushes,
-    waitForPage(count: number): Promise<SubstitutePage> {
-      if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
-      return new Promise(resolve => { waiters.push({ count, resolve }); });
-    },
-  };
-}
-
-async function createMigratedDb(dbPath: string, onStatement?: (sql: string) => void): Promise<Database.Database> {
-  const drizzleDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../desktop/drizzle');
-  const vecExt = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
-  configureSqliteVecExtPath(
-    path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${vecExt}`),
-  );
-  configureMigrationRuntime({ drizzleDir, isPackaged: false });
-  const db = new Database(dbPath, {
-    verbose: sql => { if (typeof sql === 'string') onStatement?.(sql); },
-  });
-  loadSqliteVec(db);
-  await runMigrations(db, dbPath);
-  return db;
-}
-
-async function createQueryRuntimeFixture(
-  t: TestContext,
-  opts: {
-    restart?: { profile: string; prior?: LostGrant };
-    maker?: ReturnType<typeof createFakeMaker>;
-    modelRouteSources?: Parameters<typeof createHostPluginRuntime>[0]['modelRouteSources'];
-    plugins?: Array<{
-      id: string;
-      manifest: Record<string, unknown>;
-      approve?: {
-        tasks?: true;
-        targets?: true;
-        observe?: true;
-        companions?: true;
-        delegation?: true;
-      };
-    }>;
-    onStatement?: (sql: string) => void;
-    runningSessions?: Set<string>;
-    credentials?: Parameters<typeof createHostPluginRuntime>[0]['credentials'];
-    isProfileHeld?: () => boolean;
-    assertWritable?: () => void;
-    maintenance?: { closed: boolean; assertAccepting(): void };
-    pipeInteractions?: HostPluginPipeInteractions;
-    confirmWindow?: boolean;
-    createSandbox?: Parameters<typeof createHostPluginRuntime>[0]['createSandbox'];
-    delegation?: true | 'unapproved';
-    approve?: { tasks?: true; targets?: true; observe?: true; companions?: true; delegation?: true };
-    capabilityPrompt?: CapabilityPrompt;
-    extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
-  } = {},
-) {
-  const cleanup = lifoCleanup(t);
-  const profile = opts.restart?.profile ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pipe-query-')));
-  if (!opts.restart) cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
-  const ownerId = LOCAL_DATA_OWNER_ID;
-  configureHostOwner({ userDataDir: profile, ownerId: null });
-  commitVolatileAppSession('local', null, true);
-  configureAppDataDir(path.join(profile, 'app-data'));
-  configureGhostSnapshotProcess(createSnapshotProcess);
-
-  const db = await createMigratedDb(path.join(profile, 'queries.sqlite'), opts.onStatement);
-  const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
-  setCurrentDbClient(dbClient, ownerId);
-  cleanup.after(() => { clearCurrentDbClient(dbClient); db.close(); });
-
-  let active: Awaited<ReturnType<typeof createHostPluginRuntime>> | undefined;
-  const manager = createHostGhostManager({
-    userDataDir: profile,
-    ownerId,
-    onUninstallSourceState(part, context) {
-      if (!active) throw new Error('Plugin account cleanup is unavailable');
-      return active.cleanupUninstalledSource(part, context);
-    },
-  });
-  cleanup.after(() => manager.disposeNotificationIndex());
-
-  const pluginDefs: NonNullable<typeof opts.plugins> = opts.plugins ?? [{
-    id: 'query-full',
-    manifest: {
-      schemaVersion: 3,
-      minCindyVersion: '0.1.61',
-      id: 'query-full',
-      name: 'Query Full Plugin',
-      tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
-      kind: 'chip',
-      version: '1.0.0',
-      entry: 'main.js',
-      launch: 'resident',
-      subscribe: { hooks: ['will-start-turn', 'will-start-task'] },
-      agent: {
-        tasks: true,
-        targets: true,
-        observe: true,
-        companions: true,
-        hiddenTasks: true,
-        hostTools: ['history'],
-        ...(opts.delegation ? { delegation: true } : {}),
-      },
-    },
-    ...(opts.approve ? { approve: opts.approve } : {}),
-  }, ...(opts.extraPlugins ?? [])];
-
-  const installed = new Map<string, InstalledGhost>();
-  for (const def of pluginDefs) {
-    if (opts.restart?.prior) {
-      const original = manager.list().find(item => item.manifest.id === def.id);
-      assert.ok(original);
-      installed.set(def.id, original);
-      continue;
-    }
-    const archive = await writeTestCindyPackage(path.join(profile, `${def.id}.cindy`), def.manifest, {
-      'main.js': `globalThis.__pluginId = ${JSON.stringify(def.id)};`,
-    });
-    const approve = def.approve ?? { tasks: true, targets: true, observe: true, companions: true, ...(opts.delegation === true ? { delegation: true as const } : {}) };
-    const installResult = await manager.install(archive, {
-      namespace: 'local',
-      ...(approve.tasks ? { taskCapabilityApproved: true as const } : {}),
-      ...(approve.targets ? { targetCapabilityApproved: true as const } : {}),
-      ...(approve.observe ? { observeCapabilityApproved: true as const } : {}),
-      ...(approve.companions ? { companionsCapabilityApproved: true as const } : {}),
-      ...(approve.delegation ? { delegationCapabilityApproved: true as const } : {}),
-    });
-    assert.ok('ghost' in installResult && installResult.ghost, JSON.stringify(installResult));
-    installed.set(def.id, installResult.ghost);
-  }
-
-  const sandbox = installSandboxSubstitute(t);
-  const runningSessions = opts.runningSessions ?? new Set<string>();
-  const revealed: Array<{ id: string; time: string; status: string }> = [];
-  const broker = opts.confirmWindow || opts.capabilityPrompt ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
-  if (broker) cleanup.after(() => broker.close());
-  const lease = { profile, assertCurrent() {} };
-  const windowPrompts = broker ? createHostPluginWindowPrompts({
-    confirmations: broker, lease: () => lease as never, readOwnerStamp: getActiveDataOwnerPushStamp,
-    admission: {
-      readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
-      assertWritable() { opts.assertWritable?.(); }, profileHoldGeneration: () => 0,
-    },
-  }) : undefined;
-  const pluginWindowPrompts = windowPrompts && opts.capabilityPrompt
-    ? { ...windowPrompts, canRequestTaskCapability: () => true, requestTaskCapability: opts.capabilityPrompt }
-    : windowPrompts;
-  const runtime = await createHostPluginRuntime({
-    profileDir: profile,
-    ownerId,
-    manager,
-    assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
-    credentials: opts.credentials ?? { read: () => null, write() {}, remove: () => true },
-    getLoginEmail: () => null,
-    modelRouteSources: opts.modelRouteSources ?? (() => ({ localViews: async () => [], localAgents: () => [] })),
-    appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
-    getSession: sessionId => opts.maker ? opts.maker.getSession(sessionId) : runningSessions.has(sessionId) ? ({ isTurnRunning: () => true } as never) : undefined,
-    requestFileConfirmation: async () => ({ confirmed: false, reason: 'cancelled' }),
-    invalidateFileConfirmations() {},
-    publish() {},
-    onTaskRevealed(id, time, status) { revealed.push({ id, time, status }); },
-    isProfileHeld: opts.isProfileHeld,
-    assertWritable: opts.assertWritable,
-    maintenance: opts.maintenance,
-    ...(opts.createSandbox ? { createSandbox: opts.createSandbox } : {}),
-    log: silentLog as never,
-    chromiumExecutable: '/fixture/chromium',
-    ...(pluginWindowPrompts ? { pluginWindowPrompts } : {}),
-    ...(opts.pipeInteractions ? { pipeInteractions: opts.pipeInteractions } : {}),
-  });
-  active = runtime;
-  cleanup.after(() => runtime.close());
-
-  const pagesReady = sandbox.waitForPage(pluginDefs.length);
-  await runtime.reconcile();
-  await pagesReady;
-  const pages = new Map<string, SubstitutePage>();
-  for (const page of sandbox.pages) {
-    const pong = await page.send('ping') as { ok: boolean; id: string };
-    assert.equal(pong.ok, true);
-    for (const def of pluginDefs) {
-      if (installedGhostStoragePart(installed.get(def.id)!) === pong.id) {
-        pages.set(def.id, page);
-      }
-    }
-  }
-  assert.equal(pages.size, pluginDefs.length);
-
-  const windowPushes: Array<{ channel: string; payload: Record<string, unknown> }> = [];
-  const connection = broker?.connect('local', () => false);
-  const openMainWindow = () => {
-    assert.ok(connection);
-    const owner = getActiveDataOwnerPushStamp();
-    const sender = Object.assign((event: { channel: string; payload: Record<string, unknown> }) => {
-      windowPushes.push(event);
-      return true;
-    }, { bindWindow: () => ({ windowRole: 'main', connectionGeneration: 1 }) });
-    const registration = connection.registerDocument('doc-main', owner, sender as never);
-    assert.ok(registration);
-    assert.ok(registration.bindAuthenticatedRequest({
-      caller: 'local', callerDocument: 'doc-main', nativeHostInstance: 'instance', owner,
-      signal: t.signal, assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {},
-    } as never));
-    return registration;
-  };
-
-  return {
-    cleanup, profile, ownerId, db, dbClient, manager, runtime, installed, pages, sandbox, runningSessions, revealed,
-    windowPushes, openMainWindow,
-  };
-}
+import {
+  HOLD_MESSAGE, silentLog, type SubstitutePage, assertSlowFsObserved, createMigratedDb,
+  createQueryRuntimeFixture, waitUntil, type CapabilityPrompt, boundTargetQueue, SIGNED_OUT,
+  servePluginEndpoint, localTaskCatalog, exclusiveTaskProfile, type LostGrant,
+} from '../test-support/plugin-target-queue-fixture.js';
 
 test('host-request routes control-points, org-im-status and resource-usage and fails closed on unsupported host kinds', async t => {
   const f = await createQueryRuntimeFixture(t);
@@ -785,15 +468,6 @@ test('companions-request serves local directory plus companions homed elsewhere 
   assert.equal(openRes.error.code, 'HOST_NOT_READY');
   assertSlowFsObserved(t);
 });
-
-async function waitUntil(condition: () => boolean | Promise<boolean>, label: string): Promise<void> {
-  const end = Date.now() + 8000;
-  do {
-    if (await condition()) return;
-    await new Promise(resolve => setImmediate(resolve));
-  } while (Date.now() < end);
-  assert.fail(label);
-}
 
 test('companions-request answers a waiting companion once, and an allow first asks the original main window', async t => {
   const session = 'sess-bot-alpha';
@@ -1234,93 +908,6 @@ test('targets-request serves capabilities, list, resolve, get and enforces permi
   );
   assertSlowFsObserved(t);
 });
-
-type TaskTitle = (sessionId: string, text: string, agentKind: unknown) => void;
-type CapabilityPrompt = (id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean) => Promise<HostPluginCapabilityAnswer>;
-
-async function boundTargetQueue(t: TestContext, extra: {
-  taskTitle?: TaskTitle; delegation?: true | 'unapproved'; companions?: string[];
-  approve?: { tasks?: true; targets?: true; observe?: true; companions?: true }; capabilityPrompt?: CapabilityPrompt;
-  extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
-} = {}) {
-  const maker = createFakeMaker();
-  const { catalog, views } = localTaskCatalog();
-  const previous = getActiveCatalog();
-  setActiveCatalog(catalog);
-  t.after(() => setActiveCatalog(previous));
-  const state = {
-    writable: true, generation: 1, onInsert: undefined as (() => void) | undefined, onReceiptRead: undefined as (() => void) | undefined,
-  };
-  let held: { profileHoldGeneration(): number; isHeldForDesktop(): boolean } | undefined;
-  const taskWriteAdmission: HostTaskWriteAdmissionDeps = {
-    readOwnerStamp: () => ({ dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: state.generation }),
-    isOwnerBoundaryPending: () => false,
-    profileHoldGeneration: () => held?.profileHoldGeneration() ?? 0,
-    assertWritable() { if (held?.isHeldForDesktop() || !state.writable) throw new Error('held'); },
-  };
-  const f = await createQueryRuntimeFixture(t, {
-    ...(extra.extraPlugins ? { extraPlugins: extra.extraPlugins } : {}),
-    maker,
-    onStatement(sql) {
-      if (state.onReceiptRead && /^select .+ from "plugin_task_requests" where .+"plugin_task_requests"\."id" = /i.test(sql)) {
-        const read = state.onReceiptRead;
-        state.onReceiptRead = undefined;
-        read();
-        return;
-      }
-      if (!state.onInsert || !/^insert into "plugin_task_requests"/i.test(sql)) return;
-      const fire = state.onInsert;
-      state.onInsert = undefined;
-      fire();
-    },
-    assertWritable() { if (!state.writable) throw new Error('revoked'); },
-    modelRouteSources: () => ({ localAgents: () => ['claude-code'], localViews: async () => views }),
-    ...(extra.delegation ? { delegation: extra.delegation } : {}),
-    ...(extra.approve ? { approve: extra.approve } : {}),
-    ...(extra.capabilityPrompt ? { capabilityPrompt: extra.capabilityPrompt } : {}),
-  });
-  const getOwner = getCurrentDbClientSnapshot;
-  const storage = new OwnerSessionStorage({ db: () => f.dbClient });
-  Object.assign(maker, { getSessionMeta: (id: string) => storage.get(id) });
-  const hub = { publish() {} };
-  const queue = createInputQueue({
-    createAttachments: ({ assertCurrent }: { assertCurrent(): void }) => createHostAttachments({ getOwner, assertCurrent }),
-    persistQueueSnapshot: saveAgentInputQueueSnapshot,
-    loadQueueSnapshot: loadAgentInputQueueSnapshotState,
-    getPersistedClientIds: getPersistedInputClientIds,
-    async admitLocalRoute() {},
-    getMaker: () => maker,
-    getOwner,
-    hub,
-    statDirectory: (dir: string) => fs.stat(dir),
-    readSession: createHostSessionReader(botId => extra.companions?.includes(botId) === true),
-    persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
-    sent() {},
-  });
-  held = { profileHoldGeneration: () => queue.profileHoldGeneration(), isHeldForDesktop: () => queue.isHeldForDesktop() };
-  setSessionOpeningModelAdmission(async body => body);
-  const admission = await exclusiveTaskProfile(f.profile);
-  f.cleanup.after(admission.release);
-  f.cleanup.after(() => queue.dispose());
-  const title = extra.taskTitle;
-  bindPluginTaskCreation({
-    profileDir: f.profile, admission, inputQueue: queue,
-    ...(title ? { agentGraph: { maker } as never, hostAutoTitle: { schedulePluginTaskTitle: title } as never } : {}),
-    taskWriteAdmission,
-  }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
-  const page = f.pages.get('query-full')!;
-  const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
-  const created = await page.send('send', {
-    type: 'tasks-request', kind: 'create', title: 'Target', requestKey: 'target-task', route,
-  }) as { ok: boolean; data: { taskId: string } };
-  assert.equal(created.ok, true, JSON.stringify(created));
-  type Reply = { ok: boolean; data: Record<string, unknown> & { result?: Record<string, unknown> }; error?: { code: string } };
-  return {
-    ...f, maker, queue, state, route, taskWriteAdmission, taskId: created.data.taskId,
-    call: (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<Reply>,
-    receipts: () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'target'").get() as { n: number },
-  };
-}
 
 test('targets-request queues and steers into a local task once, withdraws on cancel and settles each receipt with its turn', async t => {
   const f = await boundTargetQueue(t);
@@ -2124,17 +1711,9 @@ async function invocationCarrierQueue(t: TestContext) {
     run: (await run('startup-run', { invocationId: unboundTool.callId })).error?.code,
   };
   await unboundTool.finish();
-  const endpoints = await fs.mkdtemp(path.join(f.profile, 'endpoints-'));
-  await fs.writeFile(path.join(endpoints, 'endpoint.global.json'),
-    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: 'https://plugins.invalid' }));
-  const previousEndpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
-  process.env.CINDY_HOST_ENDPOINT_DIR = endpoints;
-  f.cleanup.after(() => {
-    if (previousEndpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
-    else process.env.CINDY_HOST_ENDPOINT_DIR = previousEndpoints;
-  });
-  const bind = () => bindPluginInvocations({ taskWriteAdmission: f.taskWriteAdmission, account: { realm: 'global' } },
-    { plugins: () => f.runtime, now: () => Date.now() + clock.offset });
+  await servePluginEndpoint(f, 'https://plugins.invalid');
+  const bind = () => bindPluginInvocations({ taskWriteAdmission: f.taskWriteAdmission, ...SIGNED_OUT },
+    { plugins: () => f.runtime, market: null, now: () => Date.now() + clock.offset });
   const invocations = bind();
   assert.ok(invocations);
   const startup = { ...unbound, toolMetered: usedBy(unboundTool.callId), rebound: bind() };
@@ -2213,8 +1792,8 @@ test('the invocation binder takes the plugin service root by the plugin market r
   assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
   await fs.writeFile(path.join(dir, 'endpoint.global.json'), '{');
   assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
-  assert.equal(bindPluginInvocations({ taskWriteAdmission: {} as HostTaskWriteAdmissionDeps, account: { realm: 'global' } },
-    { plugins: () => null }), null);
+  assert.equal(bindPluginInvocations({ taskWriteAdmission: {} as HostTaskWriteAdmissionDeps, ...SIGNED_OUT },
+    { plugins: () => null, market: null }), null);
 });
 
 test('through the production invocation assembly, tasks.send and targets.send ride one accepted parent call once and meter only unparented sends', async t => {
@@ -2279,6 +1858,7 @@ test('through the production invocation assembly, tasks.send and targets.send ri
   const ghost = f.installed.get('query-full')!;
   const decoy = {
     current: () => false, getGhost: () => null, isAvailableForSession: () => false, identity: f.runtime.identity, ownerId: f.ownerId,
+    profileDir: f.runtime.profileDir,
   };
   let served: typeof decoy | typeof f.runtime = decoy;
   const other = createHostPluginInvocationAssembly({
@@ -3066,53 +2646,6 @@ test('runtime boundary cut and runtime.close reject post-cut query operations cl
   assertSlowFsObserved(t);
 });
 
-function localTaskCatalog(): { catalog: Catalog; views: ProviderView[] } {
-  const model = (id: string, extra: Partial<CatalogModel> = {}): CatalogModel => ({
-    id,
-    name: id,
-    contextWindow: 200_000,
-    efforts: ['low', 'medium', 'high'],
-    defaultEffort: 'medium',
-    ...extra,
-  });
-  const xdProvider: Provider = {
-    id: 'xd',
-    name: 'Cindy AI',
-    source: 'builtin',
-    agents: ['claude-code', 'codex', 'pi'],
-    auth: { method: 'apiKey' },
-    routing: {
-      'claude-code': { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
-      codex: { wireProtocol: 'openai-responses', authStrategy: 'api_key' } as never,
-      pi: { wireProtocol: 'anthropic-messages', authStrategy: 'api_key' } as never,
-    },
-    models: {
-      'claude-code': [
-        model('claude-sonnet-4-6', { supportsFastMode: true }),
-        model('claude-opus-4-6', { supportsFastMode: true }),
-      ],
-      codex: [
-        model('gpt-5.4', { supportsFastMode: false }),
-        model('gpt-5.4-mini', { efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: false }),
-      ],
-      pi: [
-        model('pi-sonnet-4-6', { supportsFastMode: false }),
-      ],
-    },
-  };
-  const catalog = { providers: [xdProvider] } as Catalog;
-  return { catalog, views: buildRegistry(catalog, { xd: true }, {}, { disabledModels: {}, disabledProviders: {} }) };
-}
-
-async function exclusiveTaskProfile(profile: string) {
-  const occupancy = await acquireHostAdmission(profile, {
-    async verifyRetirement(root) { assert.equal(root, profile); },
-    async fenceDatabases(root) { assert.equal(root, profile); },
-  }, true);
-  assert.ok(occupancy.admission);
-  return occupancy.admission;
-}
-
 test('bound task creation commits the session and receipt once without dispatching or changing the queue', async t => {
   const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
   const { views } = localTaskCatalog();
@@ -3570,7 +3103,7 @@ async function runBoundTask(t: TestContext, rebind: boolean, rich: boolean, rele
       await queue.dispose();
       clearCurrentDbClient(f.dbClient);
       f.db.close();
-      const dbPath = path.join(f.profile, 'queries.sqlite');
+      const dbPath = path.join(f.profile, 'cindy-queries.db');
       let afterObservation: (() => void) | undefined;
       const reopened = await createMigratedDb(dbPath);
       const client = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
@@ -3642,16 +3175,6 @@ for (const scenario of ['send-granted', 'send-denied', 'load-granted', 'load-den
   t => runSignedTask(t, (scenario.endsWith('denied') ? 'gateway:' : 'gateway-cold:') + 'initial-' + scenario));
 
 test('signed live plugin cannot use a pending confirmation on the next session', t => runSignedTask(t, 'live-replace'));
-
-type LostGrant = {
-  pid: number;
-  document: string;
-  confirmation: string;
-  taskId: string;
-  callId: string;
-  revision: Extract<InstalledGhost['approval'], { state: 'approved' }>['revision'];
-  preferenceStamp: string;
-};
 
 async function preferenceStamp() {
   const { dev, ino, mtimeNs, size } = await fs.stat(ownerScopedUserDataPath('ghost-errand-prefs.json'), { bigint: true });
@@ -4632,7 +4155,7 @@ async function runSignedTask(t: TestContext, requested: string, restart?: Restar
     assert.equal(maker.sessions.has(taskId), false);
     clearCurrentDbClient(f.dbClient);
     f.db.close();
-    const reopened = await createMigratedDb(path.join(f.profile, 'queries.sqlite'));
+    const reopened = await createMigratedDb(path.join(f.profile, 'cindy-queries.db'));
     const next = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
     setCurrentDbClient(next, f.ownerId);
     f.cleanup.after(() => { clearCurrentDbClient(next); reopened.close(); });
