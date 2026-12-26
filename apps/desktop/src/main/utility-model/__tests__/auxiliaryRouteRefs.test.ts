@@ -14,12 +14,18 @@ vi.mock('../auxiliary-model-settings-store.js', () => ({
   isAuxiliaryModelCustomized: () => h.models.length > 0,
 }));
 vi.mock('../../model-groups/store.js', () => ({ readModelGroupsConfig: () => h.config, readModelGroupsConfigForSelected: () => h.config }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner' }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }) }));
 vi.mock('../../model-groups/startBridge.js', () => ({ getModelGroupStartBridge: () => ({ resolve: h.resolve }) }));
 
 import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
-import { buildAuxiliaryRouteOptions } from '../auxiliaryRouteRefs.js';
-import { getEffectiveAuxiliaryModelChain } from '../resolveAuxiliaryModelChain.js';
+import { buildAuxiliaryRouteOptions, createAuxiliaryRouteRefs } from '../auxiliaryRouteRefsCore.js';
+import { createAuxiliaryModelChainResolver } from '../resolveAuxiliaryModelChainCore.js';
+import { createOneShotCandidates } from '../oneShotCandidatesCore.js';
+import { createAuxiliaryTitleOneShotCore } from '../../maker-host/auxiliaryTitleOneShotCore.js';
+import { getEffectiveAuxiliaryModelChain, getEffectiveAuxiliaryModelChainSnapshot } from '../resolveAuxiliaryModelChain.js';
+import type { Catalog } from '@cindy/model-providers';
+import type { Maker } from '@cindy/maker-core';
 
 const pin = (providerId: string, model: string, agentKind: AuxiliaryModelOption['agentKind'] = 'codex') => encodeCatalogModelPin({ providerId, agentKind, model });
 
@@ -166,6 +172,303 @@ describe('auxiliary models that point at a smart route', () => {
     expect(options.find((o) => o.id === 'route:r-acp-only')).toMatchObject({
       available: false,
       route: { kind: 'route', name: '仅插件', members: 0 },
+    });
+  });
+
+  describe('route refresh preferred reorder stability', () => {
+    function buildInflightRouteHarness(
+      onFirstFetch: (resolveRoute: (result: ModelGroupResolveResult) => void) => Promise<void> | void,
+    ) {
+      const route = {
+        id: 'route-inflight',
+        name: 'Inflight Route',
+        strategy: 'expiring' as const,
+        candidates: [
+          { agentKind: 'codex' as const, providerId: 'prov-a', model: 'model-a' },
+          { agentKind: 'codex' as const, providerId: 'prov-b', model: 'model-b' },
+        ],
+      };
+      const catalog: Catalog = {
+        providers: [
+          {
+            id: 'prov-a',
+            name: 'Prov A',
+            source: 'user',
+            agents: ['codex'],
+            auth: { kind: 'api-key' },
+            routing: {
+              codex: {
+                upstream: 'https://prov-a.example/v1',
+                wireProtocol: 'openai-chat',
+                authStrategy: 'api-key-header',
+              },
+            },
+            models: { codex: [{ id: 'model-a', name: 'Model A', defaultEnabled: true }] },
+          },
+          {
+            id: 'prov-b',
+            name: 'Prov B',
+            source: 'user',
+            agents: ['codex'],
+            auth: { kind: 'api-key' },
+            routing: {
+              codex: {
+                upstream: 'https://prov-b.example/v1',
+                wireProtocol: 'openai-chat',
+                authStrategy: 'api-key-header',
+              },
+            },
+            models: { codex: [{ id: 'model-b', name: 'Model B', defaultEnabled: true }] },
+          },
+        ],
+      } as unknown as Catalog;
+
+      let resolveRoute!: (result: ModelGroupResolveResult) => void;
+      const routeRefs = createAuxiliaryRouteRefs({
+        scope: () => 'owner',
+        resolveLocalRoute: () => new Promise<ModelGroupResolveResult>((resolve) => {
+          resolveRoute = resolve;
+        }),
+      });
+      h.config = { routes: [route] };
+      h.models = [`route:${route.id}`];
+
+      const chainResolver = createAuxiliaryModelChainResolver({
+        readAuxiliaryModelSettings: () => ({ models: h.models }),
+        expandRouteRef: routeRefs.expandAuxiliaryRouteRef,
+        expandRouteRefStable: routeRefs.expandAuxiliaryRouteRefStable,
+      });
+
+      const urls: string[] = [];
+      const undiciFetch = vi.fn(async (url: unknown) => {
+        urls.push(String(url));
+        if (String(url).includes('prov-a')) {
+          await onFirstFetch(resolveRoute);
+          return new Response('Upstream error', { status: 502 });
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '稳定标题' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      });
+
+      const oneShot = createOneShotCandidates({
+        getCatalog: () => catalog,
+        readClaudeApiKey: () => null,
+        getChatgptBridgeAuth: async () => { throw new Error('unused'); },
+        getChatgptBridgeAuthForDispatch: async () => { throw new Error('unused'); },
+        getGrokAccessToken: async () => { throw new Error('unused'); },
+        getGrokOAuthCredentialGeneration: () => 0,
+        readCachedGenericOAuthAccessToken: () => null,
+        readGenericOAuthAccessToken: async () => null,
+        getGenericOAuthLoginGeneration: () => 0,
+        undiciFetch: undiciFetch as never,
+        claudeUpstreamEndpoint: () => '',
+        reportCindyGatewayKeyRejected: () => {},
+        readCustomProviderKey: (providerId) => `${providerId}-secret`,
+        ensureManagedOllamaReadyForSession: async () => {},
+        getUtilityModelChainProfiles: () => [],
+        getEffectiveAuxiliaryModelChain: () => chainResolver.getEffectiveAuxiliaryModelChain(),
+        getEffectiveAuxiliaryModelChainSnapshot: () => chainResolver.getEffectiveAuxiliaryModelChainSnapshot(),
+      });
+      const maker = { oneShot: vi.fn(async () => '') } as unknown as Maker;
+      const titleCore = createAuxiliaryTitleOneShotCore({
+        readModels: () => h.models,
+        readOwnerScope: () => 'owner',
+        getEffectiveAuxiliaryModelChain: () => chainResolver.getEffectiveAuxiliaryModelChain(),
+        getEffectiveAuxiliaryModelChainSnapshot: () => chainResolver.getEffectiveAuxiliaryModelChainSnapshot(),
+        agentSupportsOneShot: () => false,
+        isAgentOneShotRouteDisabled: async () => false,
+        getMaker: () => maker,
+        requestText: (prompt, opts) => oneShot.requestUtilityText(maker, prompt, opts),
+      });
+      return { route, urls, chainResolver, oneShot, titleCore };
+    }
+
+    it('keeps the chain snapshot stable when route refresh promotes a preferred member, while preserving pick order', async () => {
+      const route = { ...MERGED, id: 'src:auto:openai:stable-snap' };
+      h.config = { routes: [route, MINE] };
+      h.models = [`route:${route.id}`];
+      h.resolve.mockResolvedValue({
+        outcome: 'routed',
+        groupName: 'OpenAI',
+        modelName: 'GPT-6 Luna',
+        sourceName: 'BYOK-1',
+        why: 'quota',
+        trace: [],
+        route: { agentKind: 'codex', providerId: 'byok-1', model: 'byok-codex/gpt-6-luna' },
+      } as unknown as ModelGroupResolveResult);
+
+      const snapshotBefore = getEffectiveAuxiliaryModelChainSnapshot();
+      expect(getEffectiveAuxiliaryModelChain().refs).toEqual([
+        pin('openai', 'gpt-6-luna'),
+        pin('byok-1', 'byok-codex/gpt-6-luna'),
+      ]);
+      await flush();
+      await flush();
+
+      expect(getEffectiveAuxiliaryModelChain().refs).toEqual([
+        pin('byok-1', 'byok-codex/gpt-6-luna'),
+        pin('openai', 'gpt-6-luna'),
+      ]);
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).toBe(snapshotBefore);
+    });
+
+    it('still changes the snapshot on manual reorder, route config reorder, route membership edits, or source switches', () => {
+      const route = { ...MERGED, id: 'src:auto:openai:manual-edit' };
+      const extraPin = pin('xd', 'tencent/hy3');
+      h.config = { routes: [route, MINE] };
+
+      h.models = [pin('openai', 'gpt-6-luna'), extraPin];
+      const manualOrderA = getEffectiveAuxiliaryModelChainSnapshot();
+      h.models = [extraPin, pin('openai', 'gpt-6-luna')];
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(manualOrderA);
+
+      h.models = [`route:${route.id}`, extraPin];
+      const slotOrderA = getEffectiveAuxiliaryModelChainSnapshot();
+      h.models = [extraPin, `route:${route.id}`];
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(slotOrderA);
+
+      h.models = [`route:${route.id}`];
+      const memberBase = getEffectiveAuxiliaryModelChainSnapshot();
+      h.config = {
+        routes: [
+          {
+            ...route,
+            candidates: [route.candidates[1]!, route.candidates[0]!],
+          },
+          MINE,
+        ],
+      };
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(memberBase);
+
+      h.config = {
+        routes: [
+          {
+            ...route,
+            candidates: [
+              ...route.candidates,
+              { agentKind: 'codex' as const, providerId: 'byok-3', model: 'byok-codex/gpt-6-luna-3' },
+            ],
+          },
+          MINE,
+        ],
+      };
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(memberBase);
+
+      h.config = { routes: [MINE] };
+      expect(getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(memberBase);
+    });
+
+    it('does not cancel an in-flight title request when route refresh swaps member order', async () => {
+      const { urls, chainResolver, titleCore } = buildInflightRouteHarness(async (resolveRoute) => {
+        resolveRoute({
+          outcome: 'routed',
+          groupName: 'Inflight Route',
+          modelName: 'Model B',
+          sourceName: 'Prov B',
+          why: 'quota',
+          trace: [],
+          route: { agentKind: 'codex', providerId: 'prov-b', model: 'model-b' },
+        } as unknown as ModelGroupResolveResult);
+        await flush();
+        await flush();
+      });
+
+      await expect(titleCore.generateTitleWithAuxiliaryModel({
+        sessionId: 'sess-148',
+        agentKind: 'pi',
+        prompt: '起个标题',
+      })).resolves.toBe('稳定标题');
+      expect(urls).toEqual([
+        'https://prov-a.example/v1/chat/completions',
+        'https://prov-b.example/v1/chat/completions',
+      ]);
+      expect(chainResolver.getEffectiveAuxiliaryModelChain().refs).toEqual([
+        pin('prov-b', 'model-b'),
+        pin('prov-a', 'model-a'),
+      ]);
+    });
+
+    it('still cancels an in-flight request when route members, manual order, or source change', async () => {
+      const memberEdit = buildInflightRouteHarness(() => {
+        h.config = {
+          routes: [
+            {
+              ...memberEdit.route,
+              candidates: [
+                ...memberEdit.route.candidates,
+                { agentKind: 'codex' as const, providerId: 'prov-c', model: 'model-c' },
+              ],
+            },
+          ],
+        };
+      });
+      await expect(memberEdit.titleCore.generateTitleWithAuxiliaryModel({
+        sessionId: 'sess-148-member',
+        agentKind: 'pi',
+        prompt: '起个标题',
+      })).resolves.toBeNull();
+      expect(memberEdit.urls).toEqual(['https://prov-a.example/v1/chat/completions']);
+
+      const manualReorder = buildInflightRouteHarness(() => {
+        h.models = [pin('prov-b', 'model-b'), `route:${manualReorder.route.id}`];
+      });
+      await expect(manualReorder.titleCore.generateTitleWithAuxiliaryModel({
+        sessionId: 'sess-148-reorder',
+        agentKind: 'pi',
+        prompt: '起个标题',
+      })).resolves.toBeNull();
+      expect(manualReorder.urls).toEqual(['https://prov-a.example/v1/chat/completions']);
+
+      const sourceSwitch = buildInflightRouteHarness(() => {
+        h.models = [];
+      });
+      await expect(sourceSwitch.titleCore.generateTitleWithAuxiliaryModel({
+        sessionId: 'sess-148-source',
+        agentKind: 'pi',
+        prompt: '起个标题',
+      })).resolves.toBeNull();
+      expect(sourceSwitch.urls).toEqual(['https://prov-a.example/v1/chat/completions']);
+    });
+
+    it('keeps custom auto-review fallback running across route refresh reorder, while cancelling on real changes', async () => {
+      const stable = buildInflightRouteHarness(async (resolveRoute) => {
+        resolveRoute({
+          outcome: 'routed',
+          groupName: 'Inflight Route',
+          modelName: 'Model B',
+          sourceName: 'Prov B',
+          why: 'quota',
+          trace: [],
+          route: { agentKind: 'codex', providerId: 'prov-b', model: 'model-b' },
+        } as unknown as ModelGroupResolveResult);
+        await flush();
+        await flush();
+      });
+      const fallback = stable.oneShot.createCustomAutoReviewFallback();
+      expect(fallback).toBeDefined();
+      const okResult = await fallback!('review\n<review_input>\ncheck', {
+        timeoutMs: 5000,
+        validateResponse: () => true,
+      });
+      expect(okResult).toMatchObject({ ok: true, text: '稳定标题', providerId: 'prov-b' });
+      expect(stable.urls).toEqual([
+        'https://prov-a.example/v1/chat/completions',
+        'https://prov-b.example/v1/chat/completions',
+      ]);
+
+      const edited = buildInflightRouteHarness(() => {
+        h.models = [];
+      });
+      const cancelledFallback = edited.oneShot.createCustomAutoReviewFallback();
+      expect(cancelledFallback).toBeDefined();
+      const cancelledResult = await cancelledFallback!('review\n<review_input>\ncheck', {
+        timeoutMs: 5000,
+        validateResponse: () => true,
+      });
+      expect(cancelledResult.ok).toBe(false);
+      expect(edited.urls).toEqual(['https://prov-a.example/v1/chat/completions']);
     });
   });
 });

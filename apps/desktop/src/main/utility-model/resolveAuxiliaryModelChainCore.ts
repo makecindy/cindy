@@ -23,16 +23,17 @@ export type EffectiveAuxiliaryModelChain = {
 export interface AuxiliaryModelChainResolverPorts {
   readAuxiliaryModelSettings(): AuxiliaryModelSettings;
   expandRouteRef?(routeId: string): string[];
+  expandRouteRefStable?(routeId: string): string[];
 }
 
 export function createAuxiliaryModelChainResolver(ports: AuxiliaryModelChainResolverPorts) {
-const { readAuxiliaryModelSettings, expandRouteRef } = ports;
+const { readAuxiliaryModelSettings, expandRouteRef, expandRouteRefStable } = ports;
 
-function expandCustomRefs(custom: readonly string[]): string[] {
+function expandCustomRefs(custom: readonly string[], expand = expandRouteRef): string[] {
   const refs: string[] = [];
   for (const ref of custom) {
     const routeId = auxiliaryRouteRefId(ref);
-    for (const item of routeId ? (expandRouteRef?.(routeId) ?? []) : [ref]) {
+    for (const item of routeId ? (expand?.(routeId) ?? []) : [ref]) {
       if (!refs.includes(item)) refs.push(item);
     }
   }
@@ -103,9 +104,12 @@ function readEnvUtilityChain(): string[] | null {
   return null;
 }
 
-function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxiliaryModelSettings().models): EffectiveAuxiliaryModelChain {
+function resolveEffectiveAuxiliaryModelChain(
+  custom: readonly string[] = readAuxiliaryModelSettings().models,
+  expand = expandRouteRef,
+): EffectiveAuxiliaryModelChain {
   if (custom.length > 0) {
-    const refs = expandCustomRefs(custom);
+    const refs = expandCustomRefs(custom, expand);
     if (refs.length > 0) return { source: 'custom', refs };
   }
   const envChain = readEnvUtilityChain();
@@ -115,8 +119,15 @@ function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxilia
   return { source: 'auto', refs: [...AUTO_AUXILIARY_MODEL_CHAIN] };
 }
 
+function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxiliaryModelSettings().models): EffectiveAuxiliaryModelChain {
+  return resolveEffectiveAuxiliaryModelChain(custom, expandRouteRef);
+}
+
 function getEffectiveAuxiliaryModelChainSnapshot(): string {
-  const chain = getEffectiveAuxiliaryModelChain();
+  const chain = resolveEffectiveAuxiliaryModelChain(
+    readAuxiliaryModelSettings().models,
+    expandRouteRefStable ?? expandRouteRef,
+  );
   return JSON.stringify({ source: chain.source, refs: chain.refs });
 }
 

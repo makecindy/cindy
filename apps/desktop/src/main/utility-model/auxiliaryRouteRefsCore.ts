@@ -85,7 +85,7 @@ export function createAuxiliaryRouteRefs(ports: AuxiliaryRouteRefsPorts) {
       .finally(() => refreshing.delete(key));
   }
 
-  function localRouteCandidatesInPickOrder(routeId: string): BuiltinModelGroupCandidate[] {
+  function localRouteCandidates(routeId: string): BuiltinModelGroupCandidate[] {
     let config: ReturnType<typeof readModelGroupsConfigForSelected>;
     try {
       config = readModelGroupsConfigForSelected();
@@ -94,7 +94,11 @@ export function createAuxiliaryRouteRefs(ports: AuxiliaryRouteRefsPorts) {
     }
     const target = modelGroupRouteFor(config, { type: 'route', id: routeId }, now());
     if (target.outcome !== 'found') return [];
-    const members = localCandidates(target.route);
+    return localCandidates(target.route);
+  }
+
+  function localRouteCandidatesInPickOrder(routeId: string): BuiltinModelGroupCandidate[] {
+    const members = localRouteCandidates(routeId);
     if (members.length === 0) return [];
     refreshPreferred(routeId);
     const first = preferred.get(`${scopeOf()}\u0000${routeId}`)?.pin;
@@ -106,6 +110,10 @@ export function createAuxiliaryRouteRefs(ports: AuxiliaryRouteRefsPorts) {
     return [...new Set(localRouteCandidatesInPickOrder(routeId).map(pinOf))];
   }
 
+  function expandAuxiliaryRouteRefStable(routeId: string): string[] {
+    return [...new Set(localRouteCandidates(routeId).map(pinOf))];
+  }
+
   function clear(): void {
     preferred.clear();
     refreshing.clear();
@@ -114,6 +122,7 @@ export function createAuxiliaryRouteRefs(ports: AuxiliaryRouteRefsPorts) {
   return {
     localRouteCandidatesInPickOrder,
     expandAuxiliaryRouteRef,
+    expandAuxiliaryRouteRefStable,
     buildAuxiliaryRouteOptions,
     clear,
   };

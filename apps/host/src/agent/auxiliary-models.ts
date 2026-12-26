@@ -26,6 +26,7 @@ const HOLD_CROSSED = 'A Cindy desktop app used this data while the request ran; 
 export interface HostAuxiliaryModelsOptions {
   userDataDir: string;
   expandRouteRef(routeId: string): string[];
+  expandRouteRefStable?(routeId: string): string[];
   refreshModelGroups(): Promise<unknown> | undefined;
   getCatalog: AuxiliaryModelSettingsPorts['getCatalog'];
   readModelDisableOverrides: AuxiliaryModelSettingsPorts['readModelDisableOverrides'];
@@ -90,6 +91,7 @@ export function createHostAuxiliaryModels(options: HostAuxiliaryModelsOptions) {
   const { settings, chain } = createHostAuxiliaryModelChain({
     userDataDir: options.userDataDir,
     expandRouteRef: routeId => options.expandRouteRef(routeId),
+    ...(options.expandRouteRefStable ? { expandRouteRefStable: routeId => options.expandRouteRefStable!(routeId) } : {}),
     assertWritable,
     onSettingsRead: models => settingsRead?.(models),
   });
