@@ -16106,19 +16106,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             proof.assertCurrent();
             if (!senderCurrent()) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
           };
-          const validate = async () => {
+          const validate = async (phase: 'enqueue' | 'delivery') => {
             await delivery();
-            await proof.validate();
+            await proof.validate(phase);
           };
           privateTaskReturn = { assertCurrent, async validate() {
-            await validate();
+            await validate('enqueue');
             assertCurrent();
           } };
           params = {
             ...params, forceQueue: true, delivery: undefined, resumeWithStoredPermissionMode: true,
             autoReviewUserText: { kind: 'agent-request' },
             authorizationGuard: privateTaskReturn,
-            taskActionDeliveryGuard: copyTaskActionDeliveryCallbacks(validate, delivery),
+            taskActionDeliveryGuard: copyTaskActionDeliveryCallbacks(() => validate('delivery'), delivery),
           };
           assertCurrent();
           return null;

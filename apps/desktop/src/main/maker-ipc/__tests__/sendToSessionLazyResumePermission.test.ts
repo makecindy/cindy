@@ -26,6 +26,7 @@ import {
   readPersistedLocalTaskActionAuth, readTaskActionDispatchReceipt, taskActionInputGuard, type TaskActionDeliveryGuard,
 } from '../taskActionAuthorization.js';
 import { createDesktopTaskActionAuthorizer } from '../taskActionHost.js';
+import { resolveGhostFsSessionSnapshot } from '../ghostFsSessionSnapshot.js';
 import { capturePrivateTopicTaskReturn } from '../privateTopicTaskReturnCore.js';
 import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
@@ -1143,14 +1144,20 @@ describe('private topic delivery ownership between bots', () => {
     const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
       .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
     const harness = () => {
+      const sender = {
+        getStatus: () => 'active', remoteHostId: undefined as string | undefined, instanceId: 'first', workDir: '/fixture',
+        stablePermissionModeState: { mode: 'auto', generation: 1 }, stablePlanModeState: { enabled: false, generation: 1 },
+      };
+      const live: Record<string, typeof sender> = { 'task-plain': sender };
+      const getSession = (id: string) => live[id] as unknown as Session | undefined;
+      const snapshot = resolveGhostFsSessionSnapshot(getSession, 'task-plain', sender.instanceId)!;
       const input = { key: 'dispatch-turn', ownerInput: false, automatic: true, accountScoped: true, boundary: 'task-instance',
         dispatcherSessionId: 'a-thread-1' as string | undefined, orcaSenderSessionId: undefined as string | undefined,
-        permission: { permissionMode: 'auto', planModeEnabled: false, isCurrent: () => true } };
+        permission: snapshot };
       const authorize = createDesktopTaskActionAuthorizer({
-        input: () => ({ ...input }), getSession: () => undefined, confirm: async () => false,
+        input: () => ({ ...input }), getSession, confirm: async () => false,
       });
-      const sender = { getStatus: () => 'active', remoteHostId: undefined as string | undefined };
-      const h = botTaskDispatchHarness(rows, { 'task-plain': sender }, {
+      const h = botTaskDispatchHarness(rows, live, {
         getDbClient: () => db, getCurrentDbClientSnapshot, capturePrivateTopicTaskReturn,
         captureTaskActionSyncGuard, copyTaskActionDeliveryCallbacks, isTaskActionAdmittedByReceiptRoute,
         bindTaskActionInput, buildCreateOptsForQueuedSession: async () => ({ agentKind: 'claude-code', model: 'fixture', workingDir: '/fixture' }),
@@ -1175,7 +1182,7 @@ describe('private topic delivery ownership between bots', () => {
         if (!decision.run) throw new Error('Expected authorized session tool');
         return decision.run(() => h.sendToSession({ targetSessionId, dispatcherSessionId, message, ...extra }, true));
       };
-      return { ...h, input, topicBoundary, sender, queued, deliveryGuard: () => queued().authorizationGuard, reply };
+      return { ...h, input, topicBoundary, sender, live, queued, deliveryGuard: () => queued().authorizationGuard, reply };
     };
     return { sqlite, db, sync, harness, setCreator };
   }
@@ -1328,6 +1335,38 @@ describe('private topic delivery ownership between bots', () => {
     await expect(h.deliveryGuard().validate()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
     await expect(h.queued().taskActionDeliveryGuard()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
   });
+
+  it.each(['closed', 'archived', 'replaced', 'permission', 'plan', 'stored-plan'] as const)(
+    'rechecks a queued private return after the sender runtime changes: %s', async change => {
+      const { sqlite, harness, setCreator } = privateTopicHarness();
+      setCreator(directCreator);
+      const h = harness();
+      h.input.dispatcherSessionId = undefined;
+      expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+      const item = await h.buildQueuedItem(h.queued());
+      if (change === 'closed' || change === 'archived' || change === 'stored-plan') {
+        delete h.live['task-plain'];
+        if (change === 'archived') sqlite.exec("UPDATE sessions SET status = 'archived' WHERE id = 'task-plain'");
+        if (change === 'stored-plan') sqlite.exec("UPDATE sessions SET permission_mode = 'plan' WHERE id = 'task-plain'");
+      } else {
+        h.live['task-plain'] = {
+          ...h.sender, instanceId: 'replacement',
+          stablePermissionModeState: { mode: change === 'permission' ? 'ask' : 'auto', generation: 2 },
+          stablePlanModeState: { enabled: change === 'plan', generation: 2 },
+        };
+      }
+      expect(h.input.permission.isCurrent!()).toBe(false);
+      const deliver = vi.fn();
+      const attempt = taskActionInputGuard('a-thread-1', item)!().then(deliver);
+      if (change === 'closed' || change === 'archived' || change === 'replaced') {
+        await attempt;
+        expect(deliver).toHaveBeenCalledOnce();
+      } else {
+        await expect(attempt).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+        expect(deliver).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([true, false])('drops a queued return when runtime permission expires (receipt: %s)', async receipt => {
     const { harness, setCreator } = privateTopicHarness();

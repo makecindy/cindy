@@ -338,9 +338,10 @@ export function createDesktopTaskActionAuthorizer(deps: {
           };
           return null;
         }
+        const sendingSession = deps.getSession(sessionId);
         const channelScope = readChannelToolScope({
           sessionId,
-          sessionInstanceId: deps.getSession(sessionId)?.instanceId,
+          sessionInstanceId: sendingSession?.instanceId,
         });
         let channelOwnerCurrent = channelScope?.requesterIsOwner === true;
         if (channelOwnerCurrent && channelScope?.assertCurrent) {
@@ -354,7 +355,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const sharedGuestActive = sharedGuestTurn !== undefined;
         const channelGuestActive = channelScope !== null && !channelOwnerCurrent;
         const scheduled = !caller.botId && caller.source !== 'bot' &&
-          deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
+          sendingSession?.getCurrentTurnOrigin()?.kind === 'scheduler';
         if (
           !caller.botId &&
           caller.source !== 'bot' &&
@@ -466,7 +467,13 @@ export function createDesktopTaskActionAuthorizer(deps: {
             db,
             baseline: deliveryBaseline,
             assertHostOwnerCurrent: caller.privateTopicTarget && caller.source === 'desktop' ? () => {
-              if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
+              const current = deps.getSession(sessionId);
+              if (current === sendingSession) {
+                if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
+              } else if (current && (!permission || current.stablePermissionModeState?.mode !== permission.permissionMode ||
+                current.stablePlanModeState?.enabled !== permission.planModeEnabled)) {
+                throw expired('The task permission or plan mode changed.');
+              }
             } : undefined,
             getSenderClearBoundaryMs: (id) => deps.input(id).clearBoundaryMs ?? null,
             expired,

@@ -11,7 +11,7 @@ const privateTopicTaskReturnSql = `
   JOIN bot_session_links link ON link.session_id = topic.id AND link.role = 'thread'
   JOIN (${botDmThreadAuthoritySql}) authority ON authority.botId = link.bot_id
   WHERE task.id = ? AND link.bot_id = ?
-    AND task.status = 'active' AND task.source = 'desktop'
+    AND (task.status = 'active' OR (? AND task.status = 'archived')) AND task.source = 'desktop'
     AND task.remote_host_id IS NULL AND (task.orca_role IS NULL OR task.orca_role = 'lead')
     AND task.parent_session_id IS NULL AND task.forked_at_message_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM bot_session_links WHERE session_id = task.id)
@@ -42,10 +42,10 @@ export async function capturePrivateTopicTaskReturn(params: {
   if (!owner) return null;
   const { topic, sender, botId, currentReceipt } = params;
   if (sender.includes('::') || topic.includes('::')) return null;
-  const read = () => owner.client.queryOne<{ createdAt: number; topicClearedAt: number | null; binding: string }>(
-    privateTopicTaskReturnSql, [topic, topic, sender, botId, Number(currentReceipt)],
+  const read = (phase: 'enqueue' | 'delivery') => owner.client.queryOne<{ createdAt: number; topicClearedAt: number | null; binding: string }>(
+    privateTopicTaskReturnSql, [topic, topic, sender, botId, Number(phase === 'delivery'), Number(currentReceipt)],
   );
-  const initial = await read();
+  const initial = await read('enqueue');
   if (!initial) return null;
   const boundary = Math.max(initial.topicClearedAt ?? 0, params.topicClearBoundary() ?? 0);
   const current = () => owner === params.owner() && !params.shadowed() && (params.topicClearBoundary() ?? 0) <= boundary;
@@ -55,9 +55,9 @@ export async function capturePrivateTopicTaskReturn(params: {
   }
   return {
     assertCurrent,
-    async validate() {
+    async validate(phase: 'enqueue' | 'delivery') {
       assertCurrent();
-      if ((await read())?.binding !== initial.binding) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
+      if ((await read(phase))?.binding !== initial.binding) throw new Error('TASK_ACTION_AUTHORIZATION_EXPIRED');
       assertCurrent();
     },
   };
