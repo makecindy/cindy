@@ -49,6 +49,8 @@ function deliver(windows: Fixture[], overrides: Overrides = {}): number {
 describe('deliverHostPluginPush', () => {
   const importJob: ImportJobView = { requestId: 'job', status: 'done', startedAt: 1, finishedAt: 2, items: [] };
   it.each([
+    ['ghosts:session-activity', { sessionId: 'session-fixture', busy: true }],
+    ['ghosts:session-activity', { sessionId: 'session-fixture', busy: false }],
     [SESSION_IMPORT_PROGRESS_CHANNEL, importJob],
     ['maker:cross-agent:step', { itemId: 'mcp:demo', status: 'success' }],
     ['ghosts:card-pending', { callId: 'card', sessionId: 'task', pending: null }],
