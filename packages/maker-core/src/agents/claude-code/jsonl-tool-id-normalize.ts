@@ -261,7 +261,7 @@ function planToolIdNormalization(
   const callsByAssistantUuid = new Map<string, Map<string, AssistantCallRecord[]>>();
   const resolvedUserResults = new Map<string, RecordedUserResultGroup>();
   let lastAssistantBatch = -1;
-  const firstFinalByOriginal = new Map<string, string>();
+  const firstCallByOriginal = new Map<string, AssistantCallRecord>();
   const occurrenceByOriginal = new Map<string, Array<{ line: number; finalId: string }>>();
 
   for (const line of toolBlockLines) {
@@ -307,7 +307,6 @@ function planToolIdNormalization(
         if (blockChanged) {
           blockEdits.push({ blockIndex: block.blockIndex, field: 'id', value: finalId });
         }
-        if (!firstFinalByOriginal.has(originalId)) firstFinalByOriginal.set(originalId, finalId);
         let occ = occurrenceByOriginal.get(originalId);
         if (!occ) {
           occ = [];
@@ -327,6 +326,7 @@ function planToolIdNormalization(
           parentKey: line.parentKey,
           assistantUuid: line.uuid,
         };
+        if (n === 1) firstCallByOriginal.set(originalId, call);
         stack.push(call);
         if (line.uuid !== undefined) {
           let byOriginal = callsByAssistantUuid.get(line.uuid);
@@ -423,15 +423,8 @@ function planToolIdNormalization(
               stack.splice(stack.indexOf(matched), 1);
             }
           }
-          if (matched) {
-            record = matched;
-            resolved = matched;
-          } else {
-            const firstFinal = firstFinalByOriginal.get(originalId);
-            if (firstFinal !== undefined) {
-              resolved = { finalId: firstFinal, deduped: false };
-            }
-          }
+          record = matched ?? firstCallByOriginal.get(originalId);
+          resolved = record;
         }
         if (signature !== undefined && record) {
           if (!record.resultSignatures) record.resultSignatures = new Set();

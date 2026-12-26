@@ -909,6 +909,23 @@ describe('normalizeClaudeJsonlToolIdsText', () => {
     expect(secondPass.text).toBe(result.text);
   });
 
+  it.each([undefined, 'unknown'])('调用已全部配对且重放来源为 %s 时，新 uuid 副本沿用重放的首个调用', (source) => {
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit'), toolUse('Edit_7', 'Edit')]),
+      userEntry('u1', [toolResult('Edit_7', 'A')], 'a1', 'a1'),
+      userEntry('u2', [toolResult('Edit_7', 'B')], 'a1', 'a1'),
+      userEntry('u1', [toolResult('Edit_7', 'B')], 'a1', source),
+      userEntry('u1-copy', [toolResult('Edit_7', 'B')], 'a1', 'a1'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    const entries = parseEntries(result.text);
+    expect(entries.slice(1).map((entry) => contentOf(entry)[0].tool_use_id)).toEqual([
+      'Edit_x7', 'Edit_7_dup2', 'Edit_x7', 'Edit_x7',
+    ]);
+    expect(normalizeClaudeJsonlToolIdsText(result.text).changed).toBe(false);
+  });
+
   it.each([undefined, 'unknown'])('首个结果来源为 %s 时，同内容的新 uuid 副本仍优先匹配首个调用', (source) => {
     const text = [
       assistantEntry('a1', [toolUse('Edit_7', 'Edit'), toolUse('Edit_7', 'Edit')]),
