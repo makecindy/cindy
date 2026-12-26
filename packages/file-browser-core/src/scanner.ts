@@ -573,7 +573,12 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
         let staged = await handle.stat({ bigint: true });
         if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) {
           if (acl) {
-            await handle.chown(original.uid, original.gid).catch(() => { throw aclError(); });
+            await handle.chown(original.uid, original.gid).catch((error: NodeJS.ErrnoException) => {
+              const code = error.code;
+              const known = code && ['EPERM', 'EACCES', 'EIO', 'EROFS', 'EINVAL', 'EBADF', 'ENOMEM'].includes(code);
+              log.warn('ACL ownership restore failed', { code: known ? code : 'UNKNOWN' });
+              throw aclError();
+            });
           } else {
             await handle.chown(original.uid, original.gid)
               .catch(() => handle.chown(Number(staged.uid), original.gid))

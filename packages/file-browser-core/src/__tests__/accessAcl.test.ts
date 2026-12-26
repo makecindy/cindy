@@ -23,6 +23,9 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
     const file = path.join(root, 'shared.txt');
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const warn = vi.fn();
+    const noop = () => {};
+    const logger = { debug: noop, info: noop, warn: noop, error: noop };
     const entries = new Map<bigint, string>();
     const readAcl = async () => native
       ? execFileSync(get, ['-cnE', file], { encoding: 'utf8' }).trim()
@@ -49,13 +52,14 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       }
       expect(await readAcl()).toBe(acl);
       if (scenario === 'failed ownership restore') {
+        setFileBrowserCoreLoggerFactory(() => ({ ...logger, warn }));
         const open = fs.open.bind(fs);
         vi.spyOn(fs, 'open').mockImplementation(async (...args) => {
           const handle = await open(...args);
           if (String(args[0]).endsWith('.xdt-tmp')) {
             const stat = handle.stat.bind(handle);
             handle.stat = (async (options: never) => Object.assign(await stat(options), { gid: Number(before.gid) + 1 })) as never;
-            handle.chown = async () => { throw new Error('EPERM'); };
+            handle.chown = async () => { throw Object.assign(new Error(file), { code: 'EPERM' }); };
           }
           return handle;
         });
@@ -69,6 +73,9 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       const success = scenario === 'save';
       if (success) await save;
       else await expect(save).rejects.toThrow(/FILE_ACCESS_ACL/);
+      if (scenario === 'failed ownership restore') {
+        expect(warn.mock.calls).toEqual([['ACL ownership restore failed', { code: 'EPERM' }]]);
+      }
       const after = await fs.stat(file, { bigint: true });
       expect(after.ino === before.ino).toBe(!success);
       expect([after.uid, after.gid, Number(after.mode) & 0o777]).toEqual([before.uid, before.gid, 0o660]);
@@ -76,6 +83,7 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       expect(await readAcl()).toBe(acl);
       expect(await fs.readdir(root)).toEqual(['shared.txt']);
     } finally {
+      if (scenario === 'failed ownership restore') setFileBrowserCoreLoggerFactory(() => logger);
       vi.restoreAllMocks();
       Object.defineProperty(process, 'platform', platform);
       await fs.rm(root, { recursive: true, force: true });
