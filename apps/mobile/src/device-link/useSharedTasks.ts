@@ -22,12 +22,15 @@ import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { accountGeneration, isAuthenticated } = useAuth();
   const api = useSharedTaskApi();
-  const { openLink, closeLink, invoke, getPresenceAvailability } = useDeviceLinkActions();
+  const { openLink, closeLink, invoke, getPresenceAvailability, readDeviceList } = useDeviceLinkActions();
   const { status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLinkSharedTaskState();
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {
-    if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) return;
+    if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) {
+      setOwned(null);
+      return;
+    }
     const owner = getMobileAuthOwner();
     let disposed = false;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
@@ -52,7 +55,19 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           },
         );
         if (!current()) return null;
-        setOwned({ owner, tasks: visibleOwned });
+        const directory = readDeviceList
+          ? await readDeviceList().catch(() => null)
+          : null;
+        if (!current()) return null;
+        const liveHosts = directory && !directory.stale && !directory.partial
+          ? new Set(directory.devices.map(device => device.deviceId))
+          : null;
+        setOwned({
+          owner,
+          tasks: liveHosts
+            ? visibleOwned.filter(task => liveHosts.has(task.hostDeviceId))
+            : visibleOwned,
+        });
         const tasks = all.filter(task => task.ownerAccountId !== owner.accountId);
         const peers = new Set(tasks.map((task) => sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId)));
         for (const task of remoteSessionStore.getSessions()) {
@@ -96,7 +111,10 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
           }
         }
         return all.length;
-      } catch { return null; }
+      } catch {
+        if (current()) setOwned(null);
+        return null;
+      }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => AppState.currentState === 'active' });
     const offMembership = onSharedTaskMembershipChanged(() => poller.refresh());
@@ -107,6 +125,6 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
       offMembership();
       subscription.remove();
     };
-  }, [accountGeneration, api, closeLink, getPresenceAvailability, invoke, isAuthenticated, openLink, sharedTaskAvailable, status]);
+  }, [accountGeneration, api, closeLink, getPresenceAvailability, invoke, isAuthenticated, openLink, readDeviceList, sharedTaskAvailable, status]);
   return isAuthenticated && owned && isMobileAuthOwnerCurrent(owned.owner) ? owned.tasks : [];
 }
