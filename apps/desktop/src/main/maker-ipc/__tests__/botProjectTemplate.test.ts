@@ -247,6 +247,25 @@ describe('applyTeammateTemplate', () => {
       expect(text.indexOf('Always copy Bob')).toBeGreaterThan(text.indexOf(OWN_RULES_HEADING));
     });
 
+    it('limits closing with complete_sessions to one-off tasks for a teammate on template 15', async () => {
+      const v15 = await fs.readFile(new URL('./fixtures/hand-off-v15.md', import.meta.url), 'utf8');
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teammate-layered-'));
+      await fs.mkdir(path.join(dir, '.agents/skills/hand-off'), { recursive: true });
+      await fs.mkdir(path.join(dir, '.cindy'), { recursive: true });
+      await fs.writeFile(path.join(dir, skill), `${v15}- Keep the review task for the docs repo open.\n`);
+      await fs.writeFile(path.join(dir, TEAMMATE_TEMPLATE_RECORD), JSON.stringify({ version: 15, files: { [skill]: sha(v15) } }));
+      await expect(applyTeammateTemplate(dir, 'Mimi', TEAMMATE_TEMPLATE_VERSION,
+        { [skill]: teammateTemplateFiles('Mimi')[skill]! }, async (_relative, hash) => hash === sha(v15) ? v15 : null)).resolves.toBe(true);
+      const text = await read();
+      expect(text).not.toContain('Once a task has delivered its result');
+      expect(text).toContain('Once a one-off task has delivered its result and needs no ongoing follow-up, close it with `complete_sessions`');
+      expect(text).toContain('an ordinary task with no worktree that is not pinned is archived');
+      expect(text).toContain('`receipt_status: "done"` report only means that round is delivered');
+      expect(text).toContain('do not call `complete_sessions` on it');
+      expect(text.match(/Keep the review task for the docs repo open\./g)).toHaveLength(1);
+      expect(text.indexOf('Keep the review task')).toBeGreaterThan(text.indexOf(OWN_RULES_HEADING));
+    });
+
     it('carries the own rules through later standards without repeating them', async () => {
       await setUp(oldStandard.replace('- Answer whoever asked.\n', '- Answer whoever asked.\n- Never create a task.\n'), true);
       await upgrade(2, newStandard());

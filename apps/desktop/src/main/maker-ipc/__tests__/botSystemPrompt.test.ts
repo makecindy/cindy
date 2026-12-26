@@ -113,7 +113,11 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).not.toContain('notify_when_done');
     expect(all).toContain('cindy_helper 的 `call_tool`');
     expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>","receipt_status":"done"}');
-    expect(all).toContain('complete_sessions');
+    expect(all).toContain('确认一次性子任务已交付完毕且无需继续跟进时，调用 `complete_sessions` 收口');
+    expect(all).toContain('未置顶、无 worktree 的普通任务会被归档');
+    expect(all).toContain('回执状态 `done` 只表示这一轮已交付');
+    expect(all).toContain('之后还会复用的常驻任务');
+    expect(all).not.toContain('确认任务已交付完毕且无需继续跟进时');
     expect(all).toContain('silent: true');
     expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');

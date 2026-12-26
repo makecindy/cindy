@@ -214,7 +214,8 @@ function describeDispatchReceipt(
     : '这是对方对本任务所派工作的回执。';
   const cleanId = sanitizeSourceId(senderSessionId);
   if (!cleanId || receipt.status === 'failed' || receipt.status === 'blocked') return base;
-  return `${base}核对结果并确认无需再跟进该子任务时，可调用 cindy_helper 的 complete_sessions（session_ids: [${JSON.stringify(cleanId)}]）将其标为完成（带 worktree 的任务会保留工作目录，有新消息自动回到待处理）。`;
+  const roundOnly = receipt.status === 'done' ? '「完成」只说明这一轮工作已交付，不等于要收口该任务。' : '';
+  return `${base}${roundOnly}仅当它是一次性子任务、核对结果并确认无需再跟进时，才调用 cindy_helper 的 complete_sessions（session_ids: [${JSON.stringify(cleanId)}]）收口：未置顶、无 worktree 的普通任务会被归档；带 worktree 的任务保留工作目录，有新消息自动回到待处理。之后还要继续复用的常驻任务保持活跃，不要调用。`;
 }
 
 export type MessageSourceSender =
