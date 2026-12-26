@@ -2411,6 +2411,26 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
       expect(cleanupIdle).not.toHaveBeenCalled();
     });
 
+    it('keeps known sizes on open and measures them again only after an explicit rescan', async () => {
+      const listed = { ...empty, candidateCount: 1, measuredCount: 1,
+        items: [{ ...item, category: 'safe', sizeBytes: 42, sizeMeasuredAt: Date.now() - 60_000 }] };
+      const read = vi.fn().mockResolvedValue(listed);
+      const measure = vi.fn(async () => ({ bytes: 2048, approximate: false, measuredAt: Date.now() }));
+      Object.assign(window.electronAPI, { worktreeCandidateSize: measure });
+      try {
+        await openCleanup(read);
+        await screen.findByText(item.name);
+        expect(measure).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText(rescan));
+        await waitFor(() => expect(measure).toHaveBeenCalledExactlyOnceWith({
+          viewId: read.mock.calls[0][0].viewId, path: item.path, refresh: true,
+        }));
+        await waitFor(() => expect(screen.getAllByText(/^2(\.0)? KB$/).length).toBeGreaterThan(0));
+      } finally {
+        Reflect.deleteProperty(window.electronAPI, 'worktreeCandidateSize');
+      }
+    });
+
     it('distinguishes a partial scan from a refused rescan and recovers without reopening', async () => {
       const read = vi.fn().mockResolvedValueOnce({
         ...empty, candidateCount: 2, retryLater: true,
