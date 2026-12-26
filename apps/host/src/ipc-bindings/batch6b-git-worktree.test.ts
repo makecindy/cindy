@@ -929,6 +929,20 @@ test('current size accepts a subproject of the registered repository and rejects
   assert.equal(await measure(project), null);
 });
 
+test('current size accepts a borrowed checkout for a subproject of the registered repository', { timeout: 15_000 }, async t => {
+  const { db, repo, linked, invoke } = await fixture(t);
+  const project = path.join(repo, 'apps', 'first');
+  fs.mkdirSync(project, { recursive: true });
+  const own = await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'borrowed-subproject-own' }]);
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.ok(own.body.result.bytes > 0);
+  db.prepare("UPDATE sessions SET status = 'active', worktree_path = NULL, working_dir = ?, project_dir = ? WHERE id = 'session-idle'")
+    .run(linked, project);
+  const borrowed = await invoke('worktree:current-size:v1', [{ sessionId: 'session-idle', viewId: 'borrowed-subproject' }]);
+  assert.equal(borrowed.status, 200, JSON.stringify(borrowed.body));
+  assert.deepEqual(borrowed.body.result, own.body.result);
+});
+
 test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
   const { db, invoke } = await fixture(t);
   db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");

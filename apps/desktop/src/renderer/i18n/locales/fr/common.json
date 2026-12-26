@@ -622,6 +622,7 @@
       "modelUnavailable": "Modèle indisponible"
     },
     "memberTokenLimit": {
+      "repairOwner": "Impossible de lire la limite enregistrée. Saisissez une nouvelle limite ou décochez la case pour la supprimer, puis enregistrez.",
       "menuItem": "Limite d’utilisation",
       "title": "Limite d’utilisation",
       "description": "Définissez le plafond de tokens pour {{name}} sur les 30 derniers jours calendaires. Illimité par défaut. Compte uniquement les tokens d’entrée et de sortie (hors cache), n’affecte pas votre propre usage et s’applique aussi aux appels repartagés par cette personne.",
@@ -7138,7 +7139,9 @@
         "lowest": "La plus basse"
       },
       "capThreads": "Plafonner le parallélisme de la chaîne d'outils",
-      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées."
+      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
+      "delegationDepth": "Limite de profondeur de délégation",
+      "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement."
     },
     "piPackages": {
       "title": "Extensions Pi",
@@ -11323,7 +11326,8 @@
             "composer_completion": "saisie semi-automatique",
             "composer_attachment": "actions sur les pièces jointes",
             "sidebar_section": "section latérale",
-            "window_titlebar": "barre de titre de la fenêtre"
+            "window_titlebar": "barre de titre de la fenêtre",
+            "message_selection": "sélection dans une réponse IA"
           },
           "kinds": {
             "button": "bouton",
@@ -14974,7 +14978,7 @@
   },
   "update": {
     "banner": {
-      "title": "Mis à jour vers {{version}}",
+      "title": "Version {{version}} prête",
       "subtitle": "Relancer pour appliquer",
       "nativeBuildTitle": "Version Apple silicon prête",
       "nativeBuildSubtitle": "Redémarrez pour basculer ; vos tâches et réglages sont conservés",
@@ -18230,6 +18234,7 @@
           "previewTruncated": "…(tronqué)",
           "choiceReceived": "Votre choix a bien été reçu.",
           "allowedSession": "✅ Autorisé (cette tâche)",
+          "allowedAlways": "✅ Autorisé (toujours)",
           "allowedOnce": "✅ Autorisé (cette fois uniquement)",
           "expired": "⌛ Cette confirmation a expiré",
           "denied": "❌ Refusé",
@@ -20725,6 +20730,7 @@
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
       "piModelUnavailable": "Le modèle sélectionné ne figure pas actuellement dans le catalogue de modèles de Pi. Choisissez un autre modèle, puis réessayez.",
+      "modelToolsUnsupported": "Ce modèle ne peut pas appeler d’outils. Choisissez un modèle qui prend en charge les appels d’outils, puis réessayez.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
       "imageOmitted": "L’image « {{name}} » a été ignorée car elle est endommagée. Votre texte a été conservé. Envoyez une autre image si nécessaire.",
@@ -21792,6 +21798,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "L’ordinateur qui exécute le modèle ne peut pas reprendre cette tâche. Créez une nouvelle tâche depuis la liste des tâches et copiez le contenu nécessaire pour continuer. La tâche d’origine et les messages en attente sont conservés.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "La limite d’utilisation sur 30 jours de ce fournisseur suspend les requêtes à distance. Vérifiez votre consommation dans « Accès distant et partage », augmentez ou désactivez la limite, puis renvoyez le message.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Ce modèle a atteint la limite de partage de modèle définie par son propriétaire. Choisissez un autre modèle disponible pour continuer.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Ce fournisseur partagé a atteint la limite d’utilisation sur 30 jours fixée par la personne qui partage. Passez à un autre fournisseur ou demandez-lui d’ajuster la limite.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Cet ordinateur ne vous a pas ouvert ce fournisseur ou le modèle sélectionné. S’il s’agit de votre propre ordinateur, activez « Autoriser l'utilisation à distance » pour ce fournisseur sur cet ordinateur. S’il vous a été partagé, demandez à son propriétaire d’ajuster l’accès dans Accès distant et partage. Vous pouvez aussi choisir un autre modèle.",
       "REMOTE_AGENT_FORK_FAILED": "L'ordinateur qui exécute l'Agent n'a pas pu démarrer une nouvelle tâche à partir d'ici. Réessayez, ou essayez avec un autre message.",
       "REMOTE_AGENT_SHARE_PAUSED": "Le propriétaire a suspendu ce partage pour vous : ces modèles ne peuvent donc pas être utilisés tant qu'il n'est pas réactivé. Passez à un autre modèle pour continuer.",

@@ -12392,3 +12392,26 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
 });
+
+it('keeps the pasted ordered list start when the document has content outside the selected list', async () => {
+  const draft = '7. first item\n8. second item\n尾注';
+  saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+  renderView();
+  const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+  const items = Array.from(input.querySelectorAll('ol > li > p'), p => p.firstChild!);
+  expect(items).toHaveLength(2);
+  const { editor } = input;
+  const firstFrom = editor.view.posAtDOM(items[0]!, 0);
+  const secondFrom = editor.view.posAtDOM(items[1]!, 0);
+  const secondTo = secondFrom + 'second item'.length;
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: secondFrom, to: secondTo }); });
+  const formats = new Map<string, string>();
+  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) } });
+  expect(formats.get('text/plain')).toBe('8. second item');
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: firstFrom, to: secondTo }); });
+  fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? formats.get('text/plain')! : '' } });
+  expect(input.querySelector('ol')?.getAttribute('start')).toBe('8');
+  expect(input.querySelector('ol > li')?.textContent).toBe('second item');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe('8. second item\n尾注'));
+});

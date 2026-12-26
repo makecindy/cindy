@@ -399,12 +399,14 @@ type AgentResourceSettingsWire = {
   maxConcurrentCommands: number;
   processPriority: AgentResourceProcessPriority;
   capToolchainThreads: boolean;
+  maxDelegationDepth: number;
   isCustomized: boolean;
   customizedKeys: string[];
   defaults: {
     maxConcurrentCommands: number;
     processPriority: AgentResourceProcessPriority;
     capToolchainThreads: boolean;
+    maxDelegationDepth: number;
   };
 };
 
@@ -1582,6 +1584,7 @@ interface ElectronAPI {
         purpose?: 'debug';
       }) => void,
     ) => () => void;
+    onForgeOidcInstallConfirmDismissed: (callback: (payload: { requestId: string }) => void) => () => void;
     resolveForgeOidcInstallConfirm: (
       requestId: string,
       confirmed: boolean,
@@ -7273,7 +7276,12 @@ interface ElectronAPI {
     }) => Promise<{ ok: true; runId: string; reviewerSessionId: string }>;
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
-      params?: { sessionId?: string; allowManagedPiPackagePreview?: boolean },
+      params?: {
+        sessionId?: string;
+        allowManagedPiPackagePreview?: boolean;
+        forceReload?: boolean;
+        paletteRefreshId?: string;
+      },
     ) => Promise<{
       success: boolean;
       error?: string;
@@ -7288,6 +7296,7 @@ interface ElectronAPI {
         workingDir?: string;
         remoteHostId?: string;
         forceReload?: boolean;
+        paletteRefreshId?: string;
         sessionId?: string;
       },
     ) => Promise<{
@@ -8052,7 +8061,7 @@ interface ElectronAPI {
     /** Agent 资源占用治理(命令并发上限/进程优先级/工具链限核)。 */
     agentResourceSettingsGet: () => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsSet: (
-      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads',
+      key: 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth',
       value: number | string | boolean,
     ) => Promise<AgentResourceSettingsWire>;
     agentResourceSettingsReset: () => Promise<AgentResourceSettingsWire>;

@@ -597,7 +597,9 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
       outbox.records = [latest];
       await act(async () => buttons[1].onPress());
       if (next === 'confirming') {
-        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, { state: 'confirming', cancelRequested: true });
+        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, {
+          state: 'confirming', cancelRequested: true, suspended: false, error: undefined,
+        });
         expect(outbox.alert).toHaveBeenCalledOnce();
       } else {
         expect(outbox.update).not.toHaveBeenCalled();
@@ -616,6 +618,36 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
     }
   },
 );
+
+it('clears suspension when deleting a sent outbox record', async () => {
+  const sent: DurableOutboxRecord = {
+    version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'confirming',
+    enqueueStarted: true, suspended: true, uploads: [],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'sent message',
+      readyAttachments: [], claimedUploads: [], permissionModeAtSend: 'plan' }),
+  };
+  outbox.records = [sent];
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+      outboxSessionAliveRef: { current: 'task' }, setError: vi.fn(),
+      setQueueSelectedClientId: vi.fn(), t: ((key: string) => key) as TFunction,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    act(() => hooks.removeOutboxItem('a'));
+    const [, , buttons] = outbox.alert.mock.calls[0]!;
+    await act(async () => buttons[1].onPress());
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(sent, {
+      cancelRequested: true, state: 'confirming', suspended: false, error: undefined,
+    });
+  } finally {
+    outbox.records = [];
+  }
+});
 
 it('keeps pending actions stable and routes bubble actions to the current task', async () => {
   outbox.records = ['task-a', 'task-b'].map((sessionId): DurableOutboxRecord => ({

@@ -641,6 +641,13 @@ export function updateQueuedMessageText(
   return updated;
 }
 
+export function rewriteQueuedMessageText(entry: AgentInputQueuedMessage, newText: string): AgentInputQueuedMessage {
+  const rewritten = updateQueuedMessageText({ ...entry, manualMergeSections: undefined }, newText);
+  const sections = resolveManualQueueEdit(entry, rewritten);
+  rewritten.manualMergeSections = Array.isArray(sections) ? sections : undefined;
+  return rewritten;
+}
+
 export function updateQueuedMessageContent(
   entry: AgentInputQueuedMessage,
   next: AgentInputQueuedMessage,
