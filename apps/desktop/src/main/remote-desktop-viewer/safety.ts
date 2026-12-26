@@ -87,10 +87,9 @@ export class ViewerSafety {
     this.shareClipboardWrite('manual');
   }
   private shareClipboardWrite(source: 'manual' | 'sync'): void {
-    const { localDigest, remoteDigest } = this.baseline;
     for (const peer of this.clipboardPeers()) {
       const { local, remote } = source === 'sync' ? this.baseline : peer.baseline;
-      peer.baseline = { local, remote, localDigest, remoteDigest };
+      peer.baseline = { ...this.baseline, local, remote };
     }
   }
   snapshot(): RemoteViewerSafety {

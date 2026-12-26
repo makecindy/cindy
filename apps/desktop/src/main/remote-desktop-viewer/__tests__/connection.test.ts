@@ -205,7 +205,8 @@ describe('standalone remote viewer authority', () => {
       const first = syncFixture(() => true, viewers);
       const second = syncFixture(() => true, viewers);
       const rich = JSON.stringify({ text: 'one', html: '<b>one</b>', rtf: 'one' });
-      let localVersion = '1', remoteVersion = '1', remote = JSON.stringify({ text: 'one' });
+      const plain = JSON.stringify({ text: 'one' });
+      let localVersion = '1', remoteVersion = '1', remote = scenario === 'reverse' ? rich : plain;
       const write = vi.fn(async () => (localVersion = '3'));
       const send = vi.fn(async () => {
         if (scenario === 'failed') throw new Error('DESKTOP_CLIPBOARD_CHANGED');
@@ -215,7 +216,7 @@ describe('standalone remote viewer authority', () => {
       });
       for (const viewer of [first, second]) {
         viewer.clipboard.version = async () => localVersion;
-        viewer.clipboard.read = async () => rich;
+        viewer.clipboard.read = async () => scenario === 'reverse' ? plain : rich;
         viewer.clipboard.write = write;
         const original = viewer.request.getMockImplementation()!;
         viewer.request.mockImplementation(async (target, message, check) => {
@@ -239,12 +240,21 @@ describe('standalone remote viewer authority', () => {
       await second.connection.safety(await second.control(scenario === 'other device' ? 'other' : 'target'));
       await first.connection.focusChanged();
       if (scenario === 'failed') remoteVersion = '3';
-      await second.connection.focusChanged();
-      expect(send).toHaveBeenCalledTimes(scenario === 'reverse' ? 0 : 1);
       const writes = ['reverse', 'other device', 'failed'].includes(scenario) ? 1 : 0;
-      expect(write).toHaveBeenCalledTimes(writes);
+      const expectNoExtraWrite = async (viewer: RemoteViewerConnection) => {
+        await viewer.focusChanged();
+        expect(send).toHaveBeenCalledTimes(scenario === 'reverse' ? 0 : 1);
+        expect(write).toHaveBeenCalledTimes(writes);
+      };
+      await expectNoExtraWrite(second.connection);
+      if (scenario !== 'failed' && scenario !== 'other device') {
+        if (scenario === 'reverse') localVersion = '4';
+        else remoteVersion = '4';
+        await expectNoExtraWrite(second.connection);
+        await expectNoExtraWrite(first.connection);
+      }
       remote = JSON.stringify({ text: 'a real new copy' });
-      remoteVersion = '4';
+      remoteVersion = '5';
       await second.connection.focusChanged();
       expect(write).toHaveBeenCalledTimes(writes + 1);
       expect(write).toHaveBeenLastCalledWith(remote, expect.any(String), expect.any(Function));
