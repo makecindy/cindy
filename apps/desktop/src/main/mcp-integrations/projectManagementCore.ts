@@ -155,7 +155,6 @@ function workingDirSqlEquals(
   if (/^[a-z]:\/$/.test(key)) {
     return sql`(lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
   }
-  // SQLite lower() folds only ASCII. Keep the original Unicode spelling alongside the JS key.
   return sql`lower(rtrim(${stripped}, '/')) IN (${key}, lower(${normalizeWorkingDirForStorage(directory)}))`;
 }
 
