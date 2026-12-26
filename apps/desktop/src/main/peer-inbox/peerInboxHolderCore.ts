@@ -82,11 +82,12 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
   async function deliver(input: PeerInboxDelivery, assertCurrent: () => void) {
     const route = input.sessionId ? undefined : host.defaultRoute();
     if (!input.sessionId && !route) return { ok: false as const, code: 'ROUTE_UNAVAILABLE' };
+    const peerName = input.peer.enterpriseName?.trim() || input.peer.name;
     const result = await host.send({
-      ...(input.sessionId ? { targetSessionId: input.sessionId } : { route, title: host.taskTitle(input.peer.name) }),
+      ...(input.sessionId ? { targetSessionId: input.sessionId } : { route, title: host.taskTitle(peerName) }),
       message: input.text,
       clientId: input.clientId,
-      sourcePlugin: peerSourcePlugin(input.peer.id, input.peer.name, input.continuation),
+      sourcePlugin: peerSourcePlugin(input.peer.id, peerName, input.continuation),
       peerInbox: { messageId: input.messageId, claimClientId: input.clientId },
       assertCurrent,
     });

@@ -18171,7 +18171,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         { includeRecovery: true });
     },
     defaultRoute: () => readLocalDraftDefault(),
-    taskTitle: name => t('peerInbox.taskTitle').replace('{{name}}', name),
+    taskTitle: name => t('peerInbox.taskTitle').replace('{{name}}', () => name),
     broadcast: () => broadcastToAllWindows(MAKER_PUSH.PEER_INBOX_CHANGED, null),
   });
   registerPeerInboxIpc(createElectronIpcHandlerRegistry(), {
