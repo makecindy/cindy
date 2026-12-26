@@ -8659,7 +8659,6 @@ export class AgentInputCoordinator {
   refreshTailRecovery(sessionId: string): void {
     const state = this.states.get(sessionId);
     if (!state) return;
-    // The tracked dispatch boundary can clear after the terminal event's last emit.
     if (state.pendingQueue.length || this.idleHeads.has(state)) this.observeIdleHead(sessionId, state);
     this.republishTailRecoveryIfChanged(sessionId, state);
   }
