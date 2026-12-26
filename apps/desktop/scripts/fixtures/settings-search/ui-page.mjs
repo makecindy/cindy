@@ -25,9 +25,12 @@ export default {
     'shortcut-send': { about: 'Jump from Shortcuts to the send shortcut control', data: { tab: 'general', routeTab: 'shortcuts', link: '#settings-shortcut-related-message-send', target: 'settings-composer-send-shortcut' } },
     'voice-auxiliary': { about: 'Jump from voice refinement to auxiliary models', data: { tab: 'voice-input', customAuxiliary: true, link: '[data-settings-search-action="Open auxiliary-model settings"]', target: 'settings-search-target-personalization-auxiliary-models' } },
     'qr-control': { about: 'Jump from My QR code to the local control permission', data: { tab: 'general', cloud: true, permissionLink: true, link: '#settings-search-target-general-my-qr-code', target: 'settings-remote-allow-control' } },
+    controllers: { about: 'View connected devices from the multiple-controller banner', data: { tab: 'remote-control', routeTab: 'storage', cloud: true, target: 'settings-search-target-remote-devices' } },
     'pair-control': { about: 'Jump from Connect new device to the local control permission', data: { tab: 'general', cloud: true, permissionLink: true, target: 'settings-remote-allow-control' } },
     ...Object.fromEntries([
       ['feishu-link', 'im-bot', 'imBot.feishu', 'personal-im-feishu'],
+      ['docs-link', 'builtin-tools', 'builtinTools.tool.docs', 'settings-builtin-tool-docs'],
+      ['disabled-feishu', 'builtin-tools', 'builtinTools.tool.feishu_bot', 'settings-builtin-tool-feishu_bot'],
       ['wecom-link', 'im-bot', 'imBot.wecom.groupNotify', 'personal-im-wecom-group-notify'],
       ['voice-service', 'voice-input', 'voiceInput.serviceSource', 'settings-voice-serviceSource'],
       ['browser-link', 'computer-use', 'settings.computerUse.browser.title', 'settings-search-settings-computerUse-browser-title'],
@@ -116,7 +119,9 @@ export default {
     const panel = page.getByRole('tabpanel');
     if (ui.data.target) {
       if (ui.case === 'shortcut-voice') await page.emulateMedia({ reducedMotion: 'no-preference' });
-      if (ui.case === 'pair-control') {
+      if (ui.case === 'controllers') {
+        await page.getByRole('button', { name: await ui.t('remoteDevice.viewControllers'), exact: true }).click();
+      } else if (ui.case === 'pair-control') {
         await page.getByRole('button', { name: await ui.t('remoteDevice.statusModal.connectNewDevice'), exact: true }).click();
       } else if (ui.data.link) {
         await page.locator(ui.data.link).click();
@@ -131,6 +136,10 @@ export default {
       }, ui.data.target, { timeout: 3000 });
       const target = page.locator('#' + ui.data.target);
       assert.ok(await target.isVisible());
+      if (ui.case === 'controllers') {
+        assert.equal(await target.locator(':scope > button').getAttribute('aria-expanded'), 'true');
+        for (const name of ['Preview Mac', 'Preview Phone']) assert.ok(await target.getByText(name, { exact: true }).isVisible());
+      }
       if (ui.data.routeTab === 'shortcuts') {
         const paint = await target.evaluate(readPaint);
         assert.ok(paint.alpha > 0, 'Shortcut rows should show a highlight inside the clipped card');
@@ -142,7 +151,7 @@ export default {
         const rect = el.getBoundingClientRect();
         return rect.top >= 0 && rect.bottom <= innerHeight && el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
       }), 'Target should remain in view after the highlight fades');
-      if (ui.data.permissionLink) {
+      if (ui.data.permissionLink || ui.data.tab === 'builtin-tools') {
         assert.equal(await target.getByRole('switch').getAttribute('aria-checked'), 'false');
       }
       return;

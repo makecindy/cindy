@@ -108,7 +108,10 @@ async function loadSharedCatalog(
   if (toolsetResult.status === 'fulfilled')
     next.toolset = toolsetResult.value
       .filter((item) => !['memory', 'xdt_helper', 'scheduler', 'lsp'].includes(item.id))
-      .map((item) => ({ id: item.id, name: item.name, description: item.description, available: item.available === true }));
+      .map((item) => ({
+        id: item.id, name: item.name, description: item.description, available: item.available === true,
+        tool: { enabled: item.effectiveEnabled, workingDir: session.remoteHostId ? null : session.workingDir ?? null },
+      }));
   return next;
 }
 

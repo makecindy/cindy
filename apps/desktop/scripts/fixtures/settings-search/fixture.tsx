@@ -1,3 +1,4 @@
+import { ControlledBanner } from '../../../src/renderer/features/remote-device/ControlledBanner';
 import { DeviceStatusModal } from '../../../src/renderer/features/remote-device/DeviceStatusModal';
 import { openDeviceStatusModal } from '../../../src/renderer/features/remote-device/deviceStatusModalStore';
 import { SETTINGS_SEARCH_ENTRIES } from '../../../src/renderer/components/settings/settingsSearchCatalog';
@@ -12,6 +13,10 @@ import { DEFAULT_APPEARANCE_SETTINGS } from '../../../src/shared/appearanceSetti
 const read = <T,>(value: T) => async () => value;
 const state = <T extends object>(defaults: T) => ({ ...defaults, defaults, isCustomized: false, customizedKeys: [] });
 const voiceSettings = getDefaultVoiceInputSettings(ctx.platform);
+const controllers = ctx.case === 'controllers' ? [
+  { deviceId: 'preview-mac', name: 'Preview Mac' },
+  { deviceId: 'preview-phone', name: 'Preview Phone' },
+] : [];
 const remoteControlEnabled = Boolean(ctx.data.cloud) && !ctx.data.permissionLink;
 if (ctx.case === 'pair-control') openDeviceStatusModal();
 Object.assign(window, { settingsFixtureEntries: SETTINGS_SEARCH_ENTRIES });
@@ -148,7 +153,9 @@ void mountPage({
       codexCompactionGet: read({ enabled: true, isCustomized: false }),
       codexCompactionSet: forbid('codexCompactionSet'),
       listCustomMcpServers: read({ servers: [] }), onMcpChanged: subscription('mcp'),
-      plugins: { list: read([]), getState: read({ effectiveEnabled: ctx.data.tab !== 'computer-use' }) },
+      plugins: { list: read(ctx.data.tab === 'builtin-tools' ? ['collab', 'docs', 'feishu_bot'].map(id => ({
+        id, name: id, description: id, source: 'builtin', effectiveEnabled: false, productDefaultEnabled: true,
+      })) : []), getState: read({ effectiveEnabled: ctx.data.tab !== 'computer-use' }) },
       computer: {
         status: read({ installed: false, executablePath: null, version: null, daemonRunning: false }),
         checkUpdate: read({ updateAvailable: false, updating: false }),
@@ -166,7 +173,7 @@ void mountPage({
     sharedTask: { account: read([]) },
     ghosts: { listSync: () => ({ ghosts: [] }), recentUsageSync: () => ({ ids: [] }), onChanged: subscription('ghosts'), onRecentUsageChanged: subscription('ghost-usage') },
     pluginMarket: { snapshot: read({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] }), onUpdateConsentHoldsChanged: subscription('plugin-consent') },
-    deviceLink: { getState: read({ remoteControlEnabled, linkStatus: remoteControlEnabled ? 'online' : 'stopped', controlledBy: [] }), onControlTargetChanged: subscription('control-target'), onOwnershipChanged: subscription('ownership'), onControlledState: subscription('controlled'), onConnectionIssue: subscription('connection-issue'), getSettings: read({}), getStatus: read({ connected: false }), listDevices: read({ devices: ctx.data.cloud ? [{ deviceId: 'fixture-pc', name: 'Preview PC', isSelf: true, online: remoteControlEnabled, platform: 'win32', remoteControlEnabled, controlEnabled: remoteControlEnabled }] : [] }), onPresenceChanged: subscription('presence'), onStatusChanged: subscription('device-status') },
+    deviceLink: { getState: read({ remoteControlEnabled, linkStatus: remoteControlEnabled ? 'online' : 'stopped', controlledBy: controllers }), onControlTargetChanged: subscription('control-target'), onOwnershipChanged: subscription('ownership'), onControlledState: subscription('controlled'), onConnectionIssue: subscription('connection-issue'), getSettings: read({}), getStatus: read({ connected: false }), listDevices: read({ devices: ctx.data.cloud ? [{ deviceId: 'fixture-pc', name: 'Preview PC', isSelf: true, online: remoteControlEnabled, platform: 'win32', remoteControlEnabled, controlEnabled: remoteControlEnabled }, ...controllers.map(device => ({ ...device, online: true, isSelf: false }))] : [] }), onPresenceChanged: subscription('presence'), onStatusChanged: subscription('device-status') },
     remoteDesktop: { state: read({ enabled: false }) },
     remoteSsh: { list: read({ hosts: [] }), onStatusChanged: subscription('ssh') },
     sidebarSettings: { loadSnapshot: () => ({ hiddenMainViewGhostIds: [], dataOwnerId: null, ownerGeneration: 0 }), onHiddenMainViewGhostIdsChanged: subscription('sidebar') },
@@ -193,5 +200,5 @@ void mountPage({
     },
     openExternal: forbid('openExternal'),
   },
-  render: () => <WallpaperSettingsProvider><div className="h-screen"><SettingsView />{ctx.case === 'pair-control' && <DeviceStatusModal />}</div></WallpaperSettingsProvider>,
+  render: () => <WallpaperSettingsProvider><div className="h-screen"><SettingsView />{ctx.case === 'pair-control' && <DeviceStatusModal />}{ctx.case === 'controllers' && <ControlledBanner />}</div></WallpaperSettingsProvider>,
 });

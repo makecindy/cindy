@@ -21,7 +21,7 @@ import { aboutSettings } from './AboutSection.settings-search';
 import { storageManagementCardSettings } from './StorageManagementCard.settings-search';
 import { Activity, lazy, Suspense, useTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useNavigationType, useOutletContext, useSearchParams } from 'react-router-dom';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 import { useSyncExternalStore } from 'react';
 import { ArrowLeft } from 'lucide-react';
@@ -247,11 +247,16 @@ function SettingsViewContent() {
   const isLocalMac = isMac && window.electronAPI?.hostClientMode !== true;
   const linuxTrayCard = useMenubarSetting(window.electronAPI?.platform === 'linux');
   const [helpAssistantOpen, setHelpAssistantOpen] = useState(false);
-  const workingDir = useSyncExternalStore(
+  const lastWorkingDir = useSyncExternalStore(
     subscribeToLastWorkingDir,
     getLastWorkingDir,
     getLastWorkingDir,
   );
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const toolScope = location.state?.toolScope as { owner: DataOwnerGeneration; workingDir: string | null } | undefined;
+  const workingDir = toolScope?.owner?.generation === owner.generation && toolScope.owner.dataOwnerId === owner.dataOwnerId
+    ? toolScope.workingDir
+    : lastWorkingDir;
   const rawTab = searchParams.get('tab');
   const rawSection = searchParams.get('section');
   const pluginSettings = outletContext?.pluginSettings ?? NO_PLUGIN_SETTINGS;

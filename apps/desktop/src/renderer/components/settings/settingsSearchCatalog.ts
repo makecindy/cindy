@@ -1,5 +1,6 @@
 ﻿import type { TFunction } from 'i18next';
 
+import { resolveBuiltinToolSetting } from './BuiltinToolsSection.settings-search';
 import { TAB_LABEL_KEY, type SettingsTab, type VisibleSettingsTab } from '@/lib/tabLabels';
 
 import type { SettingsSearchEntry, SettingsSearchModule, SettingsSearchContext } from './settingsSearchTypes';
@@ -112,6 +113,10 @@ export function resolveSettingsSearchEntry(
   section: string | null,
 ): SettingsSearchEntry | null {
   if (!section) return null;
+  if (tab === 'builtin-tools') {
+    const tool = resolveBuiltinToolSetting(section);
+    if (tool) return tool;
+  }
   const normalized = normalizeSettingsSearchText(section);
   return SETTINGS_SEARCH_ENTRIES.find(
     (entry) =>

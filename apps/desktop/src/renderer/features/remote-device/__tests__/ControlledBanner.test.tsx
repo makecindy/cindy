@@ -106,6 +106,23 @@ describe('ControlledBanner composer collapse state', () => {
 });
 
 describe('ControlledBanner floating fallback', () => {
+  it('opens the devices section for multiple controllers without revoking access', async () => {
+    render(<ControlledBanner />);
+    await screen.findByRole('button', { name: 'remoteDevice.revokeAccess' });
+    const push = vi.mocked(window.electronAPI.deviceLink.onControlledState).mock.calls[0][0];
+    act(() => push({ controllers: [
+      { deviceId: 'mac', name: 'MacBook' },
+      { deviceId: 'phone', name: 'Phone' },
+    ] }));
+    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.viewControllers' }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=remote-control&section=remoteControl.devices');
+    expect(window.electronAPI.deviceLink.revoke).not.toHaveBeenCalled();
+    act(() => push({ controllers: [{ deviceId: 'phone', name: 'Phone' }] }));
+    fireEvent.click(screen.getByRole('button', { name: 'remoteDevice.revokeAccess' }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledOnce();
+  });
+
   it('does not restore an old two-device snapshot after a disconnect push', async () => {
     const previous = await window.electronAPI.deviceLink.getState();
     let resolve!: (value: typeof previous) => void;

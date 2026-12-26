@@ -137,7 +137,9 @@ vi.mock('../SessionImportSection', () => ({ SessionImportSection: Stub }));
 vi.mock('../AgentResourceSection', () => ({ AgentResourceSection: Stub }));
 vi.mock('../CollaborationSection', () => ({ CollaborationSection: Stub }));
 vi.mock('../NewChatDefaultPermissionSection', () => ({ NewChatDefaultPermissionSection: Stub }));
-vi.mock('../BuiltinToolsSection', () => ({ BuiltinToolsSection: Stub }));
+vi.mock('../BuiltinToolsSection', () => ({
+  BuiltinToolsSection: ({ workingDir }: { workingDir?: string }) => <output data-testid="tool-scope">{workingDir}</output>,
+}));
 vi.mock('../ComputerUseSection', () => ({ ComputerUseSection: Stub }));
 vi.mock('../CindyMakeSection', () => ({ CindyMakeSection: Stub }));
 vi.mock('../SettingsCatalogPanel', () => ({ SettingsCatalogPanel: Stub }));
@@ -289,6 +291,17 @@ afterEach(() => {
 });
 
 describe('SettingsView Escape', () => {
+  it.each([true, false])('uses a linked tool project only for the current owner (%s)', async current => {
+    const owner = getDataOwnerGeneration();
+    const toolScope = { workingDir: '/example/project', owner: current ? owner : { ...owner, generation: owner.generation + 1 } };
+    renderSettings({ pathname: '/settings', search: '?tab=builtin-tools&section=builtinTools.tool.docs', state: { toolScope } });
+    expect((await screen.findByTestId('tool-scope')).textContent).toBe(current ? '/example/project' : '');
+    if (current) {
+      act(() => setDataOwnerGeneration('new-owner'));
+      expect(screen.getByTestId('tool-scope').textContent).toBe('');
+    }
+  });
+
   it.each([undefined, '//evil', '/settings?tab=x', '/task/../settings', '/\\evil'])(
     'returns home without a safe return path (%s)', async returnTo => {
       renderSettings({ pathname: '/settings', state: returnTo === undefined ? null : { returnTo } });
