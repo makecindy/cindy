@@ -4,6 +4,7 @@ import type {
   ComposerDraftClearReason,
 } from '@cindy/device-link';
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
+import { registerBackgroundCacheFlusher } from './backgroundCacheFlushRegistry';
 
 export interface PendingRemoteDraftClear {
   baseRevision?: number;
@@ -33,6 +34,7 @@ const MAX_MUTATION_EPOCH_ENTRIES = 256;
 const memoryCache = new Map<string, SyncedComposerDraftCacheEntry>();
 const presenceByOwnerSession = new Map<string, Set<string>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingStorageWrites = new Set<Promise<unknown>>();
 const entryMutationEpochs = new Map<string, number>();
 let mutationCounter = 0;
 let mutationEpochFloor = 0;
@@ -241,14 +243,24 @@ function flushEntryToStorage(
   entry: SyncedComposerDraftCacheEntry | undefined,
 ): void {
   const sKey = makeStorageKey(accountKey, deviceId, sessionKey);
-  if (!hasRetainedEntryState(entry)) {
-    void AsyncStorage.removeItem(sKey).catch(() => undefined);
-    void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, false);
-    return;
-  }
-  void AsyncStorage.setItem(sKey, JSON.stringify(entry)).catch(() => undefined);
-  void trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, true);
+  const keep = hasRetainedEntryState(entry);
+  const write = keep ? AsyncStorage.setItem(sKey, JSON.stringify(entry)) : AsyncStorage.removeItem(sKey);
+  const pending = Promise.allSettled([write, trackKeyInOwnerIndex(accountKey, deviceId, sessionKey, keep)]);
+  pendingStorageWrites.add(pending);
+  void pending.then(() => pendingStorageWrites.delete(pending));
 }
+
+registerBackgroundCacheFlusher('synced-composer-drafts', () => {
+  const accountKey = currentAccountKey();
+  for (const [key, timer] of persistTimers) {
+    const entry = memoryCache.get(key);
+    if (!entry || key !== makeCacheKey(accountKey, entry.deviceId, entry.sessionKey)) continue;
+    clearTimeout(timer);
+    persistTimers.delete(key);
+    flushEntryToStorage(accountKey, entry.deviceId, entry.sessionKey, entry);
+  }
+  if (pendingStorageWrites.size) return Promise.all(pendingStorageWrites);
+});
 
 subscribeMobileAuthOwnerSafe(() => {
   for (const timer of persistTimers.values()) clearTimeout(timer);
