@@ -240,6 +240,7 @@ function plainReplyLine(input: string): string {
     literals.push(text);
     return '`' + (literals.length - 1) + '`';
   };
+  const linkBoundary = ' `link` ';
   const parts: string[] = [];
   const labels: number[] = [];
   const ends = replyDelimiterEnds(input);
@@ -247,16 +248,39 @@ function plainReplyLine(input: string): string {
     ? input.replace(/\{\s*https?:\/\/[^\s{}]*\s*\}/gi, url => url.replace(/\$/g, 'x'))
     : input;
   let cursor = 0;
+  let afterUrl = -1;
   const tokens =
-    /https?:\/\/(?:(?!\]\()[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\(|https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$\$(?:\\[^`]|[^\\`$])+\$\$|\$(?=\S)(?:\\[^`]|[^\\`$])+(?<!\s)\$(?!\d)|!?\[|\]|`+/gi;
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
     const match = tokens.exec(scanWithMaskedUrlDollars);
     if (!match) break;
     const index = match.index;
     const token = input.slice(index, tokens.lastIndex);
+    const touchesUrl = cursor === afterUrl && /^[*_~]*$/.test(input.slice(cursor, index));
+    if (touchesUrl && (token === '[' || token === '![')) {
+      const end = ends.get(tokens.lastIndex - 1);
+      if (end !== undefined) {
+        let wrapWidth = 0;
+        while (index - wrapWidth > cursor && input[index - 1 - wrapWidth] === input[end + 1 + wrapWidth]) wrapWidth++;
+        parts.push(input.slice(cursor, index - wrapWidth), linkBoundary);
+        cursor = index - wrapWidth;
+        afterUrl = end + 1;
+      }
+    }
     parts.push(input.slice(cursor, index));
     cursor = tokens.lastIndex;
+    if (/^https?:\/\//i.test(token)) {
+      for (const { 0: opener, index: offset } of token.matchAll(/\\[\\!]|!?\[/g)) {
+        if (!opener.endsWith('[') || !ends.has(index + offset + opener.length - 1)) continue;
+        cursor = index + offset;
+        break;
+      }
+      while (/[*_~]/.test(input.charAt(cursor - 1))) cursor--;
+      afterUrl = cursor;
+      parts.push(input.slice(index, cursor));
+      continue;
+    }
     if (token === '<' || token === '\\(' || token === '\\[') {
       const close = ends.get(index);
       if (close !== undefined) {
@@ -295,6 +319,7 @@ function plainReplyLine(input: string): string {
       if (label !== undefined && close !== undefined) {
         parts[label] = '';
         cursor = close + 1;
+        if (touchesUrl) afterUrl = cursor;
         continue;
       }
     }
@@ -344,6 +369,7 @@ function plainReplyLine(input: string): string {
     })
     .replace(/(\*\*|__|~~)/g, '')
     .replace(/(^|[\s(（【《「『“‘—–…])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’—–…\u3040-\u30ff\u3400-\u9fff])/g, '$1$2')
+    .replaceAll(linkBoundary, '')
     .replace(/`(\d+)`/g, (_, index) => literals[Number(index)]);
 }
 

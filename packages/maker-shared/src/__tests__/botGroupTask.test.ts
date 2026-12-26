@@ -206,6 +206,39 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(left + ' [docs](d) ' + right)).toBe(left + ' docs ' + right);
   });
 
+  it('keeps the text after a long link touching a bold URL', () => {
+    const reply = '**Created https://a.test/x**[docs](' + 'guide/'.repeat(20) + 'index) **ready**';
+    expect(botGroupLiveTaskReplyLine(reply)).toBe('Created https://a.test/xdocs ready');
+  });
+
+  it.each([
+    ['**Created https://a.test/x**[docs](guide)', 'Created https://a.test/xdocs'],
+    ['https://a.test/x[read me](v(2)) [next](more)', 'https://a.test/xread me next'],
+    ['__https://a.test/a__b__![logo](<file name>) **end**', 'https://a.test/a__blogo end'],
+    ['**https://a.test/x**[`__init__`](ref) [go](d)', 'https://a.test/x__init__ go'],
+    ['*See https://a.test/x*[docs](guide)', 'See https://a.test/xdocs'],
+    ['https://a.test/x[_docs_](abc)[next](v)', 'https://a.test/xdocsnext'],
+    ['https://a.test/x[a [b] c](ref "a)b") `link`', 'https://a.test/xa [b] c link'],
+    ['https://a.test/x[https://b.test/y__1](go) **ok**', 'https://a.test/xhttps://b.test/y__1 ok'],
+    ['https://a.test/x[中文](a) and `[code](b)`', 'https://a.test/x中文 and [code](b)'],
+    ['https://a.test/q?f[k]=$v[docs](api/$id) **ok**', 'https://a.test/q?f[k]=$vdocs ok'],
+    ['https://a.test/q?f[key]=a__b [next](doc)', 'https://a.test/q?f[key]=a__b next'],
+    ['https://a.test/x[unfinished](foo **more**', 'https://a.test/x[unfinished](foo more'],
+    ['https://a.test/x\\[literal](r) [next](x)', 'https://a.test/x\\[literal](r) next'],
+    [String.raw`https://a.test/x\![id](a) **done**`, String.raw`https://a.test/x\!id done`],
+    [String.raw`https://a.test/x\\![id](a) **done**`, String.raw`https://a.test/x\\id done`],
+    ['*[](r)[a](v)*', 'a'],
+    ['[https://a.test/v[1]](doc) [next](d)', 'https://a.test/v[1] next'],
+    ['[https://a.test/x](site)[_doc_](guide)', 'https://a.test/xdoc'],
+    ['**[https://a.test/x](site)**[ok](doc)', 'https://a.test/xok'],
+    ['[**https://a.test/x**](site)[docs](guide)', 'https://a.test/xdocs'],
+    ['[https://a.test/x](site)**[ok](doc)**', 'https://a.test/xok'],
+    ['https://a.test/a__b**[docs](guide)** done', 'https://a.test/a__bdocs done'],
+    ['https://a.test/x*[more](guide)*', 'https://a.test/xmore'],
+  ])('separates adjacent links from brackets in a URL (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it('does not pair a price with a dollar in a link destination', () => {
     expect(botGroupLiveTaskReplyLine('$12.50 [docs](https://x.test/$v) **now**')).toBe('$12.50 docs now');
     expect(botGroupLiveTaskReplyLine('$3, see **[docs](a)** at https://x.test/$a')).toBe('$3, see docs at https://x.test/$a');
