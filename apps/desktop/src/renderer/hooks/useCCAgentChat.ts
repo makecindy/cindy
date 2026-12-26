@@ -826,7 +826,8 @@ export function useCCAgentChat(
     hasPendingSteer ||
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState)
+      && lightState.blockedQueueHeadClientId === null);
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {

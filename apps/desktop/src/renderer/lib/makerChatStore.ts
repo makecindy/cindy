@@ -16441,6 +16441,7 @@ async function sendMessageCore(
     .catch((err) => {
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
         if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       }
@@ -16832,11 +16833,17 @@ async function steerMessageCore(
       return false;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       rollbackOptimisticSteer();
+      if (imageUnsupported) return false;
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        error: remoteErrorMessageForBanner(err),
         usageLimitRecovery: null,
         recoverableError: null,
         errorRetryText: null,
@@ -16966,6 +16973,10 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         })
         .catch((err) => {
           unmarkLocalSentUserMessage(sessionId, clientId);
+          if (isModelImageInputUnsupportedError(err)) {
+            toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+            return false;
+          }
           const message = remoteErrorMessageForBanner(
             err instanceof Error ? err.message : String(err),
           );
@@ -18382,7 +18393,11 @@ async function sendProtectedQuestionSupplement(
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
-      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      if (isModelImageInputUnsupportedError(error)) {
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      } else {
+        toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      }
     }
   } finally {
     questionDecisionsInFlight.delete(key);
