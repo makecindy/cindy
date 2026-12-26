@@ -43,6 +43,8 @@ import {
   type LoginHandoffPhase,
 } from '@/auth/loginHandoff';
 import { computeLoginKeyboardShift } from '@/auth/loginKeyboardAvoidance';
+import { nextDeletionPollDelayMs } from '@/auth/accountDeletionPoll';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useLoginHandoffOptional } from '@/auth/MobileLoginHandoffContext';
 import {
   createResendDeadline,
@@ -354,16 +356,27 @@ export function LoginScreen({
     }
     let cancelled = false;
     let polling = true;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let pollCount = 0;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const stopPolling = () => {
       polling = false;
       if (timer) {
-        clearInterval(timer);
+        clearTimeout(timer);
         timer = undefined;
       }
     };
+    const scheduleNextPoll = () => {
+      if (!polling || timer || getEffectiveAppState() === 'background') return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void refreshStatus();
+      }, nextDeletionPollDelayMs(pollCount));
+    };
     const refreshStatus = async () => {
-      if (!polling) return;
+      if (!polling || inFlight || getEffectiveAppState() === 'background') return;
+      pollCount += 1;
+      inFlight = true;
       try {
         const status = await auth.getAccountDeletionStatus();
         if (cancelled || !status) return;
@@ -389,12 +402,26 @@ export function LoginScreen({
           stopPolling();
           if (!cancelled) setAccountDeletionStatus(null);
         }
+      } finally {
+        inFlight = false;
+        scheduleNextPoll();
       }
     };
+    const subscription = subscribeAppForegroundState((state) => {
+      if (cancelled) return;
+      if (state === 'background') {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        return;
+      }
+      if (state === 'active' && !timer) void refreshStatus();
+    });
     void refreshStatus();
-    timer = setInterval(() => void refreshStatus(), 30_000);
     return () => {
       cancelled = true;
+      subscription.remove();
       stopPolling();
     };
   }, [
