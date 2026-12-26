@@ -3849,7 +3849,14 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
-  it.each(['clear-then-edit', 'reload-before-resolve-embedded', 'reload-before-resolve-host-client'] as const)(
+  it.each([
+    'clear-then-edit',
+    'reload-before-resolve-embedded',
+    'reload-before-resolve-host-client',
+    'reload-at-quota',
+    'newer-snapshot-at-quota',
+    'different-device-at-quota',
+  ] as const)(
     'preserves pending snapshot clear across subsequent edits and reloads: %s',
     async (mode) => {
       setDataOwnerGeneration(ownerId, 1);
@@ -3884,7 +3891,34 @@ describe('composerDraftSyncBridge', () => {
         draft: null,
         clearedAt: Date.now(),
       });
-      await bridge.pushClear(sessionKey, 'sent');
+      const replacement = mode === 'newer-snapshot-at-quota' || mode === 'different-device-at-quota'
+        ? {
+            v: 1 as const,
+            deviceId: mode === 'different-device-at-quota' ? 'other-device' : 'mac-mini',
+            sessionKey,
+            text: plainTextToComposerDocument('other window'),
+            dirtyText: true,
+            revision: 2,
+            updatedAt: mode === 'newer-snapshot-at-quota' ? savedAt + 1000 : savedAt,
+          }
+        : undefined;
+      if (replacement) expect(writePersistedRemoteComposerDraft(key, replacement)).toBe(true);
+      const setItem = Storage.prototype.setItem;
+      const quota = mode.endsWith('-at-quota')
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+            if (this.getItem(name) === null) throw new DOMException('Storage full', 'QuotaExceededError');
+            setItem.call(this, name, value);
+          })
+        : undefined;
+      try {
+        await bridge.pushClear(sessionKey, 'sent');
+      } finally {
+        quota?.mockRestore();
+      }
+      if (replacement) {
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([{ localKey: sessionKey, snapshot: replacement }]);
+        return;
+      }
 
       const freshDoc = plainTextToComposerDocument('fresh text after clear');
       if (mode === 'clear-then-edit') {
@@ -4298,7 +4332,8 @@ describe('composerDraftSyncBridge', () => {
       }
 
       if (mode === 'local-pending-ownership') {
-        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: displayed }]);
+        expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text: edited }]);
+        expect(readMissingHostDrafts(ownerPrefix)[0].updatedAt).toBeGreaterThan(futureAt);
         local = true;
         bridge.resumeLegacyDrafts();
       }
@@ -4627,15 +4662,25 @@ describe('composerDraftSyncBridge', () => {
     else expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text, dirtyText: true } }]);
   });
 
-  it.each(['remote', 'remote-empty', 'before-push', 'local'] as const)('retains replay-only edits until ownership resolves: %s', async mode => {
+  it.each(['remote', 'remote-empty', 'remote-rollback', 'before-push', 'local'] as const)('retains replay-only edits until ownership resolves: %s', async mode => {
     const sessionKey = 'pending-replay-edit';
     const initial = await seedMissingHandlerDraft(sessionKey);
+    if (mode === 'remote-rollback') {
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+        v: 1, text: initial, updatedAt: Date.now() + 60_000, missingHostHandler: true,
+      })).toBe(true);
+    }
     let local = false;
     let device: string | null = null;
     const bridge = createBridge({ isKnownLocalSession: () => local, resolveRemoteSessionDeviceId: () => device });
     localList.mockResolvedValueOnce({ revision: 1, drafts: [] });
     await bridge.hydrateOwner(ownerId, ownerPrefix);
     expect(activeText.get(sessionKey)).toEqual(initial);
+    if (mode === 'remote-rollback') {
+      const previousAt = readMissingHostDrafts(ownerPrefix)[0].updatedAt;
+      bridge.stageLocalTextEdit(sessionKey, plainTextToComposerDocument('intermediate edit'));
+      expect(readMissingHostDrafts(ownerPrefix)[0].updatedAt).toBeGreaterThan(previousAt);
+    }
     const edited = mode === 'remote-empty' ? null : plainTextToComposerDocument('edited before index');
     activeText.set(sessionKey, edited);
     bridge.stageLocalTextEdit(sessionKey, edited);

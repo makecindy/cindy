@@ -385,20 +385,26 @@ export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
   preserveExistingOnFailure = false,
-  confirmation?: { revision: number; localUpdatedAt: number },
+  guard?: { revision: number; localUpdatedAt: number } | { replaceThrough: number },
 ): boolean {
   const store = storage();
   if (!store) return false;
   const key = remoteStorageKeyFor(ownerScopedKey);
+  const confirmation = guard && 'revision' in guard ? guard : undefined;
   const clearsText = Boolean((snapshot.dirtyText || snapshot.pendingClear) && snapshot.text === null);
   let previousRaw: string | null = null;
   let previous: PersistedRemoteComposerDraftSnapshot | null = null;
   let nextValue: string | undefined;
   try {
-    if (clearsText || confirmation) {
+    if (clearsText || guard) {
       previousRaw = store.getItem(key);
       const current = previousRaw ? parseStoredRemoteSnapshot(previousRaw) : null;
-      if (current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey) {
+      const sameTarget = current?.deviceId === snapshot.deviceId && current.sessionKey === snapshot.sessionKey;
+      if (guard && 'replaceThrough' in guard && (
+        !sameTarget || current.revision !== snapshot.revision ||
+        current.updatedAt > guard.replaceThrough || (current.pendingClear?.clearedAt ?? 0) > guard.replaceThrough
+      )) return false;
+      if (sameTarget) {
         if (confirmation) {
           const currentRemovedAttachmentIds = [...(current.pendingRemovedAttachmentIds ?? [])].sort();
           const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();

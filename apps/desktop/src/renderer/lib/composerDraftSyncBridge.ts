@@ -424,13 +424,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const displayedRecoveryByKey = new Map<string, PersistedComposerDraft>();
   const failedLocalImports = new Map<string, PersistedComposerDraft>();
   const pendingLegacySessions = new Set<string>();
-  const pendingReplaySessions = new Set<string>();
+  const pendingReplaySessions = new Map<string, number>();
   const pendingRemoteSnapshots = new Map<
     string,
     {
       deviceId: string;
       revision: number;
       updatedAt: number;
+      snapshotAt: number;
       pendingClear?: PersistedLocalComposerDraftPendingClear;
     }
   >();
@@ -747,10 +748,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     stageLocalReplay(localKey, key, text);
   }
 
+  function nextReplayTimestamp(now: number, snapshotAt?: number, replayAt?: number): number {
+    return Math.max(now, (snapshotAt ?? 0) + 1, (replayAt ?? 0) + 1);
+  }
+
   function stageLocalReplay(localKey: string, key: string, text: JSONContent | null): void {
     const doc = text ?? { type: 'doc', content: [] };
     const pendingSnapshot = pendingRemoteSnapshots.get(localKey);
-    const updatedAt = pendingSnapshot ? Math.max(Date.now(), pendingSnapshot.updatedAt + 1) : Date.now();
+    const replayAt = pendingReplaySessions.get(localKey);
+    const updatedAt = nextReplayTimestamp(Date.now(), pendingSnapshot?.updatedAt, replayAt);
+    if (replayAt !== undefined) pendingReplaySessions.set(localKey, updatedAt);
     if (pendingSnapshot) pendingSnapshot.updatedAt = updatedAt;
     let legacyWritten = true;
     if (pendingLegacySessions.has(localKey)) {
@@ -1696,7 +1703,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       (connection === undefined || connection === localProjectionConnection) &&
       isRequestOwnerCurrent(ownerId, generation, localOwner);
     const pendingSessionIds = new Set(pendingLegacySessions);
-    for (const id of pendingReplaySessions) {
+    for (const id of pendingReplaySessions.keys()) {
       if (adapter.isKnownLocalSession?.(id) === false) pendingSessionIds.add(id);
     }
     const ids = window.electronAPI?.localDb?.sessions
@@ -1798,7 +1805,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         }
       }
     }
-    for (const sessionId of pendingReplaySessions) {
+    for (const sessionId of pendingReplaySessions.keys()) {
       const key = `${prefix}${sessionId}`;
       const remote = adapter.resolveRemoteSessionDeviceId?.(sessionId);
       if (remote) {
@@ -1882,7 +1889,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (!remoteDeviceId) {
         if (!resumed && !adapter.isKnownLocalSession?.(sessionId)) {
-          pendingReplaySessions.add(sessionId);
+          pendingReplaySessions.set(sessionId, item.updatedAt);
         }
         if (adapter.isKnownLocalSession?.(sessionId) === false) continue;
       }
@@ -1935,12 +1942,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (!knownDevice && (resumed || adapter.isKnownLocalSession?.(localKey))) {
         const existingReplay = missingHostBySession.get(localKey);
+        const snapshotAt = Math.max(snapshot.updatedAt, snapshot.pendingClear?.clearedAt ?? 0);
         pendingRemoteSnapshots.set(localKey, {
           deviceId: snapshot.deviceId,
           revision: snapshot.revision,
+          snapshotAt,
           updatedAt: Math.max(
-            snapshot.updatedAt,
-            snapshot.pendingClear?.clearedAt ?? 0,
+            snapshotAt,
             existingReplay?.updatedAt ?? 0,
             existingReplay?.pendingClear?.clearedAt ?? 0,
           ),
@@ -3117,7 +3125,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             localKey !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(localKey) &&
             !pendingLegacySessions.has(localKey) &&
             !adapter.resolveRemoteSessionDeviceId?.(localKey) && !adapter.isKnownLocalSession?.(localKey)) {
-          pendingReplaySessions.add(localKey);
+          pendingReplaySessions.set(localKey, Math.max(updatedAt, pendingReplaySessions.get(localKey) ?? 0));
         }
       }
       log.debug('pushText failed', { localKey, error: String(err) });
@@ -3447,9 +3455,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
     const deferred = pendingLegacySessions.delete(localKey);
-    const hadPendingReplay = pendingReplaySessions.delete(localKey);
+    const replayAt = pendingReplaySessions.get(localKey);
+    pendingReplaySessions.delete(localKey);
     let pendingSnapshot = pendingRemoteSnapshots.get(localKey);
-    if (target.kind === 'local' && !pendingSnapshot && (deferred || hadPendingReplay)) {
+    if (target.kind === 'local' && !pendingSnapshot && (deferred || replayAt !== undefined)) {
       const expectedSessionKey = parseRemoteNewMakerDraftKey(localKey)
         ? COMPOSER_DRAFT_NEW_SESSION_KEY
         : localKey;
@@ -3460,23 +3469,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           snapshot.sessionKey === expectedSessionKey,
       );
       if (storedRemote) {
+        const { deviceId, revision, updatedAt, pendingClear } = storedRemote.snapshot;
+        const snapshotAt = Math.max(updatedAt, pendingClear?.clearedAt ?? 0);
         pendingSnapshot = {
-          deviceId: storedRemote.snapshot.deviceId,
-          revision: storedRemote.snapshot.revision,
-          updatedAt: Math.max(
-            storedRemote.snapshot.updatedAt,
-            storedRemote.snapshot.pendingClear?.clearedAt ?? 0,
-          ),
+          deviceId,
+          revision,
+          snapshotAt,
+          updatedAt: snapshotAt,
         };
         pendingRemoteSnapshots.set(localKey, pendingSnapshot);
       }
     }
     const pendingClearAt = target.kind === 'local' && pendingSnapshot
-      ? Math.max(clearedAt, pendingSnapshot.updatedAt + 1)
+      ? nextReplayTimestamp(clearedAt, pendingSnapshot.updatedAt, replayAt)
       : undefined;
     const retireThrough = Math.max(
       clearedAt,
       pendingClearAt ?? pendingSnapshot?.updatedAt ?? 0,
+      replayAt ?? 0,
       restoredHostFallbacks.get(key)?.updatedAt ?? 0,
       displayedRecoveryByKey.get(key)?.updatedAt ?? 0,
     );
@@ -3496,13 +3506,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       };
       pendingSnapshot.updatedAt = pendingClearAt;
       pendingSnapshot.pendingClear = pendingClear;
-      writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
+      if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
         v: 1,
         text: { type: 'doc', content: [] },
         updatedAt: pendingClearAt,
         missingHostHandler: true,
         pendingClear,
-      });
+      })) {
+        const { deviceId, revision } = pendingSnapshot;
+        writePersistedRemoteComposerDraft(key, {
+          v: 1,
+          deviceId,
+          sessionKey: target.sessionKey,
+          revision,
+          updatedAt: pendingClearAt,
+          text: null,
+          pendingClear: { ...pendingClear, ...(revision > 0 ? { baseRevision: revision } : {}) },
+        }, true, { replaceThrough: pendingSnapshot.snapshotAt });
+      }
     }
     bumpClearEpoch(key);
     recordScopedClear(key);
