@@ -293,7 +293,7 @@ describe('RipgrepSearcher fatal exit handling', () => {
     const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 1, exclude: ['data/cn', 'École/a*[b]{c} '] });
     await waitForSearch(searcher, id);
     const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
-    expect(globs.slice(-2)).toEqual(['!/data/cn', '!/École/a??b??c??']);
+    expect(globs.slice(-4)).toEqual(['!/data/cn', '!/data/cn/**', '!/École/a??b??c? ', '!/École/a??b??c? /**']);
   });
 
   it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {

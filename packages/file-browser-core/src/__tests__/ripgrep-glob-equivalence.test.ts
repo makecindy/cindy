@@ -95,13 +95,14 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
   it.skipIf(!hasRealRg)('neither returns nor counts matches in an excluded folder', async () => {
     const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-exclude-')));
     tempDirs.push(dir);
-    for (const name of ['Data [x]/deep', 'open/Data [x]', 'École ']) {
+    const excluded = ['data [x]', 'École ', '私の　助手', 'no\u00a0break', 'end　', 'one.json/a.json'];
+    for (const name of ['Data [x]/deep', 'open/Data [x]', 'École ', '私の　助手', 'no\u00a0break', 'end　', 'one.json']) {
       await fs.mkdir(path.join(dir, name), { recursive: true });
       await fs.writeFile(path.join(dir, name, 'a.json'), 'needle\n'.repeat(3));
     }
-    const found = await runSearcherMatches(dir, 'needle', true, 3, ['data [x]', 'École ']);
+    const found = await runSearcherMatches(dir, 'needle', true, 3, excluded);
     expect(found.hits).toEqual([1, 2, 3].map((line) => `open/Data [x]/a.json:${line}`));
-    expect(await runSearcherMatches(dir, 'needle', true, 4, ['data [x]', 'École '])).toMatchObject({ total: 3, truncated: false });
+    expect(await runSearcherMatches(dir, 'needle', true, 4, excluded)).toMatchObject({ total: 3, truncated: false });
   });
 
   it.skipIf(!hasRealRg)('matches the exact same files as individual --iglob arguments across extensions, dotfiles, compound exts, and filenames', async () => {

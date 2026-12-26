@@ -193,7 +193,8 @@ export class RipgrepSearcher extends EventEmitter {
       `--max-count=${query.maxMatches}`,
       '--hidden',
       ...TEXT_FILE_GLOB_ARGS,
-      ...(query.exclude ?? []).flatMap((relPath) => ['--iglob', `!/${relPath.replace(/[\\*?[\]{}\s]/g, '?')}`]),
+      ...(query.exclude ?? []).map((relPath) => `!/${relPath.replace(/[\\*?[\]{}]/g, '?')}`)
+        .flatMap((glob) => ['--iglob', glob, '--iglob', `${glob}/**`]),
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');
