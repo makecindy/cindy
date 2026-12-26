@@ -1965,20 +1965,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.deps.maker.getSessionMeta(sessionId).catch(() => null),
         this.runtime.getSessionRowSnapshot(sessionId),
       ]);
-      let [initialMeta, initialRow] = await readBoundSession();
-      if (initialRow?.status === 'archived' && schedule.source !== 'bot'
-        && !this.runtime.isManagedScheduledTarget(initialRow)
-        && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
-        await this.runtime.restoreScheduledTarget(sessionId, initialRow, ctx.signal, {
-          routeLockHeld: !!holder.releaseAgentSwitchLock,
-          onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
-        });
-        [initialMeta, initialRow] = await readBoundSession();
-        throwIfFireAborted(ctx.signal, 'bound target restoration');
-        if (!initialRow || initialRow.status === 'archived' || initialRow.status === 'deleted') {
-          throw new Error('Scheduled target became unavailable during preparation');
+      const readPreparedBoundSession = async () => {
+        const snapshot = await readBoundSession();
+        const initialRow = snapshot[1];
+        if (initialRow?.status === 'archived' && schedule.source !== 'bot'
+          && !this.runtime.isManagedScheduledTarget(initialRow)
+          && !primaryHostTargetIsRemote(schedule, initialRow) && !primaryHostTargetIsRemote(schedule, resolvedSelection)) {
+          await this.runtime.restoreScheduledTarget(sessionId, initialRow, ctx.signal, {
+            routeLockHeld: !!holder.releaseAgentSwitchLock,
+            onTargetRestoredFromArchive: ctx.onTargetRestoredFromArchive,
+          });
+          const restored = await readBoundSession();
+          const restoredRow = restored[1];
+          throwIfFireAborted(ctx.signal, 'bound target restoration');
+          if (!restoredRow || restoredRow.status === 'archived' || restoredRow.status === 'deleted') {
+            throw new Error('Scheduled target became unavailable during preparation');
+          }
+          return restored;
         }
-      }
+        return snapshot;
+      };
+      const [initialMeta, initialRow] = await readPreparedBoundSession();
       if (primaryHostTargetIsRemote(schedule, initialRow) || primaryHostTargetIsRemote(schedule, resolvedSelection)) {
         return skipPrimaryHostRun(ctx, 'The persistent task moved off the automation host.', sessionId);
       }
@@ -2114,10 +2121,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
               throw error;
             }
-            const [nextMeta, nextRow] = await Promise.all([
-              this.deps.maker.getSessionMeta(sessionId).catch(() => null),
-              this.runtime.getSessionRowSnapshot(sessionId),
-            ]);
+            const [nextMeta, nextRow] = await readPreparedBoundSession();
             throwIfFireAborted(ctx.signal, 'credential switch setup');
             if (!nextRow || nextRow.status === 'archived' || nextRow.status === 'deleted') {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
@@ -2132,10 +2136,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               if (this.deps.acquirePendingAgentSwitch) {
                 const reacquired = await this.deps.acquirePendingAgentSwitch(sessionId, ctx.signal);
                 holder.releaseAgentSwitchLock = typeof reacquired === 'function' ? reacquired : reacquired?.release;
-                const [lockedMeta, lockedRow] = await Promise.all([
-                  this.deps.maker.getSessionMeta(sessionId).catch(() => null),
-                  this.runtime.getSessionRowSnapshot(sessionId),
-                ]);
+                const [lockedMeta, lockedRow] = await readPreparedBoundSession();
                 if (!lockedRow || lockedRow.status === 'archived' || lockedRow.status === 'deleted') {
                   await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
                   throw error;
