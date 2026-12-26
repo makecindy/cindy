@@ -55,6 +55,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const gestureId = useSharedValue(0);
   const mounted = useRef(true);
   const lastNotification = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
+  const prevSnapRef = useRef<AskSheetSnap>(input.snap);
   const geometry = useSharedValue({ bounds: normalizedBounds, snap: input.snap });
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
@@ -82,7 +83,12 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
     const nextGeometry = { bounds: normalizedBounds, snap: input.snap };
     const duration = reduceMotion === false ? motionDuration.fast : 0;
     const notification = lastNotification.current;
+    const snapChanged = prevSnapRef.current !== input.snap;
+    prevSnapRef.current = input.snap;
     const observedGesture = notification?.snap === input.snap ? notification.id : gestureId.value;
+    if (notification && (notification.snap === input.snap || snapChanged)) {
+      lastNotification.current = null;
+    }
     runOnUI((next: typeof nextGeometry, durationMs: number, observed: number) => {
       'worklet';
       if (next.snap !== geometry.value.snap && observed === gestureId.value) {
@@ -137,15 +143,20 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
       active.value = false;
       const current = geometry.value;
       const id = gestureId.value;
-      const target = successful && hasDragMoved(startHeight.value, maxHeight.value)
-        ? settleAskSheetDrag({
-          startSnap: settledSnap.value,
-          startHeight: startHeight.value,
-          draggedHeight: maxHeight.value,
-          velocityY: event.velocityY,
-          bounds: current.bounds,
-        })
-        : settledSnap.value;
+      if (!successful || !hasDragMoved(startHeight.value, maxHeight.value)) {
+        maxHeight.value = withTiming(current.bounds[settledSnap.value], {
+          duration: reduceMotion === false ? motionDuration.fast : 0,
+          easing: Easing.bezier(...motionEasing.move),
+        });
+        return;
+      }
+      const target = settleAskSheetDrag({
+        startSnap: settledSnap.value,
+        startHeight: startHeight.value,
+        draggedHeight: maxHeight.value,
+        velocityY: event.velocityY,
+        bounds: current.bounds,
+      });
       if (target === 'collapse') {
         runOnJS(notify)(target, id);
         return;
