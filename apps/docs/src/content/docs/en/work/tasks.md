@@ -9,6 +9,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
+  - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
+  - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -105,7 +107,7 @@ For local desktop tasks, the chat shows the reserved branch while checkout is pe
 
 If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
 
-In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
+In local Claude Code and Codex tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
 
 When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.
 
@@ -117,7 +119,7 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
-At other times, an automation that runs in the background does not move the session. The row only shows that it is running. A session moves when you send a message, a new result arrives, or it needs you. Your phone and computer use the same order.
+When an automation starts running, the session moves to **Working**. After the run, a session with a result you haven’t handled returns to its place in **Pending**, or moves up if there is a new result. If the run needs your answer, the session moves to **Pending** right away. Your phone and computer use the same order.
 
 In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
 
@@ -246,3 +248,9 @@ Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddi
 Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
 
 Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.
+
+## Adjust Buddy main chat rotation
+
+Open Settings → General → Collaboration → Buddy main chat rotation. Enter a current context token limit and save. Leave it blank to disable this condition. When the underlying session has no current reading, message count, size and age still apply. Rotation preserves the chat, history, schedules and bindings.
+
+Choose Reset chat rotation to restore just these defaults. Checks run every 60 minutes. After 30 idle minutes, the chat qualifies at 800 messages, 8 MiB, or 30 days with at least 40 messages. At 2000 messages or 16 MiB the idle wait is waived.

@@ -45,6 +45,12 @@ const DOWNLOAD_ERROR_KEYS = new Map([
   ['MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
   ['DOWNLOAD_CHECKSUM', 'settings.providers.llamacpp.downloadError.checksum'],
   ['MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+  ['DOWNLOAD_NETWORK', 'settings.providers.llamacpp.downloadError.network'],
+  ['DOWNLOAD_TIMEOUT', 'settings.providers.llamacpp.downloadError.timeout'],
+  ['DOWNLOAD_FORBIDDEN', 'settings.providers.llamacpp.downloadError.forbidden'],
+  ['DOWNLOAD_NOT_FOUND', 'settings.providers.llamacpp.downloadError.notFound'],
+  ['DOWNLOAD_BLOCKED', 'settings.providers.llamacpp.downloadError.blocked'],
+  ['DOWNLOAD_SIZE', 'settings.providers.llamacpp.downloadError.size'],
 ]);
 
 function operationErrorKey(cause: unknown): string {

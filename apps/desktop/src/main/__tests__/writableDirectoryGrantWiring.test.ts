@@ -22,6 +22,8 @@ describe('writable directory grant wiring', () => {
     expect(recent).toContain('assertTrustedAppRendererEvent(event)');
     expect(recent).toContain('isRecentProject: (candidate) => hasRecentWorkdir(candidate)');
     expect(recent).toContain('senderId: event.sender.id');
+    expect(recent).toContain("client: {");
+    expect(recent).toContain('/api/recent-workdirs/list');
     expect(register).toContain('consumeWritableDirectoryPickerGrants({');
     expect(register).toContain('scopeId: sessionId');
     expect(register).toContain('senderId: options.senderId');

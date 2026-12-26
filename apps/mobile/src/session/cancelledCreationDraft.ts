@@ -11,6 +11,7 @@ export function cancelledCreationDraft(
   const {
     needsHostCreation: _needsHostCreation,
     hostCreateStarted: _hostCreateStarted,
+    atomicEnqueueStarted: _atomicEnqueueStarted,
     failureKind: _failureKind,
     worktree,
     ...creation

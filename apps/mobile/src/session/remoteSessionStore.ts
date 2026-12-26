@@ -55,7 +55,6 @@ import {
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
-import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -6138,7 +6137,6 @@ export const remoteSessionStore = {
       activityAttention: unknown;
       activityLastActivityAtMs: unknown;
       activityStartedAtMs: unknown;
-      activityAutoRunStartedAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -6153,13 +6151,12 @@ export const remoteSessionStore = {
           activityAttention: item.activityAttention,
           activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
           activityStartedAtMs: item.activityStartedAtMs,
-          activityAutoRunStartedAtMs: item.activityAutoRunStartedAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs, activityAutoRunStartedAtMs }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -6176,9 +6173,7 @@ export const remoteSessionStore = {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
           suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
-          const autoRunStartedAtMs = activityPhase === 'running' ? parseAutoRunStartedAt(activityAutoRunStartedAtMs) : undefined;
           const activityChanged = writeSessionLiveActivity(sessionId, {
-            ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
@@ -6752,10 +6747,8 @@ export const remoteSessionStore = {
     changed = releaseInboxSignals(sessionId) || changed;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
-      const autoRunStartedAtMs = phase === 'running' ? parseAutoRunStartedAt(payload.autoRunStartedAtMs) : undefined;
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
-        ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
         sessionId,
         phase,
         compactDetail,

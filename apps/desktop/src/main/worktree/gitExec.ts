@@ -319,16 +319,25 @@ async function execFileOnce(
   }
   let offset = 0;
   let developerToolsUnavailable = false;
+  let attempted = false;
   const probeEnv = env ?? { ...process.env };
   const budget = opts.deadlineAtMs === undefined && opts.timeoutMs && opts.timeoutMs > 0
     ? { ...opts, deadlineAtMs: performance.now() + opts.timeoutMs } : opts;
   for (;;) {
     const selected = await discoverMacGit(args, cwd, probeEnv, budget, offset);
     if (!selected) {
+      const cause = Object.assign(new Error(developerToolsUnavailable
+        ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' });
+      if (!attempted && !developerToolsUnavailable) {
+        const diagnostic = beginExecFileDiagnostic('worktree.git', {
+          gitArgs: args, lowPriority: opts?.lowPriority ?? isLowPriorityGitScope(),
+        });
+        diagnostic.fail(cause, opts?.spawnEnoentDiagnosticLevel
+          ? { failureLevel: opts.spawnEnoentDiagnosticLevel } : undefined);
+      }
       throw new GitExecError({
         args, exitCode: null, stdout: '', stderr: '', developerToolsUnavailable,
-        cause: Object.assign(new Error(developerToolsUnavailable
-          ? 'Apple Git requires macOS developer tools' : 'No executable Git on PATH'), { code: 'ENOENT' }),
+        cause,
       });
     }
     offset = selected.next;
@@ -336,6 +345,7 @@ async function execFileOnce(
       developerToolsUnavailable = true;
       continue;
     }
+    attempted = true;
     try {
       return await execSelectedGit(selected.file, args, cwd, probeEnv, budget);
     } catch (error) {
