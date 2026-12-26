@@ -271,6 +271,23 @@ describe('handleRemoteMedia', () => {
     expect(releaseStream).toHaveBeenCalledTimes(2);
   });
 
+  it('checks a warm relay video version once per window and still replays it when the origin is unreachable', async () => {
+    const version = 'c'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version });
+    openMediaStream.mockImplementation(async () => new Response(new Uint8Array([1])));
+    remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: '', size: 32, mimeType: 'video/mp4', version } });
+    const versionChecks = () => remoteInvoke.mock.calls.filter(([, , [request]]) => request?.metadataOnly).length;
+    for (const range of ['bytes=0-1', 'bytes=2-3', 'bytes=4-5']) await (await handleRemoteMedia(URL_VID, range)).arrayBuffer();
+    expect(versionChecks()).toBe(1);
+    const offline = 'd'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version: offline });
+    remoteInvoke.mockRejectedValue(new Error('origin offline'));
+    const response = await handleRemoteMedia(URL_VID, 'bytes=0-1');
+    expect(response.status).not.toBe(502);
+    await response.arrayBuffer();
+    expect(evictEntry).not.toHaveBeenCalled();
+  });
+
   it('releases an idle response immediately when the caller aborts without reading it', async () => {
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
     openMediaStream.mockResolvedValue(new Response(new ReadableStream({

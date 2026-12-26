@@ -416,6 +416,11 @@ interface InflightEntry {
 
 const inflight = new Map<string, InflightEntry>();
 
+// Media players issue one range request per chunk; confirm a warm relay video's
+// version at most once per window instead of before every range.
+const VIDEO_VERSION_RECHECK_MS = 30_000;
+const videoVersionChecks = new Map<string, number>();
+
 const guardIds = new WeakMap<() => void, number>();
 let nextGuardId = 0;
 function inflightKeyOf(deviceId: string, origUrl: string, guard?: () => void): string {
@@ -438,10 +443,20 @@ async function ensureEntryWithOrigin(
     const stream = warm.entry;
     if (stream.kind !== 'stream' || !stream.version || isImmutableRemoteMedia(origUrl)) return warm;
     const current = captureFilePeerScope(deviceId);
-    const matches = await matchesVideoVersion(deviceId, origUrl, stream);
+    const checkKey = JSON.stringify([activeOwnerScopeKey(), deviceId, origUrl, stream.version]);
+    const checkedAt = videoVersionChecks.get(checkKey);
+    if (checkedAt !== undefined && Date.now() - checkedAt < VIDEO_VERSION_RECHECK_MS) return warm;
+    // An unreachable origin must not break replay of a copy we already hold.
+    const matches = await matchesVideoVersion(deviceId, origUrl, stream).catch(() => true);
     guard?.();
     if (!current()) throw new Error('FILE_PEER_CANCELLED');
-    if (matches) return warm;
+    if (matches) {
+      videoVersionChecks.delete(checkKey);
+      videoVersionChecks.set(checkKey, Date.now());
+      if (videoVersionChecks.size > 64) videoVersionChecks.delete(videoVersionChecks.keys().next().value!);
+      return warm;
+    }
+    videoVersionChecks.delete(checkKey);
     cache.evictEntry(deviceId, origUrl, stream.ossKey);
   }
   const previewKey = preview ? previewCacheUrl(origUrl, preview) : undefined;

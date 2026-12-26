@@ -6,6 +6,7 @@ import { FILE_PEER_RANGE_BYTES, sharedTaskHostPeer } from '@cindy/device-link';
 import { parseRangeHeader } from '../../httpRange';
 import { cachedVideoResponse } from '../cachedVideoResponseCore';
 import { createVideoRangeCache, videoCacheKey } from '../remoteVideoCacheCore';
+import { stageVideoFile } from '../remoteVideoCache';
 
 const size = FILE_PEER_RANGE_BYTES * 2 + 123;
 const media = { size, mimeType: 'video/mp4', version: 'a'.repeat(64), ossKey: '' };
@@ -124,4 +125,24 @@ it('downloads only missing relay intervals and never stores a wrong Content-Rang
     () => open('bytes=199-248'));
   await mismatch.arrayBuffer();
   expect(await cache().next(200, 249)).toEqual({ end: 249 });
+});
+
+it.each(['before the first byte', 'after some bytes'])('stops staging a relay video that stalls %s and cleans up', async when => {
+  const cancel = vi.fn();
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (when === 'after some bytes' && !sent) { sent = true; controller.enqueue(source.subarray(0, 10)); return; }
+      return new Promise(() => {});
+    },
+    cancel,
+  });
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'stage-stall-'));
+  const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(temp);
+  await expect(stageVideoFile(cache(), media, new Response(body, { status: 200 }), () => {}, undefined,
+    { startMs: 20, stallMs: 20 })).rejects.toThrow('VIDEO_STAGE_STALLED').finally(() => tmpdir.mockRestore());
+  expect(cancel).toHaveBeenCalled();
+  tmpdir.mockRestore();
+  expect(await fs.readdir(temp)).toEqual([]);
+  await fs.rm(temp, { recursive: true, force: true });
 });

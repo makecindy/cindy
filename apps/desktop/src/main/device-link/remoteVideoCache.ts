@@ -25,9 +25,21 @@ export function playbackCache(device: string, url: string, media: DeviceFileResu
   }, scheduleVideoCacheTrim, remoteFileVersionCache(device, url, media));
 }
 
+const STAGE_START_TIMEOUT_MS = 12_000;
+const STAGE_STALL_TIMEOUT_MS = 15_000;
+
+function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('VIDEO_STAGE_STALLED'), { code: 'VIDEO_STAGE_STALLED' })), ms);
+  });
+  return Promise.race([reader.read(), stalled]).finally(() => clearTimeout(timer));
+}
+
 export async function stageVideoFile(
   cache: VideoRangeCache, metadata: DeviceFileResult, response: Response,
   check: () => void, progress?: (received: number, total: number) => void,
+  timeouts: { startMs: number; stallMs: number } = { startMs: STAGE_START_TIMEOUT_MS, stallMs: STAGE_STALL_TIMEOUT_MS },
 ) {
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel();
@@ -44,7 +56,7 @@ export async function stageVideoFile(
     try {
       for (;;) {
         check();
-        const { done, value } = await reader.read();
+        const { done, value } = await readWithin(reader, written ? timeouts.stallMs : timeouts.startMs);
         check();
         if (done) break;
         written += value.byteLength;
@@ -61,5 +73,5 @@ export async function stageVideoFile(
   } catch (error) {
     await dispose();
     throw error;
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally { void reader.cancel().catch(() => {}); }
 }
