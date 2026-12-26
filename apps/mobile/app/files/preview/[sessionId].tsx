@@ -1395,9 +1395,9 @@ function PdfPreviewPage({
   }
   if (!pdfSource) {
     return (
-      <View style={styles.centerFill} testID="filePreview.pdfLoading">
+      <View style={styles.centerFill} testID={model ? 'filePreview.modelLoading' : 'filePreview.pdfLoading'}>
         <ActivityIndicator color={colors.textTertiary} />
-        <Text style={styles.hintText}>{t('files.preview.fetchingPdf')}</Text>
+        <Text style={styles.hintText}>{model ? t('files.preview.fetchingModel') : t('files.preview.fetchingPdf')}</Text>
       </View>
     );
   }

@@ -113,6 +113,7 @@
     "fetchAvFailed": "가져오기에 실패했습니다: {{detail}}",
     "fetchPdfFailed": "PDF 가져오기에 실패했습니다: {{detail}}",
     "fetchingPdf": "컴퓨터에서 PDF를 가져오는 중…",
+    "fetchingModel": "컴퓨터에서 3D 모델을 가져오는 중…",
     "androidPdfHint": "Android에서는 아직 Cindy 안에서 PDF를 미리 볼 수 없습니다. 아래 「내보내기 / 공유」를 눌러 PDF 리더를 선택하세요.",
     "unsupportedType": "이 형식은 휴대폰에서 아직 미리 볼 수 없습니다",
     "unsupportedVideoFormat": "이 동영상 형식은 iOS에서 직접 재생할 수 없습니다. 연결된 컴퓨터의 Cindy를 업데이트하거나 원본 파일을 내보내세요.",

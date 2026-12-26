@@ -113,6 +113,7 @@
     "fetchAvFailed": "取得に失敗しました：{{detail}}",
     "fetchPdfFailed": "PDF の取得に失敗しました：{{detail}}",
     "fetchingPdf": "パソコンから PDF を取得中…",
+    "fetchingModel": "パソコンから3Dモデルを取得中…",
     "androidPdfHint": "Android では Cindy 内で PDF をプレビューできません。下の「書き出し / 共有」をタップし、PDF リーダーを選んで開いてください。",
     "unsupportedType": "この種類はスマートフォンではまだプレビューできません",
     "unsupportedVideoFormat": "この動画形式は iOS で直接再生できません。接続先のパソコンの Cindy を更新するか、元のファイルを書き出してください。",

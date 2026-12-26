@@ -113,6 +113,7 @@
     "fetchAvFailed": "取回未成：{{detail}}",
     "fetchPdfFailed": "取回 PDF 未成：{{detail}}",
     "fetchingPdf": "方自机取回 PDF…",
+    "fetchingModel": "方自机取回 3D 模型…",
     "androidPdfHint": "Android 暂不能于 Cindy 内先览 PDF。请点下方「输出 / 分享」，择 PDF 阅读器开之。",
     "unsupportedType": "此类暂不能于手机上先览",
     "unsupportedVideoFormat": "iOS 暂不能直演此影式。更新机上 Cindy 后可自转码，或点下方输出原卷。",

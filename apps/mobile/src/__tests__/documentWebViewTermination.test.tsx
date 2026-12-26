@@ -7,11 +7,13 @@ import { ModelDocumentPreview } from '@/session/ModelDocumentPreview';
 import { PdfDocumentPreview } from '@/session/PdfDocumentPreview';
 import { HtmlFileReader } from '@/session/HtmlFileReader';
 import { MarkdownFileReader } from '@/session/MarkdownFileReader';
+import { palettes, type ThemeMode } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
   web: {} as Record<string, (event?: unknown) => void>,
   platform: { OS: 'ios' },
-  colors: { surface: '#fff', textPrimary: '#111' },
+  mode: 'light' as ThemeMode,
+  colorOverrides: {},
   html: '',
   size: 4,
   read: vi.fn(),
@@ -35,7 +37,8 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: state.colors }), useThemedStyles: () => ({}), textStyles: {}, lineHeight: {}, spacing: {}, typeScale: {},
+  useTheme: () => ({ mode: state.mode, colors: { ...palettes[state.mode], ...state.colorOverrides } }),
+  useThemedStyles: () => ({}), textStyles: {}, lineHeight: {}, spacing: {}, typeScale: {},
 }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
@@ -73,7 +76,8 @@ beforeEach(() => { vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); });
 afterEach(() => {
   cleanup();
   state.platform.OS = 'ios';
-  state.colors = { surface: '#fff', textPrimary: '#111' };
+  state.mode = 'light';
+  state.colorOverrides = {};
   state.size = 4;
   state.read.mockReset();
   state.inject.mockReset();
@@ -375,9 +379,9 @@ it('only shows pages and search results reported by the current Android PDF view
     expect(view.getByDisplayValue('hello')).toBe(input);
   };
   search();
-  for (const surface of ['#111', '#fff']) {
+  for (const mode of ['dark', 'light'] as const) {
     const previous = state.web;
-    state.colors = { surface, textPrimary: state.colors.surface };
+    state.mode = mode;
     view.rerender(preview());
     act(() => { previous.onMessage(status); previous.onMessage(result); });
     expect(view.queryByText('2 / 3')).toBeNull();
@@ -398,7 +402,7 @@ it('requires a fresh password request after replacing the Android PDF viewer', a
   const prompt = { nativeEvent: { data: '{"type":"password"}' } };
   act(() => previous.onMessage(prompt));
   fireEvent.change(view.getByRole('textbox'), { target: { value: 'draft' } });
-  state.colors = { ...state.colors, textPrimary: '#222' };
+  state.colorOverrides = { textPrimary: '#222' };
   view.rerender(<PdfDocumentPreview uri="protected.pdf" />);
   act(() => previous.onMessage(prompt));
   expect(view.queryByRole('textbox')).toBeNull();
@@ -415,6 +419,9 @@ it('waits for the current Android model before enabling reset after theme change
   const reset = 'message.attachmentPreview.reset';
   const ready = { nativeEvent: { data: 'ready' } };
   const load = () => {
+    const canvas = state.mode === 'dark' ? palettes.dark.surfaceChip : palettes.light.overlay;
+    expect(state.html).toContain(`background:${palettes[state.mode].surface}`);
+    expect(state.html).toContain(`background:${canvas}`);
     expect(view.getByTestId('loading')).toBeTruthy();
     expect(view.queryByText(reset)).toBeNull();
     act(() => state.web.onMessage(ready));
@@ -424,9 +431,9 @@ it('waits for the current Android model before enabling reset after theme change
     state.inject.mockClear();
   };
   load();
-  for (const surface of ['#111', '#fff']) {
+  for (const mode of ['dark', 'light'] as const) {
     const previous = state.web;
-    state.colors = { surface, textPrimary: state.colors.surface };
+    state.mode = mode;
     view.rerender(preview());
     act(() => previous.onMessage(ready));
     load();
@@ -448,7 +455,7 @@ it.each(['pdf', 'model'])('isolates queued Android %s chunk requests across a th
   const oldMessage = state.web.onMessage;
   const oldHtml = state.html;
 
-  state.colors = { surface: '#111', textPrimary: '#fff' };
+  state.mode = 'dark';
   view.rerender(preview());
   expect(state.html).not.toBe(oldHtml);
   expect(oldView.isConnected).toBe(false);
