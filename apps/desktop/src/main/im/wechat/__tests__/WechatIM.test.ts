@@ -1666,6 +1666,96 @@ describe('WechatIM host boundary', () => {
 
     await im.dispose();
   });
+
+  it('broadcasts cancel state via instanceScope after the original authorize scope aborts, stays silent when instanceScope loses authority, and suppresses terminal broadcast on re-authorize', async () => {
+    const broadcasts: Array<{ phase: string }> = [];
+    let instanceLive = true;
+    const instanceAbort = new AbortController();
+    const makeScope = (
+      signal: AbortSignal,
+      checkLive: () => boolean,
+      bot = 'personal',
+    ): import('../../domesticImOwnershipCore').DomesticImScope => ({
+      owner: 'owner-1',
+      platform: 'wechat',
+      bot,
+      profileHoldGeneration: 0,
+      signal,
+      assertCurrent() {
+        if (!checkLive() || signal.aborted) throw new Error('SCOPE_CLOSED');
+      },
+      assertDelivery() {
+        if (!checkLive() || signal.aborted) throw new Error('SCOPE_CLOSED');
+      },
+      forBot: nextBot => makeScope(signal, checkLive, nextBot),
+    });
+    const instanceScope = makeScope(instanceAbort.signal, () => instanceLive);
+    const testHost = host();
+    testHost.ipc.broadcast = vi.fn((channel: string, payload: unknown) => {
+      if (channel === 'wechatBot:state-changed') {
+        broadcasts.push(payload as { phase: string });
+      }
+    });
+    const waitingTransport = (): WechatTransport => ({
+      beginAuthorization: vi.fn(async () => ({
+        id: 'challenge-1',
+        qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/challenge-1',
+        createdAt: 1,
+      })),
+      waitAuthorization: vi.fn((_challenge, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new WechatIlinkError('ABORTED', 'aborted', true)), { once: true });
+      })),
+    } as unknown as WechatTransport);
+
+    const db = fakeDb();
+    const im = new WechatIM({
+      ...deps({
+        host: testHost,
+        getDbClient: () => db,
+        createTransport: vi.fn(() => waitingTransport()),
+      }),
+      instanceScope,
+    });
+
+    const authAbort1 = new AbortController();
+    let authScopeLive1 = true;
+    await im.authorize(authAbort1.signal, {
+      scope: makeScope(authAbort1.signal, () => authScopeLive1),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+
+    broadcasts.length = 0;
+    authScopeLive1 = false;
+    authAbort1.abort();
+    expect(im.getState().phase).toBe('disconnected');
+    expect(broadcasts.map(b => b.phase)).toEqual(['disconnected']);
+
+    const authAbort2 = new AbortController();
+    await im.authorize(authAbort2.signal, {
+      scope: makeScope(authAbort2.signal, () => true),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+
+    broadcasts.length = 0;
+    const authAbort3 = new AbortController();
+    await im.authorize(authAbort3.signal, {
+      scope: makeScope(authAbort3.signal, () => true),
+      openUrl: async () => undefined,
+    });
+    await vi.waitFor(() => expect(im.getState().phase).toBe('waiting_confirmation'));
+    expect(broadcasts.map(b => b.phase)).toEqual(['authorizing', 'waiting_confirmation']);
+
+    broadcasts.length = 0;
+    instanceLive = false;
+    instanceAbort.abort();
+    im.cancelAuthorization();
+    expect(im.getState().phase).toBe('disconnected');
+    expect(broadcasts).toEqual([]);
+
+    await im.dispose();
+  });
 });
 
 function authorizationTransportReturning(credentials: WechatCredentials): WechatTransport {

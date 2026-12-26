@@ -846,8 +846,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     },
 
     untrack(proxySessionId: string): void {
+      const state = workers.get(proxySessionId);
       workers.delete(proxySessionId);
       if (workers.size === 0) schedule();
+      if (state?.inTurn) deps.onWorkerStateChanged(state.ref.leadSessionId);
     },
 
     isRemote(proxySessionId: string): boolean {
@@ -872,6 +874,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
     workingDir(proxySessionId: string): string | null {
       return workers.get(proxySessionId)?.workingDir ?? null;
+    },
+
+    runningLeadSessionIds(): string[] {
+      return [...workers.values()].flatMap(({ inTurn, ref }) =>
+        inTurn && !unreachableDevices.has(ref.deviceId) ? [ref.leadSessionId] : []);
     },
 
     isReachable(proxySessionId: string): boolean {

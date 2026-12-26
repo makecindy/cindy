@@ -1490,7 +1490,7 @@ import {
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
-import { getAgentIslandService } from '../agent-island/service.js';
+import { getAgentIslandService, registerAgentIslandOrcaWorkerSource } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
@@ -21594,6 +21594,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     broadcastOrcaWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+      getAgentIslandService()?.handleOrcaWorkerChanged(leadSessionId);
     },
     readLeadTitle: async (leadSessionId) => {
       const [row] = await getDbClient()
@@ -21611,6 +21612,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   orcaRemoteWorkersForHost = orcaRemoteWorkers;
   setRemoteWorkerStatusProvider(orcaRemoteWorkers.workerStatusProjection);
+  registerAgentIslandOrcaWorkerSource({
+    leadOf: async (workerSessionId) => {
+      const link = await getWorkerLink({ workerSessionId });
+      return link && (await listWorkersByLead(link.leadSessionId)).some((worker) => worker.sessionId === workerSessionId)
+        ? link.leadSessionId : null;
+    },
+    runningRemoteLeads: () => orcaRemoteWorkers.runtime.runningLeadSessionIds(),
+  });
 
   const orcaQueueHostDeps = {
     getSessionQueueSnapshot: async (sessionId: string) => {
@@ -21750,6 +21759,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     forgetWorkerSession: forgetKnownOrcaWorkerSession,
     broadcastOrcaWorkerChanged: (leadSessionId, scope) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope);
+      getAgentIslandService()?.handleOrcaWorkerChanged(leadSessionId);
     },
     onLeadWorkerReportsSettled: (leadSessionId) => {
       if (
@@ -22272,6 +22282,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastSessionCreated,
     broadcastOrcaWorkerChanged: (leadSessionId) => {
       broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+      getAgentIslandService()?.handleOrcaWorkerChanged(leadSessionId);
     },
   });
 

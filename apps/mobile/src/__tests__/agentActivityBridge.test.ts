@@ -600,6 +600,41 @@ it('updates the registered island from complete foreground host reports and rele
   expect(write).toHaveBeenCalledTimes(3);
 });
 
+it('keeps the numbers of a silent computer when the app comes back from the background', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const report = (device: string, status: 'running' | 'attention', revision: number) => ({
+    schemaVersion: 1, revision, runningCount: Number(status === 'running'),
+    waitingCount: Number(status === 'attention'), unreadCount: 0,
+    selected: { sessionId: device, title: device, status },
+  });
+  const online = ['a', 'b'].map(deviceId => ({ deviceId, online: true, platform: 'darwin', remoteControlEnabled: true }));
+  const reads = vi.fn(async (id: string) => report(id, 'attention', 1));
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: online }), invoke: reads, subscribe: async () => {}, unsubscribe: async () => {},
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ attentionCount: 2 });
+  await act(() => {
+    mock.appState.currentState = 'background';
+    for (const listener of mock.appStateListeners) listener('background');
+  });
+  await act(() => vi.advanceTimersByTime(10_000));
+  reads.mockImplementation(id => id === 'a' ? Promise.resolve(report('a', 'running', 2)) : new Promise(() => {}));
+  await act(async () => {
+    mock.appState.currentState = 'active';
+    for (const listener of mock.appStateListeners) listener('active');
+  });
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 1 });
+});
+
 it('maps the desktop projection to native activity counts as a waiting task is handled', async () => {
   setMobileAuthOwner('account-a', 'global');
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
@@ -936,6 +971,71 @@ it('keeps Orca ownership across either computer disconnecting', async () => {
     await vi.advanceTimersByTimeAsync(1_000);
   });
   expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(worker.title);
+});
+
+it('counts a filtered Lead as running while only its Worker runs, after a question or unread result', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = { ...lead, id: 'worker-task', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: lead.id };
+  const activity = (sessionId: string, phase: string, attention = false) =>
+    remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, { sessionId, phase, attention });
+  const shown = () => {
+    const state = mock.native.setState.mock.lastCall![0];
+    return state === null ? null : (({ status, title }) => ({ status, title }))(JSON.parse(state).state);
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [lead, worker]);
+  remoteSessionStore.setOrcaWorkerActivityHost('mac-a', true);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+  activity(lead.id, 'completed');
+  activity(worker.id, 'running');
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  const step = async (change: () => void) => {
+    await act(async () => {
+      change();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    return shown();
+  };
+  expect(shown()).toEqual({ status: 'running', title: lead.title });
+  expect(await step(() => activity(lead.id, 'completed', true))).toEqual({ status: 'completed', title: lead.title });
+  expect(await step(() => activity(lead.id, 'needs-interaction', true))).toEqual({ status: 'attention', title: lead.title });
+  expect(await step(() => activity(lead.id, 'completed', false))).toEqual({ status: 'running', title: lead.title });
+  expect(await step(() => activity(worker.id, 'completed'))).toBeNull();
+});
+
+it('waits for the live Worker row before counting its Lead as running', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = {
+    ...lead, id: 'worker-task', title: 'Worker', orcaRole: 'worker', orcaLeadSessionId: lead.id, orcaHasPendingQuestion: true,
+  };
+  const shown = () => {
+    const state = mock.native.setState.mock.lastCall?.[0];
+    return state == null ? null : (({ status, title }) => ({ status, title }))(JSON.parse(state).state);
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [lead, { ...worker, cacheSeeded: true }]);
+  remoteSessionStore.setOrcaWorkerActivityHost('mac-a', true);
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, { sessionId: worker.id, phase: 'running', attention: false });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(shown()).toBeNull();
+  const step = async (rows: RemoteSession[]) => {
+    await act(async () => {
+      remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', rows);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    return shown();
+  };
+  expect(await step([lead, worker])).toEqual({ status: 'attention', title: lead.title });
+  expect(await step([lead, { ...worker, orcaHasPendingQuestion: false }])).toEqual({ status: 'running', title: lead.title });
 });
 
 it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)', async pinned => {

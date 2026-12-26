@@ -625,6 +625,42 @@ it.each([
   expect(harness.latest().pendingUploads).toHaveLength(0);
 });
 
+it.each(['library', 'camera'] as const)('keeps image picker paths out of the composer and reports the original failure (%s)', async source => {
+  const harness = mount('session-a');
+  const error = Object.assign(
+    new Error("Failed to read a file 'file:///data/user/0/app/cache/ImagePicker/private.jpg'"),
+    { code: 'ERR_FAILED_TO_READ_FILE' },
+  );
+  if (source === 'library') {
+    runtime.pickPhotos.mockResolvedValue(null);
+    runtime.pickLibrary.mockRejectedValueOnce(error);
+  } else {
+    runtime.pickCamera.mockRejectedValueOnce(error);
+  }
+  await act(async () => { await harness.first.addImages(source); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.noFileRead');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error, uploadKind: 'image', stage: 'composer' });
+  expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it('maps image picker copy failures without dropping localized picker errors', async () => {
+  const harness = mount('session-a');
+  runtime.pickPhotos.mockResolvedValue(null);
+  const copyError = Object.assign(
+    new Error("Failed to write a file 'file:///cache/ImagePicker/private.jpg'"),
+    { code: 'E_FILE_NOT_COPIED' },
+  );
+  runtime.pickLibrary.mockRejectedValueOnce(copyError);
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith('composer.upload.copyFailed');
+  expect(runtime.recordFailure).toHaveBeenCalledExactlyOnceWith({ error: copyError, uploadKind: 'image', stage: 'composer' });
+  runtime.recordFailure.mockReset();
+  runtime.pickLibrary.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead')));
+  await act(async () => { await harness.first.addImages('library'); });
+  expect(harness.options.onError).toHaveBeenLastCalledWith(i18n.t('composer.upload.noImageRead'));
+  expect(runtime.recordFailure).not.toHaveBeenCalled();
+});
+
 it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {
   const harness = mount('session-a', async () => {
     throw new Error('FILE_PEER_CANCELLED');
