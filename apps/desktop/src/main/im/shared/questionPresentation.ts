@@ -89,5 +89,5 @@ export async function presentImQuestion(args: {
   });
   const cleanup = () => { entries.delete(entry); unsubscribe(); unsubscribeStatus?.(); };
   void controls.settled.then(cleanup, cleanup);
-  try { await card.ready; } catch (error) { cleanup(); throw error; }
+  try { await card.ready; } catch (error) { cleanup(); if (current()) args.warn(); throw error; }
 }

@@ -888,6 +888,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
+  const sendAborts = new Map<string, AbortController>();
+  const resetSendAbort = (cid?: string): void => {
+    if (cid === undefined) { sendAborts.forEach(a => a.abort()); sendAborts.clear(); }
+    else { sendAborts.get(cid)?.abort(); sendAborts.delete(cid); }
+  };
+  const sendSignal = (cid: string): AbortSignal =>
+    (sendAborts.get(cid) ?? sendAborts.set(cid, new AbortController()).get(cid)!).signal;
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
   const clearRecoveryDeliveries = (): void => {
@@ -1837,6 +1844,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ownerName: groupOwnerName,
           ...(getLocale ? { locale: getLocale() } : {}),
           router: telegramOpRouter,
+          signals: () => [sendSignal(task.connectionId), runningEntry.cancelAbort.signal],
+          log,
           register: (id, click) => {
             questionActions.set(id, { connectionId: task.connectionId,
               requestId: task.requestId, generation: task.accountGeneration, click });
@@ -1853,6 +1862,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS))
         ? createHookQuestionPublisher({ requestId: task.requestId,
             sequential: task.run.source?.im === 'feishu' || task.run.source?.im === 'lark',
+            signals: () => [runningEntry.cancelAbort.signal],
             log,
             register: (id, click) => {
               questionActions.set(id, { connectionId: task.connectionId, requestId: task.requestId,
@@ -2832,6 +2842,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(source === undefined ? {} : { source }),
       prompt: composeXPrompt(payload.source, payload.prompt),
     };
+    if (sendFns.get(connectionId) !== send) resetSendAbort(connectionId);
     sendFns.set(connectionId, send);
 
     const rKey = ackKey(connectionId, payload.requestId);
@@ -3236,6 +3247,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       queues.clear();
       uploads.clear();
       sendFns.clear();
+      resetSendAbort();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
       serverFeatures.clear();
@@ -3554,6 +3566,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
       }
       serverFeatures.delete(connectionId);
+      resetSendAbort(connectionId);
     },
     dispose() {
       mediaDisposed = true;
@@ -3586,6 +3599,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       uploads.clear();
       sendFns.clear();
+      resetSendAbort();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
     },
@@ -3605,6 +3619,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (upload) uploads.set(connectionId, upload);
       else uploads.delete(connectionId);
       serverFeatures.set(connectionId, features ? [...features] : []);
+      if (sendFns.get(connectionId) !== send) resetSendAbort(connectionId);
       sendFns.set(connectionId, send);
       if (telegramCommandMenus && features?.includes(HOOK_FEATURE_TELEGRAM_COMMANDS)) {
         try {

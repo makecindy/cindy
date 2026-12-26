@@ -38,6 +38,32 @@ function withMultiSelectHint(question: QuestionRequest['questions'][number]): st
   return question.question.includes(hint.trim()) ? question.question : `${question.question}${hint}`;
 }
 
+export const QUESTION_SEND_RETRY_DELAYS_MS = [1_000, 3_000, 9_000] as const;
+
+export async function retryQuestionSend<T>(
+  attempt: () => Promise<T> | T, nextDelayMs: (result: T, baseDelayMs: number) => number | undefined,
+  canRetry: () => boolean, settled: Promise<unknown>, signals: readonly (AbortSignal | undefined)[],
+): Promise<T> {
+  const active = signals.filter((s): s is AbortSignal => s !== undefined);
+  let result = await attempt();
+  for (const baseDelay of QUESTION_SEND_RETRY_DELAYS_MS) {
+    const delay = canRetry() && !active.some(s => s.aborted) ? nextDelayMs(result, baseDelay) : undefined;
+    if (delay === undefined) break;
+    const ok = await new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (v: boolean) => { if (done) return; done = true; clearTimeout(t); active.forEach(s => s.removeEventListener('abort', stop)); resolve(v); };
+      const stop = () => finish(false);
+      const t = setTimeout(() => finish(true), delay);
+      t.unref?.();
+      active.forEach(s => s.addEventListener('abort', stop, { once: true }));
+      void settled.then(stop, stop);
+    });
+    if (!ok || !canRetry() || active.some(s => s.aborted)) break;
+    result = await attempt();
+  }
+  return result;
+}
+
 export function createQuestionCard(
   request: QuestionRequest,
   controls: QuestionControls,
@@ -144,10 +170,15 @@ export function createQuestionCard(
       ],
     };
   };
+  let delivered = false;
   const update = (status?: string) => {
     const card = render(status);
     const isClosed = closed;
-    tail = tail.catch(() => undefined).then(() => publish(card, isClosed));
+    tail = tail.catch(() => undefined).then(async () => {
+      if (isClosed && !delivered) return;
+      await publish(card, isClosed);
+      if (!isClosed) delivered = true;
+    });
     return tail;
   };
   const ready = update();
