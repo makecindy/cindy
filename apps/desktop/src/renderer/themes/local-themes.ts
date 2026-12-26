@@ -21,6 +21,9 @@ const didChange = new Emitter<void>();
 function mapWireTheme(theme: LocalThemeWire): Theme {
   const iconPath = theme.brand?.icon;
   const logoPath = theme.brand?.logo;
+  const splashArtwork = theme.packageSha256 && theme.brand?.splashArtwork
+    ? { src: toLocalFileUrl(theme.brand.splashArtwork) }
+    : undefined;
   const icon = iconPath
     ? {
         src: toLocalFileUrl(iconPath, theme.brandRevisions?.icon),
@@ -44,9 +47,13 @@ function mapWireTheme(theme: LocalThemeWire): Theme {
       ...(theme.appearance ? { appearance: theme.appearance } : {}),
       ...(theme.decorations ? { decorations: theme.decorations } : {}),
     } : {}),
-    ...(icon || logo
-      ? { brand: { ...(icon ? { icon } : {}), ...(logo ? { logo } : {}) } }
-      : {}),
+    ...(icon || logo || splashArtwork ? {
+      brand: {
+        ...(icon ? { icon } : {}),
+        ...(logo ? { logo } : {}),
+        ...(splashArtwork ? { splashArtwork } : {}),
+      },
+    } : {}),
   };
 }
 

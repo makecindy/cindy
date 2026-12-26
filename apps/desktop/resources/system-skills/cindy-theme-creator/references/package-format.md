@@ -71,6 +71,22 @@ case-only aliases, trailing dots/spaces or special filename characters.
 Do not include `ghost.json`: legacy plugin identification takes precedence.
 No remote asset URLs, arbitrary CSS, executable code or system-prompt changes.
 
+## Optional startup illustration
+
+To offer a startup illustration, declare an image in the v2 manifest's
+`resources` array with the reserved ID `splash-artwork`:
+
+```json
+{ "id": "splash-artwork", "kind": "image", "path": "assets/splash.png" }
+```
+
+Desktop users can enable **Use theme artwork at startup** in Appearance
+(default off). On the next launch the package's variants share this image.
+Keep important details centered in a square with room for the wordmark near
+the bottom. The existing mask, signature and wallpaper are independent.
+An organization splash takes precedence. The login screen keeps its built-in
+illustration. Older clients ignore the optional image.
+
 ## V2 decorations
 
 Optional `decorations`, beside `colors`, adds vector ornaments that Cindy draws

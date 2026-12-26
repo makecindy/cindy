@@ -77,6 +77,24 @@ describe('DS-2b · 用户主题生产组合不变量（loader → mapWireTheme �
     fs.rmSync(osMock.homedir, { recursive: true, force: true });
   });
 
+  it('updates the splash URL on package replacement and ignores untrusted loose artwork paths', () => {
+    loadViaProductionPipeline();
+    const update = (packageSha256?: string) => {
+      const file = '/themes/' + packageSha256 + '/splash image.png';
+      pushLocalThemes({
+        success: true, diagnostics: [],
+        themes: [{
+          id: 'splash-local', name: 'Splash', type: 'dark', colors: {}, packageSha256,
+          brand: { splashArtwork: file },
+        }],
+      });
+      return getLocalThemes()[0].brand?.splashArtwork?.src;
+    };
+    expect(update('first')).toBe('xdt-file://local/?path=%2Fthemes%2Ffirst%2Fsplash%20image.png');
+    expect(update('next')).toBe('xdt-file://local/?path=%2Fthemes%2Fnext%2Fsplash%20image.png');
+    expect(update()).toBeUndefined();
+  });
+
   it('真实加载 + renderer 装载后，4 个 fixture 全部到位且 id 已带 -local 后缀', () => {
     const themes = loadViaProductionPipeline();
     expect([...themes.keys()].sort()).toEqual([

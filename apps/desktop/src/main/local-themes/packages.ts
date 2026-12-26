@@ -147,8 +147,11 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
         return theme;
       });
       checkVariants(themes);
+      let splashArtwork: string | undefined;
       for (const resource of manifest.resources ?? []) {
-        const size = fs.statSync(packageFilePath(dir, resource.path)).size;
+        const resourcePath = packageFilePath(dir, resource.path);
+        const size = fs.statSync(resourcePath).size;
+        if (resource.id === 'splash-artwork' && resource.kind === 'image') splashArtwork = resourcePath;
         if (!size || size > APPEARANCE_RESOURCE_MAX_BYTES[resource.kind]) throw new CindyFileError('invalid');
       }
       const entries = themes.map((theme, i): PackagedThemeEntry => ({
@@ -157,7 +160,12 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
         packageSha256: hash,
         theme: {
           ...theme,
-          ...(theme.brand ? { brand: Object.fromEntries(Object.entries(theme.brand).map(([key, relative]) => [key, packageFilePath(dir, relative)])) } : {}),
+          ...(theme.brand || splashArtwork ? {
+            brand: {
+              ...Object.fromEntries(Object.entries(theme.brand ?? {}).map(([key, relative]) => [key, packageFilePath(dir, relative)])),
+              ...(splashArtwork ? { splashArtwork } : {}),
+            },
+          } : {}),
         },
       }));
       result.push(...entries);
