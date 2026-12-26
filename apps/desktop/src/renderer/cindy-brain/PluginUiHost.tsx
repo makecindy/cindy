@@ -2,7 +2,8 @@ import { useEffect } from 'react';
 import { clearComposerVoiceDictation, getDraft, saveDraft, plainTextToTiptapDoc } from '@/lib/composerDraftStore';
 import {
   pluginUiDraftSnapshot, subscribePluginUiDraft, replacePluginUiDraftSelection, readPluginUiDraftDocument, assertPluginUiDraftWritable,
-  startPluginUiComposerAction, assertPluginUiComposerActionStarted, finishPluginUiComposerAction, editPluginUiDraft, type PluginUiDraftWriteMode,
+  startPluginUiComposerAction, assertPluginUiComposerActionStarted, finishPluginUiComposerAction, editPluginUiDraft, pluginUiSelectionTask,
+  type PluginUiDraftWriteMode,
 } from './pluginUiContext';
 import type { JSONContent } from '@tiptap/core';
 import { openPluginUiView } from '@/features/right-sidebar/lib/openPluginUiView';
@@ -17,6 +18,15 @@ import { applyPluginAppearanceInWindow } from './usePluginAppearance';
 import type { AppearanceSettings } from '../../shared/appearanceSettings';
 import { DEFAULT_PLUGIN_UI_REGIONS, type PluginUiRegions } from '../../shared/pluginUi';
 
+function isPluginUiShortcutSelectionFallbackAllowed(active: Element | null, target: EventTarget | null): boolean {
+  const rootFocus = !active || active === document.body || active === document.documentElement;
+  if (!rootFocus) return false;
+  if (target instanceof Element && target !== document.body && target !== document.documentElement) {
+    return false;
+  }
+  return true;
+}
+
 export function PluginUiHost() {
   const commands = usePluginUiLaunchers();
   const { t } = useTranslation();
@@ -27,7 +37,15 @@ export function PluginUiHost() {
       if (event.defaultPrevented || event.repeat || event.isComposing || isAppInteractionLocked() || document.body.dataset.appShortcutRecording === '1') return;
       const command = commands.find(command => command.shortcut && matchesPluginAppShortcut(event, command.shortcut));
       if (!command) return;
-      const sessionId = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-plugin-ui-task]')?.dataset.pluginUiTask ?? null;
+      const active = document.activeElement;
+      const focusedSessionId = active instanceof Element
+        ? active.closest<HTMLElement>('[data-plugin-ui-task]')?.dataset.pluginUiTask || null
+        : null;
+      const sessionId = focusedSessionId ?? (
+        command.scope === 'task' && isPluginUiShortcutSelectionFallbackAllowed(active, event.target)
+          ? pluginUiSelectionTask()
+          : null
+      );
       if (command.scope === 'task' && !sessionId) return;
       event.preventDefault();
       void runPluginUiLauncher(command, sessionId).catch(() => toast.error(t('pluginUi.actionFailed')));
