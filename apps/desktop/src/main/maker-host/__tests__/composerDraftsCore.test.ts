@@ -1594,6 +1594,56 @@ describe('composerDraftsCore', () => {
     expect(clearAfterAtt.draft).toBeNull();
   });
 
+  it.each([
+    'first-attachment', 'untouched', 'deleted', 'cleared', 'newer-than-deletion', 'legacy-deletion',
+  ] as const)(
+    'orders deferred text against text changes across attachment-only restarts: %s',
+    async mode => {
+      const sessionKey = 'deferred';
+      const local = { caller: 'local' } as const;
+      const store = makeStore();
+      const savedAt = clock;
+      clock += 100;
+      if (mode !== 'untouched' && mode !== 'first-attachment') {
+        await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
+      }
+      if (mode === 'cleared') {
+        await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      }
+      const attachment = {
+        id: 'first', name: 'a.png', mimeType: 'image/png', size: 128,
+        ext: '.png', category: 'image', mediaUrl: BLOB_A,
+      } as const;
+      clock += 100;
+      await store.mutate({ op: 'addAttachment', sessionKey, attachment }, local);
+      if (mode === 'deleted' || mode === 'newer-than-deletion' || mode === 'legacy-deletion') {
+        await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
+      }
+      const afterDeletion = clock + 1;
+      if (mode !== 'first-attachment' && mode !== 'legacy-deletion') {
+        clock += 100;
+        await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment: { ...attachment, id: 'second' } }, local);
+        clock += 100;
+        await makeStore().mutate({ op: 'removeAttachment', sessionKey, attachmentId: 'first' }, local);
+      }
+
+      const restarted = makeStore();
+      const listed = await restarted.get(sessionKey);
+      expect(listed.draft).not.toHaveProperty('textCursor');
+      expect(listed.draft?.text).toBe('');
+      const result = await restarted.mutate({
+        op: 'setText', sessionKey, baseRevision: 0, text: 'deferred body',
+        updatedAt: mode === 'newer-than-deletion' ? afterDeletion : savedAt,
+      }, local);
+      const recover = mode === 'first-attachment' || mode === 'untouched' || mode === 'newer-than-deletion';
+      expect(result.applied).toBe(recover);
+      expect(result.draft?.text).toBe(recover ? 'deferred body' : '');
+      expect(result.draft?.attachments.map(item => item.id)).toEqual([
+        mode === 'first-attachment' || mode === 'legacy-deletion' ? 'first' : 'second',
+      ]);
+    },
+  );
+
   it('keeps attachment timestamps separate from text conflict ordering while still protecting attachments from older clears', async () => {
     const store = makeStore({
       materializeAttachment: async ({ attachment }) => ({
