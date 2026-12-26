@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProjectFilterUndoContext } from '../HideProjectMenuItem';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
 import { controllerManualOrderForDevice, useRemoteHostProjectOrders } from '../../hooks/useRemoteHostProjectOrders';
@@ -14,6 +15,10 @@ import {
   SIDEBAR_GET_PROJECT_ORDER_CHANNEL,
 } from '@cindy/maker-shared/project-order-sync';
 import translations from '@/i18n/locales/zh-CN/common.json';
+
+const errorToast = vi.hoisted(() => vi.fn());
+const hiddenToast = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/toast', () => ({ toast: { success: hiddenToast, error: errorToast } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -213,9 +218,17 @@ describe('sidebar display settings menu', () => {
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
-  it('keeps an empty project on cancel and hides only the confirmed directory', async () => {
+  it.each(['desktop', 'web', 'still hidden', 'stale owner', 'rejected', 'http'])('hides only the confirmed directory and handles undo: %s', async (outcome) => {
+    hiddenToast.mockClear();
+    errorToast.mockClear();
+    const logToMain = vi.fn();
     const setProjectHidden = vi.fn().mockResolvedValue(true);
-    Object.assign(window.electronAPI, { sidebarSettings: { setProjectHidden } });
+    const loadSnapshot = () => ({
+      ...setProjectHidden.mock.calls[0][2],
+      ...(outcome === 'stale owner' ? { ownerGeneration: -1 } : {}),
+      hiddenProjectKeys: outcome === 'still hidden' ? ['local:/archive/demo'] : [],
+    });
+    Object.assign(window.electronAPI, { logToMain, sidebarSettings: { setProjectHidden, loadSnapshot } });
     const paths = ['/work/demo', '/archive/demo'];
     const projects: ProjectNode[] = paths.map((workingDir) => ({
       workingDir, projectKey: `local:${workingDir}`, displayName: 'demo', scope: 'local',
@@ -235,18 +248,48 @@ describe('sidebar display settings menu', () => {
       const [open, setOpen] = useState(true);
       return <SidebarFilterPopover filter={filter} allKnownProjects={projects} open={open} onOpenChange={setOpen} />;
     }
-    const mount = () => render(<ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>);
+    const restore = vi.fn();
+    const capture = vi.fn(() => restore);
+    const mount = () => render(
+      <ProjectFilterUndoContext.Provider value={capture}>
+        <ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>
+      </ProjectFilterUndoContext.Provider>,
+    );
     const first = mount();
     const dialog = await openConfirmation();
     expect(dialog.textContent).toContain('/archive/demo');
     expect(dialog.textContent).toContain('已归档');
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     expect(setProjectHidden).not.toHaveBeenCalled();
+    expect(hiddenToast).not.toHaveBeenCalled();
     first.unmount();
     mount();
     fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
     await act(async () => {});
     expect(setProjectHidden).toHaveBeenCalledTimes(1);
+    expect(hiddenToast).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledWith('local:/archive/demo');
+    expect(restore).not.toHaveBeenCalled();
+    expect(hiddenToast.mock.calls[0][1].duration).toBe(8000);
+    if (outcome === 'rejected') setProjectHidden.mockRejectedValueOnce(new TypeError('private /archive/demo'));
+    else if (outcome === 'http') {
+      setProjectHidden.mockRejectedValueOnce(Object.assign(new Error('private /archive/demo'), { code: 'HTTP_503' }));
+    } else if (outcome !== 'desktop') setProjectHidden.mockResolvedValueOnce(false);
+    const undo = hiddenToast.mock.calls[0][1].action.onClick;
+    await act(async () => { await Promise.all([undo(), undo()]); });
+    expect(setProjectHidden).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenCalledTimes(outcome === 'desktop' || outcome === 'web' ? 1 : 0);
+    if (outcome === 'rejected' || outcome === 'http') {
+      expect(errorToast).toHaveBeenCalledTimes(1);
+      const warnings = logToMain.mock.calls.filter(([, scope]) => scope === 'HideProjectMenuItem');
+      const code = outcome === 'http' ? 'HTTP_503' : 'REQUEST_FAILED';
+      expect(warnings).toEqual([['warn', 'HideProjectMenuItem', 'undoHideProject unhide ' + code]]);
+      setProjectHidden.mockResolvedValueOnce(false);
+      await act(async () => { await errorToast.mock.calls[0][1].action.onClick(); });
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(setProjectHidden).toHaveBeenCalledTimes(3);
+    }
+    expect(setProjectHidden).toHaveBeenLastCalledWith('local:/archive/demo', false, setProjectHidden.mock.calls[0][2]);
     expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
       ownerGeneration: expect.any(Number),
     }));

@@ -22746,6 +22746,8 @@
         "hideProject": "Projekt ausblenden",
         "hideProjectTitle": "{{name}} in der Projektliste ausblenden?",
         "hideProjectDescription": "Die Dateien in {{path}} und der Aufgabenverlauf bleiben erhalten. Über die Suche kannst du frühere Aufgaben öffnen, auch archivierte.",
+        "projectHidden": "„{{name}}“ ausgeblendet",
+        "undoHide": "Rückgängig",
         "hideProjectFailed": "Das Projekt konnte nicht ausgeblendet werden.",
         "emptyProjects": "Leere lokale Projekte entfernen",
         "noProjectTasks": "Keine Aufgaben",
