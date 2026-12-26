@@ -4102,16 +4102,22 @@ async function expireRuntimeAuth(
   opts: { preservePersistedRefreshToken?: boolean } = {},
 ): Promise<void> {
   const expiredAccountKey = currentUser ? accountVaultKey(activeAuthRealm, currentUser.id) : null;
+  const isCurrent = captureLifecycleSession();
   if (
     expiredAccountKey &&
     !opts.preservePersistedRefreshToken &&
     !isPassiveSharedUserDataInstance()
   ) {
     try {
-      await removeVaultAccount(expiredAccountKey);
+      await withLifecycleWriteCheck(() => requireLifecycleSession(isCurrent), () => removeVaultAccount(expiredAccountKey));
     } catch (error) {
       log.warn('failed to remove expired account from saved-account vault', error);
     }
+  }
+  if (!isCurrent()) {
+    log.warn('runtime auth expiry superseded by a newer sign-in; keeping the current session');
+    if (currentUser?.id === previousUserId) scheduleRefreshRetryAfterTransientFailure(authStateEpoch);
+    return;
   }
   const releaseBoundary = beginAppSessionBoundary();
   clearAuth({
