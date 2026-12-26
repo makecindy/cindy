@@ -23,6 +23,11 @@ enum NotificationAvatarCacheTests {
     cache.store(owner: owner, key: key, uri: image.absoluteString)
     let hit = cache.imageData(for: key)!
     precondition(hit.count <= 32 * 1024)
+    try files.removeItem(at: cache.root)
+    cache.store(owner: other, key: key, uri: image.absoluteString)
+    precondition(cache.imageData(for: key) == nil)
+    cache.store(owner: owner, key: key, uri: image.absoluteString)
+    precondition(cache.imageData(for: key) == hit)
     let decoded = CGImageSourceCreateImageAtIndex(CGImageSourceCreateWithData(hit as CFData, nil)!, 0, nil)!
     precondition(decoded.width == 128 && decoded.height == 128)
     precondition(cache.imageData(for: next) == nil && cache.imageData(for: "../" + key) == nil)
@@ -42,6 +47,8 @@ enum NotificationAvatarCacheTests {
     cache.store(owner: owner, key: key, uri: image.absoluteString)
     precondition(cache.imageData(for: key) == nil)
     cache.activate("")
+    cache.store(owner: other, key: key, uri: image.absoluteString)
+    cache.store(owner: owner, key: key, uri: image.absoluteString)
     precondition(!files.fileExists(atPath: cache.root.path))
     print("PASS notification avatar cache: 128x128, \(hit.count) bytes, bounded to 128 images, isolated on switch/logout")
   }

@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-struct NotificationAvatarCache {
+final class NotificationAvatarCache {
   static let shared: NotificationAvatarCache? = {
     guard let group = Bundle.main.object(forInfoDictionaryKey: "CindyAppGroupId") as? String,
           let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group),
@@ -14,6 +14,13 @@ struct NotificationAvatarCache {
   let root: URL
   let media: URL
   private let files = FileManager.default
+  private var authorizedOwner: String?
+
+  init(root: URL, media: URL) {
+    self.root = root
+    self.media = media
+  }
+
   private var marker: URL { root.appendingPathComponent("owner") }
   private var active: String? {
     guard let data = try? Data(contentsOf: marker), let owner = String(data: data, encoding: .utf8),
@@ -26,7 +33,8 @@ struct NotificationAvatarCache {
   }
 
   func activate(_ owner: String) {
-    if !owner.isEmpty && active == owner { return }
+    authorizedOwner = Self.isHex(owner, length: 64) ? owner : nil
+    if authorizedOwner != nil && active == owner { return }
     try? files.removeItem(at: marker)
     if files.fileExists(atPath: root.path) {
       do { try files.removeItem(at: root) } catch { return }
@@ -52,10 +60,12 @@ struct NotificationAvatarCache {
   }
 
   func store(owner: String, key: String, uri: String) {
-    guard Self.isHex(key, length: 32), active == owner,
+    guard authorizedOwner == owner, Self.isHex(key, length: 32),
           let file = URL(string: uri), file.isFileURL, file.host?.isEmpty != false,
           file.resolvingSymlinksInPath().deletingLastPathComponent().path ==
             media.appendingPathComponent("files-" + owner).resolvingSymlinksInPath().path else { return }
+    if active == nil { activate(owner) }
+    guard active == owner else { return }
     let target = root.appendingPathComponent(key + ".jpg")
     if imageData(for: key) != nil {
       try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)

@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import Native from '../../modules/cindy-notification-state';
 
 function digest(text: string): string {
@@ -15,9 +15,18 @@ export function syncNotificationAvatarOwner(): void {
 subscribeMobileAuthOwner(syncNotificationAvatarOwner);
 if (getMobileAuthOwner().accountKey) syncNotificationAvatarOwner();
 
+const pending = new Set<string>();
+
 export function cacheNotificationAvatar(owner: string, deviceId: string, value: string, uri: string): void {
-  if (!Native?.cacheAvatar || !owner || owner !== getMobileAuthOwner().accountKey || !deviceId || !uri.startsWith('file://')
+  const current = getMobileAuthOwner();
+  if (!Native?.cacheAvatar || !owner || owner !== current.accountKey || !deviceId || !uri.startsWith('file://')
     || !/^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp|gif)$/.test(value)) return;
   const key = digest(JSON.stringify([owner, deviceId, value])).slice(0, 32);
-  try { Native.cacheAvatar(digest(owner), key, uri); } catch { return; }
+  const request = `${current.generation}:${key}`;
+  if (pending.has(request)) return;
+  pending.add(request);
+  void Promise.resolve().then(() => {
+    pending.delete(request);
+    if (isMobileAuthOwnerCurrent(current)) Native?.cacheAvatar?.(digest(owner), key, uri);
+  }).catch(() => undefined);
 }

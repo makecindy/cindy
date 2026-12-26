@@ -94,8 +94,12 @@ export function useCachedRemoteAvatarUri({
   useEffect(() => {
     let cancelled = false;
     if (!imageUrl && avatar?.kind !== 'media') return;
+    const shareWithNotifications = (uri: string) => {
+      if (!imageUrl && avatar?.kind === 'media') cacheNotificationAvatar(owner, deviceId, value, uri);
+    };
     const memHit = !failedFile && resolvedAvatarUriCache.get(binding);
     if (memHit) {
+      shareWithNotifications(memHit);
       setImage({ request, failedFile, uri: memHit });
       return;
     }
@@ -117,9 +121,7 @@ export function useCachedRemoteAvatarUri({
         && isMobileAuthOwnerCurrent(ownerSnapshot) && getActiveMobileSessionRealm() === realm;
       const remember = (uri: string) => {
         rememberResolvedAvatar(binding, uri);
-        if (!imageUrl && avatar?.kind === 'media' && ownerSnapshot.accountKey === owner) {
-          cacheNotificationAvatar(owner, deviceId, value, uri);
-        }
+        shareWithNotifications(uri);
       };
       const emitUri = (uri: string) => {
         if (!stillOwned()) return;

@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { CERT_LIFETIME_MS, notificationKeyPayload, notificationPayload, type DeviceView } from '@cindy/agent-net-protocol';
-import { utf8, fromBase64Url } from '@cindy/agent-net/portable';
+import { utf8, fromBase64Url, notificationCandidates } from '@cindy/agent-net/portable';
 import type { NotifyPayload } from '@cindy/device-link';
 import { mobileRelayAuthCrypto } from './relayAuthCrypto';
 import { agentNetNative } from '../../modules/cindy-agent-net/src';
@@ -71,23 +71,15 @@ export async function sendMobileAgentNetNotification(
     || c.subject !== api.certificate.subject || !binding || binding.v !== 2 || binding.networkId !== c.networkId
     || binding.deviceId !== c.deviceId || !mobileRelayAuthCrypto.ed25519Verify(fromBase64Url(c.signingKey),
       utf8(notificationKeyPayload(binding)), fromBase64Url(binding.signature))) throw new Error('UNTRUSTED_NOTIFICATION_KEY');
-  const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
-    ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
-    : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
-  outer: for (const attempt of attempts) {
-    if (!attempt.keepAvatar && payload.sender?.avatar) payload.sender = { id: payload.sender.id };
-    for (const length of attempt.lengths) {
-      payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-      try {
-        ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
-          text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
-        break outer;
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-      }
+  for (const payload of notificationCandidates(input)) {
+    try {
+      ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
+        text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
+      break;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
     }
   }
   if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');

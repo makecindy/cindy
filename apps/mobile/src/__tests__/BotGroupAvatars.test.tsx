@@ -84,6 +84,30 @@ it('shares only stored managed portraits with notifications, including offline r
   expect(h.setAvatarOwner).toHaveBeenLastCalledWith('');
 });
 
+it('replenishes an evicted notification portrait from memory once for simultaneous offline remounts', async () => {
+  const host = document.createElement('div');
+  const avatar = { kind: 'media' as const, value: `cindy-media://blobs/${'d'.repeat(64)}.png`, fallbackText: 'A' };
+  const row = (online: boolean) => createElement(RemoteCompanionAvatar, { avatar, deviceId: 'host', name: 'Mika', online });
+  h.store = true;
+  h.remoteMedia.mockResolvedValueOnce({ url: 'data:image/png;base64,fixture', previewable: true, mimeType: 'image/png' });
+  setMobileAuthOwner('owner');
+  try {
+    root = createRoot(host);
+    await act(async () => root!.render(row(true)));
+    expect(h.cacheAvatar).toHaveBeenCalledTimes(1);
+    act(() => root!.unmount());
+    h.avatars.clear();
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(Fragment, null, row(false), row(false))));
+    expect(host.querySelectorAll('img')).toHaveLength(2);
+    expect(h.cacheAvatar).toHaveBeenCalledTimes(2);
+    expect(h.cacheAvatar.mock.calls[1]).toEqual(h.cacheAvatar.mock.calls[0]);
+    expect(h.remoteMedia).toHaveBeenCalledTimes(1);
+  } finally {
+    setMobileAuthOwner(null);
+  }
+});
+
 it('keeps account changes and local rendering independent of the optional notification bridge', async () => {
   const host = document.createElement('div');
   root = createRoot(host);
