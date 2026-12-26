@@ -658,6 +658,56 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('admits published models without waiting for a stalled account refresh but waits for extra models', async () => {
+    const { registerPluginEnginesIpc, refreshPluginEngineModelsForAdmission, listPluginEngineViewsForAdmission } =
+      await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitLocalPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineLocalAdmission.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'fixed', [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'fixed' }, { id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear().mockImplementationOnce(() => deferred.promise);
+      const opening = refreshPluginEngineModelsForAdmission(PROVIDER, 'fixed');
+      const fallback = refreshPluginEngineModelsForAdmission(PROVIDER);
+      const readsBeforeListing = vi.mocked(readPluginHarnessAccountStatus).mock.calls.length;
+      const fixed = admitLocalPluginEngineSwitchTarget({ providerId: PROVIDER, model: 'fixed', effort: 'low' });
+      const catalog = listPluginEngineViewsForAdmission();
+      const extra = admitLocalPluginEngineSwitchTarget({ providerId: PROVIDER, model: 'extra', effort: 'high' });
+      const nextTurn = new Promise<void>(resolve => setImmediate(resolve));
+      const beforeRefresh = await Promise.all([
+        Promise.race([fixed, nextTurn]), Promise.race([catalog, nextTurn]), Promise.race([extra, nextTurn]),
+      ]);
+      deferred.resolve(h.status.get(A)!);
+      await Promise.all([opening, fallback, fixed, catalog, extra]);
+      expect(opening).toBeUndefined();
+      expect(fallback).toBeUndefined();
+      expect(readsBeforeListing).toBe(0);
+      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, [{ models: [{ id: 'fixed' }] }], undefined]);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      await expect(extra).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+    } finally {
+      deferred.resolve(h.status.get(A)!);
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
   it('includes per-account discovered models missing from the published plugin catalog', async () => {
     const {
       listPluginEngineViews,

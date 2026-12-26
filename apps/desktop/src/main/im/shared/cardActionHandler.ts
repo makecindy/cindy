@@ -307,7 +307,7 @@ export function createCardActionHandler(
         try {
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
-            : await listPluginEngineViewsForAdmission(targetProviderId);
+            : await listPluginEngineViewsForAdmission(targetProviderId, modelId);
           const admitted = admitPluginEngineSwitchTarget(
             { providerId: targetProviderId, model: modelId, effort },
             engines,

@@ -328,7 +328,17 @@ export function listPluginEngineViews(options?: { allowStaleModels?: boolean }):
   ]);
 }
 
-export function refreshPluginEngineModelsForAdmission(providerId: string | null | undefined): Promise<void> | undefined {
+export function refreshPluginEngineModelsForAdmission(
+  providerId: string | null | undefined,
+  model?: string | null,
+): Promise<void> | undefined {
+  return refreshAccountModels(providerId, { model });
+}
+
+function refreshAccountModels(
+  providerId: string | null | undefined,
+  selection: { model?: string | null } | 'full',
+): Promise<void> | undefined {
   const key = pluginEngineKeyFromProviderId(providerId);
   const accounts = accountProvidersAccess;
   if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
@@ -338,6 +348,13 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
     !harness?.accounts?.methods.length
     || harness.availability.state === 'unavailable'
   ) return;
+  if (selection !== 'full' && harness.models?.length) {
+    const id = selection.model?.trim();
+    const declared = id && id !== PLUGIN_ENGINE_DEFAULT_MODEL
+      ? harness.models.find(model => model.id === id)?.efforts?.length
+      : harness.models.every(model => model.efforts?.length);
+    if (declared) return;
+  }
   const owner = getDataOwnerLifetime();
   const pending: Promise<unknown>[] = [];
   accounts.models(pluginEngineProviderId(key), pending);
@@ -349,19 +366,19 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   });
 }
 
-function refreshListedPluginEngines(engines: readonly PluginEngineView[]): Promise<PluginEngineView[]> | undefined {
+function refreshListedPluginEngines(engines: readonly PluginEngineView[], fullCatalog = false): Promise<PluginEngineView[]> | undefined {
   const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
-    .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
+    .map(engine => refreshAccountModels(engine.providerId, fullCatalog ? 'full' : {}))
     .filter(Boolean);
   return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
 }
 
-export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
+export async function listPluginEngineViewsForAdmission(providerId?: string | null, model?: string | null): Promise<PluginEngineView[]> {
   if (providerId === undefined) {
     const engines = listPluginEngineViews();
     return refreshListedPluginEngines(engines) ?? engines;
   }
-  const refresh = refreshPluginEngineModelsForAdmission(providerId);
+  const refresh = refreshPluginEngineModelsForAdmission(providerId, model);
   if (refresh) await refresh;
   return listPluginEngineViews();
 }
@@ -521,7 +538,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const fresh = forceRefresh || !staleWhileRevalidate;
       const engines = listPluginEngineViews(omitIcons && !fresh ? { allowStaleModels: true } : undefined);
       if (omitIcons && fresh) {
-        const pending = refreshListedPluginEngines(engines);
+        const pending = refreshListedPluginEngines(engines, true);
         if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
       }
       const views = remotePluginEngineViews(engines, true);
@@ -621,7 +638,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const needsModelsForEffort = Boolean(patch.modelEffort?.effort)
       && !currentHarness?.models?.find((model) => model.id === patch.modelEffort!.id)?.efforts?.length;
     if (needsModelsForDisable || needsModelsForEffort) {
-      const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
+      const refresh = refreshAccountModels(pluginEngineProviderId(key), 'full');
       if (refresh) await refresh;
       if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
         throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
