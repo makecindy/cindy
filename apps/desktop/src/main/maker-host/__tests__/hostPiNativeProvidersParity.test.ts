@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentDeps } from '@cindy/maker-core';
+import { mergeDiscoveredRuntimeModels, piSupportedEfforts } from '@cindy/model-providers';
 import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 
@@ -78,10 +79,10 @@ import { desktopClaudeAuthAdapter } from '../auth-adapters.js';
 import { resolvePiNativeProviders, resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
 import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setLocalCatalogOverrides } from '../active-catalog.js';
 import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
-import { configureSessionModelInterfaceStorage } from '../session-model-interface.js';
+import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../session-model-interface.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
-import type { ReasoningOverride } from '../../../shared/modelReasoningOverride.js';
+import { canSetReasoning, type ReasoningOverride } from '../../../shared/modelReasoningOverride.js';
 
 type Resolve = NonNullable<AgentDeps['resolvePiNativeProviders']>;
 type HostPiDeps = Pick<AgentDeps, 'resolvePiNativeProviders' | 'resolvePiGatewayModelApi' | 'resolvePiGatewayModelSpec'>;
@@ -342,6 +343,116 @@ describe('Host and desktop Pi native providers', () => {
       const ctx = { workingDir: workingDir(), providerId: cfg.id, model, sessionId: 'existing', resumeSessionId: 'native-resume' };
       await expect(resolvePiNativeProviders(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
       await expect(host.resolvePiNativeProviders!(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
+  });
+
+  it('ignores stale pinned supportsReasoning=false once discovery clears it and manual efforts are set', async () => {
+    const model = 'deepseek-v4.1-flash-1214';
+    const initialCfg = {
+      id: 'token-plan-stale-pin', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: model, discoveredMetadata: { supportsReasoning: false, efforts: [] } }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (
+      sessionId: string,
+      resumeSessionId?: string,
+      purpose?: 'preview' | 'live-refresh',
+    ) => {
+      const ctx = { workingDir: workingDir(), sessionId, resumeSessionId, purpose, providerId: initialCfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === initialCfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === initialCfg.id)?.models[0]).toEqual(native);
+      return native;
+    };
+    const override = (reasoningOverride: ReasoningOverride) =>
+      setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
+        [initialCfg.id + ':' + model]: { perAgent: { pi: { reasoningOverride } } },
+      } });
+    try {
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      h.customs = [initialCfg];
+      setCustomProviderConfigs([initialCfg]);
+      const pinned = await resolve('stale-existing');
+      expect(pinned.reasoning).toBe(false);
+      expect(piSupportedEfforts(pinned)).toEqual([]);
+
+      const refreshedModels = mergeDiscoveredRuntimeModels(
+        initialCfg.runtimes.pi.models,
+        [{ id: model, name: model, discoveredMetadata: {} }],
+      );
+      const refreshedCfg = { ...initialCfg, runtimes: { pi: { ...initialCfg.runtimes.pi, models: refreshedModels } } };
+      h.customs = [refreshedCfg];
+      setCustomProviderConfigs([refreshedCfg]);
+      const beforeOverride = getActiveCatalog().providers.find(p => p.id === initialCfg.id)!.models.pi![0];
+      expect(canSetReasoning(beforeOverride, 'low-medium-high')).toBe(true);
+
+      override('low-medium-high');
+      const catalog = getActiveCatalog().providers.find(p => p.id === initialCfg.id)!.models.pi![0];
+      expect(catalog).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
+
+      const preview = await resolve('stale-existing', 'native-resume', 'preview');
+      const liveRefresh = await resolve('stale-existing', 'native-resume', 'live-refresh');
+      const resumed = await resolve('stale-existing', 'native-resume');
+      const fresh = await resolve('stale-new');
+      for (const native of [preview, liveRefresh, resumed, fresh]) {
+        expect(native).toMatchObject({
+          reasoning: true,
+          thinkingLevelMap: { low: 'low', medium: 'medium', high: 'high' },
+        });
+        expect(piSupportedEfforts(native)).toEqual(['low', 'medium', 'high']);
+      }
+
+      override('low-high');
+      const twoLevels = await resolve('stale-existing', 'native-resume', 'live-refresh');
+      expect(twoLevels).toMatchObject({
+        reasoning: true,
+        thinkingLevelMap: { low: 'low', medium: null, high: 'high' },
+      });
+      expect(piSupportedEfforts(twoLevels)).toEqual(['low', 'high']);
+
+      h.customs = [initialCfg];
+      setCustomProviderConfigs([initialCfg]);
+      const disabledAgain = await resolve('stale-existing', 'native-resume', 'live-refresh');
+      expect(disabledAgain.reasoning).toBe(false);
+      expect(piSupportedEfforts(disabledAgain)).toEqual([]);
+
+      h.customs = [refreshedCfg];
+      setCustomProviderConfigs([refreshedCfg]);
+      override('low-medium-high');
+      const registry = structuredClone(base.modelRegistry!);
+      const profileId = catalog.selectedInterface!.profileId;
+      const profile = registry.interfaceProfiles!.find(p => p.id === profileId)!;
+      profile.defaults = { ...profile.defaults, supportsReasoning: false };
+      const restrictedPin = sessionModelInterface(
+        'stale-existing', initialCfg.id, 'pi', catalog, registry, undefined, { pinnedOnly: true },
+      );
+      expect(restrictedPin?.defaults.supportsReasoning).toBe(false);
+      setActiveCatalog({ ...base, modelRegistry: registry });
+      const restricted = await resolve('stale-existing', 'native-resume', 'live-refresh');
+      expect(restricted.reasoning).toBe(false);
+      expect(piSupportedEfforts(restricted)).toEqual([]);
+
+      setActiveCatalog(base);
+      const pinAfter = sessionModelInterface(
+        'stale-existing', initialCfg.id, 'pi',
+        getActiveCatalog().providers.find(p => p.id === initialCfg.id)!.models.pi![0],
+        base.modelRegistry, undefined, { pinnedOnly: true },
+      );
+      expect(pinAfter?.defaults.supportsReasoning).toBeUndefined();
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      const reset = await resolve('stale-existing', 'native-resume', 'live-refresh');
+      expect(reset.reasoning).toBe(false);
     } finally {
       h.customs = previous;
       setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);

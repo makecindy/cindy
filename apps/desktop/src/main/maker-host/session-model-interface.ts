@@ -59,6 +59,19 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
       (!matches[0]?.route.interfaces && profile.modelIds && !profile.modelIds.includes(modelId))) throw new Error('MODEL_INTERFACE_RETIRED');
 }
 
+function pinnedInterfaceDisablesReasoning(
+  selection: ModelInterfaceSnapshot,
+  modelId: string,
+  registry?: ModelRegistry,
+): boolean {
+  if (!registry || registry.schemaVersion < 6) return true;
+  const profile = registry.interfaceProfiles?.find(p => p.id === selection.profileId);
+  const match = registry.models.flatMap(entry => entry.routes
+    .filter(r => r.providerId === selection.providerId && r.modelId === modelId))[0];
+  const binding = match?.interfaces?.find(b => b.profileId === selection.profileId);
+  return (binding?.defaults?.supportsReasoning ?? profile?.defaults?.supportsReasoning ?? match?.defaults?.supportsReasoning) === false;
+}
+
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
   registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean; pinnedOnly?: boolean },
@@ -76,6 +89,15 @@ export function sessionModelInterface(
           input: value ? [...modalities.input.filter(m => m !== 'image'), 'image'] : modalities.input.filter(m => m !== 'image'),
         } } : {}),
       };
+    }
+    if (
+      model.reasoningOverride &&
+      model.reasoningOverride !== 'omit' &&
+      result.defaults.supportsReasoning === false &&
+      !pinnedInterfaceDisablesReasoning(result, model.id, registry)
+    ) {
+      const { supportsReasoning: _stale, ...defaults } = result.defaults;
+      result.defaults = defaults;
     }
     return result;
   };
