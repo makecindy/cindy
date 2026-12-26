@@ -52,6 +52,7 @@ import {
   registerPendingPrecreatedWorktree,
 } from './precreatedWorktreeRecovery';
 import { remoteSessionStore } from './remoteSessionStore';
+import { beginSessionStart } from './sessionStarting';
 import { withIsoSessionTimes } from './sessionTimestamps';
 
 type UpdateOutboxRecord = (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
@@ -462,6 +463,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    beginSessionStart(currentRecord.item.sessionId, currentRecord.item.clientId);
     const result = normalizeCreateSessionResult(await host.createSession({
       ...buildRemoteCreateSessionOptions(effectiveDraft, projectDir),
       id: currentRecord.item.sessionId,

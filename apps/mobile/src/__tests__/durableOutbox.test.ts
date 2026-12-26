@@ -3764,6 +3764,35 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
   });
 
+  it('stops counting a created task as starting when its first message cannot follow', async () => {
+    const { store, deps } = await setup();
+    const base = message('first-message', 'session-half-created');
+    await store.add({
+      ...base,
+      creation: {
+        draft: { agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'gpt-5', providerId: 'openai',
+          effort: 'medium', permissionMode: 'ask', fastMode: false, firstMessage: 'hello' },
+        needsHostCreation: true, deviceName: 'Mac', planModeArm: false, restorePermissionMode: null,
+      },
+    });
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      retryable: () => false,
+      session: async () => null,
+      createMissingSession: async () => {
+        remoteSessionStore.markSessionStarting('session-half-created', 'first-message');
+        return true;
+      },
+      afterHostSessionReady: async () => {
+        expect(remoteSessionStore.isSessionStarting('session-half-created')).toBe(true);
+        throw new Error('model setup failed');
+      },
+    });
+    await delivery.run();
+    expect(store.getSnapshot()[0]?.state).toBe('failed');
+    expect(remoteSessionStore.isSessionStarting('session-half-created')).toBe(false);
+  });
+
   it('keeps retryable upload failures queued without marking failedUploadSlot', async () => {
     const { store, deps } = await setup();
     const record: DurableOutboxRecord = {

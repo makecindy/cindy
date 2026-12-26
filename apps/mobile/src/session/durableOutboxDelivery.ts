@@ -3,6 +3,7 @@ import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
+import { cancelSessionStart } from "./sessionStarting";
 import {
   canDiscardUncreatedSession,
   createDurableOutbox,
@@ -1163,6 +1164,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       });
     } catch (error) {
       if (!current(record)) return;
+      cancelSessionStart(record.item.sessionId, record.item.clientId);
       if (resending || (record.state === "confirming" && !record.cancelRequested
         && !record.retrySafe && hasSendAttempt(record) && !deps.retryable(error))) {
         await holdForHistoryConfirmation().catch(() => undefined);

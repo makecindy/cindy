@@ -15,6 +15,7 @@ import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
 import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
 function makeDraft(overrides: Partial<NonNullable<DurableOutboxRecord['creation']>['draft']> = {}) {
@@ -323,6 +324,19 @@ describe('createMobileOutboxCreationHandlers', () => {
     await expect(harness.handlers.createMissingSession(record, harness.updateRecord)).rejects.toMatchObject({ failureKind: 'model' });
     expect(harness.host.createSession).not.toHaveBeenCalled();
     expect(harness.stored.creation?.draft).toMatchObject({ firstMessage: 'Keep my draft', pluginEngine: selection });
+  });
+
+  it('counts the task as starting before the computer creates it', async () => {
+    const harness = makeMockHarness(makeRecord());
+    const startingWhenCreated: boolean[] = [];
+    harness.host.createSession.mockImplementationOnce(async () => {
+      startingWhenCreated.push(remoteSessionStore.isSessionStarting('sess-1'));
+      return { sessionId: 'sess-1', session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null } };
+    });
+    expect(await harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(true);
+    expect(startingWhenCreated).toEqual([true]);
+    expect(remoteSessionStore.isSessionStarting('sess-1')).toBe(true);
+    remoteSessionStore.clearSessionStarting('sess-1');
   });
 
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {

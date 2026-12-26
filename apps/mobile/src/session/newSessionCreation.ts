@@ -28,6 +28,7 @@ import {
 } from '@/session/newSession';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { beginSessionStart, cancelSessionStart } from '@/session/sessionStarting';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
 import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
@@ -915,6 +916,7 @@ export function completeNewSessionDurableEdit(sessionId: string, deviceId: strin
 
 function failTask(task: InternalTask, status: 'create-failed' | 'enqueue-failed', error: string): void {
   task.params.endBackgroundDelivery?.();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   if (!tasks.has(task.sessionId)) return;
   if (!isTaskOwnerCurrent(task)) {
     cancelStaleOwnerTask(task);
@@ -1379,6 +1381,7 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       if (tasks.get(sessionId) !== task) return;
     }
     const epochBeforeCreate = params.transport.getConnectionEpoch?.(params.deviceId);
+    beginSessionStart(sessionId, task.firstMessageClientId);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
     const epochAfterCreate = params.transport.getConnectionEpoch?.(params.deviceId);
     task.modelRouteResolved = true;
