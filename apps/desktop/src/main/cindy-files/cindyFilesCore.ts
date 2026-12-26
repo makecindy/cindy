@@ -60,9 +60,13 @@ export async function openCindyFile(
   };
   try {
     assertCurrent();
-    const inspected = await inspectCindyFile(filePath, selection, assertCurrent);
+    let packageSha256: string | undefined;
+    const inspected = await inspectCindyFile(filePath, selection, assertCurrent, digest => { packageSha256 = digest; });
     assertCurrent();
-    if (inspected.type === 'plugin') return { type: 'plugin' };
+    if (inspected.type === 'plugin') {
+      if (!packageSha256) throw new CindyFileError('invalid');
+      return { type: 'plugin', selection: { filePath, packageSha256 } };
+    }
     const names = await ports.installTheme(inspected, assertCurrent);
     const deliver = () => {
       checkDocument();
