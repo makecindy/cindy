@@ -3343,9 +3343,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       ownedSharedSessions,
       teammateKey: homeTeammateKey,
       isGroupAssistant: isHomeGroupAssistant,
+      scheduleIndex: effectiveScheduleIndex,
       autoRuns: homeAutoRuns,
     });
-  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions, homeTeammateKey, isHomeGroupAssistant, homeAutoRuns]);
+  }, [filterOwner, user?.id, HOME_LIST_SUBSCRIPTION_OWNER, screenFocused, active, ownedSharedSessions, homeTeammateKey, isHomeGroupAssistant, effectiveScheduleIndex, homeAutoRuns]);
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
     hideIm,
