@@ -179,10 +179,42 @@ export function readPluginUiDraftDocument(sessionId: string, offset = 0, expecte
     nextOffset: end < document.serialized.length ? end : null };
 }
 
-export function pluginUiSelection(sessionId: string): string {
+function pluginUiTaskContainer(node: Node | null | undefined): HTMLElement | null {
+  if (!node || !node.isConnected) return null;
+  const element = node instanceof Element ? node : node.parentElement;
+  const container = element?.closest<HTMLElement>('[data-plugin-ui-task]') ?? null;
+  if (!container?.dataset.pluginUiTask || container.closest('[hidden], [inert], [aria-hidden="true"]')) return null;
+  return container;
+}
+
+function pluginUiSelectionContainer(selection: globalThis.Selection | null): HTMLElement | null {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const start = pluginUiTaskContainer(selection.anchorNode);
+  const end = pluginUiTaskContainer(selection.focusNode);
+  if (!start || start !== end) return null;
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index);
+    if (
+      pluginUiTaskContainer(range.startContainer) !== start ||
+      pluginUiTaskContainer(range.endContainer) !== start ||
+      pluginUiTaskContainer(range.commonAncestorContainer) !== start
+    ) {
+      return null;
+    }
+  }
+  return start;
+}
+
+export function pluginUiSelectionTask(): string | null {
   const selection = document.getSelection();
-  const parent = selection?.anchorNode?.parentElement?.closest<HTMLElement>('[data-plugin-ui-task]');
-  const end = selection?.focusNode?.parentElement?.closest<HTMLElement>('[data-plugin-ui-task]');
-  return parent?.dataset.pluginUiTask === sessionId && end?.dataset.pluginUiTask === sessionId
+  if (!selection || !selection.toString().trim()) return null;
+  return pluginUiSelectionContainer(selection)?.dataset.pluginUiTask ?? null;
+}
+
+export function pluginUiSelection(sessionId: string): string {
+  if (!sessionId) return '';
+  const selection = document.getSelection();
+  const container = pluginUiSelectionContainer(selection);
+  return container?.dataset.pluginUiTask === sessionId
     ? selection?.toString().slice(0, 128000) ?? '' : '';
 }
