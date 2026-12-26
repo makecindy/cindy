@@ -2600,6 +2600,130 @@ describe('plugin engine account pool', () => {
     lease?.release();
   });
 
+  it('keeps a remote switch available when the bound account is cooling and its status and usage reads never settle', async () => {
+    const model = 'gemini-4-neon';
+    const keys = { sessionId: 'cooling-slow-probe', model };
+    const options = { remote: true, ownComputer: true, isRemoteOffered: () => true };
+    h.harnesses[0]!.reportsUsage = true;
+    h.cooling = { [ENGINE]: { [A]: { [`model:${model}`]: Date.now() + 3_600_000 } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    await writePluginEngineBindings(ENGINE, [`task:${keys.sessionId}`], A, PROVIDER);
+    const slow = Promise.withResolvers<never>();
+    const statusProbe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    const originalStatus = statusProbe.getMockImplementation();
+    statusProbe.mockImplementation(async (_key, dir) =>
+      dir && path.basename(dir) === A ? slow.promise : h.status.get(dir ? path.basename(dir) : 'default') ?? null);
+    const usage = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_key, dir) =>
+      dir && path.basename(dir) === A ? slow.promise : h.usage.get(dir ? path.basename(dir) : 'default') ?? null);
+    try {
+      const started = performance.now();
+      const view = await readPluginEngineSessionAccount(PROVIDER, keys, options);
+      expect(view).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+      expect(performance.now() - started).toBeLessThan(1_500);
+    } finally {
+      if (originalStatus) statusProbe.mockImplementation(originalStatus);
+      usage.mockRestore();
+    }
+  });
+
+  it('falls back to cached healthy accounts when refreshing the bound account uses up the switch probe budget', async () => {
+    const model = 'gemini-4-neon';
+    const keys = { sessionId: 'exhausted-probe-budget', model };
+    const options = { remote: true, ownComputer: true, isRemoteOffered: () => true };
+    h.harnesses[0]!.reportsUsage = true;
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const resetsAt = start + 3_600_000;
+    h.usage.set(A, { updatedAt: start, windows: [{ label: 'Gemini · 5h', remainingPercent: 0, resetsAt, models: [model] }] });
+    h.usage.set(B, { updatedAt: start, windows: [{ label: 'Gemini · 5h', remainingPercent: 90, resetsAt, models: [model] }] });
+    const pending = Promise.withResolvers<never>();
+    const statusProbe = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+    const originalStatus = statusProbe.getMockImplementation();
+    let perf: { mockRestore(): void } | undefined;
+    let usage: { mockRestore(): void } | undefined;
+    try {
+      await readPluginEnginePoolView(PROVIDER, undefined, true);
+      await writePluginEngineBindings(ENGINE, [`task:${keys.sessionId}`], A, PROVIDER);
+      now = start + 61_000;
+      statusProbe.mockImplementation(async () => pending.promise);
+      usage = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async () => pending.promise);
+      const times = [0, 1950];
+      perf = vi.spyOn(performance, 'now').mockImplementation(() => times.shift() ?? 9999);
+      const view = await readPluginEngineSessionAccount(PROVIDER, keys, options);
+      expect(view).toMatchObject({ state: 'bound', account: { blocked: true, switchAvailable: true } });
+      expect(statusProbe.mock.calls.some(([, dir]) => typeof dir === 'string' && path.basename(dir) === A)).toBe(true);
+    } finally {
+      perf?.mockRestore();
+      if (originalStatus) statusProbe.mockImplementation(originalStatus);
+      usage?.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('retries a transient remote account probe so usage-limit recovery can switch instead of waiting for a reset', async () => {
+    const model = 'gemini-4-neon';
+    await writePluginEngineBindings(ENGINE, ['native:remote-native-1'], A, PROVIDER);
+    h.cooling = { [ENGINE]: { [A]: { [`model:${model}`]: Date.now() + 3_600_000 } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const executorHarnesses = [...h.harnesses];
+    let calls = 0;
+    const invokeRemote = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      calls += 1;
+      if (calls % 2 === 1) throw Object.assign(new Error('timeout'), { code: 'INVOKE_TIMEOUT' });
+      const query = args[0] as { providerId: string; nativeSessionId?: string; model?: string };
+      const prev = h.harnesses;
+      h.harnesses = executorHarnesses;
+      try {
+        return {
+          ok: true,
+          result: await readPluginEngineSessionAccount(query.providerId, query, {
+            remote: true, ownComputer: true, isRemoteOffered: () => true,
+          }),
+        };
+      } finally {
+        h.harnesses = prev;
+      }
+    });
+    h.harnesses = [];
+    const remoteRow = {
+      status: 'active', providerId: PROVIDER, agentKind: 'acp', model,
+      sdkSessionId: 'remote-native-1', agentDeviceId: 'own-mac-mini',
+    };
+    try {
+      expect(await canSwitchPluginEngineTaskAccount('remote-t1', async () => remoteRow, invokeRemote)).toBe(true);
+      expect(invokeRemote).toHaveBeenCalledTimes(2);
+      const { UsageLimitAutoResume, USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS } =
+        await import('../../maker-ipc/usageLimitAutoResume.js');
+      const fixedNow = 1_000_000;
+      const delays: number[] = [];
+      const autoResume = new UsageLimitAutoResume({
+        now: () => fixedNow,
+        random: () => 0,
+        setTimer: (_fn, delayMs) => { delays.push(delayMs); return null; },
+        clearTimer: () => {},
+        isEligible: async () => true,
+        resolveResetAt: async () => fixedNow + 9_000_000,
+        canSwitchAccount: id => canSwitchPluginEngineTaskAccount(id, async () => remoteRow, invokeRemote),
+        arm: () => true,
+        isCurrent: () => true,
+        cancel: () => {},
+        continueSession: async () => 'resumed',
+        log: () => {},
+      });
+      expect(await autoResume.onTurnError(
+        'remote-t1', { reason: 'acp-usage-limit', message: 'Individual quota reached.' }, 1,
+      )).toBe(true);
+      expect(delays).toEqual([USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS]);
+      expect(invokeRemote).toHaveBeenCalledTimes(4);
+      const nonTransient = vi.fn(async () => { throw new Error('Subscription accounts changed'); });
+      expect(await canSwitchPluginEngineTaskAccount('remote-t1', async () => remoteRow, nonTransient)).toBe(false);
+      expect(nonTransient).toHaveBeenCalledTimes(1);
+    } finally {
+      h.harnesses = executorHarnesses;
+    }
+  });
+
   it('clears obsolete model cooldowns when fresh quota shows headroom, while keeping stale/low-headroom/account-wide cooldowns', async () => {
     const now = Date.now();
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];

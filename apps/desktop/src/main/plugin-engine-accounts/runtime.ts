@@ -1224,6 +1224,7 @@ interface AcquireOptions {
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
   dryRun?: boolean;
+  skipReads?: boolean;
 }
 
 interface SelectionMember extends SchedulableMember {
@@ -1290,9 +1291,11 @@ export async function acquirePluginEngineAccount(
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
+  const exclude = rebind && binding
+    ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
 
-  const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
-    .filter(account => !account.paused).map(account => account.id));
+  const reads = options.skipReads ? [] : (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
+    .filter(account => !account.paused && !exclude?.has(account.id)).map(account => account.id));
   const pending = new Set<Promise<unknown>>();
   for (const id of reads) {
     const read = Promise.all([readStatus(state, ref, id), readUsage(state, ref, id)]);
@@ -1323,8 +1326,6 @@ export async function acquirePluginEngineAccount(
     const pendingKey = keys.map(key => `${engineKey}|${key}`).find(key => state.pendingStarts.has(key));
     const reserved = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
     const now = Date.now();
-    const exclude = rebind && binding
-      ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
     const distinctActiveAccounts = new Set(group.filter(account => !account.paused).map(account => {
       const snap = state.status.get(accountKey(engineKey, account.id));
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
@@ -1714,6 +1715,23 @@ export async function readPluginEngineSessionAccount(
   const targetSuffixFor = (pool: PluginEnginePoolConfig, accountId: string) =>
     pool.accounts.some(account => account.id === accountId) ? accountSuffix(pool, accountId) : ref.suffix;
 
+  const cachedReplaceAvailable = async (accountId: string): Promise<boolean> => {
+    const latestPool = effectivePluginEnginePool(ref.engineKey);
+    const targetSuffix = targetSuffixFor(latestPool, accountId);
+    if (options.remote && targetSuffix !== ref.suffix) return false;
+    const targetAccounts = providerAccounts(latestPool, targetSuffix);
+    const minimum = targetAccounts.some(account => account.id === accountId) ? 2 : 1;
+    if (targetAccounts.length < minimum || !remoteRouteAdmits()) return false;
+    try {
+      await acquirePluginEngineAccount(pluginEngineProviderId(ref.engineKey, targetSuffix), keys.model, [], {
+        resuming: false, dryRun: true, exclude: new Set([accountId]), skipReads: true,
+      });
+      return remoteRouteAdmits();
+    } catch {
+      return false;
+    }
+  };
+
   const canReplace = async (accountId: string): Promise<boolean> => {
     const latestPool = effectivePluginEnginePool(ref.engineKey);
     const targetSuffix = targetSuffixFor(latestPool, accountId);
@@ -1722,7 +1740,7 @@ export async function readPluginEngineSessionAccount(
     const minimum = targetAccounts.some(account => account.id === accountId) ? 2 : 1;
     if (targetAccounts.length < minimum || !remoteRouteAdmits()) return false;
     const budget = switchDeadline - performance.now();
-    if (budget <= 0) return false;
+    if (budget <= 0) return cachedReplaceAvailable(accountId);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const available = await Promise.race([
@@ -1731,7 +1749,7 @@ export async function readPluginEngineSessionAccount(
         }).then(() => true),
         new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), budget); }),
       ]);
-      return available && remoteRouteAdmits();
+      return (available || await cachedReplaceAvailable(accountId)) && remoteRouteAdmits();
     } catch {
       return false;
     } finally {
@@ -1752,20 +1770,28 @@ export async function readPluginEngineSessionAccount(
 
   const targetSuffix = targetSuffixFor(initialPool, initialAccount.id);
   const hasOtherCandidate = providerAccounts(initialPool, targetSuffix).some(entry => entry.id !== initialAccount.id);
+  const coolingInitial = accountCooling(state, ref.engineKey, initialAccount.id, keys.model) !== undefined;
   if (!initialAccount.paused && hasOtherCandidate) {
-    const budget = switchDeadline - performance.now();
-    if (budget > 0) {
-      const read = Promise.all([
+    if (coolingInitial) {
+      void Promise.all([
         readStatus(state, ref, initialAccount.id),
         readUsage(state, ref, initialAccount.id),
       ]).catch(() => {});
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, budget); })]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
+    } else {
+      const budget = switchDeadline - performance.now();
+      if (budget > 0) {
+        const read = Promise.all([
+          readStatus(state, ref, initialAccount.id),
+          readUsage(state, ref, initialAccount.id),
+        ]).catch(() => {});
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([read, new Promise<void>(resolve => { timer = setTimeout(resolve, budget); })]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+        assertOwner(state);
       }
-      assertOwner(state);
     }
   }
   if (!remoteRouteAdmits() || resolveBinding()?.accountId !== initialAccount.id) {
