@@ -980,6 +980,24 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect((await manager.listScopes()).filter(({ kind }) => kind === 'project')).toEqual([]);
   });
 
+  it('resets unopened legacy project directories named like shared root files', async () => {
+    const root = path.join(rootA, 'maker-memory');
+    const names = ['digest_blue.md', 'MEMORY.md', 'meta.json', 'fts.db'];
+    for (const name of names) {
+      const legacy = new MemoryStorage(path.join(root, name));
+      await legacy.init(`/${name}`);
+      await legacy.write(record('project', 'sapphire'));
+      await legacy.write({ ...record('project', 'summary'), type: 'digest' });
+    }
+    expect(await manager.resetDigests()).toEqual({ removedCount: names.length });
+    for (const name of names) {
+      expect(existsSync(path.join(root, name, 'digest_summary.md'))).toBe(false);
+      expect(existsSync(path.join(root, name, 'project_sapphire.md'))).toBe(true);
+    }
+    expect(await manager.resetAll()).toEqual({ removedCount: names.length });
+    for (const name of names) expect(existsSync(path.join(root, name))).toBe(false);
+  });
+
   it('普通任务: 账号级索引在前、项目索引在后, 各带自己的 scope 标题, 不含伙伴记忆', async () => {
     await seedAllThree();
     const { index } = await loadMemoryContext({ manager, scopeKey: WORKDIR });

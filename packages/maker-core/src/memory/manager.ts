@@ -146,14 +146,15 @@ async function isLegacyBotMemoryDir(dir: string): Promise<boolean> {
 }
 
 async function resetLegacyRootFiles(
-  root: string, entries: readonly string[], digestsOnly: boolean, admit: () => void,
+  root: string, entries: readonly fsSync.Dirent[], digestsOnly: boolean, admit: () => void,
 ): Promise<number> {
-  const files = entries.filter((name) => {
+  const candidates = entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name);
+  const files = candidates.filter((name) => {
     const shard = parseFilename(name);
     if (digestsOnly) return shard?.type === 'digest';
     return shard !== null || name === 'MEMORY.md' || name === SUBSCOPE_MERGE_RECEIPT || /^fts\.db(?:-wal|-shm|-journal)?$/.test(name);
   });
-  if (!files.length && (digestsOnly || !entries.includes('meta.json'))) return 0;
+  if (!files.length && (digestsOnly || !candidates.includes('meta.json'))) return 0;
   if (!(await readStoredScope(root, { name: '', includeMerged: true }))) throw unknownMemoryScope(root);
   if (!digestsOnly) files.push('meta.json');
   for (const name of files) {
@@ -798,8 +799,9 @@ export class MakerMemoryManager {
     const root = this.resolvedBasePath!;
     const countCurated = async (dir: string): Promise<number> => {
       try {
-        return (await fsSync.promises.readdir(dir)).filter((name) => {
-          const parsed = parseFilename(name);
+        return (await fsSync.promises.readdir(dir, { withFileTypes: true })).filter((entry) => {
+          if (!entry.isFile()) return false;
+          const parsed = parseFilename(entry.name);
           return parsed !== null && parsed.type !== 'digest';
         }).length;
       } catch {
@@ -1040,9 +1042,9 @@ export class MakerMemoryManager {
 
     const fs = await import('node:fs/promises');
     this.assertScopeUnchanged(scopeAtEntry);
-    let entries: string[];
+    let entries: fsSync.Dirent[];
     try {
-      entries = await fs.readdir(memoryRoot);
+      entries = await fs.readdir(memoryRoot, { withFileTypes: true });
     } catch {
       this.assertScopeUnchanged(scopeAtEntry);
       return { removedCount: total };
@@ -1051,7 +1053,8 @@ export class MakerMemoryManager {
       total += await resetLegacyRootFiles(memoryRoot, entries, true, () => this.assertScopeUnchanged(scopeAtEntry));
     }
     for (const entry of entries) {
-      const dir = path.join(memoryRoot, entry);
+      if (entry.isFile()) continue;
+      const dir = path.join(memoryRoot, entry.name);
       if (activeDirs.has(localMemoryPathIdentity(dir))) continue;
       let filenames: string[];
       try {
@@ -1127,9 +1130,9 @@ export class MakerMemoryManager {
       }
       this.mergedSubScopes.clear();
       this.mergedAllSubScopesRoots.clear();
-      let entries: string[] = [];
+      let entries: fsSync.Dirent[] = [];
       try {
-        entries = await fs.readdir(memoryRoot);
+        entries = await fs.readdir(memoryRoot, { withFileTypes: true });
       } catch {
         this.assertScopeUnchanged(scopeAtEntry);
         return { removedCount: total };
@@ -1139,7 +1142,8 @@ export class MakerMemoryManager {
         admitRemoval();
       });
       for (const entry of entries) {
-        const dir = path.join(memoryRoot, entry);
+        if (entry.isFile()) continue;
+        const dir = path.join(memoryRoot, entry.name);
         try {
           const stat = await fs.stat(dir, { bigint: true });
           if (!stat.isDirectory()) continue;
