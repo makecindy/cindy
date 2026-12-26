@@ -738,16 +738,16 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         const { check } = captureDb(assertAuthorized);
         return await readCompanionModel(companionId, check, {
           async localIdentity(id, guard) {
-            const sources = await readLocalBotSources(guard);
-            const local = sources.find(source => source.id === id && companionHomes.isHomeHere(source.id));
+            const sources = await makeCompanionCore(guard).localSources(guard);
+            const local = sources.find(source => source.id === id);
             if (!local?.canonicalSessionId) throw coded('TARGET_UNAVAILABLE');
             return { id: local.canonicalSessionId };
           },
           async read(sessionId) {
             const control = deps.taskControls?.()?.runtime;
             if (!control) throw coded('HOST_NOT_READY');
-            const snapshot = await control.readRuntimeProfiles(sessionId);
-            return snapshot?.effective ?? null;
+            const result = await control.getSessionRuntime({ targetSessionId: sessionId });
+            return result.ok ? result.runtime.effectiveProfile ?? null : null;
           },
           async resolve(agentKind, model) {
             const views = await deps.modelRouteSources().localViews();
