@@ -156,10 +156,11 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
   }
   const lifecycle = (action: 'dissolve' | 'leave' | 'hide' | 'leaveAndDissolve') => {
     const serverAction = action === 'leaveAndDissolve' ? 'dissolve' : action;
+    const labelKey = action === 'hide' ? 'groupChat.lifecycle.hideOnAllDevices' : `groupChat.lifecycle.${action}`;
     void confirmed(
-      t(`groupChat.lifecycle.${action}`),
+      t(labelKey),
       t(`groupChat.lifecycle.${action}Note`),
-      t(`groupChat.lifecycle.${action}`),
+      t(labelKey),
       async () => {
         await act(serverAction, serverAction === 'dissolve' ? { expectedRevision: group.revision } : undefined);
         void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
@@ -434,13 +435,13 @@ export function ChatGroupSettingsSheet({ visible, group, host, identityFor, onli
               disabled={!online || busy || !group.supportsDissolve} onPress={() => lifecycle('dissolve')} testID="botGroup.settings.dissolve" /> : null}
           </SettingsGroup> : null}
           {group.supportsListRemoval && (dissolved || archived) ? <SettingsGroup footer={k('hideHint')} testID="botGroup.settings.hideGroup">
-            <ActionInfoRow chevron={false} label={t('groupChat.lifecycle.hide')} accessibilityLabel={t('groupChat.lifecycle.hide')}
+            <ActionInfoRow chevron={false} label={t('groupChat.lifecycle.hideOnAllDevices')} accessibilityLabel={t('groupChat.lifecycle.hideOnAllDevices')}
               disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide" />
           </SettingsGroup> : null}
-          {group.supportsListRemoval && !dissolved && !archived ? <Pressable accessibilityRole="button" accessibilityLabel={k('hideQuiet')}
+          {group.supportsListRemoval && !dissolved && !archived ? <Pressable accessibilityRole="button" accessibilityLabel={t('groupChat.lifecycle.hideOnAllDevices')}
             disabled={!online || busy} onPress={() => lifecycle('hide')} testID="botGroup.settings.hide"
             style={({ pressed }) => [styles.quietAction, pressed && mobileInteractionStyles.pressed, (!online || busy) && styles.inactive]}>
-            <Text style={styles.quietActionText}>{k('hideQuiet')}</Text>
+            <Text style={styles.quietActionText}>{t('groupChat.lifecycle.hideOnAllDevices')}</Text>
           </Pressable> : null}
           {!group.supportsListRemoval || ((canLeave || mustTransferToLeave) && !group.supportsGroupLeave) || (owner && !group.supportsDissolve)
             ? <Text style={styles.note}>{t('groupChat.lifecycle.unavailable')}</Text> : null}

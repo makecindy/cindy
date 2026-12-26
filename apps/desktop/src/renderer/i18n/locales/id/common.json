@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Ada masukan yang tidak valid. Periksa lalu coba lagi.",
     "PRECONDITION_FAILED": "Tindakan ini tidak bisa dijalankan dalam kondisi saat ini. Coba lagi nanti.",
     "PROVIDER_GROUP_CHANGED": "Grup penyedia diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan pemakaian konteks tugas ini. Pertahankan model saat ini, atau buat tugas baru lalu pilih modelnya.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti. Cindy tidak bisa mengukur pemakaian konteks sehingga tidak dapat memastikan apakah model tujuan bisa menampungnya. Pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model saat ini. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Untuk model kustom, di komputer tempat koneksinya dikonfigurasi, buka “Pengaturan → Penyedia model”, pilih koneksinya, buka “Pengaturan lanjutan” model tersebut, lalu isi “Batas konteks” dengan ukuran jendela sebenarnya. Setelah itu, pilih kembali modelnya. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model tidak diganti: tugas jarak jauh ini tidak bisa menyiapkan konteks dengan aman untuk jendela yang lebih kecil. Pertahankan model saat ini, atau pilih model tujuan di tugas baru.",
@@ -2794,7 +2794,18 @@
         "importWriteError": "Tidak dapat menyimpan tema. Periksa ruang disk dan izin.",
         "importInternalError": "Berkas tidak dapat dibaca atau diproses. Coba pilih lagi.",
         "openDirFailed": "Gagal membuka direktori: {{error}}",
-        "refreshed": "Tema lokal sudah disegarkan"
+        "refreshed": "Tema lokal sudah disegarkan",
+        "installed": "Tema yang diimpor",
+        "installedNote": "Hapus tema satu per satu. Tema lain dalam paket yang sama tetap tersedia; berkas paket baru dihapus setelah tema terakhir dari paket tersebut dihapus.",
+        "remove": "Hapus {{name}} ({{type}})",
+        "removeConfirm": "Hapus {{name}} ({{type}})?",
+        "removeDetail": "Hanya tema ini yang dihapus. Tema lain dalam paket yang sama tetap tersedia; berkas paket dihapus saat tidak ada lagi tema darinya yang tersisa.",
+        "removeConfirmAction": "Hapus tema",
+        "removeSuccess": "{{name}} ({{type}}) dihapus",
+        "removeFailed": "Tidak dapat menghapus {{name}} ({{type}}). Periksa izin folder tema lalu coba lagi.",
+        "removeNotFound": "{{name}} ({{type}}) sudah tidak terpasang. Daftar telah diperbarui.",
+        "removeBusy": "Perubahan tema lain sedang berlangsung. Coba lagi sebentar lagi.",
+        "removeInvalid": "Tema ini tidak dapat dihapus dari sini."
       },
       "font": {
         "reset": "Pulihkan default",
@@ -6020,6 +6031,10 @@
         "reset": "Pulihkan default",
         "unavailable": "Direktori yang dipilih tidak dapat diakses; obrolan baru sementara memakai direktori khusus yang dikelola Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sinkronkan balasan desktop ke WeChat",
+        "hint": "Saat aktif, balasan akhir dari giliran yang dimulai di desktop dalam percakapan WeChat pribadi yang tertaut juga dikirim ke kontak WeChat-nya. Kemajuan, pemanggilan alat, dan kesalahan tidak disinkronkan."
+      },
       "unbind": {
         "title": "Lepas ikatan WeChat Pribadi?",
         "description": "Melepas ikatan akan menghentikan kirim-terima, menghapus kredensial WeChat di komputer ini, dan membersihkan eksekusi yang belum selesai. Tugas Cindy yang sudah dibuat, riwayat pesan, dan lampiran tersimpan tetap ada.",
@@ -6033,7 +6048,8 @@
         "unbindFailed": "Gagal memutus tautan. Coba lagi nanti.",
         "workingDirSaved": "Direktori kerja obrolan baru WeChat diperbarui",
         "workingDirReset": "Obrolan baru WeChat kembali memakai direktori bawaan",
-        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang."
+        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang.",
+        "syncDesktopRepliesFailed": "Gagal memperbarui sinkronisasi balasan desktop. Coba lagi."
       },
       "companion": {
         "assigned": "Dibalas oleh Rekan yang tertaut",
@@ -6567,6 +6583,27 @@
           "idle": "Tidak ada yang perlu dirapikan",
           "skipped": "Tidak ada rekan yang memenuhi syarat untuk dirapikan",
           "failed": "Perapian memori gagal"
+        },
+        "history": {
+          "title": "Riwayat perapian terbaru",
+          "empty": "Belum ada riwayat",
+          "period": "Mulai {{start}}, selesai {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Terjadwal"
+          },
+          "outcomes": {
+            "idle": "Tidak perlu perubahan",
+            "updated": "Diperbarui",
+            "error": "Gagal"
+          },
+          "reasons": {
+            "usageLimited": "Batas penggunaan model telah tercapai. Coba lagi nanti atau pilih model lain.",
+            "timeout": "Perapian terlalu lama dan dihentikan. Coba lagi nanti.",
+            "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
+            "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
+            "failed": "Perapian tidak selesai. Coba lagi nanti."
+          }
         }
       }
     },
@@ -7236,7 +7273,7 @@
         "description": "Biarkan Agent memeriksa dan mengoperasikan perangkat Android yang terhubung lewat ADB",
         "toggleAria": "Alihkan otomasi Android",
         "refresh": "Periksa ulang",
-        "toggleHint": "Berlaku untuk komputer ini dan hanya untuk sesi Agent baru",
+        "toggleHint": "Berlaku untuk seluruh komputer ini. Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya.",
         "status": {
           "checking": "Memeriksa status ADB…",
           "disabled": "Otomasi Android nonaktif. Sesudah diaktifkan, ADB dan perangkat akan dideteksi.",
@@ -7374,7 +7411,7 @@
           "windowsHint": "Windows tidak memerlukan izin sistem tambahan. Saat dipakai, biarkan App tujuan tetap terlihat di desktop aktif; Agent akan mengambil alih operasi di latar depan.",
           "linuxHint": "Linux tidak memakai izin TCC macOS; pastikan sesi desktop saat ini mengizinkan pembacaan jendela dan otomasi input."
         },
-        "toggleHint": "Tombol ini hanya berlaku untuk sesi Agent yang dibuat setelahnya; sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "toggleHint": "Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya. Sesi tanpa pembaruan otomatis perlu membuat sesi baru.",
         "noProjectHint": "Buka Setelan dari tugas proyek untuk mengalihkan kontrol komputer langsung bagi proyek tersebut.",
         "update": {
           "available": "Versi baru tersedia: versi {{version}}. Setelah diperbarui, izin sistem mungkin perlu diberikan ulang.",
@@ -10710,7 +10747,6 @@
         "debugTitle": "Konfirmasi identitas debug Cindy",
         "debugDescription": "Setelah dipasang, salinan pengembangan ini akan menyertakan token debug yang diterbitkan dengan identitas pribadi kamu saat ini setiap kali mengirim permintaan ke host berikut. Pastikan ini Plugin yang baru kamu buat. Kalau tidak dikonfirmasi, Plugin tetap dipasang, hanya tanpa identitas debug.",
         "debugHostsLabel": "Host penerima token debug",
-        "typedIdLabel": "Masukkan id Plugin <strong>{{id}}</strong> untuk konfirmasi",
         "confirm": "Pasang dan izinkan uji",
         "cancel": "Batal",
         "debugConfirm": "Pasang dan pakai identitas debug",
@@ -14448,6 +14484,7 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
+      "silentTasks": "Tugas senyap",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
@@ -15103,6 +15140,13 @@
         "lockTopic": "Kunci topik",
         "unlockTopic": "Buka kunci topik",
         "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "topicMoreActions": "Tindakan topik",
+        "renameTopic": "Ganti nama topik",
+        "renameTopicTitle": "Ganti nama topik",
+        "renameTopicHint": "Hanya memperbarui nama tampilan topik. Pesan, balasan, dan riwayat tetap utuh.",
+        "renameTopicPlaceholder": "Masukkan nama topik",
+        "renameTopicEmpty": "Nama topik tidak boleh kosong.",
+        "renameTopicFailed": "Tidak dapat mengganti nama topik.",
         "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
         "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
         "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
@@ -15163,7 +15207,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung balasan tanpa alat. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya, atau mengubah izin untuk anggota grup."
         }
       },
       "settings": {
@@ -15248,7 +15293,9 @@
         "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
         "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
         "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
-        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik.",
+        "topicRenameForbidden": "Hanya pembuat topik, pemilik grup, atau admin yang dapat mengganti nama topik ini.",
+        "topicTitleRequired": "Nama topik tidak boleh kosong."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -15622,7 +15669,7 @@
           "manageHintOwner": "Cara membalas, koordinator, pembagian kerja, arsip, dan pembubaran",
           "manageHintAdmin": "Cara membalas, koordinator, pembagian kerja, dan arsip",
           "manageCaption": "Halaman ini hanya bisa dilihat pemilik grup dan admin.",
-          "hideHint": "Tetap di grup, hanya disembunyikan dari daftarmu",
+          "hideHint": "Tetap di grup, tetapi hapus dari daftarmu di semua perangkat",
           "leaveRowHint": "Rekan-mu ikut keluar bersamamu",
           "leaveRowHintAlone": "Setelah keluar, kamu tidak lagi menerima pesan baru dan tidak bisa melihat riwayat grup",
           "leaveBlocked": "Alihkan dulu kepemilikan grup ke orang lain sebelum keluar",
@@ -19828,6 +19875,8 @@
       "failed": "Gagal membuat gambar, coba lagi"
     },
     "errorBanner": {
+      "currentModelLabel": "Model saat ini: {{model}}",
+      "targetModelLabel": "Model tujuan: {{model}}",
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
       "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default untuk rekan, Anda bisa mengembalikannya di Penyedia model → Grup model. Jika penggantian masih gagal, buka pengaturan rekan dan pilih “Mulai ulang Rekan” untuk membangun ulang konteks (riwayat obrolan dan pesan tertunda tetap disimpan, sedangkan pilihan model tertunda yang gagal akan dihapus); setelah itu pilih model yang tersedia atau dengan jendela konteks lebih kecil lalu kirim lagi.",
       "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
@@ -20676,6 +20725,11 @@
       "openInCurrentWindow": "Buka di jendela saat ini",
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
+    },
+    "draftFrame": {
+      "defaultTitle": "Draf",
+      "copy": "Salin",
+      "copied": "Disalin"
     },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
@@ -25522,6 +25576,8 @@
         "saveChanges": "Simpan perubahan",
         "saving": "Menyimpan…",
         "saved": "Tersimpan",
+        "openSession": "Buka tugas",
+        "openSessionAria": "Buka tugas {{name}}",
         "saveAndContinue": "Simpan dan lanjutkan",
         "editingMember": "Mengedit {{name}}",
         "remainingChanges": "Sebagian perubahan telah disimpan. Coba lagi untuk perubahan yang tersisa.",
@@ -28101,6 +28157,7 @@
       "SETUP_TRANSFER_BUSY": "Komputer itu sedang menangani permintaan pemindahan lain. Coba lagi nanti",
       "SETUP_TRANSFER_INVALID": "Balasan dari komputer itu tidak bisa dibaca",
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di komputer itu terlalu lama. Perbarui dulu untuk menyalin",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Komputer ini tidak dapat terhubung. Periksa koneksi komputer ini, lalu coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Komputer itu tidak merespons saat ini",
       "SSH_AUTHORIZE_FAILED": "Komputer itu gagal menambahkan kunci baru ke server ini",
       "SSH_KEYGEN_FAILED": "Komputer ini gagal membuat kunci SSH (perlu ssh-keygen bawaan sistem)",
@@ -29947,5 +30004,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Tutup",
+    "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
+    "return": "Kembali ke tugas asli"
   }
 }

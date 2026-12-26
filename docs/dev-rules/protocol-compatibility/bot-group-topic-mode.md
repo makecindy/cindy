@@ -108,6 +108,15 @@ Chat Server `/me.capabilities` 新增两个可选能力位：
   - 回退闭环：群切回普通模式后，若存在历史已锁定话题（`locked === true`），群主/管理员仍可对其执行解锁。
   - 副作用：服务端更新 `locked`/`lockedAt`/`lockedBy` 并推送 `message.updated`；锁后对任意成员向该 `threadRootId` 发表新回复一律返回 `409 TOPIC_LOCKED`；切换锁定状态不强杀已入队或正在运行的 Bot 执行。
 
+### 重命名话题（Rename Topic）
+
+- `/me.capabilities` 新增可选能力位 `groupTopicRename: 1`（append-only）。
+- 新增端点：`PATCH /conversations/:id/messages/:messageId/title`，请求体 `{ operationId, title: string }`（支持现有 `X-Chat-Actor` 与幂等）。
+  - **权限**：话题创建者、群主（`owner`）与管理员（`admin`，可修改群主与普通成员话题）可重命名群内未删除、非系统、非 `cindy.thread-share`/`cindy.plan` 卡片的顶层话题；其他普通成员越权返回 `403 TOPIC_RENAME_FORBIDDEN`。
+  - **适用范围**：话题模式下全部符合条件的顶层话题（含早期无标题旧话题）可重命名；切回普通模式后，仅已带标题或 `entry_mode === 'topic'` 的存量话题保留重命名入口。已锁定话题仍允许有权成员重命名。
+  - **空值与规范化**：沿用 `normalizeTopicTitle` 折叠空白并裁至 80 Unicode 字符；空白串返回 `400 TOPIC_TITLE_REQUIRED`，禁止提交空标题。
+  - **保真语义**：仅更新 `title`、`plain_text` 与 `updated_at`，不改 `content`、不递增 `revision`、不取消进行中或排队中执行，原消息、回复与话题 ID 保持完整；值变化时推送 `message.updated`。无需数据库迁移。
+
 ### 存量老群切换分界线（Legacy History Boundary）
 
 - `Message` 新增可选字段：`entry_mode?: 'standard' | 'topic'`（记录该顶层消息发出时群所处的模式；存量历史消息缺省为 `'standard'`）。

@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Some input isn’t valid. Check it and try again.",
     "PRECONDITION_FAILED": "This action isn’t available in the current state.",
     "PROVIDER_GROUP_CHANGED": "The computer group changed elsewhere, so this action was not applied. Review the latest settings and try again.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched: Cindy can’t verify how much context this session uses. Keep the current model or start a new session.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched. Cindy can’t verify how much context this session uses, so it can’t tell whether the target model can fit it. Keep the current model or start a new session.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the current model’s context window. Check the window setting for a custom model. If it can’t be changed, keep the current model or start a new session.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the target model’s context window. For a custom model, on the computer where its connection is configured, go to Settings → Providers, select its connection, open the model’s “Advanced settings”, and set “Context limit” to the model’s actual window. Then select the model again. If it can’t be changed, choose another model or start a new session.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model not switched: this remote session can’t safely prepare its context for the smaller window. Keep the current model, or choose the target model in a new session.",
@@ -2797,7 +2797,18 @@
         "importWriteError": "Could not save the theme. Check disk space and permissions.",
         "importInternalError": "The file could not be read or processed. Try selecting it again.",
         "openDirFailed": "Failed to open folder: {{error}}",
-        "refreshed": "Local themes refreshed"
+        "refreshed": "Local themes refreshed",
+        "installed": "Imported themes",
+        "installedNote": "Remove themes one at a time. Other themes in the same package stay available; package files are deleted only after the last theme from that package is removed.",
+        "remove": "Remove {{name}} ({{type}})",
+        "removeConfirm": "Remove {{name}} ({{type}})?",
+        "removeDetail": "Only this theme is removed. Other themes in the same package stay available; the package files are deleted when no themes from it remain.",
+        "removeConfirmAction": "Remove theme",
+        "removeSuccess": "Removed {{name}} ({{type}})",
+        "removeFailed": "Could not remove {{name}} ({{type}}). Check permissions for the themes folder and try again.",
+        "removeNotFound": "{{name}} ({{type}}) is no longer installed. The list has been refreshed.",
+        "removeBusy": "Another theme change is in progress. Try again in a moment.",
+        "removeInvalid": "This theme cannot be removed from here."
       },
       "font": {
         "reset": "Reset to default",
@@ -6034,6 +6045,10 @@
         "reset": "Restore default",
         "unavailable": "The selected directory is unavailable. New conversations temporarily use a Cindy-managed directory."
       },
+      "syncDesktopReplies": {
+        "title": "Sync desktop replies to WeChat",
+        "hint": "When on, final replies to desktop-local turns in a bound personal WeChat conversation are also sent to its WeChat contact. Progress, tool calls, and errors are not synced."
+      },
       "unbind": {
         "title": "Unbind personal WeChat?",
         "description": "Unbinding stops messaging, removes local WeChat credentials, and clears unfinished tasks. Existing Cindy sessions, history, and saved attachments remain.",
@@ -6047,7 +6062,8 @@
         "unbindFailed": "Unbind failed. Try again later.",
         "workingDirSaved": "Working directory for new WeChat conversations updated",
         "workingDirReset": "New WeChat conversations now use the default directory",
-        "workingDirFailed": "Could not update the working directory. Select it again."
+        "workingDirFailed": "Could not update the working directory. Select it again.",
+        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again."
       },
       "companion": {
         "assigned": "Replies come from the linked buddy",
@@ -6581,6 +6597,27 @@
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"
+        },
+        "history": {
+          "title": "Recent runs",
+          "empty": "No runs yet",
+          "period": "Started {{start}}, ended {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Scheduled"
+          },
+          "outcomes": {
+            "idle": "Nothing to change",
+            "updated": "Updated",
+            "error": "Failed"
+          },
+          "reasons": {
+            "usageLimited": "The model’s usage limit was reached. Try again later or choose another model.",
+            "timeout": "The run took too long and was stopped. Try again later.",
+            "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
+            "noModel": "No model was available. Check your model settings, then try again.",
+            "failed": "Tidying didn’t finish. Try again later."
+          }
         }
       }
     },
@@ -7250,7 +7287,7 @@
         "description": "Let agents inspect and operate a connected Android device over ADB",
         "toggleAria": "Toggle Android automation",
         "refresh": "Recheck",
-        "toggleHint": "Applies machine-wide to new Agent sessions only.",
+        "toggleHint": "Applies across this computer. New agent sessions use the current setting, and supported running sessions sync changes when idle or on the next turn.",
         "status": {
           "checking": "Checking ADB status…",
           "disabled": "Android automation is off. Turn it on to detect ADB and devices.",
@@ -7388,7 +7425,7 @@
           "windowsHint": "Windows does not require extra system permissions. Keep the target app visible on the active desktop while the agent works.",
           "linuxHint": "Linux does not use macOS TCC permissions; make sure the current desktop session allows window inspection and input automation."
         },
-        "toggleHint": "This toggle only applies to agent sessions started afterward; it does not affect a session that is already running.",
+        "toggleHint": "New agent sessions use the current setting, and supported running sessions sync changes when idle or on the next turn. Sessions without automatic updates need a new session.",
         "noProjectHint": "Open Settings from a project session to toggle direct computer control for that project.",
         "update": {
           "available": "New version v{{version}} available. You may need to re-grant system permissions after updating.",
@@ -10725,7 +10762,6 @@
         "debugTitle": "Confirm Cindy debug identity",
         "debugDescription": "After installation, this development copy will attach a debug token issued under your current personal identity when it sends requests to the domains below. Confirm that this is the plugin you just built. If you skip this, the plugin still installs, just without a debug identity.",
         "debugHostsLabel": "Domains that receive the debug token",
-        "typedIdLabel": "Enter the plugin id <strong>{{id}}</strong> to confirm",
         "confirm": "Install and allow testing",
         "cancel": "Cancel",
         "debugConfirm": "Install and use debug identity",
@@ -14465,6 +14501,7 @@
       "doneCount_one": "{{count}} done",
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
+      "silentTasks": "Silent sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
       "outputs": "Outputs",
@@ -15120,6 +15157,13 @@
         "lockTopic": "Lock topic",
         "unlockTopic": "Unlock topic",
         "lockTopicFailed": "Could not update topic lock status.",
+        "topicMoreActions": "Topic actions",
+        "renameTopic": "Rename topic",
+        "renameTopicTitle": "Rename topic",
+        "renameTopicHint": "Only updates the topic display name. Messages, replies, and history stay intact.",
+        "renameTopicPlaceholder": "Enter topic name",
+        "renameTopicEmpty": "Topic name cannot be empty.",
+        "renameTopicFailed": "Could not rename topic.",
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
@@ -15180,7 +15224,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t answer without tools. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer, or change the permissions for group members."
         }
       },
       "settings": {
@@ -15265,7 +15310,9 @@
         "messageDeleteForbidden": "You cannot delete this message.",
         "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
         "topicLocked": "This topic is locked and no longer accepts replies.",
-        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+        "topicRenameForbidden": "Only the topic creator, group owner, or admins can rename this topic.",
+        "topicTitleRequired": "Topic name cannot be empty."
       },
       "organizer": "Organizer",
       "plan": {
@@ -15642,7 +15689,7 @@
           "manageHintOwner": "Replies, organizer, work splits, archive and dissolve",
           "manageHintAdmin": "Replies, organizer, work splits and archive",
           "manageCaption": "Only the owner and admins can see this page.",
-          "hideHint": "Stay in the group, just hide it from your list",
+          "hideHint": "Stay in the group, but remove it from your list on all devices",
           "leaveRowHint": "Your buddies leave with you",
           "leaveRowHintAlone": "You'll stop getting messages and lose access to the history",
           "leaveBlocked": "Transfer ownership before you leave",
@@ -19849,6 +19896,8 @@
       "failed": "Couldn't generate the image — try again"
     },
     "errorBanner": {
+      "currentModelLabel": "Current model: {{model}}",
+      "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
@@ -20697,6 +20746,11 @@
       "openInCurrentWindow": "Open in current window",
       "locateProject": "Locate project",
       "shiftClick": "Shift+click"
+    },
+    "draftFrame": {
+      "defaultTitle": "Draft",
+      "copy": "Copy",
+      "copied": "Copied"
     },
     "ghostSummon": {
       "directiveLabel": "Directive appended for the model",
@@ -25564,6 +25618,8 @@
         "saveChanges": "Save changes",
         "saving": "Saving…",
         "saved": "Saved",
+        "openSession": "Go to session",
+        "openSessionAria": "Go to {{name}}'s session",
         "saveAndContinue": "Save and continue",
         "editingMember": "Editing {{name}}",
         "remainingChanges": "Some changes were saved. Retry the remaining changes.",
@@ -28146,6 +28202,7 @@
       "SETUP_TRANSFER_BUSY": "The other computer is handling another setup request. Try again shortly",
       "SETUP_TRANSFER_INVALID": "The other computer sent an unreadable reply",
       "SETUP_SOURCE_OUTDATED": "Update Cindy on the other computer to copy this",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "This computer couldn't connect. Check this computer’s connection and try again.",
       "SETUP_SOURCE_UNAVAILABLE": "The other computer is not answering",
       "SSH_AUTHORIZE_FAILED": "The other computer could not add the new key to this server",
       "SSH_KEYGEN_FAILED": "This computer could not create an SSH key (ssh-keygen is required)",
@@ -30000,5 +30057,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Close",
+    "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
+    "return": "Return to original work"
   }
 }

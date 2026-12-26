@@ -1,3 +1,4 @@
+import { LocalHistoryPageRead } from './localHistoryPageRead';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
@@ -851,6 +852,7 @@ export interface AskUserDraft {
 }
 
 export interface PendingPlanReview {
+  submitting?: boolean;
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -12414,8 +12416,11 @@ async function settleRemoteQueueHeadFromHistory(
 ): Promise<void> {
   const record = firstUnacceptedRemoteOptimisticSend(sessionId);
   const clientId = record?.queued.clientId;
-  if (!record || !clientId || record.deliveryMode !== 'queue' || record.localDelivery?.state !== 'unconfirmed'
-      || record.localDelivery.checking || record.dispatching) return;
+  const delivery = record?.localDelivery;
+  if (!record || !clientId || record.deliveryMode !== 'queue'
+      || (delivery?.state !== 'unconfirmed'
+        && !(delivery?.state === 'failed' && record.needsDeliveryProof))
+      || delivery?.checking || record.dispatching) return;
   const confirmation = beginRemoteQueueConfirmation(sessionId, record);
   if (!confirmation.isCurrent()) return;
   const attempt = [remoteQueueHistoryReconnects, record.receiptEpoch, confirmation.operation.epoch, record.deviceId].join(':');
@@ -13150,6 +13155,7 @@ function releaseCacheHydrationAfterFailure(sessionId: string): void {
 export type HistoryChatMessage = ChatMessage & { id: string; createdAt: string };
 const remoteHistoryViews = new Map<string, {
   view: HistoryViewController<HistoryChatMessage> | undefined;
+  localPages?: LocalHistoryPageRead;
   intentQueue: { tail: Promise<void> };
   isCurrent(): boolean;
   mirrorPaused: boolean;
@@ -13219,6 +13225,7 @@ function createRemoteHistoryView(sessionId: string) {
     mirrorPaused: false,
   };
   const owner = getDataOwnerGeneration();
+  const localPages = deviceId ? undefined : new LocalHistoryPageRead();
   const cached = deviceId ? readRemoteHistoryCache<HistoryChatMessage>(deviceId, sessionId) : Promise.resolve(null);
   let writeCache: ReturnType<typeof remoteHistoryCacheWriter> | undefined;
   let persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -13235,7 +13242,7 @@ function createRemoteHistoryView(sessionId: string) {
     if (!isCurrent()) throw new Error('History source changed');
     const value = deviceId ? await window.electronAPI.deviceLink.invoke(deviceId, channel, args)
       : channel === 'local-db:messages:view'
-        ? await window.electronAPI.localDb.messages.historyView(sessionId, args[1] as { before?: string; lazyDetails?: boolean })
+        ? await window.electronAPI.localDb.messages.historyView(sessionId, args[1] as { before?: string; lazyDetails?: boolean; retryPending?: boolean })
         : channel === 'local-db:messages:work-details'
           ? await window.electronAPI.localDb.messages.workDetails(sessionId, args[1] as import('@cindy/maker-shared/message-window').HistoryWorkReference, args[2] as { after?: string })
           : undefined;
@@ -13252,7 +13259,10 @@ function createRemoteHistoryView(sessionId: string) {
     page: async (before) => {
       const writer = deviceId ? remoteHistoryCacheWriter(deviceId, sessionId) : undefined;
       const readRows = new WeakSet(sessions.get(sessionId)?.messages ?? []);
-      const page = await call<HistoryViewPage<Message>>('local-db:messages:view', [sessionId, { before, lazyDetails: true, ...(deviceId ? { workLines: true } : {}) }]);
+      const read = (retryPending = false) => call<HistoryViewPage<Message>>('local-db:messages:view', [sessionId, {
+        before, lazyDetails: true, ...(deviceId ? { workLines: true } : {}), ...(retryPending ? { retryPending: true } : {}),
+      }]);
+      const page = before && localPages ? await localPages.read(before, read) : await read();
       if (page == null) throw new Error('[CHANNEL_NOT_ALLOWED] History view is unavailable');
       if (deviceId) {
         remoteHistoryPrefetchNegativeCache.clearDeviceCapability(deviceId);
@@ -13286,6 +13296,7 @@ function createRemoteHistoryView(sessionId: string) {
     },
   }, entry.intentQueue);
   entry.view = view;
+  entry.localPages = localPages;
   entry.isCurrent = isCurrent;
   remoteHistoryViews.set(sessionId, entry);
   view.setNetworkAvailable(!deviceId || !isRemoteDeviceMarkedDisconnected(deviceId));
@@ -13356,6 +13367,7 @@ function createRemoteHistoryView(sessionId: string) {
     }
   };
   view.subscribe(() => {
+    if (!view.isActive()) localPages?.deactivate();
     if (persistTimer) clearTimeout(persistTimer);
     if (!isCurrent() || !sessions.has(sessionId)) return;
     const snapshot = view.getSnapshot();
@@ -13900,6 +13912,7 @@ function ensureInitialMessages(sessionId: string): void {
           ),
         };
       });
+      void settleRemoteQueueHeadFromHistory(sessionId, merged);
       if (import.meta.env.DEV) {
         const ingestDurMs = performance.now() - ingestStartMs;
         if (ingestDurMs >= 30) {
@@ -14571,6 +14584,7 @@ function runRemoteReconcile(sessionId: string, opts?: {
             : EMPTY_WINDOW_ISLANDS,
         };
       });
+      void settleRemoteQueueHeadFromHistory(sessionId, visibleHistoryRows(sessionId, collected));
     } finally {
       await interactionsSync;
     }
@@ -14634,6 +14648,7 @@ function loadOlderMessages(
   const view = getRemoteHistoryView(sessionId);
   if (view?.getSnapshot().ready) {
     const before = view.getSnapshot().nextCursor;
+    if (automatic && remoteHistoryViews.get(sessionId)?.localPages?.needsRetry(before)) return Promise.resolve(false);
     const epoch = _messagesEpoch.get(sessionId) ?? 0;
     return observeHistoryViewRead(sessionId, 'older', view.refresh(true).then(() => {
       if (getRemoteHistoryView(sessionId) !== view) return false;
@@ -15587,6 +15602,7 @@ function cleanupAcceptedQueueEditReplacements(
   const originalFilesById = new Map(originalFiles.map((file) => [file.id, file]));
   const removedUrls = [
     ...originalFiles
+      .filter((file) => file.cacheUrlShared !== true)
       .map((file) => file.url)
       .filter(
         (url): url is string => Boolean(url?.startsWith('xdt-image://')) && !acceptedUrls.has(url),
@@ -15754,7 +15770,11 @@ async function updateQueueItemContent(
     }
     const queuedFile = queuedFilesById.get(file.id);
     if (!queuedFile || queuedFile.url !== file.url || queuedFile.path !== file.path) return file;
-    return { ...file, cacheUrlShared: undefined, stagedPathShared: undefined };
+    return {
+      ...file,
+      cacheUrlShared: queuedFile.cacheUrlShared === true ? true : undefined,
+      stagedPathShared: queuedFile.stagedPathShared === true ? true : undefined,
+    };
   });
   const remoteMediaSession = isRemoteMediaSession(sessionId);
   const preparedFiles =
@@ -17805,6 +17825,12 @@ function hasPendingAskQuestion(state: SessionChatState | undefined, requestId: s
     state.protectedAskUser?.pending.requestId === requestId;
 }
 
+function setPlanReviewSubmitting(sessionId: string, requestId: string, submitting: boolean): void {
+  if (sessions.get(sessionId)?.pendingPlanReview?.requestId !== requestId) return;
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, submitting } } : s);
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -17817,6 +17843,7 @@ function submitQuestionDecision(
   const key = questionDecisionInFlightKey(sessionId, requestId);
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
+  setPlanReviewSubmitting(sessionId, requestId, true);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
@@ -17901,6 +17928,7 @@ function submitQuestionDecision(
     } finally {
       if (timer) clearTimeout(timer);
       questionDecisionsInFlight.delete(key);
+      setPlanReviewSubmitting(sessionId, requestId, false);
       if (isSameSession()) onSettled?.();
     }
   })();

@@ -491,7 +491,7 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
         type: 'tool_result_full',
         source: 'codex',
         agentMeta: event.agentMeta,
-        data: { toolUseId, fullText: content, isError: false },
+        data: { toolUseId, fullText: content, isError: state !== 'stored' },
       };
       const summaryEvent: AgentEvent = {
         type: 'tool_result',

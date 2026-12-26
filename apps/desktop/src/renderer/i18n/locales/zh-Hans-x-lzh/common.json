@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请察之而后再试。",
     "PRECONDITION_FAILED": "今之状态下不能行此操作，请稍后再试。",
     "PROVIDER_GROUP_CHANGED": "机组已于他处修改，此番操作未行。请察最新设置而后重为之",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能确知今差事已用之上下文。请留今模型，或新开差事后再择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之长短未明，故不知所欲用者能否容之。请留今模型，或新开差事后再择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能确知今模型之上下文窗口。请察自订模型之窗口设置；若不能改，请留今模型或新开差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能确知目标模型之上下文窗口。若为自订模型，请于设此连接之机，往「规制 → 模型供方」，择其连接，于该模型之「高级之设」中，以模型实有之窗口填「上下文上限」，再择该模型。若不能改，请另择模型或新开差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：远程差事不能为较小之上下文窗口安全整理上下文。请留今模型，或新开差事后择目标模型",
@@ -2759,7 +2759,18 @@
         "importWriteError": "主题无法保存，请查磁盘空间与权柄",
         "importInternalError": "此卷无法读取或处理，请重择之",
         "openDirFailed": "启目录未成：{{error}}",
-        "refreshed": "此机主题已重整"
+        "refreshed": "此机主题已重整",
+        "installed": "已纳之主题",
+        "installedNote": "每主题可独去；同包他主题仍存，待其包无余主题方清包文件。",
+        "remove": "去 {{name}}（{{type}}）",
+        "removeConfirm": "去 {{name}}（{{type}}）乎？",
+        "removeDetail": "所去者仅此一主题。同包他主题仍可用；此包无余主题时，并清其包文件。",
+        "removeConfirmAction": "去此主题",
+        "removeSuccess": "已去 {{name}}（{{type}}）",
+        "removeFailed": "未能去 {{name}}（{{type}}），请察主题目录之权而后试",
+        "removeNotFound": "{{name}}（{{type}}）已不在所纳之列，已重整其目",
+        "removeBusy": "别有主题之务方行，少顷再试",
+        "removeInvalid": "此主题不可于此去之"
       },
       "font": {
         "reset": "复预设",
@@ -5973,6 +5984,10 @@
         "reset": "复常例",
         "unavailable": "所择目录今不可达；新言谈暂用 Cindy 所掌之专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端之覆于微信",
+        "hint": "开之，则所系个人微信言谈中自电脑端所起之轮，助手终稿亦送达对应微信联系人；惟不并传中间进度、工具调用及误。"
+      },
       "unbind": {
         "title": "解系个人微信？",
         "description": "解系则止收遣、删此机微信凭证，并清未竟之行。已立之 Cindy 差事、旧讯与已存附件皆留。",
@@ -5986,7 +6001,8 @@
         "unbindFailed": "解系未成，请稍后再试",
         "workingDirSaved": "微信新言谈之工作目录已更",
         "workingDirReset": "微信新言谈已复用常例目录",
-        "workingDirFailed": "工作目录更之未成，请重择"
+        "workingDirFailed": "工作目录更之未成，请重择",
+        "syncDesktopRepliesFailed": "电脑端回复同步之开关未成，请重试"
       },
       "companion": {
         "assigned": "由所系同伴应答",
@@ -6520,6 +6536,27 @@
           "idle": "诸忆录技艺皆已清整，无须更易",
           "skipped": "暂无待理之伴",
           "failed": "理辑未成"
+        },
+        "history": {
+          "title": "近次理辑之录",
+          "empty": "尚无所录",
+          "period": "始于 {{start}}，终于 {{end}}",
+          "triggers": {
+            "manual": "手启",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "无须更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已尽。请稍后再试，或易他模型。",
+            "timeout": "历时过久，已止。请稍后再试。",
+            "notReady": "Cindy 尚未备妥，请稍后再试。",
+            "noModel": "无可用之模型。请察模型设置而后再试。",
+            "failed": "理辑未竟，请稍后再试。"
+          }
         }
       }
     },
@@ -7189,7 +7226,7 @@
         "description": "令 Agent 藉 ADB 察看并操作已连之 Android 设备",
         "toggleAria": "切换代操 Android",
         "refresh": "再察",
-        "toggleHint": "及于此机，仅于新开之 Agent 会话生效",
+        "toggleHint": "施于此机诸案。新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易。",
         "status": {
           "checking": "方察 ADB 之状…",
           "disabled": "代操 Android 未启。启之则侦测 ADB 与设备。",
@@ -7327,7 +7364,7 @@
           "windowsHint": "Windows 无须另授系统权限。使用时请令目标应用见于当前活动桌面，Agent 将接管前台操作。",
           "linuxHint": "Linux 无须 macOS 之 TCC 授权；请确保当前桌面会话许可窗口读取与输入自动化。"
         },
-        "toggleHint": "此开关仅于此后新开之 Agent 会话生效；方行之 Agent 会话不受其扰。",
+        "toggleHint": "新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易；不支持自动更新之会话需新开会话。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关径操此机。",
         "update": {
           "available": "新版 v{{version}} 已出，更新后若系统权限失效，须重新授权。",
@@ -10663,7 +10700,6 @@
         "debugTitle": "确认用 Cindy 调试身分",
         "debugDescription": "纳后，此开发副本向下列网域发请求时，将附以君当前个人身分所签之调试令牌。请确认此即君方才所建之法器；不确认亦照常纳之，唯不用调试身分。",
         "debugHostsLabel": "收调试令牌之网域",
-        "typedIdLabel": "输入法器 id <strong>{{id}}</strong> 以确认",
         "confirm": "纳之并许自测",
         "cancel": "罢",
         "debugConfirm": "纳之并用调试身分",
@@ -14395,6 +14431,7 @@
       "showLess": "收",
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
+      "silentTasks": "默行差事",
       "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
@@ -15050,6 +15087,13 @@
         "lockTopic": "封此话题",
         "unlockTopic": "启此话题",
         "lockTopicFailed": "封启话题未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易话题名",
+        "renameTopicTitle": "更易话题名",
+        "renameTopicHint": "仅更其题名，原言、答复与旧录皆如故。",
+        "renameTopicPlaceholder": "输入话题名",
+        "renameTopicEmpty": "话题名不可为空。",
+        "renameTopicFailed": "更易话题名未果。",
         "chatModeSwitchedToTopic": "自此始行话题之制",
         "chatModeSwitchedToStandard": "自此复归常言",
         "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
@@ -15110,7 +15154,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之机今无在线之 Cindy，暂未能代君行事。\n请启机上 Cindy 并连之，而后重试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未择定本群执行之机。\n先择一机，既择即自续此事。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为本群所择之机已离线。\n请先确其机上 Cindy 已在线，或改择他机。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能作不调用工具之纯言谈回复，他群成员提问则无以应答。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型，或改群成员之权限。"
         }
       },
       "settings": {
@@ -15195,7 +15240,9 @@
         "messageDeleteForbidden": "无权删此一言。",
         "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
         "topicLocked": "此话题已封，不可复答。",
-        "topicLockForbidden": "唯群主与执事可封启话题。"
+        "topicLockForbidden": "唯群主与执事可封启话题。",
+        "topicRenameForbidden": "唯话题发起者、群主与执事可更易此话题名。",
+        "topicTitleRequired": "话题名不可为空。"
       },
       "organizer": "主事",
       "plan": {
@@ -15555,7 +15602,7 @@
           "manageHintOwner": "接话之式、主事、分工、封存与解散",
           "manageHintAdmin": "接话之式、主事、分工、封存",
           "manageCaption": "此页唯群主与执事可见。",
-          "hideHint": "不退出群议，但不显于君之列表",
+          "hideHint": "不退出群议，然自诸机之录移除",
           "leaveRowHint": "君之同伴将随君退出",
           "leaveRowHintAlone": "退出后不复收新讯，亦不能览群中旧录",
           "leaveBlocked": "须先将群主转让他人，方可退出",
@@ -19734,6 +19781,8 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "currentModelLabel": "今用模型：{{model}}",
+      "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。若仍不能易，可至同伴之设置择「重启同伴」以重构上下文（言谈录与待发之讯皆存，败而待易之选则清），重启后再择可用或窗更小之模而发。",
       "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
@@ -20582,6 +20631,11 @@
       "openInCurrentWindow": "于此窗口开",
       "locateProject": "定位其案",
       "shiftClick": "Shift+点"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "录之",
+      "copied": "已录"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -25421,6 +25475,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而后继续",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，请再试余项。",
@@ -28117,6 +28173,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连上。请察本机之连接，而后再试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29825,5 +29882,11 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "闭之",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原差事"
   }
 }
