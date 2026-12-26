@@ -14,7 +14,10 @@ export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, typ
   type SessionResult } from './session/peer.js';
 export type { SessionLane } from './session/lanes.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
-export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
+export {
+  AgentNetSharingTransport, isAgentNetGuestAuthRejection, isAgentNetDelegationExpired,
+  type SharingTransportScope, type SharingTransportOptions,
+} from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
 export { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH, type ProviderShareMembershipReader,
   type ProviderShareMembershipReaderOptions } from './sharingMemberships.js';
@@ -44,9 +47,12 @@ export {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  selectRelayTlsIceServers,
   stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
+  type AgentNetRtcOfferOptions,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
   type AgentNetRtcRetryMemory,

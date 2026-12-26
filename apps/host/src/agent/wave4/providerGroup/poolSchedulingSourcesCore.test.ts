@@ -46,6 +46,10 @@ function harness(scenario: PoolParityScenario, overrides: Partial<HostPoolSchedu
     defaultBound: () => scenario.defaultUnbound !== true,
     legacyProviderId: () => undefined,
     legacyCanRun: () => true,
+    held: () => false,
+    holdGeneration: () => 0,
+    binding: () => undefined,
+    apiKeyMember: () => undefined,
     now: () => now,
     ...overrides,
   };

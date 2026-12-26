@@ -21,6 +21,8 @@ import type { GatewayMediaServices } from '../agent/wave4/modelServicesCore.js';
 import { hostOutbound } from '../outbound.mjs';
 import { hostGatewayOnlyCatalogPorts } from '../plugins/pluginCindyImageCore.js';
 import type { HostPluginCindyEmbedPorts } from '../plugins/pluginCindyEmbedCore.js';
+import { buildApiKeyHeaders } from '../../../desktop/src/main/cindy-evaluate/nativeDecisionAuth.js';
+import { createSystemOneDecisions } from '../../../desktop/src/main/cindy-evaluate/systemOneDecisionsCore.js';
 import { createHostPluginEvaluation, type HostPluginEvaluation } from '../plugins/pluginCindyEvaluateCore.js';
 import { hostPluginCatalogSources } from './plugin-cindy-images.js';
 import { hostPluginInflightLimit, hostPluginModelAccess, type HostPluginModelAccessSource } from './plugin-model-access.js';
@@ -34,6 +36,7 @@ export interface HostPluginCindyTextModelSources {
   gatewayMedia(): GatewayMediaServices | null | undefined;
   modelAccess(): HostPluginModelAccessSource | null;
   auxiliaryModels(): { hasOneshotProviderCredential(provider: Provider, agentKind: AgentKind): boolean };
+  readCustomProviderKey?(providerId: string, agentKind: AgentKind): string | null | undefined;
   pricing(): Promise<ModelPricingMap | null>;
   holdGeneration(): number;
   assertWritable(): void;
@@ -58,6 +61,12 @@ export function createHostPluginCindyTextModelPorts(sources: HostPluginCindyText
     hasCredential: (provider, agentKind) => sources.auxiliaryModels().hasOneshotProviderCredential(provider, agentKind),
     visibilityOverride: (agentKind, providerId, modelId) => getModelVisibilityOverride(agentKind, providerId, modelId),
   });
+  const runSystemOne = createSystemOneDecisions({
+    fetch: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
+    resolve: (modelId, providerId) => ownModels.resolve(modelId, providerId),
+    readHeaders: model => model.nativeAuthMode === 'none' ? {} : buildApiKeyHeaders(ownModels.routeHeaders(model),
+      sources.readCustomProviderKey?.(model.provider_id, model.agentKind)),
+  });
   return {
     embed: {
       config: () => readCindyMediaCatalogConfig(catalog, 'embed'),
@@ -76,6 +85,7 @@ export function createHostPluginCindyTextModelPorts(sources: HostPluginCindyText
       ownerGeneration: () => getActiveAppSession().generation,
       listModels: api => listEvaluationModels(api),
       ownModels: { list: () => ownModels.list(), resolve: (modelId, providerId) => ownModels.resolve(modelId, providerId) },
+      systemOne: { run: input => runSystemOne(input) },
       requestUtilityText: (prompt, options) => {
         const graph = sources.graph();
         if (!graph) return Promise.resolve<UtilityTextResult>({ ok: false, reason: 'no_candidate', attempts: [] });

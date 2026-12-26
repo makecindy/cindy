@@ -428,6 +428,39 @@ describe('PendingQueueBubble steer action', () => {
     await act(async () => { fireEvent.click(cancelItem); });
     expect(onRemove).toHaveBeenCalledWith('continue-1');
   });
+
+  it('labels a missing-workdir queue head clearly while keeping edit and cancel actions available', async () => {
+    const onRemove = vi.fn();
+    const onEdit = vi.fn();
+    const entry = queuedMessage({ clientId: 'blocked-1', text: 'resend after worktree fix' });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      missingWorkdirClientId: 'blocked-1',
+      onEdit,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.workdirMissing') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+    expect(editItem).toBeTruthy();
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('blocked-1');
+  });
 });
 
 describe('getPendingQueueRowPresentation', () => {

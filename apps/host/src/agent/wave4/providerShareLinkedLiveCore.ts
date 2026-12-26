@@ -2,11 +2,14 @@ import { randomBytes } from 'node:crypto';
 import {
   DeviceLinkClient, parseProviderSharePeer, providerShareHostPeer, type DeviceLinkClientOptions,
 } from '@cindy/device-link';
-import { AgentNetSharingError, AgentNetSharingTransport, type AgentNetAppSocket, type AgentNetSharingClient } from '@cindy/agent-net';
+import {
+  AgentNetSharingError, AgentNetSharingTransport, isAgentNetDelegationExpired, isAgentNetGuestAuthRejection,
+  type AgentNetAppSocket, type AgentNetSharingClient, type AgentNetSocketOptions,
+} from '@cindy/agent-net';
 import { signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient, type AgentNetClientTransport } from '@cindy/agent-net-relay/client';
 import type { Delegation } from '@cindy/agent-net-protocol';
-import type { JoinedLink, LinkRoute } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
+import { LINKED_SHARES_LIMITS, type JoinedLink, type LinkRoute } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
 import {
   LINKED_JOIN_LIMITS, jitteredTransientBackoffMs, linkedTransportIdentity,
 } from '../../../../desktop/src/main/device-link/agentNetLinkedSharesJoinCore.js';
@@ -14,6 +17,8 @@ import type { LinkedJoinedLive } from './providerShareLinkedJoinCore.js';
 
 export const PROVIDER_SHARE_LINKED_LIVE_LIMITS = {
   confirmedNotFoundLimit: 2,
+  authRejectLimit: 2,
+  stableConnectionMs: 60_000,
   renewLeadMs: 60_000,
   renewFloorMs: 1_000,
   scopedSocketPath: '/api/agent-net/guest/ws',
@@ -41,12 +46,12 @@ export interface LinkedScopedBinding {
 
 export interface LinkedScopedSocketOpener {
   openScopedSocket(api: AgentNetClient, assertCurrent: () => void,
-    options?: { onRelayClosed?: (...args: never[]) => void }): Promise<AgentNetAppSocket>;
+    options?: { onRelayClosed?: AgentNetSocketOptions['onRelayClosed'] }): Promise<AgentNetAppSocket>;
 }
 
 export type ScopedLinkClient = Pick<DeviceLinkClient, 'start' | 'stop' | 'connectNow' | 'notifyNetworkChanged'
   | 'restartConnection' | 'getConnectionIssue' | 'onConnectionIssue'>;
-export type ScopedLease = Pick<AgentNetSharingTransport, 'acquire' | 'close'>;
+export type ScopedLease = Pick<AgentNetSharingTransport, 'acquire' | 'close'> & Partial<Pick<AgentNetSharingTransport, 'invalidate'>>;
 
 export interface LinkedLiveTimers {
   set(run: () => void, delayMs: number): unknown;
@@ -109,7 +114,34 @@ function signer(identity: Identity) {
 export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
   const now = () => sources.now?.() ?? Date.now();
   const lives = new Map<string, Live>();
+  const authRejectFailures = new Map<string, number>();
   const listeners = new Set<(event: LinkedSocketEvent) => void>();
+  const authRejectKey = (link: Pick<JoinedLink, 'shareId' | 'memberId' | 'seed'>) =>
+    JSON.stringify([link.shareId, link.memberId, link.seed]);
+  const clearAuthRejectsForShare = (shareId: string) => {
+    const prefix = JSON.stringify([shareId]).slice(0, -1) + ',';
+    for (const key of [...authRejectFailures.keys()]) {
+      if (key.startsWith(prefix)) authRejectFailures.delete(key);
+    }
+  };
+  const recordAuthReject = (live: Live): boolean => {
+    if (lives.get(live.link.shareId) !== live) return false;
+    const key = authRejectKey(live.link);
+    const next = (authRejectFailures.get(key) ?? 0) + 1;
+    authRejectFailures.delete(key);
+    while (authRejectFailures.size >= LINKED_SHARES_LIMITS.links * 2) {
+      const oldest = authRejectFailures.keys().next().value;
+      if (oldest === undefined) break;
+      authRejectFailures.delete(oldest);
+    }
+    authRejectFailures.set(key, next);
+    if (next >= PROVIDER_SHARE_LINKED_LIVE_LIMITS.authRejectLimit) {
+      noteLeaseFailure(live, new AgentNetSharingError(403, 'GRANT_INVALID'));
+      return true;
+    }
+    live.transientFailures += 1;
+    return false;
+  };
   const createClient = sources.createClient ?? ((options: DeviceLinkClientOptions) => new DeviceLinkClient(options));
   const createLease = sources.createLease ?? ((input: ConstructorParameters<typeof AgentNetSharingTransport>[0]) => new AgentNetSharingTransport(input));
   const createApi = sources.createApi ?? ((route: LinkRoute, identity: Identity, delegation: Delegation, transport: AgentNetClientTransport) =>
@@ -172,6 +204,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
     if (ownerChanged(error)) return 'transient';
     const status = error instanceof AgentNetSharingError ? error.status : 0;
     const leave = (reason: string) => {
+      clearAuthRejectsForShare(live.link.shareId);
       sources.log.info(`share ${short(live.link.shareId)} returns to Device Link (${reason})`);
       queueMicrotask(() => { if (stillCurrent(live)) sources.leave(live.link.shareId, live.link); });
       return 'terminal' as const;
@@ -204,7 +237,10 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
   function install(link: JoinedLink) {
     const existing = lives.get(link.shareId);
     if (existing && sameLink(existing.link, link)) return;
-    if (existing) stop(link.shareId);
+    if (existing) {
+      if (existing.link.memberId !== link.memberId || existing.link.seed !== link.seed) clearAuthRejectsForShare(link.shareId);
+      stop(link.shareId);
+    }
     const binding = sources.binding(), node = sources.node(), device = sources.device();
     const subject = sources.guestSubject(link.route);
     if (!binding || !node || !device || !subject) return;
@@ -259,18 +295,41 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
             throw error;
           }
           let api: AgentNetClient, opened: AgentNetAppSocket | undefined;
+          let handshakeInFlight = true, replacing = false, relayAuthRejected = false;
+          let connectedAt = 0;
           try {
             guard();
             resetFailures(created, cooldownBefore);
             api = createApi(route, identity, delegation, sources.transport);
-            opened = await node.openScopedSocket(api, guard);
+            opened = await node.openScopedSocket(api, guard, {
+              onRelayClosed: (closeCode, _serverReason, _localReason, grant) => {
+                if ([4401, 4403, 4408, 4410].includes(closeCode)) {
+                  const grantCurrent = lease.invalidate ? lease.invalidate(grant) : true;
+                  if (grantCurrent && !handshakeInFlight && !replacing && !relayAuthRejected && [4401, 4403, 4410].includes(closeCode)) {
+                    if (connectedAt > 0 && now() - connectedAt >= PROVIDER_SHARE_LINKED_LIVE_LIMITS.stableConnectionMs) {
+                      authRejectFailures.delete(authRejectKey(link));
+                    }
+                    relayAuthRejected = true;
+                    recordAuthReject(created);
+                  }
+                }
+              },
+            });
             guard();
           } catch (error) {
+            handshakeInFlight = false;
             opened?.close();
             created.connecting = false;
             settle(created, null);
+            if (!ownerChanged(error) && (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error))) {
+              lease.invalidate?.(delegation);
+              if (isAgentNetGuestAuthRejection(error)) recordAuthReject(created);
+              else if (lives.get(link.shareId) === created) created.transientFailures += 1;
+            }
             throw error;
           }
+          handshakeInFlight = false;
+          connectedAt = now();
           const socket = opened;
           created.connecting = false;
           created.api = api; created.socket = socket;
@@ -289,6 +348,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
             renewal = later(created, () => { renewal = undefined; backingOff = false; void renew(); }, delay);
           };
           const renew = async () => {
+            let attemptedDelegation: Delegation | undefined;
             try {
               guard(); if (ended || created.socket !== socket) return;
               if (created.serverRetryUntil > now()) {
@@ -298,13 +358,31 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
               }
               const cooldownBefore = created.serverRetryUntil;
               const next = await lease.acquire(); guard(); if (ended || created.socket !== socket) return;
+              attemptedDelegation = next;
               const nextApi = createApi(route, identity, next, api.transport);
-              await socket.replaceClient(nextApi); guard();
+              replacing = true;
+              await socket.replaceClient(nextApi);
+              replacing = false;
+              guard();
               created.api = nextApi;
+              authRejectFailures.delete(authRejectKey(link));
               resetFailures(created, cooldownBefore);
               schedule(false);
             } catch (error) {
-              if (ended || created.socket !== socket || ownerChanged(error)) return;
+              replacing = false;
+              if (ownerChanged(error)) return;
+              if (isAgentNetGuestAuthRejection(error) || isAgentNetDelegationExpired(error)) {
+                lease.invalidate?.(attemptedDelegation ?? created.api?.delegation);
+                if (lives.get(link.shareId) !== created) return;
+                if (isAgentNetGuestAuthRejection(error)) {
+                  if (recordAuthReject(created)) return;
+                } else {
+                  created.transientFailures += 1;
+                }
+                if (!ended && created.socket === socket) schedule(true);
+                return;
+              }
+              if (ended || created.socket !== socket) return;
               if (noteLeaseFailure(created, error) === 'transient' && lives.get(link.shareId) === created) schedule(true);
             }
           };
@@ -319,6 +397,9 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
           socket.once('close', () => {
             ended = true;
             cancel(created, renewal);
+            if (!relayAuthRejected && connectedAt > 0 && now() - connectedAt >= PROVIDER_SHARE_LINKED_LIVE_LIMITS.stableConnectionMs) {
+              authRejectFailures.delete(authRejectKey(link));
+            }
             created.wakeRenew = undefined;
             if (created.socket === socket) {
               created.socket = undefined; created.api = undefined;
@@ -445,6 +526,7 @@ export function createLinkedLive(sources: ProviderShareLinkedLiveSources) {
     },
     stopAll() {
       for (const shareId of [...lives.keys()]) stop(shareId);
+      authRejectFailures.clear();
     },
   };
 }

@@ -154,7 +154,9 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
     const override = await state.after?.(hop);
     if (override) return override;
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
-    if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
+    if (hop.path.endsWith('/reviews')) return Response.json({
+      ...reviews.page, items: reviews.page.items.map((item: object, index: number) => index ? item : { ...item, isMine: true }),
+    });
     if (hop.path.endsWith('/resolve')) {
       const targets = (hop.body as { targets: { key: string }[] }).targets;
       return Response.json({ schemaVersion: 2, results: targets.map(({ key }) => ({ key, status: 'available', plugin, matchesQuery: true })) });
@@ -209,12 +211,12 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the eleven market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the twelve market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 11);
+  assert.equal(ipcKeys.length, 12);
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
@@ -239,8 +241,15 @@ test('the eleven market commands read an admitted profile without ledger recover
   const review = await target();
   assert.equal(review.installedVersion, null);
   assert.deepEqual(await commands['plugin-market:my-review'](open().request, review), reviews.unrated);
-  assert.equal((await commands['plugin-market:reviews'](open().request, review)).summary.count, 5);
-  assert.equal((await commands['plugin-market:reviews:v2'](open().request, review, null, true)).summary.count, 5);
+  const legacy = await commands['plugin-market:reviews'](open().request, review);
+  assert.equal(legacy.summary.count, 5);
+  assert.equal('isMine' in legacy.items[0], false);
+  const filtered = await commands['plugin-market:reviews:v2'](open().request, review, null, true);
+  assert.equal(filtered.summary.count, 5);
+  assert.equal('isMine' in filtered.items[0], false);
+  const page = await commands['plugin-market:reviews:v3'](open().request, review, null, false);
+  assert.equal(page.items[0].isMine, true);
+  assert.deepEqual(page.items.slice(1), legacy.items.slice(1));
   await assert.rejects(commands['plugin-market:put-my-review'](open().request, review, draft), { code: 'PLUGIN_NOT_INSTALLED' });
   assert.equal(sent.filter(h => h.method === 'PUT').length, 0);
   assert.ok(sent.every(h => h.version === '1.2.3'));

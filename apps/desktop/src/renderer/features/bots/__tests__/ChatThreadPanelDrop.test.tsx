@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -14,6 +14,11 @@ import { ChatThreadPanel } from '../ChatThreadPanel';
 import { BotGroupChatView } from '../BotGroupChatView';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 import { clearBotGroupDetails } from '../botGroupDetailCache';
+import { botGroupSidebarSessionId } from '../botGroupSidebarSession';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { RightSidebarShell } from '../../right-sidebar/RightSidebarShell';
+import { _resetStore, closeTab } from '../../right-sidebar/store';
+import { openGroupThreadTab } from '../../right-sidebar/lib/openTopicTab';
 
 const mocks = vi.hoisted(() => ({
   t: (key: string) => key,
@@ -26,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   getBotGroup: vi.fn(),
   sendBotGroupMessage: vi.fn(),
   thread: vi.fn(),
+  editMessage: vi.fn(),
   reply: vi.fn(),
   shareToMain: vi.fn(),
   classifyPath: vi.fn(),
@@ -78,6 +84,7 @@ vi.mock('../useBotGroupVoiceInput', () => {
 });
 
 beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
   Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 0 });
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
@@ -187,6 +194,7 @@ function installElectronApi() {
     },
   );
   vi.stubGlobal('electronAPI', {
+    onRsbBrowserCommand: () => noopUnsub,
     onSelectionContextMenuAddToChat: () => () => {},
     platform: 'darwin',
     getFilePath: (file: File) => mocks.filePaths.get(file) ?? '',
@@ -216,6 +224,7 @@ function installElectronApi() {
       getBotGroupMask: vi.fn(async () => ({ ok: true, active: false })),
       chatServer: {
         thread: mocks.thread,
+        editMessage: mocks.editMessage,
         reply: mocks.reply,
         shareToMain: mocks.shareToMain,
         reactors: vi.fn(async () => ({ ok: true, reactors: [] })),
@@ -252,7 +261,7 @@ function installElectronApi() {
   });
 }
 
-describe('ChatThreadPanel drag-and-drop attachments', () => {
+describe('ChatThreadPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.filePaths.clear();
@@ -271,6 +280,125 @@ describe('ChatThreadPanel drag-and-drop attachments', () => {
     cleanup();
     shareSelectionStore.exit();
     vi.unstubAllGlobals();
+  });
+
+  async function editFirstReply(groupId: string) {
+    const group = makeGroup({ id: groupId });
+    const sessionId = botGroupSidebarSessionId(group.id);
+    const owner = getDataOwnerGeneration();
+    onTestFinished(() => {
+      clearDraft(botGroupThreadDraftKey(group.id, 'first'));
+      _resetStore();
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    });
+    let reply = makeMessage({
+      id: 'editable', isSelf: true, sequence: 2, threadRootId: 'first', revision: 1, content: 'Sent reply',
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    mocks.thread.mockImplementation(async ({ rootId }: { rootId: string }) => ({
+      ok: true, root: makeMessage({ id: rootId, content: rootId }), replies: rootId === 'first' ? [reply] : [],
+      hasMore: false, following: true, historyRevision: group.historyRevision,
+    }));
+    const activate = async (rootId: string) => {
+      await act(async () => { await openGroupThreadTab({ groupId, rootId }); });
+    };
+    const tabId = await openGroupThreadTab({ groupId, rootId: 'first' });
+    const { container } = render(
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <RightSidebarShell sessionId={sessionId} workdir="" remoteHostId={null} isMac={false} />
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>,
+    );
+    const row = (await screen.findByText('Sent reply')).closest<HTMLElement>('[data-bot-group-message-id="editable"]')!;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Ordinary draft' } });
+    const more = within(row).getByLabelText('chat.messageActionBar.moreActions');
+    fireEvent.keyDown(more, { key: 'Enter' });
+    fireEvent.click(await screen.findByText('chat.messageActionBar.edit'));
+    const input = await screen.findByTestId('bot-group-edit-input');
+    fireEvent.change(input, { target: { value: 'Still editing' } });
+    const evict = async () => {
+      await activate('second');
+      await activate('third');
+      await activate('fourth');
+    };
+    return {
+      activate, evict, input, container,
+      close: () => act(async () => { await closeTab(sessionId, tabId); }),
+      update: (patch: Partial<BotGroupMessageView>) => { reply = { ...reply, ...patch, revision: 2 }; },
+    };
+  }
+
+  it('restores an inline edit independently of the reply draft after a fourth topic evicts the panel', async () => {
+    const { activate, evict, input, container, update } = await editFirstReply('editing-group');
+    await activate('second');
+    await activate('third');
+    expect(input.isConnected).toBe(true);
+    await activate('fourth');
+    expect(input.isConnected).toBe(false);
+    expect(container.querySelectorAll('aside')).toHaveLength(3);
+    expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    await activate('first');
+    expect(await screen.findByTestId('bot-group-edit-input')).toHaveProperty('value', 'Still editing');
+    expect(screen.getByDisplayValue('Ordinary draft')).toBeTruthy();
+    expect(mocks.editMessage).not.toHaveBeenCalled();
+    await evict();
+    update({ content: 'Remote revision' });
+    await activate('first');
+    expect(await screen.findByTestId('bot-group-edit-conflict')).toBeTruthy();
+    expect(screen.getByTestId('bot-group-edit-input')).toHaveProperty('value', 'Still editing');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.cancel' }));
+    await evict();
+    await activate('first');
+    expect(await screen.findByText('Remote revision')).toBeTruthy();
+    expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    expect(mocks.editMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['away', 'back'])('settles a pending save when the topic is %s after eviction', async timing => {
+    const { evict, activate, update } = await editFirstReply(`saving-${timing}`);
+    let finishSave!: () => void;
+    mocks.editMessage.mockImplementationOnce(() => new Promise(resolve => {
+      finishSave = () => resolve({ ok: true, revision: 2 });
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.edit.save' }));
+    expect(mocks.editMessage).toHaveBeenCalledWith(expect.objectContaining({
+      messageId: 'editable', text: 'Still editing', expectedRevision: 1,
+    }));
+    await evict();
+    if (timing === 'back') {
+      await activate('first');
+      expect(await screen.findByRole('button', { name: 'bots.groupChat.server.edit.save' })).toHaveProperty('disabled', true);
+    }
+    update({ content: 'Still editing' });
+    await act(async () => finishSave());
+    if (timing === 'away') await activate('first');
+    expect(await screen.findByText('Still editing')).toBeTruthy();
+    expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
+    expect(mocks.editMessage).toHaveBeenCalledOnce();
+  });
+
+  it.each(['close', 'owner', 'access', 'author'])('discards the evicted edit on %s', async reason => {
+    const { evict, activate, close, update } = await editFirstReply(`editing-${reason}`);
+    await evict();
+    if (reason === 'close') await close();
+    if (reason === 'owner') act(() => setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId));
+    if (reason === 'author') {
+      update({ isSelf: false });
+      await activate('first');
+      await screen.findByText('Sent reply');
+      await evict();
+      update({ isSelf: true });
+    }
+    if (reason === 'access') {
+      mocks.thread.mockResolvedValueOnce({ ok: false, errorCode: 'FORBIDDEN' });
+      await activate('first');
+      await screen.findByText('bots.groupChat.server.notAllowed');
+      await evict();
+    }
+    await activate('first');
+    expect(await screen.findByText('Sent reply')).toBeTruthy();
+    expect(screen.queryByTestId('bot-group-edit-input')).toBeNull();
   });
 
   it('SC1: drops a PDF into ChatThreadPanel, shows overlay and draft chip, and sends only to the thread', async () => {

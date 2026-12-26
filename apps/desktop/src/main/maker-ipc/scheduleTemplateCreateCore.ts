@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { z } from 'zod';
-import { applyTemplateParams, BUILTIN_TEMPLATES, type CreateScheduleInput } from '@cindy/maker-scheduler';
+import { applyTemplateParams, BUILTIN_TEMPLATES, resolveSystemTimezone, type CreateScheduleInput } from '@cindy/maker-scheduler';
 import { assertProjectRootSync, captureProjectRoot, resolvePersistedProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onWebContentsEvent } from '../webContentsEventHubCore.js';
@@ -123,7 +123,7 @@ export function parseScheduleTemplate(raw: unknown): CreateScheduleInput {
   const prompt = applyTemplateParams(t.prompt ?? '', paramValues, params);
   return {
     name: o.name ?? t.name, prompt: o.prompt ?? prompt, kind: 'cron',
-    cronExpr: o.cronExpr ?? t.cronExpr!, timezone: o.timezone ?? t.timezone!,
+    cronExpr: o.cronExpr ?? t.cronExpr!, timezone: o.timezone ?? t.timezone ?? resolveSystemTimezone(),
     recurring: o.recurring ?? t.recurring ?? true, manual: o.manual, intervalMs: o.intervalMs ?? undefined,
     agentKind: o.agentKind ?? t.agentKind ?? 'claude-code', agentDeviceId: o.agentDeviceId ?? undefined,
     modelAgentKind: o.modelAgentKind, modelAgentDeviceId: o.modelAgentDeviceId, model: o.model ?? t.model,

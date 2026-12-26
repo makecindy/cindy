@@ -43,6 +43,7 @@ import { clearInboxWorkingRows, getInboxWorkingRow, publishInboxWorkingRows } fr
 import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox, useTaskInboxSettlement } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useInboxUnread } from '../useInboxUnread';
 import { useInboxWorkingTask } from '../useInboxWorkingTask';
 import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarGrouping';
@@ -573,6 +574,50 @@ it('lights for a due remote result and clears as soon as the host acknowledges i
   }
 });
 
+it('shows a result as Working until its next automatic run is overdue, then lights Pending', () => {
+  vi.useFakeTimers();
+  try {
+    const delivered = Date.now();
+    remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+    remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+      id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held', cronExpr: '*/5 * * * *', manual: false,
+      nextFireAt: delivered + 300_000,
+    }]);
+    const session = { id: 'held', deviceLinkDeviceId: 'studio', status: 'active',
+      lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+    applyRemoteSessionActivity('studio', { sessionId: 'held', phase: 'completed', attention: true });
+    const priority = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>(),
+      heldPriorityRanks: new Map([['held', 1]]) };
+    const view = renderHook(() => ({
+      unread: useInboxUnread([session], priority, () => false, useInboxAutoRuns()),
+      working: useInboxWorkingTask(session, true, false),
+    }));
+    expect(view.result.current).toMatchObject({ unread: { hasUnread: false }, working: false });
+    act(() => vi.advanceTimersByTime(359_999));
+    expect(view.result.current.unread.hasUnread).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(view.result.current).toMatchObject({ unread: { hasUnread: true }, working: false });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('lights the red dot at once when the live turn policy says notify, even before the next automatic run', () => {
+  const delivered = Date.now();
+  remoteProjectsStore.setDeviceSessions('studio', 'Studio', []);
+  remoteProjectsStore.setDeviceScheduleBindings('studio', [{
+    id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'loud', cronExpr: '*/5 * * * *', manual: false,
+    nextFireAt: delivered + 300_000,
+  }]);
+  const session = { id: 'loud', deviceLinkDeviceId: 'studio', status: 'active',
+    lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null } as Session;
+  applyRemoteSessionActivity('studio', { sessionId: 'loud', phase: 'completed', attention: true, turnInboxPolicy: 'notify' });
+  const priority = { runningSessionIds: new Set<string>(), attentionSessionIds: new Set<string>(),
+    heldPriorityRanks: new Map([['loud', 1]]) };
+  const view = renderHook(() => useInboxUnread([session], priority, () => false, useInboxAutoRuns()));
+  expect(view.result.current.hasUnread).toBe(true);
+});
+
 it('renders EnvironmentHealthStrip only when alerts exist, supports expand, action, and dismiss', () => {
   const onAction = vi.fn();
   const onDismiss = vi.fn();
@@ -1064,6 +1109,7 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
     id: 'quiet-waiting',
     title: 'Quiet Waiting',
     status: 'active',
+    lastActivityAt: '2026-12-01T00:10:00.000Z',
     workingDir: '/repos/quiet',
     deviceLinkDeviceId: 'studio',
   } as Session;
@@ -1071,6 +1117,7 @@ it('keeps muted-project tasks out of Pending unless they need user attention or 
     id: 'active-task',
     title: 'Active Task',
     status: 'active',
+    lastActivityAt: '2026-12-01T00:00:00.000Z',
     workingDir: '/repos/active',
     deviceLinkDeviceId: 'studio',
   } as Session;
@@ -1115,6 +1162,7 @@ it('lists a teammate-created remote Orca Lead in working when only its Worker is
     id: 'pinned-run',
     title: 'Pinned',
     status: 'active',
+    lastActivityAt: '2026-11-30T00:00:00.000Z',
     deviceLinkDeviceId: 'mac',
     deviceLinkConnectionStatus: 'connected',
     pinnedAt: '2026-12-01T00:00:00.000Z',
@@ -1124,6 +1172,7 @@ it('lists a teammate-created remote Orca Lead in working when only its Worker is
     id: 'collab-lead',
     title: 'Collab',
     status: 'active',
+    lastActivityAt: '2026-11-29T00:00:00.000Z',
     orcaRole: 'lead',
     source: 'bot',
     companion: { role: 'routine' },

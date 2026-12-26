@@ -24,7 +24,7 @@ export interface PluginDetailHeroProps {
   id: string;
   name: string;
   author?: string | null;
-  status?: string | null;
+  status?: ReactNode;
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;

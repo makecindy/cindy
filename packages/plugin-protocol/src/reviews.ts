@@ -23,7 +23,7 @@ export interface PutMyPluginReview {
   installedReleaseId?: string;
 }
 export interface PluginReviewsPage {
-  items: PluginReview[];
+  items: (PluginReview & { isMine?: true })[];
   textCount?: number;
   nextCursor: string | null;
   summary: PluginRatingSummary;
@@ -118,9 +118,14 @@ export function parsePutMyPluginReviewResponse(value: unknown): PutMyPluginRevie
 export function parsePluginReviewsPage(value: unknown): PluginReviewsPage {
   const raw = object(value, 'reviews');
   if (!Array.isArray(raw.items) || raw.items.length > 50) throw new PluginProtocolError('Invalid reviews page');
+  const items = raw.items.map(value => {
+    const item = object(value, 'review');
+    const review = parsePluginReview(item);
+    return item.isMine === true ? { ...review, isMine: true as const } : review;
+  });
   const summary = parsePluginRatingSummary(raw.summary);
   const textCount = raw.textCount === undefined ? undefined : count(raw.textCount);
   if (textCount !== undefined && textCount > summary.count) throw new PluginProtocolError('Invalid text review count');
-  return { items: raw.items.map(parsePluginReview), nextCursor: nextCursor(raw.nextCursor, 'nextCursor'), summary,
+  return { items, nextCursor: nextCursor(raw.nextCursor, 'nextCursor'), summary,
     ...(textCount === undefined ? {} : { textCount }) };
 }

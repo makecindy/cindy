@@ -218,10 +218,12 @@ export function pendingWorkerRoute(read: WorkerRuntimeRead | undefined, groups: 
   if (!read?.pending?.group || !binding?.pendingSwitch
     || !sameWorkerModelGroup(read.pending.group, binding.selection)) return undefined;
   const route = groups && findModelGroupRoute(groups, binding.selection);
-  const candidates = route?.candidates.filter(candidate => !candidate.off && candidate.agentKind !== 'acp') ?? [];
-  if (binding.isSourceRoute) return { binding, model: candidates.length ? route?.parent?.model : undefined };
-  const models = new Set(candidates.map(candidate => candidate.model));
-  return { binding, model: models.size === 1 ? [...models][0] : undefined };
+  const candidates = route?.candidates.filter(candidate => !candidate.off) ?? [];
+  const builtin = candidates.find(candidate => candidate.agentKind !== 'acp');
+  if (!builtin) return { binding, model: undefined };
+  if (binding.isSourceRoute) return { binding, model: route?.parent?.model };
+  const sameModel = candidates.every(candidate => candidate.model === builtin.model);
+  return { binding, model: sameModel ? builtin.model : undefined };
 }
 
 export function sameWorkerModelLocation(a: WorkerRuntimeSelection, b: WorkerRuntimeSelection): boolean {
@@ -396,7 +398,7 @@ export async function saveWorkerRuntime(
       ...(normalized.fastMode ? { fastMode: normalized.fastMode } : {}) };
     const options = { existingSession: true as const, throwOnError: true as const };
     const result = deviceId
-      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, { ...options, remoteInvocableOnly: true })
+      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, options)
       : await resolveModelGroup(group, context, undefined, options);
     if (result?.outcome !== 'routed') throw new Error('[PRECONDITION_FAILED]');
     next = {

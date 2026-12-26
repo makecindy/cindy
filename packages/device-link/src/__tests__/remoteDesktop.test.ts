@@ -10,6 +10,9 @@ import {
   parseRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
   isLiveScreenOnlyInput,
+  parseRemoteDesktopSessionsReply,
+  parseRemoteDesktopForceStopReply,
+  parseRemoteDesktopStandaloneLockReply,
 } from "../remoteDesktop";
 import { REMOTE_INVOKE_ALLOWLIST, PUSH_FORWARD_ALLOWLIST } from "../allowlist";
 import { mergeAgentNetDeviceRow, normalizeAgentNetReportedName } from "../deviceNameMerge";
@@ -519,4 +522,57 @@ it("parses optional multiDisplay on start and rejects invalid or conflicting com
       multiDisplay: true,
     }),
   ).toThrow("INVALID_REQUEST");
+});
+
+it("parses sessions, forceStop, and standalone lockScreen requests and replies safely", () => {
+  expect(parseRemoteDesktopRequest({ op: "sessions" })).toEqual({ op: "sessions" });
+  expect(parseRemoteDesktopRequest({ op: "lockScreen" })).toEqual({ op: "lockScreen" });
+  expect(parseRemoteDesktopRequest({ op: "forceStop" })).toEqual({ op: "forceStop" });
+  expect(
+    parseRemoteDesktopRequest({ op: "forceStop", peerDeviceId: "  peer-1  ", lockScreen: true }),
+  ).toEqual({ op: "forceStop", peerDeviceId: "peer-1", lockScreen: true });
+  expect(parseRemoteDesktopRequest({ op: "forceStop", lockScreen: false })).toEqual({ op: "forceStop" });
+  for (const bad of [
+    { op: "forceStop", peerDeviceId: "" },
+    { op: "forceStop", peerDeviceId: "   " },
+    { op: "forceStop", peerDeviceId: "x".repeat(257) },
+    { op: "forceStop", peerDeviceId: 123 },
+    { op: "forceStop", lockScreen: "yes" },
+  ]) {
+    expect(() => parseRemoteDesktopRequest(bad)).toThrow("INVALID_REQUEST");
+  }
+  expect(
+    parseRemoteDesktopSessionsReply({
+      sessions: [
+        {
+          peerDeviceId: " peer-1 ",
+          displayIds: ["1", "2", "1", ""],
+          controlling: true,
+          privacyActive: true,
+          kind: "desktop",
+          ignoredLease: "secret",
+        },
+        { peerDeviceId: "", controlling: false, kind: "desktop" },
+        { peerDeviceId: "peer-2", controlling: false, kind: "unknown" },
+      ],
+    }),
+  ).toEqual({
+    sessions: [
+      {
+        peerDeviceId: "peer-1",
+        displayIds: ["1", "2"],
+        controlling: true,
+        privacyActive: true,
+        kind: "desktop",
+      },
+    ],
+  });
+  expect(parseRemoteDesktopSessionsReply({ sessions: "bad" })).toBeNull();
+  expect(parseRemoteDesktopForceStopReply({ stopped: 2, locked: true })).toEqual({
+    stopped: 2,
+    locked: true,
+  });
+  expect(parseRemoteDesktopForceStopReply({ stopped: -1 })).toBeNull();
+  expect(parseRemoteDesktopStandaloneLockReply({ locked: true })).toEqual({ locked: true });
+  expect(parseRemoteDesktopStandaloneLockReply({ locked: false })).toBeNull();
 });

@@ -3,6 +3,7 @@ import { activeCompanionCloud } from '../../companion-cloud/runtime.js';
 import type { DbClient } from '../client/DbClient.js';
 import { searchConversations, type ConversationSearchHostScope } from '../conversationSearch.js';
 import { sessionToCamel } from '../mapper.js';
+import { withSyncReadBatch } from '../../readBatchScope.js';
 import { botProfiles, botSessionLinks, sessions } from '../schema.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 
@@ -21,9 +22,11 @@ export async function readCompanionHistory(owner: Owner, botId: string) {
     .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
     .orderBy(desc(botSessionLinks.archivedAt)).all();
   owner.assertCurrent();
-  return rows.map(({ session }) => sessionToCamel({
-    ...session, messageCount: 0, latestMessageContent: null, latestMessageRole: null,
-  }));
+  return withSyncReadBatch(() =>
+    rows.map(({ session }) => sessionToCamel({
+      ...session, messageCount: 0, latestMessageContent: null, latestMessageRole: null,
+    })),
+  );
 }
 
 export async function searchCompanionHistory(

@@ -287,12 +287,14 @@ export function assembleGitReviewWrites(
       check,
       execute,
       track(child: ChildProcess) {
-        const closed = Promise.withResolvers<void>();
-        children.add(closed.promise);
-        child.once('close', () => {
-          children.delete(closed.promise);
-          closed.resolve();
-        });
+        const ended = Promise.withResolvers<void>();
+        children.add(ended.promise);
+        const end = () => {
+          children.delete(ended.promise);
+          ended.resolve();
+        };
+        child.once('exit', end);
+        child.once('close', end);
       },
       async release() {
         await Promise.all([...children]);

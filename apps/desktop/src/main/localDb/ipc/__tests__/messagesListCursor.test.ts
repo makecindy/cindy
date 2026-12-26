@@ -261,6 +261,10 @@ function insertCostMessage(
     });
 }
 
+function isCostRangeQuery(query: string): boolean {
+  return query.includes(`"role" IN ('user', 'assistant')`) && !query.includes(`"role" = 'user'`);
+}
+
 describe('local-db:messages:list cursor', () => {
   it.each([1000, 10000])('traces one shared history page across concurrent and warm reads of %i messages', async count => {
     const sqlite = createDb();
@@ -367,6 +371,39 @@ describe('local-db:messages:list cursor', () => {
     expect(await invoke('local-db:messages:view', { lazyDetails: true, workLines: true })).not.toEqual(page);
     expect(shapes.at(-1)?.fingerprints).not.toEqual(shapes.at(-2)?.fingerprints);
   });
+  it('keeps a finished range current across unrelated writes but not across an edit its outline cannot see', async () => {
+    const sqlite = createDb();
+    installHistorySessionWriteCounters(sqlite);
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const add = (n: number, role: string, content: unknown) => sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(String(n), String(n), 's1', role, JSON.stringify(content),
+      role === 'assistant' ? JSON.stringify({ turnCompleted: true }) : null, n);
+    const tail = 'q'.repeat(200);
+    add(1, 'user', 'Question');
+    add(2, 'thinking', { text: `first ${tail}`, durationMs: 10 });
+    add(3, 'assistant', 'Answer');
+    registerMessageIpc();
+    const channel = 'local-db:messages:view';
+    const read = async () => {
+      const page = await runDeviceLinkInvokeContext({ controllerDeviceId: 'd', channel },
+        () => h.handlers.get(channel)!({}, 's1', { lazyDetails: true })) as HistoryViewPage<HistoryMessageSource>;
+      const work = historyViewLeaves(page.items).find((item) => item.type === 'work');
+      if (work?.type !== 'work') throw new Error('Missing finished work');
+      return work.summary;
+    };
+    const initial = await read();
+    expect(initial.contentRevision).toBeTruthy();
+    add(4, 'user', 'Next question');
+    const unrelated = await read();
+    expect(unrelated.revision).not.toBe(initial.revision);
+    expect(unrelated.contentRevision).toBe(initial.contentRevision);
+    sqlite.prepare('UPDATE messages SET content = ? WHERE id = ?')
+      .run(JSON.stringify({ text: `other ${tail}`, durationMs: 10 }), '2');
+    expect((await read()).contentRevision).not.toBe(initial.contentRevision);
+    sqlite.close();
+  });
+
   it('keeps a command larger than the scan budget folded without losing its trailing artifact or full details', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -1856,7 +1893,16 @@ describe('local-db:messages:list cursor', () => {
           content: { text: '看图', images: [{ url: 'cindy-media://blobs/a.png' }], files: [] },
           authoredText: '看图',
         }),
-      ).toBe('看图');
+      ).toEqual({
+        earlierUserMessages: [
+          '帮我给 Ricky 发消息，不要发群里',
+          '1',
+          '{"ok":true}',
+          '[1,2]',
+          '{"text":"fake","images":[{"url":"cindy-media://blobs/fake.png"}]}',
+        ],
+        currentUserMessage: '看图',
+      });
     } finally { sqlite.close(); }
   });
 
@@ -2261,7 +2307,7 @@ describe('local-db:messages:list cursor', () => {
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       const stmt = origPrepare(query);
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) {
+      if (isCostRangeQuery(query)) {
         const origAll = stmt.all.bind(stmt);
         stmt.all = ((...args: unknown[]) => {
           const rows = origAll(...args) as unknown[];
@@ -2323,7 +2369,7 @@ describe('local-db:messages:list cursor', () => {
     const origPrepare = sqlite.prepare.bind(sqlite);
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) hydrationRoleQueries += 1;
+      if (isCostRangeQuery(query)) hydrationRoleQueries += 1;
       return origPrepare(query);
     }) as typeof sqlite.prepare);
 
@@ -3461,6 +3507,40 @@ describe('getMessageDeletionTarget', () => {
       subagentTurnWindow: {
         startedAtInclusive: 1_000,
         startedAtExclusive: 1_800,
+      },
+    });
+  });
+
+  it('keeps a later round separate from an earlier round whose user message was deleted', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 's1', ?, ?, NULL, ?, ?, ?)
+    `);
+    insert.run('user-1', 'user-1', 'user', '"first"', null, 1_000, null);
+    insert.run('answer-1', 'answer-1', 'assistant', '"first answer"', null, 1_100, null);
+    insert.run(
+      'user-2',
+      'user-2',
+      'message_tombstone',
+      'null',
+      JSON.stringify({ deleteEvidence: 1, messageId: 'user-2', head: true, round: 'user-2', tool: null }),
+      1_200,
+      1_250,
+    );
+    insert.run('answer-2', 'answer-2', 'assistant', '"second answer"', null, 1_300, null);
+    insert.run('user-3', 'user-3', 'user', '"third"', null, 1_400, null);
+    insert.run('answer-3', 'answer-3', 'assistant', '"third answer"', null, 1_500, null);
+
+    await expect(getMessageDeletionTarget('s1', 'answer-2')).resolves.toEqual({
+      id: 'answer-2',
+      role: 'assistant',
+      deletedClientIds: ['answer-2'],
+      subagentTurnWindow: {
+        startedAtInclusive: 1_200,
+        startedAtExclusive: 1_400,
       },
     });
   });
@@ -4980,6 +5060,84 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([
+    { count: 3, toolCount: 2000 },
+    { count: 4, toolCount: 2001 },
+  ])('keeps $count manually merged quote-only inputs as context before $toolCount tool rows', async ({ count, toolCount }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const clientIds = ['first', 'second', 'third', 'fourth'].slice(0, count);
+      const items = clientIds.map(clientId => {
+        const text = formatQuotesForSend([{ text: 'Quoted ' + clientId }], '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n'.repeat(count - 1));
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < toolCount; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['first']);
+      expect(handoff).toContain('[User]\n' + clientIds.map(clientId => '> Quoted ' + clientId).join('\n\n'));
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
+  it('keeps two manually merged quote-only inputs when the first contains two quotes', async () => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const old = 'Export the old report as CSV.';
+      const items = [
+        { clientId: 'pair', quotes: ['First', 'Second'] },
+        { clientId: 'single', quotes: ['Third'] },
+      ].map(({ clientId, quotes }) => {
+        const text = formatQuotesForSend(quotes.map(quote => ({ text: quote })), '');
+        const createOpts = { agentKind: 'pi', model: 'test', workingDir: '/work' } as const;
+        return stampTrustedDesktopQueuedOrigin({
+          clientId, text, model: createOpts.model, workingDir: createOpts.workingDir, effort: 'medium', permissionMode: 'auto', createOpts,
+          persistedContent: JSON.stringify({ text, images: [], files: [], quotesEncoded: true }),
+          chatMessage: { clientId, role: 'user', content: text, quotesEncoded: true },
+        }, false, { rendererInput: true });
+      });
+      expect(items.map(item => item.autoReviewUserText)).toEqual(['', '']);
+      const item = mergeManualQueueContent(items)!;
+      expect(item.autoReviewUserText).toBe('\n\n');
+      const agentMeta = { delivery: 'turn' as const, autoReviewUserText: item.autoReviewUserText, agentFacingWireContent: buildMakerUserMessage(item) };
+      const row = messageCreateToRow('merged', 's1', { role: 'user', clientId: item.clientId, content: item.persistedContent, agentMeta }, 2);
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run(row.id, row.clientId, row.createdAt, row.role, row.content, row.agentMeta);
+        for (let index = 0; index < 2000; index++) add.run('tool-' + index, 'tool-' + index, 3, 'tool_result', 'ok', null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      const handoff = buildHandoffText(page.messages, { fromLabel: 'Pi', toLabel: 'Codex', sqlTruncated: !page.complete });
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['pair']);
+      expect(handoff).toContain('[User]\n> First\n\n> Second\n\n> Third');
+      expect(handoff).not.toContain(old);
+      expect(handoff).not.toContain('cindy-composer-quote');
+      expect(restoreAutoReviewUserIntent(await readAutoReviewHistoryPage('s1'))).toBe('');
+    } finally { sqlite.close(); }
+  });
+
   it.each([1998, 2100].flatMap(toolCount => [
     { kind: 'image then text', toolCount, refs: ['pic'], words: [newest], items: () => [quotedPicture('pic'), queuedQuote('note', newest)] },
     { kind: 'text then image', toolCount, refs: ['pic'], words: [newest], items: () => [queuedQuote('note', newest), quotedPicture('pic')] },
@@ -5115,6 +5273,7 @@ describe('attachment-only replay receipt', () => {
     { label: 'an empty quote', content: { text: formatQuotesForSend([{ text: '' }], ''), quotesEncoded: true }, receipt: '' },
     { label: 'a quote with unreceipted words', content: { text: formatQuotesForSend([{ text: 'Quoted latest' }], newest), quotesEncoded: true }, receipt: '' },
     { label: 'one quote with a merge separator', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }], '') }, receipt: '\n\n' },
+    { label: 'two quotes with a merge separator for three messages', content: quotePair, receipt: '\n\n\n\n' },
     { label: 'an empty second quote', content: { ...quotePair, text: formatQuotesForSend([{ text: 'First' }, { text: '' }], '') }, receipt: '\n\n' },
     { label: 'two Markdown lines', content: { ...quotePair, text: '> First\n\n> Second' }, receipt: '\n\n' },
     { label: 'unmarked quotes', content: { ...quotePair, quotesEncoded: false }, receipt: '\n\n' },

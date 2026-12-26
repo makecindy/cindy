@@ -618,6 +618,22 @@ describe('model groups store', () => {
     expect(remote.routes[0]?.note).toBe('复杂架构设计');
   });
 
+  it('persists the note of a converted provider route without sending it to other devices', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'expert', name: '专家', strategy: 'order' as const, sources: [] };
+    writeModelGroupsConfig(normalizeModelGroupsConfig({
+      routes: [],
+      sourceRoutes: [{ ...route, note: '  复杂架构设计\x07  ' }, { ...route, id: 'plain', note: '   ' }],
+    }), [], [{ id: 'expert', change: 'members' }, { id: 'plain', change: 'members' }]);
+
+    const stored = readStoredModelGroupsConfig();
+    expect(stored.sourceRoutes?.find((item) => item.id === 'expert')?.note).toBe('复杂架构设计');
+    expect(stored.sourceRoutes?.find((item) => item.id === 'plain')).not.toHaveProperty('note');
+    const remote = modelGroupsConfigForRemote(stored, { includeSourceRoutes: true });
+    expect(remote.sourceRoutes?.map((item) => item.id)).toEqual(['expert', 'plain']);
+    expect(JSON.stringify(remote)).not.toContain('复杂架构设计');
+  });
+
   it('waits for an in-flight refresh of a previously populated remote catalog', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let clock = 200_000;
@@ -797,6 +813,28 @@ describe('model groups store', () => {
       const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoName: {} });
       expect(cleared.autoName).toBeUndefined();
       expect(readModelGroupsConfig().autoName).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists, preserves via keep, normalizes, and clears autoEffort', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-effort-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoEffort: { 'auto:anthropic': 'max', 'auto:ultra': 'ultra', 'auto:empty': '', 'manual:bad': 'high' },
+      }));
+      expect(saved.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+      expect(readModelGroupsConfig().autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoEffort']);
+      expect(kept.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoEffort: {} });
+      expect(cleared.autoEffort).toBeUndefined();
+      expect(readModelGroupsConfig().autoEffort).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

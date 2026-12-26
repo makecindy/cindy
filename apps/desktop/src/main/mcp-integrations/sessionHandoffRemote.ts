@@ -33,7 +33,7 @@ export interface RemoteSessionHandoffRequest {
   create?: RemoteSessionCreation;
   message: string;
   delivery?: SessionHandoffDelivery;
-  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string; replyUnavailable?: true; sessionRole?: 'group'; groupReplyUnavailable?: true } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
   taskActionLease?: typeof TASK_ACTION_LEASE_VERSION;
@@ -90,6 +90,7 @@ export type RemoteSessionHandoffErrorCode =
   | 'WORKTREE_UNAVAILABLE'
   | 'BUDGET_MODEL_REQUIRES_API_MODE'
   | 'PROVIDER_ROUTE_UNAVAILABLE'
+  | 'MODEL_CATALOG_UNCONFIRMED'
   | 'PERMISSION_DENIED'
   | 'TASK_MOVED'
   | 'TASK_MOVING';
@@ -106,6 +107,7 @@ const TARGET_REJECTIONS = new Set<string>([
   'WORKTREE_UNAVAILABLE',
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
+  'MODEL_CATALOG_UNCONFIRMED',
   'PERMISSION_DENIED',
 ]);
 const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
@@ -270,6 +272,11 @@ export function createRemoteSessionHandoff(deps: {
       if (!lease && replyAccess)
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
       if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
+      if ('sessionId' in sender && (sender.sessionRole !== undefined || sender.groupReplyUnavailable === true)) {
+        const { sessionRole, groupReplyUnavailable, ...rest } = sender;
+        sender = { ...rest, ...(!creation && (sessionRole === 'group' || groupReplyUnavailable === true)
+          ? { groupReplyUnavailable: true as const } : {}) };
+      }
       try {
         assertCurrent();
       } catch {

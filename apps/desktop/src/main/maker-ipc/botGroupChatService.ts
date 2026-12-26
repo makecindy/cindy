@@ -34,6 +34,7 @@ import {
   BOT_GROUP_CLIENT_ID,
   BOT_GROUP_MESSAGE_MAX_CHARS,
   BOT_GROUP_PAGE_SIZE,
+  botGroupOwnWords,
   isBotGroupNoReplyText,
   isBotGroupPlanOpen,
   type BotGroupAttachment,
@@ -95,6 +96,7 @@ export interface BotGroupLaneTerminal {
   resultMessageClientId?: string | null;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
+  capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
@@ -149,6 +151,7 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<DispatchResult>;
   ensureGroupAssistantSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created: boolean; modelFallback?: { name?: string } } | { ok: false; errorCode: string; message: string }>;
+  onGroupAssistantReplyDelivered?: (sessionId: string) => void | Promise<void>;
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];
@@ -184,6 +187,12 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -2012,7 +2021,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
           mentions,
           parallelFirstCircle: isParallelBroadcast(group, mentions, responders),
           scope,
-          subject: stripLeadingBotGroupMentions(text, { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
+          subject: stripLeadingBotGroupMentions(botGroupOwnWords(text), { members, allLabels: BOT_GROUP_BROADCAST_MENTION_LABELS }),
         });
         if (!division && ((mentions.all && !mentions.botIds.length) || (group.replyMode === 'mentioned' && !mentions.botIds.length))) {
           return { ok: true, messageId: appended.id } as const;
@@ -2130,6 +2139,8 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  hasTaskReturnAuthorization?(taskId: string): boolean;
+  taskReturnTarget?(taskId: string, openerTaskId: string): import('./groupTaskReturn.js').GroupTaskReturnTarget | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

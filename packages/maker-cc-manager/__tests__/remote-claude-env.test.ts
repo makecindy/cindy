@@ -68,6 +68,15 @@ describe('remote Claude environment', () => {
     expect(daemonEnv.CLAUDE_CODE_OAUTH_TOKEN).toBe('stale-remote-oauth');
   });
 
+  it('keeps SDK request logs off stdout whatever the remote shell or session sets', () => {
+    const remoteEnv = buildRemoteClaudeSdkEnv(
+      { ANTHROPIC_LOG: 'info', anthropic_log: 'debug', KEEP: '1' },
+      { HOME: '/home/remote', ANTHROPIC_LOG: 'debug', Anthropic_Log: 'debug' },
+    );
+
+    expect(remoteEnv).toEqual({ HOME: '/home/remote', KEEP: '1' });
+  });
+
   it('strips credentials at boot without removing the remote OS environment', () => {
     const daemonEnv = {
       HOME: '/home/remote',

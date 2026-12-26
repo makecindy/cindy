@@ -127,6 +127,20 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(insert).toHaveBeenCalledOnce(); expect(send).toHaveBeenCalledOnce();
   });
 
+  it('keeps the sending buddy as owner and the group name as context when creating a remote task', async () => {
+    const { id, rows, deps } = creationFixture();
+    const handle = createSessionHandoffHandler({
+      create: createRemoteSessionOpener(deps), send: setup().send, validate: async () => true,
+    });
+    const sender = { ...request.sender, botId: 'buddy', botName: 'Ada', groupName: '  Design\nTeam  ' };
+    const wire = { ...request, sender, sessionId: id, action: 'create', create: { permissionMode: 'ask' } };
+    expect(await handle('source-device', wire)).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(rows.get(id)?.createdBySession).toEqual({
+      kind: 'session', sessionId: 'source-device::sender-1', title: 'PR 跟进', deviceId: 'source-device',
+      botId: 'buddy', botName: 'Ada', groupName: 'Design Team',
+    });
+  });
+
   it('keeps creation out of unsupported or revoked receivers', async () => {
     const create = vi.fn(); const send = vi.fn();
     const wire = { ...request, sessionId: '22222222-2222-4222-8222-222222222222', action: 'create', create: { permissionMode: 'ask' } };
@@ -454,6 +468,16 @@ describe('maker:session:handoff (receiving computer)', () => {
     } finally {
       setRemoteBotSessionLookup(null);
     }
+  });
+
+  it('carries the group reply block into the queued origin and tolerates old payloads without it', async () => {
+    const { send, handle } = setup();
+    expect(await handle('device-A', { ...request,
+      sender: { ...request.sender, groupReplyUnavailable: true } })).toMatchObject({ ok: true });
+    expect(await handle('device-A', { ...request, taskActionReceipt: 'receipt-old' })).toMatchObject({ ok: true });
+    const [first, second] = send.mock.calls.map(call => (call as unknown as [import('../sessionHandoffIpc.js').SessionHandoffSendParams])[0]);
+    expect(first!.origin).toMatchObject({ senderSessionId: 'device-A::sender-1', groupReplyUnavailable: true });
+    expect(second!.origin).not.toHaveProperty('groupReplyUnavailable');
   });
 
   it('returns the local delivery failure as data so the sender can tell it was not delivered', async () => {
@@ -793,7 +817,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     const stopSessionTurn = vi.fn(async () => ({ ok: true as const, status: 'waiting-for-safe-point' as const, turnGeneration: 3 }));
     const controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
     const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
-    const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'remote-task-action:r-steer' }));
+    const steerSession = vi.fn(async (_params: { remoteSender?: Record<string, unknown> }) => ({ ok: true as const, queuedMessageId: 'remote-task-action:r-steer' }));
     const updateQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const cancelQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const steerQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', delivery: 'steered' as const }));
@@ -869,6 +893,13 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         remoteSender: expect.objectContaining({ kind: 'session', senderSessionId: 'macbook-1::lead-1', senderSessionTitle: 'Main' }),
       }));
       expect(validate).toHaveBeenCalledWith('macbook-1', expect.objectContaining({ receiptId: 'r-steer', operation: 'steer', release: true }), undefined);
+      expect(await within({ ...steerReq, taskActionReceipt: 'r-steer-group',
+        sender: { sessionId: 'group-lane', title: 'Group', groupReplyUnavailable: true } })).toMatchObject({ ok: true });
+      expect(steerSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        remoteSender: expect.objectContaining({ kind: 'session', senderSessionId: 'macbook-1::group-lane',
+          groupReplyUnavailable: true }),
+      }));
+      expect(steerSession.mock.calls.at(-1)![0].remoteSender).not.toHaveProperty('sessionRole');
 
       expect(await within({
         action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',

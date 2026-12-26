@@ -14,11 +14,13 @@ export interface WorkerTeamFavoritesContext {
   leadSessionId?: string;
   leadIsOnCurrentComputer: boolean;
   leadHostDeviceId?: string;
+  sshRemote?: boolean;
   capabilities: Pick<AgentCapabilities, 'supportsOrcaWorkerProject' | 'supportsOrcaWorkerDialogue'> | null;
 }
 
 export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | undefined): boolean {
-  return context?.leadIsOnCurrentComputer === true && context.capabilities?.supportsOrcaWorkerProject === true;
+  return context?.leadIsOnCurrentComputer === true
+    && (context.sshRemote === true || context.capabilities?.supportsOrcaWorkerProject === true);
 }
 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
@@ -127,12 +129,13 @@ export function unavailableFavoriteMemberFields(
   values: WorkerDraftValues,
   devices: readonly WorkerTeamDevice[],
   companions: readonly SelectableCompanion[],
+  options?: { sshRemote?: boolean },
 ): FavoriteMemberField[] {
   const device = devices.find(({ deviceId }) => values.executionDeviceId === deviceId);
   const companion = companions.find(({ key }) => values.selectedBotKey === key);
   const fields: FavoriteMemberField[] = [];
-  if (values.executionDeviceId && (!device?.online || !device.supported)) fields.push('executionDevice');
-  if (values.selectedBotKey && (!companion?.supported || companion.deviceId !== values.executionDeviceId
+  if (values.executionDeviceId && (options?.sshRemote === true || !device?.online || !device.supported)) fields.push('executionDevice');
+  if (values.selectedBotKey && (options?.sshRemote === true || !companion?.supported || companion.deviceId !== values.executionDeviceId
     || (companion.kind !== 'local' && !device?.supportsCompanionWorker))) fields.push('companion');
   return fields;
 }
@@ -206,6 +209,11 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
   }> => {
     const fields: ProjectField[] = [];
     const { executionDeviceId, workerDialogue, workingDir, projectPath, worktree } = snapshot;
+    if (context.sshRemote === true) {
+      if (worktree) fields.push('worktree');
+      if (workerDialogue || workingDir || projectPath) fields.push('project');
+      return { snapshot, fields };
+    }
     if (executionDeviceId) {
       if (worktree) fields.push('worktree');
       if (workerDialogue || projectPath || (workingDir && !isAbsoluteRemoteDir(workingDir))) fields.push('project');

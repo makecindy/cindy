@@ -55,10 +55,18 @@ import {
   subscribePluginEnginePickerDemand,
 } from './usePluginEngines';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import {
+  invalidateModelCatalogTransportProbe,
+  isModelCatalogAccessRevokedError,
   isModelCatalogNotConnectedError,
   isModelCatalogOfflineError,
   isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+  MODEL_CATALOG_TARGET_NOT_CONNECTED,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportErrorMessage,
   probeDeviceLinkState,
 } from '@/lib/invokeModelCatalog';
 import {
@@ -166,9 +174,18 @@ export function invalidateDetachedControlledModelLocations(
   const byDevice = entriesByOwner.get(owner);
   const existing = byDevice?.get(deviceId);
   if (existing?.hasSubscribers()) return;
-  invalidateControlledCatalogRoutes(deviceId, true, receivedChangeSequence);
-  evictControlledPluginEngines(deviceId);
-  refreshControlledAvailableAgents(deviceId);
+  if (isModelCatalogTargetRevoked(deviceId)) {
+    invalidateControlledCatalogRoutes(deviceId, false, undefined, {
+      keepIdle: true,
+      error: MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+    });
+    evictControlledPluginEngines(deviceId, { settle: true });
+    evictControlledAvailableAgents(deviceId);
+  } else {
+    invalidateControlledCatalogRoutes(deviceId, true, receivedChangeSequence);
+    evictControlledPluginEngines(deviceId);
+    refreshControlledAvailableAgents(deviceId);
+  }
   if (existing) {
     existing.dispose();
     byDevice?.delete(deviceId);
@@ -188,20 +205,40 @@ function createEntry(
     typeof link.getState === 'function' ? 'unknown' : 'ready';
   let peerAvailable = true;
   let controlEnabled = true;
+  let accessRevoked = isModelCatalogTargetRevoked(deviceId);
+  let wasRevokedInStore = accessRevoked;
   let needsReconnectRefresh = false;
   let statusRevision = 0;
   let controlRevision = 0;
+  let revocationRevision = 0;
   let probeRevision = 0;
-  let stateProbeInFlight: number | null = null;
+  let activeProbeFlight: { probe: number; allowWhileRevoked: boolean; dirty: boolean } | null = null;
   let stateProbeFailed = false;
   let supported = false;
   let hasResolved = false;
   let detached = false;
+  const unavailableEvictError = (): string | undefined => {
+    if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
+      return MODEL_CATALOG_TARGET_ACCESS_REVOKED;
+    }
+    if (!controlEnabled) {
+      return modelCatalogTransportErrorMessage('control-disabled');
+    }
+    if (!peerAvailable || isModelCatalogTargetDisconnected(deviceId)) {
+      return MODEL_CATALOG_TARGET_OFFLINE;
+    }
+    if (linkAvailability === 'unavailable') {
+      return MODEL_CATALOG_TARGET_NOT_CONNECTED;
+    }
+    return undefined;
+  };
   const canInvoke = (): boolean =>
     linkAvailability === 'ready'
     && peerAvailable
     && controlEnabled
-    && !isModelCatalogTargetDisconnected(deviceId);
+    && !accessRevoked
+    && !isModelCatalogTargetDisconnected(deviceId)
+    && !isModelCatalogTargetRevoked(deviceId);
   let detachTimer: ReturnType<typeof setTimeout> | null = null;
   let lastConfirmedAt = 0;
   let completeLocations: ControlledModelLocation[] = [];
@@ -246,13 +283,16 @@ function createEntry(
     pendingProbeRequest = null;
     detached = true;
     probeRevision += 1;
-    stateProbeInFlight = null;
+    activeProbeFlight = null;
     stateProbeFailed = false;
     statusRevision += 1;
     controlRevision += 1;
+    revocationRevision += 1;
     linkAvailability = typeof link.getState === 'function' ? 'unknown' : 'ready';
     peerAvailable = true;
     controlEnabled = true;
+    accessRevoked = isModelCatalogTargetRevoked(deviceId);
+    wasRevokedInStore = accessRevoked;
     detachListeners?.();
   };
 
@@ -264,13 +304,16 @@ function createEntry(
     queuedRequest = null;
     pendingProbeRequest = null;
     probeRevision += 1;
-    stateProbeInFlight = null;
+    activeProbeFlight = null;
     stateProbeFailed = false;
     statusRevision += 1;
     controlRevision += 1;
+    revocationRevision += 1;
     linkAvailability = typeof link.getState === 'function' ? 'unknown' : 'ready';
     peerAvailable = true;
     controlEnabled = true;
+    accessRevoked = isModelCatalogTargetRevoked(deviceId);
+    wasRevokedInStore = accessRevoked;
     needsReconnectRefresh = false;
     supported = false;
     hasResolved = false;
@@ -296,22 +339,37 @@ function createEntry(
     catalogChanged: boolean,
     receivedChangeSequence?: number,
     refetchAvailableAgents = canInvoke(),
+    evictOptions?: { keepIdle?: boolean; error?: string },
   ): void => {
     clearControlledLocationsAuthority(owner, deviceId);
     revision += 1;
-    recoveredCatalogs = invalidateControlledCatalogRoutes(deviceId, catalogChanged, receivedChangeSequence);
-    evictControlledPluginEngines(deviceId);
+    recoveredCatalogs = invalidateControlledCatalogRoutes(
+      deviceId,
+      catalogChanged,
+      receivedChangeSequence,
+      evictOptions,
+    );
+    evictControlledPluginEngines(
+      deviceId,
+      evictOptions?.error === MODEL_CATALOG_TARGET_ACCESS_REVOKED ? { settle: true } : undefined,
+    );
     if (refetchAvailableAgents) refreshControlledAvailableAgents(deviceId);
     else evictControlledAvailableAgents(deviceId);
     if (current !== undefined) setCurrent(EMPTY_LOCATIONS);
   };
 
-  const handleUnavailable = (destructive: boolean): void => {
+  const handleUnavailable = (destructive: boolean, evictError?: string): void => {
     needsReconnectRefresh = true;
     queuedRequest = null;
     pendingProbeRequest = null;
     if (destructive) {
-      invalidate(false, undefined, false);
+      const settledError = evictError ?? unavailableEvictError();
+      invalidate(
+        false,
+        undefined,
+        false,
+        settledError ? { keepIdle: true, error: settledError } : undefined,
+      );
       if (subscribers.size === 0) {
         hasResolved = false;
         performDetach();
@@ -321,27 +379,46 @@ function createEntry(
     }
   };
 
-  const probeLinkState = (pendingMode: RefreshRequest): void => {
+  const probeLinkState = (
+    pendingMode: RefreshRequest,
+    options?: { allowWhileRevoked?: boolean },
+  ): void => {
     if (subscribers.size === 0 || !isDataOwnerGenerationCurrent(owner)) return;
+    const allowWhileRevoked = options?.allowWhileRevoked === true;
     if (typeof link.getState !== 'function') {
       linkAvailability = 'ready';
+      if (allowWhileRevoked && !isModelCatalogTargetRevoked(deviceId)) {
+        accessRevoked = false;
+      }
       if (canInvoke()) void refresh(pendingMode);
       else needsReconnectRefresh = true;
       return;
     }
-    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
+    if (
+      !peerAvailable
+      || !controlEnabled
+      || isModelCatalogTargetDisconnected(deviceId)
+      || (!allowWhileRevoked && (accessRevoked || isModelCatalogTargetRevoked(deviceId)))
+    ) {
       needsReconnectRefresh = true;
       return;
     }
     pendingProbeRequest = mergeRefreshRequest(pendingProbeRequest, pendingMode);
-    if (stateProbeInFlight !== null) return;
+    if (activeProbeFlight !== null) {
+      if (allowWhileRevoked) activeProbeFlight.dirty = true;
+      return;
+    }
     const probe = ++probeRevision;
-    stateProbeInFlight = probe;
+    const flight = { probe, allowWhileRevoked, dirty: false };
+    activeProbeFlight = flight;
     const statusRevAtStart = statusRevision;
     const controlRevAtStart = controlRevision;
+    const revocationRevAtStart = revocationRevision;
     void probeDeviceLinkState(link).then((result) => {
-      if (stateProbeInFlight === probe) stateProbeInFlight = null;
+      if (activeProbeFlight === flight) activeProbeFlight = null;
       if (probe !== probeRevision || subscribers.size === 0 || !isDataOwnerGenerationCurrent(owner)) return;
+      const prevControl = controlEnabled;
+      const prevRevoked = accessRevoked;
       if (!result) {
         if (statusRevision === statusRevAtStart) linkAvailability = 'ready';
       } else if (!result.ok) {
@@ -351,24 +428,80 @@ function createEntry(
           needsReconnectRefresh = true;
           pendingProbeRequest = null;
         }
+        if (flight.dirty) {
+          if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
+            probeLinkState(pendingMode, { allowWhileRevoked: true });
+          } else if (
+            !result.permissionDenied
+            && peerAvailable
+            && controlEnabled
+            && !isModelCatalogTargetDisconnected(deviceId)
+          ) {
+            probeLinkState(pendingMode);
+          }
+        }
         return;
       } else {
         stateProbeFailed = false;
         const { state } = result;
-        const prevControl = controlEnabled;
         if (controlRevision === controlRevAtStart && Array.isArray(state?.disabledControlDeviceIds)) {
           controlEnabled = !state.disabledControlDeviceIds.includes(deviceId);
         }
-        if (statusRevision !== statusRevAtStart) {
+        const hasRevokedList = Array.isArray(state?.revokedByRemoteDeviceIds);
+        if (revocationRevision === revocationRevAtStart) {
+          if (hasRevokedList) {
+            const stillRevoked = state!.revokedByRemoteDeviceIds!.includes(deviceId);
+            accessRevoked = stillRevoked;
+            if (!stillRevoked && revokedDevicesStore.has(deviceId)) {
+              wasRevokedInStore = false;
+              revokedDevicesStore.clearRevoked(deviceId);
+            }
+          } else if (allowWhileRevoked && !isModelCatalogTargetRevoked(deviceId)) {
+            accessRevoked = false;
+          }
+        }
+        if (statusRevision === statusRevAtStart) {
+          linkAvailability = typeof state?.linkStatus === 'string'
+            ? (state.linkStatus === 'online' || state.directDataDeviceIds?.includes(deviceId) === true
+                ? 'ready'
+                : 'unavailable')
+            : 'ready';
+        }
+        if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
           pendingProbeRequest = null;
-          if (prevControl && !controlEnabled) handleUnavailable(true);
+          if (!prevRevoked) handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+          else needsReconnectRefresh = true;
+          if (flight.dirty) probeLinkState(pendingMode, { allowWhileRevoked: true });
           return;
         }
-        linkAvailability = typeof state?.linkStatus === 'string'
-          ? (state.linkStatus === 'online' || state.directDataDeviceIds?.includes(deviceId) === true
-              ? 'ready'
-              : 'unavailable')
-          : 'ready';
+        if (prevControl && !controlEnabled) {
+          pendingProbeRequest = null;
+          handleUnavailable(true, modelCatalogTransportErrorMessage('control-disabled'));
+          return;
+        }
+        if (statusRevision !== statusRevAtStart && !(prevRevoked && !accessRevoked)) {
+          pendingProbeRequest = null;
+          if (flight.dirty) {
+            if (canInvoke()) {
+              if (hasResolved) reload();
+              else revalidate('none', true);
+            } else if (peerAvailable && controlEnabled && !isModelCatalogTargetDisconnected(deviceId)) {
+              probeLinkState(pendingMode);
+            }
+          }
+          return;
+        }
+        if (
+          statusRevision !== statusRevAtStart
+          && flight.dirty
+          && !canInvoke()
+          && peerAvailable
+          && controlEnabled
+          && !isModelCatalogTargetDisconnected(deviceId)
+        ) {
+          probeLinkState(pendingMode);
+          return;
+        }
       }
       if (!canInvoke()) {
         needsReconnectRefresh = true;
@@ -383,6 +516,16 @@ function createEntry(
       }
       void refresh(next);
     });
+  };
+
+  const verifyRevokedPeer = (): boolean => {
+    if (!accessRevoked && !isModelCatalogTargetRevoked(deviceId)) return false;
+    needsReconnectRefresh = true;
+    probeLinkState(
+      { destructive: hasResolved, refreshCachedRoutes: 'none', recoverRoutes: true },
+      { allowWhileRevoked: true },
+    );
+    return true;
   };
 
   const refresh = async (mode: RefreshRequest): Promise<void> => {
@@ -405,7 +548,10 @@ function createEntry(
           : Promise.resolve(undefined)),
         {
           maxAttempts: 3,
-          shouldRetry: (error) => !isModelCatalogNotConnectedError(error) && !isModelCatalogOfflineError(error),
+          shouldRetry: (error) =>
+            !isModelCatalogNotConnectedError(error)
+            && !isModelCatalogOfflineError(error)
+            && !isModelCatalogAccessRevokedError(error),
         },
       );
       if (!isCurrent() || raw === undefined) return;
@@ -545,6 +691,12 @@ function createEntry(
       }
     } catch (error) {
       if (!isCurrent()) return;
+      if (isModelCatalogAccessRevokedError(error)) {
+        revocationRevision += 1;
+        accessRevoked = true;
+        handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+        return;
+      }
       if (isModelCatalogNotConnectedError(error) || isModelCatalogOfflineError(error)) {
         needsReconnectRefresh = true;
         if (
@@ -566,8 +718,12 @@ function createEntry(
         hasResolved = true;
         setCurrent(undefined);
       } else if (supported && (destructive || isTerminalLocationsError(error))) {
-        if (!destructive) invalidate(false);
-        else setCurrent(EMPTY_LOCATIONS);
+        if (!destructive) {
+          const message = error instanceof Error ? error.message : String(error);
+          invalidate(false, undefined, false, { keepIdle: true, error: message });
+        } else {
+          setCurrent(EMPTY_LOCATIONS);
+        }
       }
     } finally {
       if (activeRequest === request) {
@@ -639,7 +795,13 @@ function createEntry(
       refreshCachedRoutes,
       ...(recoverRoutes ? { recoverRoutes: true } : {}),
     };
-    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
+    if (
+      !peerAvailable
+      || !controlEnabled
+      || accessRevoked
+      || isModelCatalogTargetDisconnected(deviceId)
+      || isModelCatalogTargetRevoked(deviceId)
+    ) {
       needsReconnectRefresh = true;
       return;
     }
@@ -659,6 +821,11 @@ function createEntry(
   };
 
   const reload = (catalogChanged = false, receivedChangeSequence?: number): void => {
+    const blockedError = unavailableEvictError();
+    if (blockedError !== undefined) {
+      handleUnavailable(true, blockedError);
+      return;
+    }
     invalidate(catalogChanged, receivedChangeSequence);
     if (subscribers.size === 0) {
       hasResolved = false;
@@ -666,16 +833,8 @@ function createEntry(
       return;
     }
     const next: RefreshRequest = { destructive: true, refreshCachedRoutes: 'none', recoverRoutes: true };
-    if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) {
-      needsReconnectRefresh = true;
-      return;
-    }
     if (linkAvailability === 'unknown') {
       probeLinkState(next);
-      return;
-    }
-    if (linkAvailability !== 'ready') {
-      needsReconnectRefresh = true;
       return;
     }
     if (activeRequest !== null) {
@@ -691,6 +850,15 @@ function createEntry(
       if (!isDataOwnerGenerationCurrent(owner)) return;
       statusRevision += 1;
       stateProbeFailed = false;
+      if (status === 'stopped') {
+        invalidateModelCatalogTransportProbe();
+        probeRevision += 1;
+        activeProbeFlight = null;
+        pendingProbeRequest = null;
+        revocationRevision += 1;
+        accessRevoked = isModelCatalogTargetRevoked(deviceId);
+        wasRevokedInStore = accessRevoked;
+      }
       const prev = linkAvailability;
       const nextLinkAvailability =
         status === 'online' || directDataDeviceIds?.includes(deviceId) === true
@@ -702,6 +870,7 @@ function createEntry(
         return;
       }
       if (prev === 'ready' && !needsReconnectRefresh) return;
+      if (verifyRevokedPeer()) return;
       if (!canInvoke()) {
         needsReconnectRefresh = true;
         return;
@@ -722,6 +891,7 @@ function createEntry(
           handleUnavailable(true);
           return;
         }
+        if (verifyRevokedPeer()) return;
         if (hasResolved) reload();
         else revalidate('none', true);
         return;
@@ -745,6 +915,7 @@ function createEntry(
           handleUnavailable(true);
           return;
         }
+        if (verifyRevokedPeer()) return;
         reload();
       } else if (sourceIds.has(event.deviceId)) {
         const route = modelCatalogKey(event.deviceId, deviceId);
@@ -754,8 +925,23 @@ function createEntry(
     });
     const offReopened = link.onPeerLinkReopened?.((event) => {
       if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      invalidateModelCatalogTransportProbe(event.deviceId);
+      statusRevision += 1;
+      controlRevision += 1;
       const wasUnavailable = !peerAvailable;
       peerAvailable = true;
+      if (activeProbeFlight !== null) {
+        activeProbeFlight.dirty = true;
+        if (activeProbeFlight.allowWhileRevoked) return;
+      }
+      revocationRevision += 1;
+      if (accessRevoked || isModelCatalogTargetRevoked(deviceId)) {
+        probeLinkState(
+          { destructive: hasResolved, refreshCachedRoutes: 'none', recoverRoutes: true },
+          { allowWhileRevoked: true },
+        );
+        return;
+      }
       if (wasUnavailable || needsReconnectRefresh || !hasResolved) {
         if (hasResolved) reload();
         else revalidate('none', true);
@@ -767,11 +953,46 @@ function createEntry(
       const prevControl = controlEnabled;
       controlEnabled = event.enabled;
       if (!event.enabled) {
-        handleUnavailable(prevControl);
+        handleUnavailable(prevControl, modelCatalogTransportErrorMessage('control-disabled'));
         return;
       }
+      if (verifyRevokedPeer()) return;
       if (hasResolved) reload();
       else revalidate('none', true);
+    });
+    const offAccessRevoked = link.onAccessRevoked?.((event) => {
+      if (!isDataOwnerGenerationCurrent(owner) || event.deviceId !== deviceId) return;
+      probeRevision += 1;
+      activeProbeFlight = null;
+      pendingProbeRequest = null;
+      revocationRevision += 1;
+      accessRevoked = true;
+      handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+    });
+    wasRevokedInStore = isModelCatalogTargetRevoked(deviceId);
+    const offRevokedStore = revokedDevicesStore.subscribe(() => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const revoked = isModelCatalogTargetRevoked(deviceId);
+      if (revoked === wasRevokedInStore) return;
+      wasRevokedInStore = revoked;
+      revocationRevision += 1;
+      if (revoked) {
+        probeRevision += 1;
+        activeProbeFlight = null;
+        pendingProbeRequest = null;
+        accessRevoked = true;
+        handleUnavailable(true, MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+        return;
+      }
+      if (activeProbeFlight?.allowWhileRevoked) {
+        probeRevision += 1;
+        activeProbeFlight = null;
+      }
+      accessRevoked = false;
+      if (needsReconnectRefresh || !hasResolved) {
+        if (hasResolved) reload();
+        else revalidate('none', true);
+      }
     });
     let wasDisconnected = isModelCatalogTargetDisconnected(deviceId);
     const offDisconnected = remoteProjectsStore.subscribe(() => {
@@ -783,12 +1004,14 @@ function createEntry(
         needsReconnectRefresh = true;
         return;
       }
+      if (verifyRevokedPeer()) return;
       if (needsReconnectRefresh || !hasResolved) {
         if (hasResolved) reload();
         else revalidate('none', true);
       }
     });
     const offPush = link.onRemotePush?.((event) => {
+      if (!isDataOwnerGenerationCurrent(owner) || accessRevoked || isModelCatalogTargetRevoked(deviceId)) return;
       if (readProviderMetadataContinuity(event.payload)?.remainingMs === 0) {
         if (event.deviceId === deviceId) {
           evictDeviceProviders(deviceId, { directOnly: true, keepIdle: true });
@@ -865,7 +1088,7 @@ function createEntry(
       setCurrent(EMPTY_LOCATIONS);
     });
     const reloadLocalSource = (): void => {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!isDataOwnerGenerationCurrent(owner) || accessRevoked || isModelCatalogTargetRevoked(deviceId)) return;
       if (subscribers.size === 0) {
         reload(true);
         return;
@@ -914,7 +1137,15 @@ function createEntry(
     });
     const revalidateOnFocus = (): void => {
       if (!isDataOwnerGenerationCurrent(owner) || subscribers.size === 0) return;
-      if (!peerAvailable || !controlEnabled || isModelCatalogTargetDisconnected(deviceId)) return;
+      if (
+        !peerAvailable
+        || !controlEnabled
+        || accessRevoked
+        || isModelCatalogTargetDisconnected(deviceId)
+        || isModelCatalogTargetRevoked(deviceId)
+      ) {
+        return;
+      }
       if (linkAvailability === 'unavailable' && !stateProbeFailed) return;
       if (linkAvailability === 'unknown' || stateProbeFailed) {
         revalidate('none', needsReconnectRefresh);
@@ -939,6 +1170,8 @@ function createEntry(
       offReset?.();
       offReopened?.();
       offControl?.();
+      offAccessRevoked?.();
+      offRevokedStore();
       offDisconnected();
       offPush?.();
       offRoutedInvalidation();

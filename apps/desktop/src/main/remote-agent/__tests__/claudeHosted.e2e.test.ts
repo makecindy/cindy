@@ -2570,6 +2570,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             shouldApplyExclusiveProviderRerouteLive: () => false,
             terminalErrorText,
             remotePiNotFoundHint: vi.fn(),
+            describeAgentDevice: () => null,
             createMessage: vi.fn(), rewindPersistedUserMessageAfterClear: vi.fn(),
             getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
             getSessionRowSnapshot, getSessionFsSnapshot: async () => ({ ...modes, planModeEnabled, workingDir: project, remoteHostId: null }),

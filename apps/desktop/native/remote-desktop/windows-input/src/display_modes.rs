@@ -59,6 +59,13 @@ pub struct DisplayEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct DisplaySnapshot {
+    displays: Vec<DisplayEntry>,
+    unavailable_names: Vec<String>,
+    invalid_devices: Vec<Device>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedMode {
     pub id: String,
     pub width: u32,
@@ -175,29 +182,38 @@ fn read_mode_entry(device: &Device, index: u32) -> ModeRead {
     }
 }
 
-fn snapshot_displays(
+fn snapshot_displays_with_failures(
     device_at_fn: impl Fn(u32) -> Option<DISPLAY_DEVICEW>,
     read_fn: &mut impl FnMut(&Device, u32) -> Option<ModeInfo>,
-) -> Result<Vec<DisplayEntry>, &'static str> {
+) -> Result<DisplaySnapshot, &'static str> {
     let mut displays = Vec::new();
+    let mut unavailable_names = Vec::new();
+    let mut invalid_devices = Vec::new();
+    let mut attached_displays = 0;
     for index in 0..128 {
         let Some(entry) = device_at_fn(index) else {
-            if displays.is_empty() {
+            if attached_displays == 0 {
                 return Err("no attached displays");
             }
-            return Ok(displays);
+            if displays.is_empty() {
+                return Err("no healthy displays");
+            }
+            return Ok(DisplaySnapshot { displays, unavailable_names, invalid_devices });
         };
         if entry.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0
             || entry.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER_FLAG != 0
         {
             continue;
         }
+        attached_displays += 1;
         let device = entry.DeviceName;
         let Some(name) = decode_device_name(&device) else {
-            return Err("invalid device name");
+            invalid_devices.push(device);
+            continue;
         };
         let Some(current) = read_fn(&device, ENUM_CURRENT_SETTINGS) else {
-            return Err("missing current mode");
+            unavailable_names.push(name);
+            continue;
         };
         let registry = read_fn(&device, ENUM_REGISTRY_SETTINGS);
         displays.push(DisplayEntry {
@@ -208,6 +224,36 @@ fn snapshot_displays(
         });
     }
     Err("unbounded display list")
+}
+
+fn snapshot_displays(
+    device_at_fn: impl Fn(u32) -> Option<DISPLAY_DEVICEW>,
+    read_fn: &mut impl FnMut(&Device, u32) -> Option<ModeInfo>,
+) -> Result<Vec<DisplayEntry>, &'static str> {
+    Ok(snapshot_displays_with_failures(device_at_fn, read_fn)?.displays)
+}
+
+fn find_display_by_name<'a>(
+    snapshot: &'a DisplaySnapshot,
+    device_name: &str,
+) -> Result<&'a DisplayEntry, &'static str> {
+    if snapshot
+        .unavailable_names
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(device_name))
+    {
+        return Err("display unavailable");
+    }
+    let matches: Vec<&DisplayEntry> = snapshot
+        .displays
+        .iter()
+        .filter(|display| display.name.eq_ignore_ascii_case(device_name))
+        .collect();
+    match matches.as_slice() {
+        [display] => Ok(display),
+        [] => Err("display not found"),
+        _ => Err("ambiguous display name"),
+    }
 }
 
 fn enumerate_standard_modes(
@@ -556,10 +602,10 @@ fn parse_optional_u32(raw: &str) -> Option<Option<u32>> {
 
 pub fn check_available() -> bool {
     enable_dpi_awareness();
-    let Ok(before) = snapshot_displays(device_at, &mut read_mode) else {
+    let Ok(snapshot) = snapshot_displays_with_failures(device_at, &mut read_mode) else {
         return false;
     };
-    for display in &before {
+    for display in &snapshot.displays {
         let Ok(standard) = enumerate_standard_modes(&display.device, read_mode_entry) else {
             continue;
         };
@@ -590,11 +636,11 @@ pub fn list_modes_for_rect(args: &[String]) -> Result<String, &'static str> {
         return Err("invalid dimensions");
     }
     enable_dpi_awareness();
-    let before = snapshot_displays(device_at, &mut read_mode)?;
-    let display = match_display_by_rect(&before, x, y, width, height)
+    let before = snapshot_displays_with_failures(device_at, &mut read_mode)?;
+    let display = match_display_by_rect(&before.displays, x, y, width, height)
         .ok_or("display not found")?;
     let standard = enumerate_standard_modes(&display.device, read_mode_entry)?;
-    let after = snapshot_displays(device_at, &mut read_mode)?;
+    let after = snapshot_displays_with_failures(device_at, &mut read_mode)?;
     if before != after {
         return Err("display configuration changed");
     }
@@ -617,11 +663,8 @@ pub fn apply_mode_args(args: &[String]) -> Result<(), &'static str> {
     }
     let (width, height) = decode_mode_id(&args[1]).ok_or("invalid mode id")?;
     enable_dpi_awareness();
-    let displays = snapshot_displays(device_at, &mut read_mode)?;
-    let display = displays
-        .iter()
-        .find(|d| d.name.eq_ignore_ascii_case(device_name))
-        .ok_or("display not found")?;
+    let snapshot = snapshot_displays_with_failures(device_at, &mut read_mode)?;
+    let display = find_display_by_name(&snapshot, device_name)?;
     if display.current.width == width && display.current.height == height {
         return Ok(());
     }
@@ -665,11 +708,8 @@ pub fn restore_mode_args(args: &[String]) -> Result<(), &'static str> {
         fixed_output: parse_optional_u32(&args[7]).ok_or("invalid fixed_output")?,
     };
     enable_dpi_awareness();
-    let displays = snapshot_displays(device_at, &mut read_mode)?;
-    let display = displays
-        .iter()
-        .find(|d| d.name.eq_ignore_ascii_case(device_name))
-        .ok_or("display not found")?;
+    let snapshot = snapshot_displays_with_failures(device_at, &mut read_mode)?;
+    let display = find_display_by_name(&snapshot, device_name)?;
     if matches_without_conflict(spec, display.current) {
         return Ok(());
     }
@@ -864,6 +904,107 @@ mod tests {
         .unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn snapshot_displays_keeps_healthy_entries_when_other_attached_entries_fail() {
+        let mut invalid_name: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        invalid_name.StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        invalid_name.DeviceName = device_named("BROKEN");
+
+        let mut missing_current: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        missing_current.StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        missing_current.DeviceName = device_named(r"\\.\DISPLAY2");
+
+        let mut healthy: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        healthy.StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        healthy.DeviceName = device_named(r"\\.\DISPLAY1");
+
+        let entries = [invalid_name, missing_current, healthy];
+        let missing_device = missing_current.DeviceName;
+        let mut reader = |device: &Device, index: u32| {
+            if index == ENUM_CURRENT_SETTINGS && *device != missing_device {
+                Some(mode(1920, 1080, 60))
+            } else {
+                None
+            }
+        };
+        let snapshot = snapshot_displays_with_failures(
+            |index| entries.get(index as usize).copied(),
+            &mut reader,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot.displays.len(), 1);
+        assert_eq!(snapshot.displays[0].name, r"\\.\DISPLAY1");
+        assert_eq!(snapshot.unavailable_names, vec![r"\\.\DISPLAY2"]);
+        assert_eq!(snapshot.invalid_devices, vec![invalid_name.DeviceName]);
+    }
+
+    #[test]
+    fn snapshot_displays_detects_invalid_device_identity_changes() {
+        let healthy = DisplayEntry {
+            name: r"\\.\DISPLAY1".into(),
+            device: device_named(r"\\.\DISPLAY1"),
+            current: mode(1920, 1080, 60),
+            registry: None,
+        };
+        let before = DisplaySnapshot {
+            displays: vec![healthy.clone()],
+            unavailable_names: Vec::new(),
+            invalid_devices: vec![device_named("BROKEN-A")],
+        };
+        let after = DisplaySnapshot {
+            displays: vec![healthy],
+            unavailable_names: Vec::new(),
+            invalid_devices: vec![device_named("BROKEN-B")],
+        };
+
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn snapshot_displays_rejects_when_all_attached_entries_fail() {
+        let mut invalid_name: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
+        invalid_name.StateFlags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
+        invalid_name.DeviceName = device_named("BROKEN");
+
+        let mut reader = |_: &Device, _: u32| None;
+        let result = snapshot_displays_with_failures(
+            |index| (index == 0).then_some(invalid_name),
+            &mut reader,
+        );
+
+        assert_eq!(result, Err("no healthy displays"));
+    }
+
+    #[test]
+    fn find_display_by_name_rejects_unavailable_and_ambiguous_targets() {
+        let entry = |name: &str| DisplayEntry {
+            name: name.into(),
+            device: device_named(name),
+            current: mode(1920, 1080, 60),
+            registry: None,
+        };
+        let unavailable = DisplaySnapshot {
+            displays: vec![entry(r"\\.\DISPLAY1")],
+            unavailable_names: vec![r"\\.\DISPLAY1".into()],
+            invalid_devices: Vec::new(),
+        };
+        assert_eq!(
+            find_display_by_name(&unavailable, r"\\.\display1"),
+            Err("display unavailable")
+        );
+
+        let ambiguous = DisplaySnapshot {
+            displays: vec![entry(r"\\.\DISPLAY1"), entry(r"\\.\DISPLAY1")],
+            unavailable_names: Vec::new(),
+            invalid_devices: Vec::new(),
+        };
+        assert_eq!(
+            find_display_by_name(&ambiguous, r"\\.\DISPLAY1"),
+            Err("ambiguous display name")
+        );
     }
 
     #[test]

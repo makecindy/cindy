@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -94,11 +95,17 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
   assert.equal(syncModelVisibilityMirrorForOwner({}, stamp, stamp, isAppSessionBoundaryPending(), () => {}), true);
   cleanup.after(() => clearModelVisibilityMirror());
   const layout = hostRuntimeLayout();
-  const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
+  const open = () => openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
-  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
-  setCurrentDbClient(client, ownerId);
-  cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  const bind = ({ db, drizzle }: Awaited<ReturnType<typeof open>>) => {
+    const client = createDbClientForHandle({ db, drizzle, dispose: async () => { db.close(); } });
+    setCurrentDbClient(client, ownerId);
+    return client;
+  };
+  let opened = await open();
+  let client = bind(opened);
+  const close = async () => { clearCurrentDbClient(client); await client.dispose(); };
+  cleanup.after(close);
 
   const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#33aa66' } }).png().toBuffer();
   const siGuide = readFixture('guides/tokenhub-si-image-v1.json');
@@ -182,7 +189,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     projection.setOwner(ownerId, 'cn', organizationId, 1);
     await projection.getStatus();
     installHostByokMediaRuntime({
-      directory: () => projection.readMedia(),
+      directory: () => projection.peekMedia(),
+      waitForDirectory: async () => { await projection.readMedia(); },
       refresh: () => projection.refreshMedia(),
       disableOverrides: () => ({ disabledModels: Object.fromEntries([...disabled].map(id => [`${providerId}:${id}`, true])) }),
     });
@@ -203,8 +211,15 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     await projection.refreshMedia();
   };
   const removeSnapshot = () => { stored = null; };
-  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart: start, removeSnapshot,
-    reads: () => reads, opened };
+  const restart = async () => {
+    await close();
+    opened = await open();
+    client = bind(opened);
+    resetExecutableMediaModelCache();
+    await start();
+  };
+  return { call, avatar, state, get projection() { return projection; }, disabled, rotate, pause, restart, removeSnapshot,
+    reads: () => reads, get opened() { return opened; }, profileDir };
 }
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
@@ -283,15 +298,15 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   assert.equal(rejected.ok, false, JSON.stringify(rejected));
   assert.ok(f.reads() > before, '401 rereads the BYOK snapshot instead of syncing the directory');
   assert.deepEqual(f.state.enterprisePosts.map(post => post.authorization), ['Bearer member-key-1']);
-  assert.equal(f.projection.readMedia()?.connections[0]?.credential.apiKey, 'member-key-2');
+  assert.equal((await f.projection.readMedia())?.connections[0]?.credential.apiKey, 'member-key-2');
 
   f.removeSnapshot();
   await f.projection.refreshMedia();
-  assert.equal(f.projection.readMedia(), null);
+  assert.equal(await f.projection.readMedia(), null);
   assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
 });
 
-test('a paused enterprise model takes no new tasks after a refresh or a restart, and its earlier video stays queryable', async t => {
+test('a paused enterprise model only takes paid recovery after a refresh or a restart', async t => {
   const f = await fixture(t, { video: true });
   const videoBody = { content: [{ type: 'text', text: '灯塔' }], resolution: '480P', duration: 5, ratio: '16:9' };
   const submitted = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
@@ -304,7 +319,7 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
   await f.pause([videoModel]);
   for (const phase of ['refresh', 'restart'] as const) {
     if (phase === 'restart') await f.restart();
-    assert.equal(f.projection.readMedia()?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
+    assert.equal((await f.projection.readMedia())?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
     assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
     const listed = await f.call({ action: 'list_models' });
     assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);
@@ -315,6 +330,10 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
       const refused = await f.call(request);
       assert.equal(refused.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refused)}`);
     }
+    const restore = { action: 'prepare', capability: 'video.generate', modelId: videoModel,
+      sourceInvocationId: String(submitted.invocation_id) } as const;
+    const refusedRecovery = await f.call({ ...restore, sourceInvocationId: String(preparedBeforePause.invocation_id) });
+    assert.equal(refusedRecovery.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refusedRecovery)}`);
     const refusedRequest = await f.call({ action: 'request', invocationId: String(preparedBeforePause.invocation_id), body: videoBody });
     assert.equal(refusedRequest.errorCode, 'MODEL_PAUSED', `${phase}: ${JSON.stringify(refusedRequest)}`);
     assert.equal(f.state.enterprisePosts.length, 1, phase);
@@ -325,5 +344,97 @@ test('a paused enterprise model takes no new tasks after a refresh or a restart,
     assert.equal(polled.status, 'pending', phase);
     assert.equal(f.state.taskPolls.length, polls + 1, phase);
     assert.equal(f.state.taskPolls.at(-1)?.authorization, 'Bearer member-key-1', phase);
+
+    const recovered = await f.call(restore);
+    assert.equal(recovered.ok, true, `${phase}: ${JSON.stringify(recovered)}`);
+    assert.equal(recovered.status, 'pending', phase);
+    assert.equal(recovered.next_action, 'poll', phase);
+    assert.equal(recovered.source_invocation_id, restore.sourceInvocationId, phase);
+    assert.notEqual(recovered.invocation_id, restore.sourceInvocationId, phase);
+    const recoveredPoll = await f.call({ action: 'poll', invocationId: String(recovered.invocation_id) });
+    assert.equal(recoveredPoll.status, 'pending', `${phase}: ${JSON.stringify(recoveredPoll)}`);
+    assert.equal(f.state.taskPolls.length, polls + 2, phase);
+    assert.deepEqual(f.state.taskPolls.at(-1), f.state.taskPolls.at(-2), phase);
+    assert.equal(f.state.enterprisePosts.length, 1, phase);
   }
+});
+
+test('a paid enterprise video task stays pollable and recoverable after sign-out and sign-in bumps session generation', async t => {
+  const f = await fixture(t, { video: true });
+  const videoBody = { content: [{ type: 'text', text: '海岸线' }], resolution: '480P', duration: 5, ratio: '16:9' };
+  const submitted = await f.call({ action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  const invocationId = String(submitted.invocation_id);
+  const pending = await f.call({ action: 'request', invocationId, body: videoBody });
+  assert.equal(pending.ok, true, JSON.stringify(pending));
+  assert.equal(pending.status, 'pending', JSON.stringify(pending));
+
+  const connectionBeforeReauth = await resolveProviderHttpConnection(providerId, videoModel, 'video.generate', 'pi');
+  assert.ok(connectionBeforeReauth);
+
+  configureHostOwner({ userDataDir: f.profileDir, ownerId: null });
+  clearModelVisibilityMirror();
+  configureHostOwner({ userDataDir: f.profileDir, ownerId });
+  const nextStamp = getActiveDataOwnerPushStamp();
+  assert.equal(syncModelVisibilityMirrorForOwner({}, nextStamp, nextStamp, isAppSessionBoundaryPending(), () => {}), true);
+  f.projection.setOwner(ownerId, 'cn', organizationId, nextStamp.ownerGeneration);
+  await f.projection.getStatus();
+
+  assert.throws(() => connectionBeforeReauth.assertCurrent(), /CONNECTION_CHANGED/);
+  const connectionAfterReauth = await resolveProviderHttpConnection(providerId, videoModel, 'video.generate', 'pi');
+  assert.ok(connectionAfterReauth);
+  assert.equal(connectionAfterReauth.revision, connectionBeforeReauth.revision);
+
+  const polled = await f.call({ action: 'poll', invocationId });
+  assert.equal(polled.ok, true, JSON.stringify(polled));
+  assert.equal(polled.status, 'pending', JSON.stringify(polled));
+  assert.equal(f.state.taskPolls.length, 1);
+
+  const recovered = await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  });
+  assert.equal(recovered.ok, true, JSON.stringify(recovered));
+  assert.equal(recovered.status, 'pending', JSON.stringify(recovered));
+  assert.equal(recovered.next_action, 'poll', JSON.stringify(recovered));
+
+  const row = f.opened.db.prepare('SELECT guide_json FROM media_invocations WHERE id = ?').get(invocationId) as { guide_json: string };
+  const parsedGuide = JSON.parse(row.guide_json) as { binding: { connectionRevision: string } };
+  const legacySameAccount = 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
+    providerId, 1, connectionAfterReauth.baseUrl, `cloud:${ownerId}:7`, organizationId,
+  ])).digest('hex');
+  parsedGuide.binding.connectionRevision = legacySameAccount;
+  f.opened.db.prepare('UPDATE media_invocations SET guide_json = ? WHERE id = ?').run(JSON.stringify(parsedGuide), invocationId);
+
+  const legacyPoll = await f.call({ action: 'poll', invocationId });
+  assert.equal(legacyPoll.ok, true, JSON.stringify(legacyPoll));
+  assert.equal(legacyPoll.status, 'pending', JSON.stringify(legacyPoll));
+
+  const legacyRecovered = await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  });
+  assert.equal(legacyRecovered.ok, true, JSON.stringify(legacyRecovered));
+  assert.equal(legacyRecovered.status, 'pending', JSON.stringify(legacyRecovered));
+  assert.equal(legacyRecovered.next_action, 'poll', JSON.stringify(legacyRecovered));
+
+  const legacyOtherAccount = 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
+    providerId, 1, connectionAfterReauth.baseUrl, 'cloud:other-owner:7', organizationId,
+  ])).digest('hex');
+  parsedGuide.binding.connectionRevision = legacyOtherAccount;
+  f.opened.db.prepare('UPDATE media_invocations SET guide_json = ? WHERE id = ?').run(JSON.stringify(parsedGuide), invocationId);
+  assert.equal((await f.call({ action: 'poll', invocationId })).errorCode, 'CONNECTION_CHANGED');
+  assert.equal((await f.call({
+    action: 'prepare',
+    capability: 'video.generate',
+    providerId,
+    modelId: videoModel,
+    sourceInvocationId: invocationId,
+  })).errorCode, 'RECOVERY_TARGET_MISMATCH');
 });

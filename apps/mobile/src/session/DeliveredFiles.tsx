@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
 import { Share } from 'lucide-react-native';
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
@@ -11,10 +12,15 @@ import { useMessageHistoryActive } from './messageHistoryActivity';
 import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia';
 import { nativeFileShare } from './nativeFileShare';
 
-export function DeliveredFiles({ files, open, resolve }: {
+const THUMBNAIL_SIZE = 36;
+
+const isImage = (file: PayloadToolFile) => attachmentPreviewKind(file.name || file.title) === 'image';
+
+export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   files: PayloadToolFile[];
   open?: (file: PayloadToolFile) => void;
   resolve?: ResolveRemoteMediaFn;
+  renderThumbnail: (file: PayloadToolFile, size: number, fallback: ReactNode) => ReactNode;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -59,6 +65,7 @@ export function DeliveredFiles({ files, open, resolve }: {
     }
   }, [failureText, focused]);
   const visible = expanded ? files : files.slice(0, 5);
+  const hasImages = files.some(isImage);
   const batch = files.length > 1 && resolve;
   const zip = batch && (!nativeFileShare() || files.length > 20);
   const label = t('files.browser.shareAll') + ' (' + files.length + ')' + (zip ? ' · ZIP' : '');
@@ -66,10 +73,13 @@ export function DeliveredFiles({ files, open, resolve }: {
     {visible.map((file, index) => {
       const name = file.name || file.title;
       const detail = [file.title !== name ? name : name.split('.').pop()?.toUpperCase(), formatRemoteMediaSize(file.size ?? 0)].filter(Boolean).join(' · ');
+      const icon = <FileTypeIcon name={name} color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />;
       return <View key={file.url} style={[styles.row, { borderColor: colors.border, borderTopWidth: index ? StyleSheet.hairlineWidth : 0 }]}>
         <MessageContentOpenButton testID="message.delivery.open" accessibilityLabel={file.title}
           onPress={open ? () => open(file) : undefined} style={styles.file}>
-          <FileTypeIcon name={name} color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+          <View style={hasImages && styles.thumbnail}>
+            {isImage(file) ? renderThumbnail(file, THUMBNAIL_SIZE, icon) : icon}
+          </View>
           <View style={styles.caption}>
             <Text numberOfLines={2} style={[styles.name, { color: colors.textPrimary }]}>{file.title}</Text>
             <Text numberOfLines={1} style={[styles.detail, { color: colors.textSecondary }]}>{detail}</Text>
@@ -99,11 +109,12 @@ export function DeliveredFiles({ files, open, resolve }: {
 const styles = StyleSheet.create({
   group: { alignSelf: 'stretch', maxWidth: 440, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container, paddingHorizontal: spacing.md },
   row: { flexDirection: 'row', alignItems: 'center' },
-  file: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingVertical: spacing.sm, gap: spacing.sm },
-  caption: { flex: 1, gap: 2 },
+  file: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 48, paddingVertical: spacing.xs, gap: spacing.sm },
+  thumbnail: { width: THUMBNAIL_SIZE, height: THUMBNAIL_SIZE, alignItems: 'center', justifyContent: 'center' },
+  caption: { flex: 1 },
   name: { fontSize: typeScale.body, fontWeight: fontWeight.medium, lineHeight: lineHeight.body },
   detail: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   status: { paddingVertical: spacing.sm, textAlign: 'center' },
   share: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  action: { flexDirection: 'row', minHeight: 46, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
+  action: { flexDirection: 'row', minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
 });

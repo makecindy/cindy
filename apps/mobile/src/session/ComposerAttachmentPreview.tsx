@@ -41,6 +41,9 @@ export function ComposerAttachmentPreview({
 
     return {
       id, name, mimeType, mediaKind, image: localImages.get(id),
+      resolveForShare: kind === "audio" && source && !resolveServerMedia && resolveRemoteMedia && !isDirectPreviewableMediaUrl(source)
+        ? signal => resolveRemoteMedia({ kind: "file", url: toRemoteAttachmentUrl(source), previewable: false }, { front: true, signal })
+        : undefined,
       resolve: async (signal, forceRefresh, videoCompat) => {
         if (resolveServerMedia) {
           const item = await resolveServerMedia(id, signal);
@@ -66,6 +69,6 @@ export function ComposerAttachmentPreview({
   const only = items.length === 1 ? items[0] : null;
   if (only && only.mediaKind !== "image" && only.mediaKind !== "video")
     return <><RemoteAttachmentPreview key={only.id} name={only.name} mediaKind={only.mediaKind}
-      resolve={only.resolve} onClose={onClose} /></>;
+      resolve={only.resolve} resolveForShare={only.resolveForShare} onClose={onClose} /></>;
   return <RemoteAttachmentGallery items={items} selectedId={selectedId} annotation={annotation} onClose={onClose} />;
 }

@@ -1,0 +1,341 @@
+import { createHash } from 'node:crypto';
+import type { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
+import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
+import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
+import { hasLiveClaudeQuotaWindow } from '../../../../../desktop/src/shared/claudeSubscriptionUsage.js';
+import type { SubscriptionAccountConfig, SubscriptionPoolConfig,
+  SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+
+type Check = () => void;
+export type SubscriptionAccountUsageInput = Parameters<typeof providerGroupMemberUsageState>[0];
+
+export const SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS = 30_000;
+export const SUBSCRIPTION_ACCOUNT_FACTS_FAILURE_TTL_MS = 3_000;
+export const SUBSCRIPTION_ACCOUNT_FACTS_UNREACHABLE_MAX_MS = 60_000;
+export const SUBSCRIPTION_ACCOUNT_REJECTED_CREDENTIALS_CAP = 8;
+
+export interface HostSubscriptionAccountFacts {
+  authenticated: boolean;
+  unavailable?: boolean;
+  signingIn?: boolean;
+  accountKey?: string;
+  identity?: string;
+  usage?: SubscriptionAccountUsageInput;
+  models?: readonly string[];
+}
+
+export interface SubscriptionAccountAuthRead {
+  authenticated: boolean;
+  identity?: string;
+  accountKey?: string;
+  longLivedToken?: boolean;
+  credential?: string;
+  plan?: string;
+}
+
+export type SubscriptionAccountChangeReason = 'login' | 'logout' | 'account-switch' | 'quota-reset' | 'token-invalidated';
+
+export interface SubscriptionAccountChange {
+  provider: SubscriptionProvider;
+  accountId: string | null;
+  reason: SubscriptionAccountChangeReason;
+}
+
+export interface SubscriptionAccountFactsReaders {
+  pool(provider: SubscriptionProvider): SubscriptionPoolConfig | null;
+  defaultBound(provider: SubscriptionProvider): boolean;
+  signingIn(provider: SubscriptionProvider, accountId: string): boolean;
+  readAuth(provider: SubscriptionProvider, accountId: string, options: { force: boolean }): Promise<SubscriptionAccountAuthRead>;
+  readUsage(provider: SubscriptionProvider, accountId: string): Promise<SubscriptionAccountUsageInput | undefined>;
+  readModels(accountId: string, accountKey: string): Promise<readonly string[] | undefined>;
+  unreachable(error: unknown): boolean;
+}
+
+export interface SubscriptionAccountFactsOwner {
+  owner(): string;
+  held(): boolean;
+  holdGeneration(): number;
+  now?(): number;
+}
+
+export interface HostSubscriptionAccountFactsSource {
+  facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostSubscriptionAccountFacts | null>;
+  known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
+  invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
+  rejectCredential(provider: SubscriptionProvider, accountId: string, failure: { owner: string; token?: string }): void;
+  onAccountChange(listener: (change: SubscriptionAccountChange) => void): () => void;
+  close(): void;
+}
+
+type Settled = Omit<HostSubscriptionAccountFacts, 'signingIn' | 'usage' | 'models' | 'unavailable'>;
+
+interface Stamp { owner: string; hold: number; epoch: number; account: number }
+
+interface Entry {
+  facts: Omit<HostSubscriptionAccountFacts, 'signingIn'>;
+  at: number;
+  ttl: number;
+  retryDelayMs?: number;
+  usageAt?: number;
+  usageRetryAt?: number;
+  credential?: string;
+  plan?: string;
+  stamp: Stamp;
+}
+
+export const subscriptionCredentialFingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
+
+const sameIdentity = (left: string | undefined, right: string) => left?.trim().toLowerCase() === right.toLowerCase();
+
+export function settleSubscriptionAccountAuth(
+  provider: SubscriptionProvider,
+  account: SubscriptionAccountConfig | undefined,
+  read: SubscriptionAccountAuthRead,
+): Settled {
+  const linked = account?.linkedLogin;
+  const expected = linked?.identity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
+  let identity = read.identity?.trim() || undefined;
+  let authenticated = read.authenticated;
+  if (provider === 'anthropic' && authenticated && read.longLivedToken && !identity)
+    identity = account?.reloginIdentity ?? account?.lastConfirmedIdentity;
+  if (expected && (!authenticated || !sameIdentity(identity, expected))) return { authenticated: false, identity: expected };
+  if (provider === 'anthropic') {
+    if (!authenticated && !identity && account?.lastConfirmedIdentity) identity = account.lastConfirmedIdentity;
+    if (authenticated && read.longLivedToken && account?.longLivedToken?.verification === 'mismatch') authenticated = false;
+  }
+  const accountKey = provider === 'openai' && authenticated && identity ? read.accountKey : undefined;
+  if (linked?.accountKey && authenticated && accountKey !== linked.accountKey) return { authenticated: false, identity: linked.identity };
+  return { authenticated, ...(identity ? { identity } : {}), ...(accountKey ? { accountKey } : {}) };
+}
+
+export function settleSubscriptionAccountPlan(
+  provider: SubscriptionProvider,
+  account: SubscriptionAccountConfig | undefined,
+  read: SubscriptionAccountAuthRead,
+): string | undefined {
+  if (provider === 'anthropic' && read.authenticated && read.longLivedToken && !read.identity?.trim())
+    return read.plan ?? account?.longLivedToken?.plan;
+  return read.plan;
+}
+
+function unavailableReader(): never {
+  throwIpcError('PRECONDITION_FAILED', 'Subscription account facts are unavailable');
+}
+
+export function createHostSubscriptionAccountFacts(
+  readers: SubscriptionAccountFactsReaders,
+  scope: SubscriptionAccountFactsOwner,
+): HostSubscriptionAccountFactsSource {
+  const cache = new Map<string, Entry>();
+  const flights = new Map<string, { stamp: Stamp; promise: Promise<Entry | null> }>();
+  const accounts = new Map<string, number>();
+  const rejected = new Map<string, Set<string>>();
+  const rejectedUntil = new Map<string, number>();
+  const confirmed = new Map<string, string>();
+  const listeners = new Set<(change: SubscriptionAccountChange) => void>();
+  const now = () => scope.now?.() ?? Date.now();
+  let closed = false;
+  let epoch = 0;
+  let seen = { owner: scope.owner(), hold: scope.holdGeneration() };
+  const keyOf = (provider: SubscriptionProvider, accountId: string) => `${provider}:${accountId}`;
+
+  const reset = () => { epoch++; cache.clear(); flights.clear(); };
+  const sync = () => {
+    const owner = scope.owner();
+    const hold = scope.holdGeneration();
+    if (owner !== seen.owner) { rejected.clear(); rejectedUntil.clear(); confirmed.clear(); }
+    if (owner !== seen.owner || hold !== seen.hold) { reset(); seen = { owner, hold }; }
+    return owner;
+  };
+  const live = () => {
+    if (closed) unavailableReader();
+    sync();
+    if (scope.held()) { reset(); unavailableReader(); }
+  };
+  const stampOf = (key: string): Stamp => ({ owner: seen.owner, hold: seen.hold, epoch, account: accounts.get(key) ?? 0 });
+  const current = (key: string, stamp: Stamp) => !closed && !scope.held() && scope.owner() === stamp.owner
+    && scope.holdGeneration() === stamp.hold && epoch === stamp.epoch && (accounts.get(key) ?? 0) === stamp.account;
+  const emit = (change: SubscriptionAccountChange) => {
+    for (const listener of [...listeners]) {
+      try { listener(change); } catch { }
+    }
+  };
+
+  async function read(provider: SubscriptionProvider, accountId: string, key: string, stamp: Stamp): Promise<Entry | null> {
+    const prev = cache.get(key);
+    const account = readers.pool(provider)?.accounts.find(entry => entry.id === accountId);
+    if (accountId !== 'default' && !account) return null;
+    if (accountId === 'default' && !readers.defaultBound(provider))
+      return { facts: { authenticated: false }, at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp };
+    try {
+      const expected = account?.linkedLogin?.identity ?? (provider === 'anthropic' ? account?.reloginIdentity : undefined);
+      const raw = await readers.readAuth(provider, accountId, { force: !!expected });
+      if (!current(key, stamp)) return null;
+      let auth = settleSubscriptionAccountAuth(provider, account, raw);
+      const plan = settleSubscriptionAccountPlan(provider, account, raw);
+      const refused = rejected.get(key);
+      const signedOut = { authenticated: false, ...(auth.identity ? { identity: auth.identity } : {}) };
+      const windowEnd = rejectedUntil.get(key) ?? 0;
+      const windowed = auth.authenticated && windowEnd > now();
+      if (windowed) auth = signedOut;
+      else if (provider === 'openai' && auth.authenticated && refused) {
+        if (raw.credential === undefined) throw new Error('The rejected credential could not be read');
+        if (refused.has(raw.credential)) auth = signedOut;
+        else rejected.delete(key);
+      }
+      const same = !!prev && prev.facts.identity === auth.identity
+        && (provider !== 'openai' || (!!auth.accountKey && prev.facts.accountKey === auth.accountKey));
+      const known = same ? prev : undefined;
+      let usage = known?.facts.usage;
+      let usageAt = known?.usageAt;
+      let usageRetryAt = known?.usageRetryAt;
+      const reuse = !!known && ((usageRetryAt ?? 0) > now()
+        || (usageAt !== undefined && now() - usageAt < SUBSCRIPTION_USAGE_TTL_MS));
+      if (auth.authenticated && !reuse) {
+        const value = await readers.readUsage(provider, accountId).catch(() => undefined);
+        if (!current(key, stamp)) return null;
+        if (value && !(provider === 'anthropic' && value.claudeUsage === null)) {
+          usage = value;
+          usageAt = now();
+          usageRetryAt = undefined;
+        } else if (provider === 'anthropic') {
+          usageRetryAt = now() + SUBSCRIPTION_USAGE_TTL_MS;
+          if (value && !(plan === known?.plan && hasLiveClaudeQuotaWindow(usage?.claudeUsage, now()))) {
+            usage = undefined;
+            usageAt = undefined;
+          }
+        }
+      }
+      let models = known?.facts.models;
+      if (provider === 'openai' && auth.authenticated && auth.accountKey) {
+        models = await readers.readModels(accountId, auth.accountKey).catch(() => undefined) ?? models;
+        if (!current(key, stamp)) return null;
+      }
+      const facts = {
+        ...auth,
+        ...(auth.authenticated && usage ? { usage } : {}),
+        ...(auth.authenticated && models ? { models } : {}),
+      };
+      const at = now();
+      return { facts, at, ttl: windowed ? Math.min(SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, windowEnd - at) : SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp,
+        ...(auth.authenticated && raw.credential ? { credential: raw.credential } : {}),
+        ...(auth.authenticated && plan ? { plan } : {}),
+        ...(auth.authenticated && usageAt !== undefined ? { usageAt } : {}),
+        ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}) };
+    } catch (error) {
+      if (!current(key, stamp)) return null;
+      const identity = (provider === 'anthropic' ? account?.reloginIdentity ?? account?.lastConfirmedIdentity : undefined)
+        ?? (prev && (prev.facts.authenticated || prev.facts.unavailable) ? prev.facts.identity : undefined);
+      const retryDelayMs = provider === 'openai' && readers.unreachable(error)
+        ? Math.min(SUBSCRIPTION_ACCOUNT_FACTS_UNREACHABLE_MAX_MS,
+          prev?.retryDelayMs ? 2 * prev.retryDelayMs : SUBSCRIPTION_ACCOUNT_FACTS_FAILURE_TTL_MS)
+        : undefined;
+      return {
+        facts: { authenticated: false, unavailable: true, ...(identity ? { identity } : {}) },
+        at: now(), ttl: retryDelayMs ?? SUBSCRIPTION_ACCOUNT_FACTS_FAILURE_TTL_MS, stamp,
+        ...(retryDelayMs !== undefined ? { retryDelayMs } : {}),
+      };
+    }
+  }
+
+  function settle(provider: SubscriptionProvider, accountId: string, key: string, entry: Entry): void {
+    cache.set(key, entry);
+    const mark = entry.facts.authenticated
+      ? provider === 'openai' ? entry.facts.accountKey : entry.facts.identity?.trim().toLowerCase() || undefined
+      : undefined;
+    if (!mark) return;
+    const last = confirmed.get(key);
+    confirmed.set(key, mark);
+    if (last !== undefined && last !== mark) emit({ provider, accountId, reason: 'account-switch' });
+  }
+
+  function flight(provider: SubscriptionProvider, accountId: string, key: string): { stamp: Stamp; promise: Promise<Entry | null> } {
+    const pending = flights.get(key);
+    if (pending && current(key, pending.stamp)) return pending;
+    const stamp = stampOf(key);
+    const promise = read(provider, accountId, key, stamp).then(entry => {
+      if (entry && current(key, stamp)) settle(provider, accountId, key, entry);
+      return entry;
+    });
+    const next = { stamp, promise };
+    flights.set(key, next);
+    void promise.finally(() => { if (flights.get(key) === next) flights.delete(key); }).catch(() => {});
+    return next;
+  }
+
+  const withSigningIn = (provider: SubscriptionProvider, accountId: string, facts: Omit<HostSubscriptionAccountFacts, 'signingIn'>) =>
+    readers.signingIn(provider, accountId) ? { ...facts, signingIn: true } : { ...facts };
+
+  return {
+    async facts(provider, accountId, check) {
+      check();
+      live();
+      const key = keyOf(provider, accountId);
+      if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
+      if (readers.signingIn(provider, accountId)) {
+        const cached = cache.get(key);
+        return { ...(cached && current(key, cached.stamp) ? cached.facts : { authenticated: false }), signingIn: true };
+      }
+      const cached = cache.get(key);
+      if (cached && current(key, cached.stamp) && now() - cached.at < cached.ttl) return withSigningIn(provider, accountId, cached.facts);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const { stamp, promise } = flight(provider, accountId, key);
+        const entry = await promise;
+        check();
+        live();
+        if (current(key, stamp)) return entry ? withSigningIn(provider, accountId, entry.facts) : null;
+      }
+      return { authenticated: false, unavailable: true };
+    },
+    known(provider, accountId) {
+      if (closed || scope.held() || scope.owner() !== seen.owner || scope.holdGeneration() !== seen.hold) return null;
+      if (accountId === 'default' && !readers.defaultBound(provider)) return withSigningIn(provider, accountId, { authenticated: false });
+      const key = keyOf(provider, accountId);
+      const cached = cache.get(key);
+      return cached && current(key, cached.stamp) ? withSigningIn(provider, accountId, cached.facts) : null;
+    },
+    invalidate(provider, accountId, reason) {
+      if (closed) return;
+      const prefix = `${provider}:`;
+      const keys = accountId !== null ? [keyOf(provider, accountId)]
+        : [...new Set([...cache.keys(), ...flights.keys(), ...accounts.keys()])].filter(key => key.startsWith(prefix));
+      for (const key of keys) {
+        accounts.set(key, (accounts.get(key) ?? 0) + 1);
+        cache.delete(key);
+        flights.delete(key);
+        if (reason === 'login') rejectedUntil.delete(key);
+      }
+      if (accountId === null) epoch++;
+      emit({ provider, accountId, reason });
+    },
+    rejectCredential(provider, accountId, { owner, token }) {
+      if (closed || sync() !== owner) return;
+      const key = keyOf(provider, accountId);
+      const cached = cache.get(key);
+      const live = cached && current(key, cached.stamp) ? cached : undefined;
+      const credential = token !== undefined ? subscriptionCredentialFingerprint(token) : live?.credential;
+      if (provider === 'openai' && credential) rejected.set(key, new Set([...(rejected.get(key) ?? []), credential].slice(-SUBSCRIPTION_ACCOUNT_REJECTED_CREDENTIALS_CAP)));
+      else rejectedUntil.set(key, now() + SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS);
+      accounts.set(key, (accounts.get(key) ?? 0) + 1);
+      flights.delete(key);
+      if (live) {
+        cache.set(key, { facts: { authenticated: false, ...(live.facts.identity ? { identity: live.facts.identity } : {}) },
+          at: now(), ttl: SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, stamp: stampOf(key), ...(live.credential ? { credential: live.credential } : {}) });
+      } else cache.delete(key);
+      emit({ provider, accountId, reason: 'token-invalidated' });
+    },
+    onAccountChange(listener) {
+      if (closed) return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    close() {
+      closed = true;
+      reset();
+      rejected.clear();
+      rejectedUntil.clear();
+      confirmed.clear();
+      listeners.clear();
+    },
+  };
+}

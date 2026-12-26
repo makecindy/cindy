@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readInputDeliveryClientIds } from "../inputDelivery.js";
+import { readInputDeliveryClientIds, remoteInputRefusal } from "../inputDelivery.js";
 
 describe("optional input delivery receipt requests", () => {
   it("leaves legacy callers unchanged and preserves original client IDs", () => {
@@ -21,5 +21,20 @@ describe("optional input delivery receipt requests", () => {
       expect(() => readInputDeliveryClientIds({ deliveryClientIds })).toThrow();
     }
     expect(readInputDeliveryClientIds({ deliveryClientIds: [] })).toEqual([]);
+  });
+});
+
+describe("refusals the other computer returns before accepting input", () => {
+  it("names the plugin engine Lead-only refusal and nothing else under PERMISSION_DENIED", () => {
+    expect(remoteInputRefusal("[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer"))
+      .toBe("pluginEngineLeadOnly");
+    for (const message of [
+      "[PERMISSION_DENIED] Access revoked",
+      "[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer.",
+      "[PERMISSION_DENIED] Plugin engine input requires the Worker Lead computer (retry)",
+      "Plugin engine input requires the Worker Lead computer",
+    ]) {
+      expect(remoteInputRefusal(message)).toBeUndefined();
+    }
   });
 });

@@ -13,25 +13,18 @@ export interface PetTarget {
   anchor?: HTMLElement | null;
 }
 
-export function ComposerPetSlot({ scope, children, ...target }: PetTarget & {
-  scope: string | null;
-  children(active: boolean): ReactNode;
-}) {
+export function ComposerPetSlot({ scope, ...target }: PetTarget & { scope: string | null }) {
   const entry = useComposerPet();
   const revision = entry?.ghost.approval.state === 'approved' ? entry.ghost.approval.revision : null;
   const key = entry && scope && revision ? JSON.stringify([scope, entry.instanceId, revision]) : null;
-  const [ready, setReady] = useState<string | null>(null);
-  return <>
-    {children(!!key && ready === key)}
-    {entry && key && <Suspense fallback={null}>
-      <ComposerPet key={key} {...entry} {...target} onReady={value => setReady(value ? key : null)} />
-    </Suspense>}
-  </>;
+  if (!entry || !key) return null;
+  return <Suspense fallback={null}>
+    <ComposerPet key={key} {...entry} {...target} />
+  </Suspense>;
 }
 
 type InputTarget = Pick<PetTarget, 'editor' | 'anchor'>;
 const InputContext = createContext<((target: InputTarget | null) => void) | null>(null);
-const ReadyContext = createContext(false);
 
 export function TaskComposerPet({ scope, activity, children }: {
   scope: string | null; activity: PetActivity; children: ReactNode;
@@ -39,22 +32,20 @@ export function TaskComposerPet({ scope, activity, children }: {
   const [input, setInput] = useState<InputTarget | null>(null);
   const entry = useComposerPet();
   const enabled = usePluginUiRegions().composer && scope && entry;
-  return <ComposerPetSlot scope={enabled ? scope : null} activity={activity} {...input}>
-    {active => <InputContext.Provider value={enabled ? setInput : null}>
-      <ReadyContext.Provider value={active}>{children}</ReadyContext.Provider>
-    </InputContext.Provider>}
-  </ComposerPetSlot>;
+  return <>
+    <InputContext.Provider value={enabled ? setInput : null}>{children}</InputContext.Provider>
+    <ComposerPetSlot scope={enabled ? scope : null} activity={activity} {...input} />
+  </>;
 }
 
-export function TaskPetInput({ anchor, editor, children }: {
-  anchor: RefObject<HTMLElement | null>; editor: Editor | null; children(active: boolean): ReactNode;
+export function TaskPetInput({ anchor, editor }: {
+  anchor: RefObject<HTMLElement | null>; editor: Editor | null;
 }) {
   const register = useContext(InputContext);
-  const active = useContext(ReadyContext);
   useEffect(() => {
     if (!register) return;
     register({ editor, anchor: anchor.current });
     return () => register(null);
   }, [register, editor, anchor]);
-  return children(active);
+  return null;
 }

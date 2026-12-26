@@ -22,6 +22,7 @@ export interface ProviderVideoConnection {
   baseUrl: string;
   headers: Record<string, string>;
   revision: string;
+  matchesRevision?(persistedRevision: string): boolean;
   imageProtocol?: 'gemini';
   requestModelId?: string;
   onAuthRejected?(failure: { status: number; body: string }): Promise<unknown>;

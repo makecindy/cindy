@@ -45,7 +45,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(pluginMarketIpcError(Object.assign(new Error('secret'), { code: 'PLUGIN_MARKET_ENDPOINT_UNSUPPORTED', statusCode: 404 }))).toBeNull();
     expect(pluginMarketIpcError(new Error('secret'))).toBeNull();
 
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(26);
     const invokeStart = registerSource.indexOf('async function invokePluginMarket');
     const invokeEnd = registerSource.indexOf('\n}\n\n/** 注册 renderer', invokeStart);
     expect(registerSource.slice(invokeStart, invokeEnd)).toContain('pluginMarketIpcError(error)');
@@ -55,9 +55,11 @@ describe('Plugin Market IPC error boundary', () => {
   it('refuses the local review handlers only when attached to a Host', () => {
     expect(bootstrapSource).toContain('registerPluginMarketIpc({ hostAttached: hostClientMode });');
     for (const channel of [
+      'plugin-market:author-installations',
       'plugin-market:review-target',
       'plugin-market:reviews',
       'plugin-market:reviews:v2',
+      'plugin-market:reviews:v3',
       'plugin-market:my-review',
     ]) {
       const start = registerSource.indexOf(`ipcMain.handle('${channel}'`);

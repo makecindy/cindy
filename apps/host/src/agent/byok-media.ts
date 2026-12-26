@@ -1,26 +1,30 @@
 import { isModelDisabled, isProviderDisabled, type MediaCapability, type ModelDisableOverrides } from '@cindy/model-providers';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { supportsMediaCapability } from '../../../desktop/src/main/cindy-media/mediaCapabilities.js';
 import { configureProviderMediaRuntime, type ProviderMediaRuntimeModel } from '../../../desktop/src/main/cindy-media/providerMediaRuntime.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { normalizeByokInferenceBase } from '../../../desktop/src/main/model-access/byokCredentials.js';
 import {
   byokMediaGuideScope,
+  byokMediaOwnerScope,
   byokMediaRuntimeModels,
   isByokMediaModelPaused,
   resolveByokMediaConnection,
+  type ByokMediaOwnerScope,
   type ByokMediaSource,
 } from '../../../desktop/src/main/model-access/byokMedia.js';
 import type { HostByokMediaDirectory } from './byok-projection.js';
 
 export interface HostByokMediaPorts {
   directory(): HostByokMediaDirectory | null;
+  waitForDirectory(): Promise<void>;
   refresh(): Promise<void>;
-  ownerScope?(): string | null;
+  ownerScope?(): ByokMediaOwnerScope | null;
   disableOverrides?(): ModelDisableOverrides;
 }
 
 export interface HostEnterpriseMedia {
+  waitForDirectory(): Promise<void>;
   models(capabilities?: readonly MediaCapability[]): ProviderMediaRuntimeModel[];
   findModel(providerId: string | undefined, modelId: string): ProviderMediaRuntimeModel | undefined;
   paused(providerId: string | undefined, modelId: string): boolean;
@@ -33,7 +37,9 @@ export function hostEnterpriseMedia(): HostEnterpriseMedia | null {
 }
 
 export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnterpriseMedia {
-  const ownerScope = () => ports.ownerScope ? ports.ownerScope() : isAppSessionBoundaryPending() ? null : activeOwnerScopeKey();
+  const ownerScope = () => ports.ownerScope
+    ? ports.ownerScope()
+    : byokMediaOwnerScope(getActiveAppSession(), isAppSessionBoundaryPending());
   const disableOverrides = () => ports.disableOverrides ? ports.disableOverrides() : readModelDisableOverrides();
   const connection = (providerId: string) => ports.directory()?.connections.find(entry => entry.provider.id === providerId);
   const source: ByokMediaSource = {
@@ -79,6 +85,6 @@ export function installHostByokMediaRuntime(ports: HostByokMediaPorts): HostEnte
     listExecutableGuideModels: () => models(),
     invoke: async () => { throw new Error('Host provider media only runs enterprise models through their official Guide'); },
   });
-  installed = { models, findModel, paused };
+  installed = { waitForDirectory: () => ports.waitForDirectory(), models, findModel, paused };
   return installed;
 }

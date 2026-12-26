@@ -1871,4 +1871,70 @@ describe('ExternalChromeBackend external link handoff', () => {
     expect(afterDispose.errorCode).toBe('BROWSER_RUNTIME_UNAVAILABLE');
     expect(handoff.ensure).toHaveBeenCalledTimes(ensureBeforeDispose);
   });
+
+  it('disposes the previous linkHandoff before starting a replacement runtime and re-ensures it afterward', async () => {
+    const events: string[] = [];
+    let running = true;
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'stop') {
+          running = false;
+          events.push('stop-initial');
+          return { ok: true, action: 'stop', status: 200, data: { stopped: true } };
+        }
+        return { ok: true, action: req.action, status: 200, data: { running } };
+      }),
+      dispose: vi.fn(),
+    };
+    const replacementRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'start') {
+          running = true;
+          events.push('start-replacement');
+        }
+        return { ok: true, action: req.action, status: 200, data: { running } };
+      }),
+      dispose: vi.fn(),
+    };
+    const handoff = {
+      ensure: vi.fn(() => {
+        events.push('handoff-ensure');
+      }),
+      dispose: vi.fn(() => {
+        events.push('handoff-dispose');
+      }),
+    };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? replacementRuntime : initialRuntime),
+      createProxyAuth: () => ({ start: vi.fn(async () => {}), dispose: vi.fn(async () => {}) }),
+      isBrowserGone: vi.fn(async () => !running),
+      createLinkHandoff: () => handoff,
+    });
+    const adoptedBackend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      cdpHttpUrl: 'http://127.0.0.1:18800',
+      managedUserDataDir: '/managed/browser/Cindy/user-data',
+      createRuntime: () => replacementRuntime,
+      closeAdoptedBrowser: vi.fn(async () => {
+        running = false;
+        events.push('close-adopted');
+        return true;
+      }),
+      isBrowserGone: vi.fn(async () => !running),
+      createLinkHandoff: () => handoff,
+    });
+
+    events.length = 0;
+    const adoptedStart = await adoptedBackend.call({ action: 'start' });
+    expect(adoptedStart.ok).toBe(true);
+    expect(events).toEqual(['close-adopted', 'handoff-dispose', 'start-replacement', 'handoff-ensure']);
+
+    running = false;
+    const directStart = await backend.call({ action: 'start' });
+    expect(directStart.ok).toBe(true);
+    running = true;
+    events.length = 0;
+    const switchedStart = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(switchedStart.ok).toBe(true);
+    expect(events).toEqual(['stop-initial', 'handoff-dispose', 'start-replacement', 'handoff-ensure']);
+  });
 });

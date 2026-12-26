@@ -71,6 +71,22 @@ describe('guest adoption files', () => {
     expect(fs.readFileSync(owner('project-icons.json'), 'utf8')).toBe('guest-icons');
   });
 
+  it('adopts read-only files such as Git objects', async () => {
+    const userData = root();
+    const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);
+    const owner = (...parts: string[]) => ownerScopedPath(userData, 'owner-a', ...parts);
+    const objectPath = guest('bots', 'cindy-default', 'workspace', '.git', 'objects', 'ab', 'cdef');
+    write(objectPath, 'git-object');
+    fs.chmodSync(objectPath, 0o444);
+
+    await copyGuestOwnerFiles(userData, 'local-v1', 'owner-a', { projects: false, memory: false, partners: true });
+
+    const copied = owner('bots', 'cindy-default', 'workspace', '.git', 'objects', 'ab', 'cdef');
+    expect(fs.readFileSync(copied, 'utf8')).toBe('git-object');
+    expect(fs.statSync(copied).mode & 0o200).not.toBe(0);
+    expect(fs.statSync(objectPath).mode & 0o777).toBe(0o444);
+  });
+
   it('undoes only the files it copied when the adoption is abandoned', async () => {
     const userData = root();
     const guest = (...parts: string[]) => ownerScopedPath(userData, 'local-v1', ...parts);

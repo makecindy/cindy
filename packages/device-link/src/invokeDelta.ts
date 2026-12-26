@@ -14,6 +14,7 @@ export type InvokeResultPatch =
 export const INVOKE_DELTA_CHANNELS: ReadonlySet<string> = new Set([
   'local-db:sessions:list',
   'maker:remote-resources:list',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'ghosts:composer-list',
 ]);

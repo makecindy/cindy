@@ -1,0 +1,1142 @@
+[
+ {
+  "raw": "",
+  "expect": {
+   "raw": "",
+   "kind": "unknown",
+   "id": "unknown",
+   "family": "unknown",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "unknown",
+  "expect": {
+   "raw": "unknown",
+   "kind": "unknown",
+   "id": "unknown",
+   "family": "unknown",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "other",
+  "expect": {
+   "raw": "other",
+   "kind": "custom",
+   "id": "other",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "byok",
+  "expect": {
+   "raw": "byok",
+   "kind": "byok",
+   "id": "byok",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "auto",
+  "expect": {
+   "raw": "auto",
+   "kind": "model",
+   "id": "xd/auto",
+   "name": "Auto",
+   "family": "cindy",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "xd/auto",
+  "expect": {
+   "raw": "xd/auto",
+   "kind": "model",
+   "id": "xd/auto",
+   "name": "Auto",
+   "family": "mixed",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "openrouter/auto",
+  "expect": {
+   "raw": "openrouter/auto",
+   "kind": "model",
+   "id": "xd/auto",
+   "name": "Auto",
+   "family": "mixed",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "cindy/auto-review",
+  "expect": {
+   "raw": "cindy/auto-review",
+   "kind": "model",
+   "id": "cindy/auto-review",
+   "name": "Cindy Auto Review",
+   "family": "cindy",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "byok-acme/claude-opus-5-5",
+  "expect": {
+   "raw": "byok-acme/claude-opus-5-5",
+   "kind": "private",
+   "id": "byok-acme/claude-opus-5-5",
+   "family": "anthropic",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "byok-acme/my-private-model",
+  "expect": {
+   "raw": "byok-acme/my-private-model",
+   "kind": "private",
+   "id": "byok-acme/my-private-model",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "claude-opus-5.5",
+  "expect": {
+   "raw": "claude-opus-5.5",
+   "kind": "model",
+   "id": "anthropic/claude-opus-5-5",
+   "name": "Opus 5.5",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "claude-opus-5-5[1m]",
+  "expect": {
+   "raw": "claude-opus-5-5[1m]",
+   "kind": "model",
+   "id": "anthropic/claude-opus-5-5",
+   "name": "Opus 5.5",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "anthropic/claude-opus-5-5",
+  "expect": {
+   "raw": "anthropic/claude-opus-5-5",
+   "kind": "model",
+   "id": "anthropic/claude-opus-5-5",
+   "name": "Opus 5.5",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "us.anthropic.claude-opus-5-5-20260101-v1:0",
+  "expect": {
+   "raw": "us.anthropic.claude-opus-5-5-20260101-v1:0",
+   "kind": "model",
+   "id": "anthropic/claude-opus-5-5",
+   "name": "Opus 5.5",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "claude-sonnet-5-high",
+  "expect": {
+   "raw": "claude-sonnet-5-high",
+   "kind": "model",
+   "id": "anthropic/claude-sonnet-5",
+   "name": "Sonnet 5",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "claude-fable-5-2",
+  "expect": {
+   "raw": "claude-fable-5-2",
+   "kind": "model",
+   "id": "anthropic/claude-fable-5-2",
+   "name": "Fable 5.2",
+   "family": "anthropic",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "gpt-6.2-sol",
+  "expect": {
+   "raw": "gpt-6.2-sol",
+   "kind": "model",
+   "id": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "openai/gpt-6.2-sol-xhigh",
+  "expect": {
+   "raw": "openai/gpt-6.2-sol-xhigh",
+   "kind": "model",
+   "id": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "codex/gpt-6.2-sol",
+  "expect": {
+   "raw": "codex/gpt-6.2-sol",
+   "kind": "model",
+   "id": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "chatgpt/gpt-6.2-sol",
+  "expect": {
+   "raw": "chatgpt/gpt-6.2-sol",
+   "kind": "model",
+   "id": "openai/gpt-6.2-sol",
+   "name": "GPT-6.2 Sol",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "codex-auto-review",
+  "expect": {
+   "raw": "codex-auto-review",
+   "kind": "model",
+   "id": "codex-auto-review",
+   "name": "Codex Auto Review",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "o3-mini",
+  "expect": {
+   "raw": "o3-mini",
+   "kind": "model",
+   "id": "o3-mini",
+   "family": "openai",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "gemini-4-neon-xhigh",
+  "expect": {
+   "raw": "gemini-4-neon-xhigh",
+   "kind": "model",
+   "id": "google/gemini-4-neon",
+   "name": "Gemini 4 Neon",
+   "family": "google",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "google/gemini-4-neon",
+  "expect": {
+   "raw": "google/gemini-4-neon",
+   "kind": "model",
+   "id": "google/gemini-4-neon",
+   "name": "Gemini 4 Neon",
+   "family": "google",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "gemma-4-27b",
+  "expect": {
+   "raw": "gemma-4-27b",
+   "kind": "model",
+   "id": "gemma-4-27b",
+   "family": "google",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "deepseek-v4.1-flash",
+  "expect": {
+   "raw": "deepseek-v4.1-flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "expect": {
+   "raw": "deepseek-ai/DeepSeek-V4.1-Flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "deepseek-v4-1-flash-1017",
+  "expect": {
+   "raw": "deepseek-v4-1-flash-1017",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "accounts/fireworks/models/deepseek-v4p1-flash",
+  "expect": {
+   "raw": "accounts/fireworks/models/deepseek-v4p1-flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+  "expect": {
+   "raw": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "qwen3.8-max",
+  "expect": {
+   "raw": "qwen3.8-max",
+   "kind": "model",
+   "id": "qwen/qwen3.8-max",
+   "name": "Qwen 3.8 Max",
+   "family": "qwen",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "qwen/qwen3.8-max-thinking",
+  "expect": {
+   "raw": "qwen/qwen3.8-max-thinking",
+   "kind": "model",
+   "id": "qwen/qwen3.8-max",
+   "name": "Qwen 3.8 Max",
+   "family": "qwen",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "qwen3p8-max",
+  "expect": {
+   "raw": "qwen3p8-max",
+   "kind": "model",
+   "id": "qwen/qwen3.8-max",
+   "name": "Qwen 3.8 Max",
+   "family": "qwen",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "Qwen3.8 Omni Flash",
+  "expect": {
+   "raw": "Qwen3.8 Omni Flash",
+   "kind": "model",
+   "id": "Qwen3.8 Omni Flash",
+   "family": "qwen",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "qwen3.8-omni-flash",
+  "expect": {
+   "raw": "qwen3.8-omni-flash",
+   "kind": "model",
+   "id": "alibaba/qwen3.8-omni-flash",
+   "name": "Qwen 3.8 Omni Flash",
+   "family": "qwen",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "glm-5.3",
+  "expect": {
+   "raw": "glm-5.3",
+   "kind": "model",
+   "id": "z-ai/glm-5.3",
+   "name": "GLM-5.3",
+   "family": "glm",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "zai-org/GLM-5.3",
+  "expect": {
+   "raw": "zai-org/GLM-5.3",
+   "kind": "model",
+   "id": "z-ai/glm-5.3",
+   "name": "GLM-5.3",
+   "family": "glm",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "glm-5-3-flash-260828",
+  "expect": {
+   "raw": "glm-5-3-flash-260828",
+   "kind": "model",
+   "id": "z-ai/glm-5.3-flash",
+   "name": "GLM-5.3-Flash",
+   "family": "glm",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "iflytek-maas/xopglm53",
+  "expect": {
+   "raw": "iflytek-maas/xopglm53",
+   "kind": "model",
+   "id": "iflytek-maas/xopglm53",
+   "name": "GLM-5.3",
+   "family": "glm",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "xopglm53",
+  "expect": {
+   "raw": "xopglm53",
+   "kind": "model",
+   "id": "iflytek-maas/xopglm53",
+   "name": "GLM-5.3",
+   "family": "glm",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "kimi-k3.1-pro",
+  "expect": {
+   "raw": "kimi-k3.1-pro",
+   "kind": "model",
+   "id": "kimi-k3.1-pro",
+   "family": "kimi",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "k3.1-pro",
+  "expect": {
+   "raw": "k3.1-pro",
+   "kind": "model",
+   "id": "k3.1-pro",
+   "family": "kimi",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "moonshotai/kimi-k3.1-pro",
+  "expect": {
+   "raw": "moonshotai/kimi-k3.1-pro",
+   "kind": "model",
+   "id": "moonshotai/kimi-k3.1-pro",
+   "family": "kimi",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "iflytek-maas/xopkimik26",
+  "expect": {
+   "raw": "iflytek-maas/xopkimik26",
+   "kind": "model",
+   "id": "iflytek-maas/xopkimik26",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "minimax-m3.1-flash",
+  "expect": {
+   "raw": "minimax-m3.1-flash",
+   "kind": "model",
+   "id": "minimaxai/minimax-m3.1-flash",
+   "name": "MiniMax-M3.1-Flash",
+   "family": "minimax",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "MiniMax-M3.1-Flash",
+  "expect": {
+   "raw": "MiniMax-M3.1-Flash",
+   "kind": "model",
+   "id": "minimaxai/minimax-m3.1-flash",
+   "name": "MiniMax-M3.1-Flash",
+   "family": "minimax",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "grok-4.7-fast",
+  "expect": {
+   "raw": "grok-4.7-fast",
+   "kind": "model",
+   "id": "xai/grok-4.7",
+   "name": "Grok 4.7",
+   "family": "xai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "x-ai/grok-4.7",
+  "expect": {
+   "raw": "x-ai/grok-4.7",
+   "kind": "model",
+   "id": "xai/grok-4.7",
+   "name": "Grok 4.7",
+   "family": "xai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "xai/grok-4.7-fast-free",
+  "expect": {
+   "raw": "xai/grok-4.7-fast-free",
+   "kind": "model",
+   "id": "xai/grok-4.7",
+   "name": "Grok 4.7",
+   "family": "xai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "meta.llama4-maverick-17b-instruct-v1:0",
+  "expect": {
+   "raw": "meta.llama4-maverick-17b-instruct-v1:0",
+   "kind": "model",
+   "id": "meta.llama4-maverick-17b-instruct-v1:0",
+   "name": "Llama 4 Maverick 17B Instruct",
+   "family": "meta",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "meta-llama/llama-4-maverick",
+  "expect": {
+   "raw": "meta-llama/llama-4-maverick",
+   "kind": "model",
+   "id": "meta-llama/llama-4-maverick",
+   "name": "Llama 4 Maverick",
+   "family": "meta",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "muse-spark-open",
+  "expect": {
+   "raw": "muse-spark-open",
+   "kind": "model",
+   "id": "muse-spark-open",
+   "family": "meta",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "amazon.nova-pro-v1:0",
+  "expect": {
+   "raw": "amazon.nova-pro-v1:0",
+   "kind": "model",
+   "id": "amazon.nova-pro-v1:0",
+   "name": "Nova Pro",
+   "family": "amazon",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "nova-2-lite",
+  "expect": {
+   "raw": "nova-2-lite",
+   "kind": "model",
+   "id": "amazon/nova-2-lite",
+   "name": "Nova 2 Lite",
+   "family": "amazon",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "nemotron-3.5-super-vl",
+  "expect": {
+   "raw": "nemotron-3.5-super-vl",
+   "kind": "model",
+   "id": "nvidia/nemotron-3.5-super-vl",
+   "name": "Nemotron 3.5 Super VL 120B A12B",
+   "family": "nvidia",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "expect": {
+   "raw": "nvidia/nemotron-3.5-lightning-30b-a3b",
+   "kind": "model",
+   "id": "nvidia/nemotron-3.5-lightning-30b-a3b",
+   "name": "Nemotron 3.5 Lightning 30B",
+   "family": "nvidia",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "gpt-oss:20b",
+  "expect": {
+   "raw": "gpt-oss:20b",
+   "kind": "model",
+   "id": "gpt-oss:20b",
+   "family": "openai",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "gpt-oss-20b",
+  "expect": {
+   "raw": "gpt-oss-20b",
+   "kind": "model",
+   "id": "gpt-oss-20b",
+   "family": "openai",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "ant-ling/Ling-3.1-flash",
+  "expect": {
+   "raw": "ant-ling/Ling-3.1-flash",
+   "kind": "model",
+   "id": "inclusionai/ling-3.1-flash",
+   "name": "Ling 3.1 Flash",
+   "family": "ling",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "inclusionai/ling-3.0-flash-fin-free",
+  "expect": {
+   "raw": "inclusionai/ling-3.0-flash-fin-free",
+   "kind": "model",
+   "id": "ling-3.0-flash-fin-free",
+   "name": "Ling 3.0 Flash Fin Free",
+   "family": "ling",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "ring-1t",
+  "expect": {
+   "raw": "ring-1t",
+   "kind": "model",
+   "id": "ring-1t",
+   "family": "ling",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "longcat-flash-chat",
+  "expect": {
+   "raw": "longcat-flash-chat",
+   "kind": "model",
+   "id": "longcat-flash-chat",
+   "family": "longcat",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "meituan/longcat-flash-thinking",
+  "expect": {
+   "raw": "meituan/longcat-flash-thinking",
+   "kind": "model",
+   "id": "meituan/longcat-flash-thinking",
+   "family": "longcat",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "iflytek-maas/spark-x2.6-4b",
+  "expect": {
+   "raw": "iflytek-maas/spark-x2.6-4b",
+   "kind": "model",
+   "id": "iflytek-maas/spark-x2.6-4b",
+   "name": "Spark-X2.6-4B",
+   "family": "iflytek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "iflytek-maas/xoppaddleocrv16",
+  "expect": {
+   "raw": "iflytek-maas/xoppaddleocrv16",
+   "kind": "model",
+   "id": "iflytek-maas/xoppaddleocrv16",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "iflytek-maas/xophunyuanocr",
+  "expect": {
+   "raw": "iflytek-maas/xophunyuanocr",
+   "kind": "model",
+   "id": "iflytek-maas/xophunyuanocr",
+   "family": "hunyuan",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "hunyuan-t2",
+  "expect": {
+   "raw": "hunyuan-t2",
+   "kind": "model",
+   "id": "hunyuan-t2",
+   "family": "hunyuan",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "hy4-turbo",
+  "expect": {
+   "raw": "hy4-turbo",
+   "kind": "model",
+   "id": "hy4-turbo",
+   "family": "hunyuan",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "doubao-seed-2-pro",
+  "expect": {
+   "raw": "doubao-seed-2-pro",
+   "kind": "model",
+   "id": "doubao-seed-2-pro",
+   "family": "seed",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "seed-2.5-pro",
+  "expect": {
+   "raw": "seed-2.5-pro",
+   "kind": "model",
+   "id": "seed-2.5-pro",
+   "family": "seed",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "mistral-large-3",
+  "expect": {
+   "raw": "mistral-large-3",
+   "kind": "model",
+   "id": "mistral/mistral-large-3",
+   "name": "Mistral Large 3",
+   "family": "mistral",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "devstral-2",
+  "expect": {
+   "raw": "devstral-2",
+   "kind": "model",
+   "id": "mistral/devstral-2",
+   "name": "Devstral 2",
+   "family": "mistral",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "command-a-03-2025",
+  "expect": {
+   "raw": "command-a-03-2025",
+   "kind": "model",
+   "id": "command-a-03-2025",
+   "family": "cohere",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "step-3",
+  "expect": {
+   "raw": "step-3",
+   "kind": "model",
+   "id": "step-3",
+   "family": "stepfun",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "phi-5",
+  "expect": {
+   "raw": "phi-5",
+   "kind": "model",
+   "id": "phi-5",
+   "family": "microsoft",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "granite-4-micro",
+  "expect": {
+   "raw": "granite-4-micro",
+   "kind": "model",
+   "id": "granite-4-micro",
+   "family": "ibm",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "sonar-pro",
+  "expect": {
+   "raw": "sonar-pro",
+   "kind": "model",
+   "id": "sonar-pro",
+   "family": "perplexity",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "yi-lightning",
+  "expect": {
+   "raw": "yi-lightning",
+   "kind": "model",
+   "id": "yi-lightning",
+   "family": "yi",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "baichuan-5",
+  "expect": {
+   "raw": "baichuan-5",
+   "kind": "model",
+   "id": "baichuan-5",
+   "family": "baichuan",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "workers-ai/@cf/meta/llama-4-scout",
+  "expect": {
+   "raw": "workers-ai/@cf/meta/llama-4-scout",
+   "kind": "model",
+   "id": "meta/llama-4-scout",
+   "name": "Llama 4 Scout 17B Instruct",
+   "family": "meta",
+   "known": true,
+   "match": "public"
+  }
+ },
+ {
+  "raw": "siliconflow-cn/deepseek-v4.1-flash",
+  "expect": {
+   "raw": "siliconflow-cn/deepseek-v4.1-flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "vllm/my-finetune",
+  "expect": {
+   "raw": "vllm/my-finetune",
+   "kind": "model",
+   "id": "vllm/my-finetune",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "my-custom-model",
+  "expect": {
+   "raw": "my-custom-model",
+   "kind": "model",
+   "id": "my-custom-model",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "MY-CUSTOM-MODEL",
+  "expect": {
+   "raw": "MY-CUSTOM-MODEL",
+   "kind": "model",
+   "id": "MY-CUSTOM-MODEL",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "text-embedding-3-small",
+  "expect": {
+   "raw": "text-embedding-3-small",
+   "kind": "model",
+   "id": "text-embedding-3-small",
+   "name": "Text Embedding 3 Small",
+   "family": "openai",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "voyage/voyage-4",
+  "expect": {
+   "raw": "voyage/voyage-4",
+   "kind": "model",
+   "id": "voyage/voyage-4",
+   "name": "Voyage 4",
+   "family": "other",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "gemini-embedding-2-preview",
+  "expect": {
+   "raw": "gemini-embedding-2-preview",
+   "kind": "model",
+   "id": "gemini-embedding-2-preview",
+   "name": "Gemini Embedding 2 Preview",
+   "family": "google",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "deepseek-v4.1-flash",
+  "options": {
+   "source": "preset:magpie",
+   "familyHint": "qwen"
+  },
+  "expect": {
+   "raw": "deepseek-v4.1-flash",
+   "kind": "model",
+   "id": "aliyun-bailian-token-plan/deepseek-v4.1-flash",
+   "name": "DeepSeek V4.1 Flash",
+   "family": "deepseek",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "my-gateway-alias",
+  "options": {
+   "source": "preset:magpie",
+   "familyHint": "qwen"
+  },
+  "expect": {
+   "raw": "my-gateway-alias",
+   "kind": "model",
+   "id": "my-gateway-alias",
+   "family": "qwen",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "claude-opus-5-5",
+  "options": {
+   "familyHint": "mixed"
+  },
+  "expect": {
+   "raw": "claude-opus-5-5",
+   "kind": "model",
+   "id": "anthropic/claude-opus-5-5",
+   "name": "Opus 5.5",
+   "family": "mixed",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "auto",
+  "options": {
+   "familyHint": "mixed"
+  },
+  "expect": {
+   "raw": "auto",
+   "kind": "model",
+   "id": "xd/auto",
+   "name": "Auto",
+   "family": "cindy",
+   "known": true,
+   "match": "catalog"
+  }
+ },
+ {
+  "raw": "other",
+  "options": {
+   "source": "preset:longcat"
+  },
+  "expect": {
+   "raw": "other",
+   "kind": "custom",
+   "id": "other",
+   "family": "longcat",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "other",
+  "options": {
+   "familyHint": "anthropic"
+  },
+  "expect": {
+   "raw": "other",
+   "kind": "custom",
+   "id": "other",
+   "family": "anthropic",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "byok",
+  "options": {
+   "familyHint": "openai"
+  },
+  "expect": {
+   "raw": "byok",
+   "kind": "byok",
+   "id": "byok",
+   "family": "openai",
+   "known": false,
+   "match": "none"
+  }
+ },
+ {
+  "raw": "my-longcat-alias",
+  "options": {
+   "source": "preset:longcat"
+  },
+  "expect": {
+   "raw": "my-longcat-alias",
+   "kind": "model",
+   "id": "my-longcat-alias",
+   "family": "longcat",
+   "known": false,
+   "match": "family"
+  }
+ },
+ {
+  "raw": "my-custom-model",
+  "options": {
+   "familyHint": "not-a-family"
+  },
+  "expect": {
+   "raw": "my-custom-model",
+   "kind": "model",
+   "id": "my-custom-model",
+   "family": "other",
+   "known": false,
+   "match": "none"
+  }
+ }
+]

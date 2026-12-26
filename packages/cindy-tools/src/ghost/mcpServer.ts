@@ -14,6 +14,7 @@ import type {
   CindyGhostsMcpDeps,
   CindyHostConnectionId,
   CindyMediaCapability,
+  GhostRosterFormatResult,
   GhostRosterItem,
   GhostRosterOptions,
   GhostRosterRank,
@@ -399,8 +400,8 @@ function fitColdRosterRows(rows: readonly { line: string }[], budget: number) {
   return { included, length, notice };
 }
 
-export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
-  if (!items.length) return "";
+export function formatGhostRosterWithMeta(items: readonly GhostRosterItem[], options?: GhostRosterOptions): GhostRosterFormatResult {
+  if (!items.length) return { text: "", fullCount: 0, shortCount: 0, omittedCount: 0 };
   const ordered = orderedRosterItems(items, options);
   const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
   const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
@@ -449,7 +450,16 @@ export function formatGhostRoster(items: readonly GhostRosterItem[], options?: G
     short.push({ item, line });
   }
   const lines = (rows: typeof full) => rows.sort((a, b) => compareRosterIds(a.item, b.item)).map(row => row.line);
-  return [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n");
+  return {
+    text: [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n"),
+    fullCount: full.length,
+    shortCount: short.length,
+    omittedCount: cold.length - included,
+  };
+}
+
+export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
+  return formatGhostRosterWithMeta(items, options).text;
 }
 
 export function buildGhostRosterPrompt(
@@ -1968,7 +1978,7 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "deliver_files",
     {
-      description: "交付文件到当前 Cindy 对话，手机可预览或保存。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
+      description: "交付文件到当前 Cindy 对话，手机可预览或保存。只是给用户看的图片用 media 的 import_image 放进正文。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
       inputSchema: { files: z.array(z.object({
         path: z.string().min(1).max(32768),
         title: z.string().max(160).optional(),

@@ -19,6 +19,8 @@ import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSess
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
+import { clearOrcaManualInterruptTestingState, isKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt';
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
@@ -31,6 +33,7 @@ import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
+import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
 import { readRecycleRecord } from '../recycleJournal';
@@ -52,7 +55,20 @@ const failure = vi.hoisted(() => ({
   onRemove: null as ((args: readonly string[], cwd: string) => void) | null,
   onWithdrawBranch: null as ((args: readonly string[], cwd: string) => void) | null,
   hideHookCommand: false,
+  createWorktreeOverride: null as ((...args: unknown[]) => unknown) | null,
 }));
+vi.mock('../WorktreeManager', async (load) => {
+  const actual = await load<typeof import('../WorktreeManager')>();
+  return {
+    ...actual,
+    createWorktree: (...args: Parameters<typeof actual.createWorktree>) => {
+      if (failure.createWorktreeOverride) {
+        return failure.createWorktreeOverride(...args) as ReturnType<typeof actual.createWorktree>;
+      }
+      return actual.createWorktree(...args);
+    },
+  };
+});
 vi.mock('../gitExec', async (load) => {
   const actual = await load<typeof import('../gitExec')>();
   return { ...actual, gitExec: (...args: Parameters<typeof actual.gitExec>) => {
@@ -107,7 +123,7 @@ async function initProject() {
   return { id, repo };
 }
 
-async function reserve() {
+async function reserve(onCheckout?: (sessionId: string) => void) {
   const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
@@ -123,7 +139,7 @@ async function reserve() {
   expect(await fs.readdir(meta.path)).toEqual(['.git']);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   const opts = { workingDir: meta.path, agentKind: request.agentKind } as CreateSessionOptions;
-  await prepareProjectCheckout(id, opts, guard);
+  await prepareProjectCheckout(id, opts, guard, onCheckout);
   expect(opts.readOnlyTools).toBe(true);
   const snapshot = opts.imProjectQuery?.snapshot;
   if (!snapshot) throw new Error('Missing project snapshot');
@@ -141,7 +157,8 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
-  const { id, repo, meta, head, snapshot, request, options } = await reserve();
+  const onCheckout = vi.fn((id: string) => expect(getForRead(id)?.pendingCommit).toBeUndefined());
+  const { id, repo, meta, head, snapshot, request, options } = await reserve(onCheckout);
   expect(await createWorktree(request, options)).toMatchObject({ ok: true, meta: { generation: meta.generation } });
   await fs.writeFile(path.join(repo, 'project.txt'), 'new contents');
   git(repo, 'commit', '-qam', 'moved');
@@ -149,7 +166,9 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(result.items[0].text).toBe('original');
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  expect(onCheckout).not.toHaveBeenCalled();
   await snapshot.activate(new AbortController().signal);
+  expect(onCheckout).toHaveBeenCalledExactlyOnceWith(id);
   expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
   expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
@@ -288,6 +307,104 @@ it('refuses to resume or activate a modified reservation and leaves the replacem
   expect((await createWorktree(request, options)).ok).toBe(false);
   expect(getForRead(id)?.generation).toBe(meta.generation);
   expect(await fs.readFile(marker, 'utf8')).toBe('replacement');
+  expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
+}, 30_000);
+
+it('preserves sanitized git summary and incomplete checkout warning when createWorktree returns ok:false', async () => {
+  const { id, meta, request } = await reserve();
+  const secretPath = path.join(meta.baseRepo, 'private-dir', 'secret.txt');
+  const rawError = {
+    kind: 'unknown' as const,
+    message: '操作失败',
+    rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_supersecret123`,
+  };
+  failure.createWorktreeOverride = async () => ({ ok: false, error: rawError });
+  try {
+    const opts = { workingDir: meta.path, agentKind: request.agentKind, reviewMode: true } as CreateSessionOptions;
+    let caught: unknown;
+    try {
+      await prepareProjectCheckout(id, opts, guard);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('fatal: unable to read sha1 file');
+    expect(message).toContain('隔离工作区未完整检出');
+    expect(message).toContain('请勿在该目录继续修改代码');
+    expect(message).not.toContain(secretPath);
+    expect(message).not.toContain('ghp_supersecret123');
+    await checkReservation(meta);
+    expect(getForRead(id)?.generation).toBe(meta.generation);
+  } finally {
+    failure.createWorktreeOverride = null;
+  }
+}, 30_000);
+
+it('preserves built-in hints when formatting incomplete checkout errors', async () => {
+  const { id, meta, request } = await reserve();
+  const cases = [
+    {
+      error: {
+        kind: 'git-not-installed' as const,
+        message: '未检测到 git 命令',
+        hint: '请先安装 git(https://git-scm.com/downloads)后重试',
+      },
+    },
+    {
+      error: {
+        kind: 'lfs-error' as const,
+        message: 'LFS 操作失败',
+        hint: '请检查 git-lfs 安装与认证(git lfs install / git lfs pull)',
+      },
+    },
+    {
+      error: {
+        kind: 'permission-denied' as const,
+        message: '文件或目录权限不足或被占用',
+        hint: '请关闭可能占用文件的程序(编辑器/终端/杀毒软件)后重试',
+      },
+    },
+  ];
+  try {
+    for (const { error } of cases) {
+      failure.createWorktreeOverride = async () => ({ ok: false, error });
+      const opts = { workingDir: meta.path, agentKind: request.agentKind, reviewMode: true } as CreateSessionOptions;
+      await expect(prepareProjectCheckout(id, opts, guard)).rejects.toThrow(error.hint);
+    }
+  } finally {
+    failure.createWorktreeOverride = null;
+  }
+}, 30_000);
+
+it('surfaces timeout reason and incomplete checkout warning when git worktree add times out', async () => {
+  const { id, repo, meta, snapshot } = await reserve();
+  failure.onAdd = () => {
+    throw new GitExecError({
+      args: ['worktree', 'add', '-b', meta.branch, meta.path, meta.pendingCommit!],
+      exitCode: null,
+      stdout: '',
+      stderr: 'timed out after 120000ms; process tree terminated',
+      timedOut: true,
+    });
+  };
+  try {
+    let caught: unknown;
+    try {
+      await snapshot.activate(new AbortController().signal);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain('隔离工作区未完整检出');
+    expect(message).toContain('超时');
+    expect(message).toContain('timed out after 120000ms');
+  } finally {
+    failure.onAdd = null;
+  }
+  await checkReservation(meta);
+  expect(getForRead(id)?.generation).toBe(meta.generation);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
 }, 30_000);
 
@@ -804,6 +921,8 @@ async function withOwnedWorkerReceiver<T>(
       else running.delete(id);
     });
   } finally {
+    resetSessionFlagRegistryForTesting();
+    clearOrcaManualInterruptTestingState();
     clearCurrentDbClient(client);
     sqlite.close();
   }
@@ -1011,6 +1130,44 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
   } finally {
     load.mockRestore();
     trusted.mockRestore();
+  }
+}, 30_000);
+
+it('reports sanitized git summary and hint when remote worker full checkout fails', async () => {
+  const source = await reserve();
+  const open: OpenOwnedWorker = {
+    sessionId: 'remote-checkout-fails', workerId: 'worker-checkout-fails', teamId: 'team', leadSessionId: 'lead',
+    action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, title: 'Worker',
+    lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  const secretPath = path.join(source.repo, 'private', 'secret.txt');
+  failure.createWorktreeOverride = async (...args: unknown[]) => {
+    const options = args[1] as { onRollbackConfirmed?: () => void } | undefined;
+    options?.onRollbackConfirmed?.();
+    return {
+      ok: false,
+      error: {
+        kind: 'unknown',
+        message: '操作失败',
+        rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_remote_secret`,
+        hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      },
+    };
+  };
+  try {
+    await withOwnedWorkerReceiver(async (receive) => {
+      const receipt = await receive(open);
+      expect(receipt).toMatchObject({
+        state: 'abandoned',
+        creationFailure: expect.stringContaining('fatal: unable to read sha1 file of <path>'),
+      });
+      const failureText = (receipt as { creationFailure?: string }).creationFailure ?? '';
+      expect(failureText).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+      expect(failureText).not.toContain(secretPath);
+      expect(failureText).not.toContain('ghp_remote_secret');
+    });
+  } finally {
+    failure.createWorktreeOverride = null;
   }
 }, 30_000);
 
@@ -1439,4 +1596,27 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
+}, 30_000);
+
+it('clears remote Worker identity after an owned Worker is archived and detached from its Lead', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'detached-owned-worker', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    expect(reply.state).toBe('ready');
+    const account = captureDesktopOwnedWorkerAccount();
+    markKnownOrcaWorkerSession(identity.sessionId);
+    notePersistedOrcaWorkerSession(identity.sessionId, true, account.client);
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(true);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
+
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead, orca_role AS role FROM sessions WHERE id=?').get(identity.sessionId))
+      .toEqual({ status: 'archived', lead: null, role: null });
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
+  });
 }, 30_000);

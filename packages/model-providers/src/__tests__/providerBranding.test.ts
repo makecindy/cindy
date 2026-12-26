@@ -159,6 +159,12 @@ describe('provider branding', () => {
     expect(modelBrand({ id: 'minimaximal-m4' })).toBeUndefined();
   });
 
+  it('keeps bare Seedream and Seedance media IDs under the ByteDance brand', () => {
+    for (const id of ['seedream-5', 'seedance-2.0', 'doubao-seed-2.1-lite']) {
+      expect(modelBrand({ id }), id).toEqual({ key: 'bytedance', label: 'ByteDance', logoKind: 'volcengine' });
+    }
+  });
+
   it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
     const cases = [
       ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
@@ -180,10 +186,11 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
   });
 
-  it('maps TokenHub media protocols to the Tencent Cloud mark and leaves unknown protocols unbranded', () => {
-    expect(mediaProtocolLogoKind('tokenhub-gn-image')).toBe('tencentcloud');
-    expect(mediaProtocolLogoKind('tokenhub-vega-videos-1-5-pro')).toBe('tencentcloud');
-    expect(mediaProtocolLogoKind('studio-video')).toBeUndefined();
+  it('maps TokenHub media protocols to the same marks as a personal TokenHub connection and leaves unknown protocols unbranded', () => {
+    expect(['gn-image', 'og-image', 'minimax-image', 'minimax-video-v2', 'minimax-tts', 'si-image', 'vega-videos', 'vega-videos-rtc', 'future']
+      .map(family => mediaProtocolLogoKind(`tokenhub-${family}`)))
+      .toEqual(['tencentcloud', 'tencentcloud', 'minimax', 'minimax', 'minimax', 'volcengine', 'tencentcloud', 'tencentcloud', 'tencentcloud']);
+    expect(mediaProtocolLogoKind('other-image')).toBeUndefined();
     expect(mediaProtocolLogoKind(undefined)).toBeUndefined();
   });
 });

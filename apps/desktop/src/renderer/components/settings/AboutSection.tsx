@@ -10,10 +10,15 @@ import {
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
-import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import {
+  checkForUpdateWithToast,
+  isSameVersionAppUpdate,
+  readyUpdateWarningKey,
+} from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -374,6 +379,52 @@ function AgentVersionRow({
   );
 }
 
+function EngineRootRow() {
+  const { t } = useTranslation();
+  const [root, setRoot] = useState('');
+  const [busy, setBusy] = useState(true);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.get().then(value => {
+      if (!disposed) setRoot(value);
+    }).catch(() => {
+      if (!disposed) toast.error(t('settings.about.storage.engineRootError'));
+    }).finally(() => { if (!disposed) setBusy(false); });
+    return () => { disposed = true; };
+  }, [api, t]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setRoot(await api[action]());
+    } catch {
+      toast.error(t('settings.about.storage.engineRootError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsBlock id={aboutSettings.engineRoot.targetId} className="p-0">
+      <SettingsRow wrap title={t(aboutSettings.engineRoot.titleKey)}
+        hint={<><span className="[overflow-wrap:anywhere]">{root || t('settings.about.storage.projectsRootDefault')}</span>
+          <br />{t(aboutSettings.engineRoot.descriptionKey)}</>}
+        trailing={<div className="flex flex-wrap gap-2">
+          <Button data-settings-search-action="Choose the local download folder for Claude Code and Codex"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
+            {t('settings.about.storage.projectsRootChoose')}
+          </Button>
+          {root && <Button data-settings-search-action="Restore the default local engine download folder"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('reset')}>
+            {t('settings.about.storage.projectsRootDefault')}
+          </Button>}
+        </div>}
+      />
+    </SettingsBlock>
+  );
+}
+
 export function AboutSection() {
   const { t } = useTranslation();
 
@@ -386,6 +437,7 @@ export function AboutSection() {
         )}
         <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
+        {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && <EngineRootRow />}
         <AgentVersionsRows />
         <DebugLogToggleRow />
         <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">
@@ -1251,7 +1303,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, progress } = useUpdateStatus();
+  const { status, version, errorCode, download } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1269,11 +1321,18 @@ function AppVersionRow({
   const isDownloading = status === 'downloading' || status === 'superseding';
   const isReady = status === 'ready';
   const isChecking = !isDownloading && (checking || status === 'checking');
-  const downloadingVersion = status === 'downloading' ? version : undefined;
+  const readyWarningKey = isReady ? readyUpdateWarningKey(errorCode) : undefined;
+  const isNativeBuildSwitch = isReady && !readyWarningKey && isSameVersionAppUpdate(version);
+  const downloadingVersion =
+    status === 'downloading' && !isSameVersionAppUpdate(version) ? version : undefined;
   const toastTargetVersion = status === 'superseding' ? undefined : version;
+  const downloadPercent =
+    download && typeof download.total === 'number' && download.total > 0
+      ? downloadPercentLabel(download.percent)
+      : null;
   const progressPercent =
-    typeof progress === 'number' && Number.isFinite(progress) && progress > 0 && progress < 100
-      ? Math.round(progress)
+    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
+      ? downloadPercent
       : null;
 
   const buttonLabel = isChecking
@@ -1282,19 +1341,25 @@ function AppVersionRow({
       ? progressPercent !== null
         ? t('settings.about.checkForUpdates.downloadingProgress', { progress: progressPercent })
         : t('settings.about.checkForUpdates.downloading')
-      : isReady
-        ? t('settings.about.checkForUpdates.ready')
-        : t('settings.about.checkForUpdates.button');
+      : isNativeBuildSwitch
+        ? t('update.banner.nativeBuildTitle')
+        : isReady
+          ? t('settings.about.checkForUpdates.ready')
+          : t('settings.about.checkForUpdates.button');
 
   const buttonTooltip = isDownloading
     ? downloadingVersion
       ? t('settings.about.checkForUpdates.downloadingTooltipVersion', { version: downloadingVersion })
       : t('settings.about.checkForUpdates.downloadingTooltip')
-    : isReady
-      ? version
-        ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
-        : t('settings.about.checkForUpdates.readyTooltip')
-      : t('settings.about.checkForUpdates.tooltip');
+    : isNativeBuildSwitch
+      ? t('update.banner.nativeBuildSubtitle')
+      : readyWarningKey
+        ? t(readyWarningKey)
+        : isReady
+          ? version
+            ? t('settings.about.checkForUpdates.readyTooltipVersion', { version })
+            : t('settings.about.checkForUpdates.readyTooltip')
+          : t('settings.about.checkForUpdates.tooltip');
 
   const handleCheck = async () => {
     if (!canCheckForUpdates || checkingRef.current) return;

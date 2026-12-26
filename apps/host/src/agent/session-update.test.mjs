@@ -53,6 +53,7 @@ import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
 import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
@@ -1508,6 +1509,22 @@ test('soft delete receipts settle through the Host and Device Link without repla
   });
 });
 
+test('Host reports a failed reset projection without exposing database details', async t => {
+  const f = await fixture(t);
+  const id = 'host-reset-projection';
+  await f.task(id);
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'fixture-route' }, 'fixture-model'), true);
+  const warn = t.mock.method(quiet, 'warn');
+  t.mock.method(f.database.drizzle, 'select', () => {
+    throw new Error('private database details');
+  }, { times: 1 });
+  f.selection.publishPendingSwitchCleared(id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['IM lane reset runtime projection failed', { code: 'RUNTIME_PROJECTION_FAILED' }],
+  ]);
+});
+
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
   const binding = { selection: { type: 'route', id: 'fixture' }, routeName: 'Fixture', autoSwitch: true };
   let projectedBinding = binding;
@@ -1702,10 +1719,44 @@ test('idle archive protects Slack Hook sessions with a desktop source at scan an
   await archivedTask(f, id, { status: 'active' });
   await f.database.drizzle.update(sessions).set({ lastActivityAt: 1, source: 'desktop', imChannel: null })
     .where(eq(sessions.id, id));
-  const guard = () => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, Date.now()]);
+  const guard = () => {
+    const now = Date.now();
+    return f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+  };
   assert.ok(await guard());
   await f.database.drizzle.update(sessions).set({ imChannel: 'slack' }).where(eq(sessions.id, id));
   const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
   assert.ok(row.attached);
   assert.ok(!await guard());
+});
+
+test('idle archive protects active snoozed sessions at scan and commit while allowing expired snoozes', async t => {
+  const f = await fixture(t);
+  const id = 'idle-snoozed';
+  await archivedTask(f, id, { status: 'active' });
+  const idle = { ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
+  const indefinite = Date.parse('9999-12-31T23:59:59.999Z');
+  const guard = now => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+
+  await f.database.drizzle.update(sessions)
+    .set({ lastActivityAt: 1, snoozedUntil: indefinite, snoozedAt: 100, userSendAt: 50, source: 'desktop' })
+    .where(eq(sessions.id, id));
+  const now = Date.now();
+  const indefiniteRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(indefiniteRow, { now, days: 7, protection: idle, busy: false }), 'snoozed');
+  assert.ok(!await guard(now));
+
+  await f.database.drizzle.update(sessions)
+    .set({ snoozedUntil: now + 60_000, snoozedAt: 100, userSendAt: null })
+    .where(eq(sessions.id, id));
+  const timedRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(timedRow, { now, days: 7, protection: idle, busy: false }), 'snoozed');
+  assert.ok(!await guard(now));
+
+  await f.database.drizzle.update(sessions)
+    .set({ snoozedUntil: now - 1, snoozedAt: 100, userSendAt: null })
+    .where(eq(sessions.id, id));
+  const expiredRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(expiredRow, { now, days: 7, protection: idle, busy: false }), null);
+  assert.ok(await guard(now));
 });

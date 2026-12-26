@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { groupExecutionVisualFixture } from '@/debug/groupExecutionVisualFixture';
 import { getRemoteResource } from '@/device-link/remoteResources';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -8,6 +8,7 @@ import {
   botGroupChatDataFromResource,
   botGroupErrorCode,
   botGroupMemberAvatar,
+  botGroupAvatarMembers,
   botGroupMemberLinks,
   createdBotGroupId,
   hasBotGroupCollection,
@@ -196,6 +197,13 @@ describe('parseBotGroupChatData', () => {
     expect(legacy.messages[0].canLock).toBe(true);
     expect(legacy.supportsTopicLockManagement).toBeUndefined();
     expect(parseBotGroupChatData(chatData({ supportsTopicLockManagement: 'true' }))?.supportsTopicLockManagement).toBeUndefined();
+
+    const renamable = { id: 'root', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Leo', content: '话题', createdAt: 1, canRenameTopic: true };
+    const renameDeclared = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [renamable] }))!;
+    expect(renameDeclared).toMatchObject({ supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [{ canRenameTopic: true }] });
+    const renameLegacy = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, messages: [renamable] }))!;
+    expect(renameLegacy.supportsTopicRename).toBe(true);
+    expect(renameLegacy.supportsTopicRenameManagement).toBeUndefined();
   });
   it.each(['AUTH_REQUIRED', 'private diagnostic', undefined])('preserves only allowlisted runtime failure codes from the computer: %s', runtimeFailureCode => {
     const data = chatData({ messages: [{ id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system',
@@ -226,6 +234,27 @@ describe('parseBotGroupChatData', () => {
       members: [expect.objectContaining({ actorId: 'actor', actorKind: 'human', isOwned: false })] });
     expect(parseBotGroupChatData(chatData())!.members[0]!.actorKind).toBe('bot');
     expect(parseBotGroupChatData(chatData({ serverBacked: true }))!.members[0]!.actorKind).toBeUndefined();
+  });
+
+  it('preserves validated companion guest access and ignores omitted, malformed or non-bot values', () => {
+    const members = [
+      { botId: 'own-none', actorId: 'own-none', actorKind: 'bot', isOwned: true, name: 'Luna', guestAccess: 'none' },
+      { botId: 'own-chat', actorId: 'own-chat', actorKind: 'bot', isOwned: true, name: 'Orbit', guestAccess: 'chat' },
+      { botId: 'other-tools', actorId: 'other-tools', actorKind: 'bot', isOwned: false, ownerName: 'Lin', name: 'Pebble', guestAccess: 'tools' },
+      { botId: 'missing', actorId: 'missing', actorKind: 'bot', name: 'Legacy' },
+      { botId: 'future', actorId: 'future', actorKind: 'bot', name: 'Future', guestAccess: 'admin' },
+      { botId: 'upper', actorId: 'upper', actorKind: 'bot', name: 'Upper', guestAccess: 'TOOLS' },
+      { botId: 'bool', actorId: 'bool', actorKind: 'bot', name: 'Bool', guestAccess: true },
+      { botId: 'num', actorId: 'num', actorKind: 'bot', name: 'Num', guestAccess: 1 },
+      { botId: 'null', actorId: 'null', actorKind: 'bot', name: 'Null', guestAccess: null },
+      { botId: 'human', actorId: 'human', actorKind: 'human', isOwned: false, name: 'Human', guestAccess: 'tools' },
+    ];
+    const parsed = parseBotGroupChatData(chatData({ serverBacked: true, members }))!;
+    expect(parsed.members.map(member => member.botId)).toEqual(members.map(member => member.botId));
+    expect(parsed.members.slice(0, 3).map(member => member.guestAccess)).toEqual(['none', 'chat', 'tools']);
+    expect(parsed.members.slice(3).every(member => !('guestAccess' in member))).toBe(true);
+    const legacy = parseBotGroupChatData(chatData())!;
+    expect(legacy.members.every(member => !('guestAccess' in member))).toBe(true);
   });
 
   it('keeps a validated 引用回复 and the tombstone it degrades to', () => {
@@ -559,4 +588,13 @@ it('retains enterprise org identity and external flags through remote parsing wi
   const legacy = parseBotGroupChatData(chatData())!;
   expect(legacy.external).toBeUndefined();
   expect(legacy.orgName).toBeUndefined();
+});
+
+it('looks up only the members a group avatar can show', () => {
+  const ids = Array.from({ length: 200 }, (_, index) => `bot-${index}`);
+  const link = (id: string) => ({ rel: 'member', target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id } }, label: `Name ${id}` });
+  const row = { item: { links: [ids[0], ...ids].map(link) }, groupMembers: ids.map(botId => ({ botId, name: `Saved ${botId}` })) };
+  const identityFor = vi.fn((botId: string, name = '', member?: { name: string }) => ({ botId, name: `${name} / ${member?.name}` }));
+  expect(botGroupAvatarMembers(row as never, 'en', identityFor)).toEqual(ids.slice(0, 5).map(botId => ({ botId, name: `Name ${botId} / Saved ${botId}` })));
+  expect(identityFor).toHaveBeenCalledTimes(5);
 });

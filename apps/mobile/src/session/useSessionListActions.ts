@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { isRemoteSessionDeletionUnknown, isSharedTaskPeer } from '@cindy/device-link';
 import { extractForkErrorCode } from '@cindy/maker-shared/fork-request';
@@ -162,6 +162,7 @@ export function useSessionListActions(options?: {
   const [actionSheetContext, setActionSheetContext] = useState<SessionOptionsContext | undefined>(undefined);
   const [renameSessionTarget, setRenameSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const [renameSessionDraft, setRenameSessionDraft] = useState('');
+  const renameSessionGeneration = useRef(0);
   const [generatingFor, setGeneratingFor] = useState<string | null>(null);
   const pendingGeneration = useRef<{ sessionId: string; draftOnly: boolean } | null>(null);
   const unsupportedHosts = useRef(new Map<string, string>());
@@ -199,7 +200,10 @@ export function useSessionListActions(options?: {
   }, []);
   const popupsDismissed = useContext(HomePopupsDismissedContext);
   useEffect(() => {
-    if (popupsDismissed) discardRenameDraft();
+    if (popupsDismissed) {
+      renameSessionGeneration.current += 1;
+      discardRenameDraft();
+    }
   }, [discardRenameDraft, popupsDismissed]);
   const [snoozeSessionTarget, setSnoozeSessionTarget] = useHomePopupState<RemoteSession | null>(null);
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
@@ -709,6 +713,7 @@ export function useSessionListActions(options?: {
       return;
     }
     if (action === 'rename') {
+      renameSessionGeneration.current += 1;
       discardRenameDraft(session.id);
       setRenameSessionDraft(projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle')));
       setRenameSessionTarget(session);
@@ -724,6 +729,9 @@ export function useSessionListActions(options?: {
     }
     runSwipeAction(session, action, action === 'pin' || action === 'unpin' ? { hapticOnSuccess: 'selection' } : undefined);
   }, [applyOfflineInboxAction, discardRenameDraft, generateTitle, isSessionHostOffline, patchSession, preferredRpcDeviceId, runSwipeAction, t]);
+
+  const applySessionSheetActionRef = useRef(applySessionSheetAction);
+  applySessionSheetActionRef.current = applySessionSheetAction;
 
   const handleSessionSheetAction = useCallback((action: SessionSwipeAction) => {
     const session = actionSheetSession;
@@ -750,13 +758,16 @@ export function useSessionListActions(options?: {
   }, []);
 
   const closeRenameSession = useCallback(() => {
+    renameSessionGeneration.current += 1;
     discardRenameDraft();
     setRenameSessionTarget(null);
   }, [discardRenameDraft]);
 
-  const confirmRenameSession = useCallback(() => {
+  const renameGeneration = renameSessionGeneration.current;
+  const confirmRenameSession = useCallback((titleOverride?: string) => {
+    if (renameSessionGeneration.current !== renameGeneration) return;
     const target = renameSessionTarget;
-    const title = renameSessionDraft.trim();
+    const title = (titleOverride ?? renameSessionDraft).trim();
     if (!target || !title) return;
     closeRenameSession();
     if (title === (target.title ?? '')) return;
@@ -764,7 +775,7 @@ export function useSessionListActions(options?: {
     void patchSession(target, { title }).catch((err: unknown) => {
       Alert.alert(t('devices.list.alert.renameFailed'), humanizeRemoteError(err));
     });
-  }, [closeRenameSession, patchSession, renameSessionDraft, renameSessionTarget, t]);
+  }, [closeRenameSession, patchSession, renameGeneration, renameSessionDraft, renameSessionTarget, t]);
 
   const toggleSessionPinned = useCallback((session: RemoteSession) => {
     runSwipeAction(session, session.pinnedAt ? 'unpin' : 'pin', { hapticOnSuccess: 'selection' });
@@ -803,7 +814,10 @@ export function useSessionListActions(options?: {
         Alert.alert(t('devices.list.alert.actionFailed'));
         return false;
       }
-      remoteSessionStore.applySessionPatch(devices.shardId, session.id, { inboxHandledAt: updated.inboxHandledAt });
+      remoteSessionStore.applySessionPatch(devices.shardId, session.id, {
+        inboxHandledAt: updated.inboxHandledAt,
+        ...(updated.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+      });
       return true;
     } catch (err) {
       if (!current()) return false;
@@ -818,7 +832,7 @@ export function useSessionListActions(options?: {
   }, [invoke, preferredRpcDeviceId, t]);
 
   const archiveSession = useCallback((session: RemoteSession) => {
-    if (isInboxModeRef.current() && isHandledImTask(session)) {
+    if (isInboxModeRef.current() && isHandledCompletedTask(session)) {
       void recordInboxHandled(session, true);
       return;
     }
@@ -829,18 +843,19 @@ export function useSessionListActions(options?: {
   const showSessionOptions = useCallback((session: RemoteSession, context?: SessionOptionsContext) => {
     const device = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     const owner = device && !isSharedTaskPeer(device.rpcDeviceId) && captureMobileRemoteControlScope(device.rpcDeviceId);
-    const current = (): boolean => forkMenuScope.current === current && forkViewRef.current === forkView
+    const view = forkViewRef.current;
+    const current = (): boolean => forkMenuScope.current === current && view !== null && forkViewRef.current === view
       && !!owner && owner() && !getMobileAuthOwner().switching;
     forkMenuScope.current = owner && forkNavigationRef.current ? current : null;
     setActionSheetContext(context);
     setActionSheetSession(session);
-  }, [forkView, preferredRpcDeviceId]);
+  }, [preferredRpcDeviceId]);
 
   const snoozeSession = useCallback((session: RemoteSession) => {
     swipeRegistry.closeOpenRow();
     const until = taskSnoozeUntil(session);
-    applySessionSheetAction(session, until > Date.now() ? 'wake' : 'snooze');
-  }, [applySessionSheetAction, swipeRegistry]);
+    applySessionSheetActionRef.current(session, until > Date.now() ? 'wake' : 'snooze');
+  }, [swipeRegistry]);
 
   const confirmSnooze = useCallback((until: string) => {
     const session = snoozeSessionTarget;

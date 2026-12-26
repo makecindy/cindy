@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { loadImageSourceBase64 } from '@/lib/annotationBurnIn';
-import { hasWebpAnimation } from '@/lib/webpAnimation';
+import { detectAvatarAnimation } from '@/lib/webpAnimation';
 import {
   PORTRAIT_FINGERPRINT_SAMPLE_SIZE,
   PORTRAIT_SIGNATURE_SIZE,
@@ -105,7 +105,7 @@ function writeSettledIdentity(key: string, match: PortraitMatch | null): void {
 }
 
 async function stillArtwork(artwork: string, blob: Blob): Promise<Blob | null> {
-  if ((await hasWebpAnimation(new Uint8Array(await blob.arrayBuffer()))) === false) return blob;
+  if ((await detectAvatarAnimation(new Uint8Array(await blob.arrayBuffer()))) === false) return blob;
   writeSettledIdentity(identityKey(artwork), null);
   return null;
 }

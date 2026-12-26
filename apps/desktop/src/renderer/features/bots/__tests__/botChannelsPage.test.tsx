@@ -10,6 +10,8 @@ import type {
   BotImConnectionView,
   BotImPluginConnectionView,
 } from '../../../../shared/botImConnection';
+import { BOT_SETTINGS_OPS, type BotSettingsOp } from '../../../../shared/botRemoteSettings';
+import { createIpcError } from '../../../../shared/ipc-errors';
 import type { BotProfile } from '../botStore';
 
 const mocks = vi.hoisted(() => ({
@@ -39,6 +41,7 @@ import { BotImConnectionDialog } from '../BotImConnectionDialog';
 import type { BotImConnectionApi } from '../botImConnectionClient';
 import { BotSettingsTargetContext, type BotSettingsTarget } from '../botSettingsTarget';
 import { localBotSettingsTarget } from '../localBotSettingsTarget';
+import { createRemoteBotSettingsTarget } from '../remoteBotSettingsTarget';
 
 function profile(id: string, name: string): BotProfile {
   return {
@@ -859,6 +862,81 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalled());
     expect(x.setCompanion).not.toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'bots.channels.officialX.bind' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe('BotChannelsPage when the other computer cannot be read', () => {
+  const X = 'settings.tina.prefs.providerX';
+  const failed = 'bots.remoteSettings.loadFailed';
+  const withoutShared = BOT_SETTINGS_OPS.filter((op) => !/^channels\.(x|wechat)\./.test(op));
+  const connected: Record<string, unknown> = {
+    'channels.im.list': { connections: [connection()] },
+    'channels.x.get': { available: true, visible: true, enabled: true, connected: true, companionBotId: null },
+    'channels.wechat.get': {
+      state: { phase: 'connected', bound: true, queuedTasks: 0 },
+      channelSettings: { companionBotId: null },
+    },
+  };
+  function renderTarget(ops: readonly BotSettingsOp[] = BOT_SETTINGS_OPS) {
+    const link = { values: null as Record<string, unknown> | null };
+    const invoke = async (_device: string, _channel: string, [request]: [{ input: { op: string } }]) => {
+      if (!link.values) throw createIpcError('DEVICE_LINK_NOT_CONNECTED', 'offline');
+      return { result: { ok: true, value: link.values[request.input.op] ?? null }, effects: [] };
+    };
+    Object.assign(window, { electronAPI: {
+      deviceLink: { invoke },
+      maker: { imDefaultSettingsGet: async () => ({ agentKind: 'codex', agents: {} }) },
+    } });
+    const { target } = createRemoteBotSettingsTarget({
+      deviceId: 'mac', deviceName: 'Studio', botId: 'bot-1', ops: new Set(ops), online: () => true,
+    });
+    return { link, show: () => render(
+      <BotSettingsTargetContext.Provider value={target}><BotChannelsPage bot={mia} /></BotSettingsTargetContext.Provider>,
+    ) };
+  }
+
+  it('shows one failure instead of a disconnected state, and one retry restores every platform', async () => {
+    const { link, show } = renderTarget();
+    show();
+    expect(await screen.findByText(failed)).toBeTruthy();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.queryByText('settings.wechatBot.status.disconnected')).toBeNull();
+
+    link.values = connected;
+    fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+    expect(await screen.findByText('bots.channels.platform.telegram')).toBeTruthy();
+    expect(await screen.findByLabelText(X)).toBeTruthy();
+    expect(await screen.findByText('settings.wechatBot.status.connected')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
+  });
+
+  it('does not say nothing is connected when a computer without X or WeChat cannot be read', async () => {
+    renderTarget(withoutShared).show();
+    expect(await screen.findByText(failed)).toBeTruthy();
+    expect(screen.queryByText('bots.channels.emptyTitle')).toBeNull();
+  });
+
+  it('still shows the real empty and disconnected states after a successful read', async () => {
+    const empty = {
+      'channels.im.list': { connections: [] },
+      'channels.x.get': { available: false, visible: false, enabled: false, connected: false, companionBotId: null },
+      'channels.wechat.get': {
+        state: { phase: 'disconnected', bound: false, queuedTasks: 0 },
+        channelSettings: { companionBotId: null },
+      },
+    };
+    const older = renderTarget(withoutShared);
+    older.link.values = empty;
+    older.show();
+    expect(await screen.findByText('bots.channels.emptyTitle')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
+    cleanup();
+
+    const current = renderTarget();
+    current.link.values = empty;
+    current.show();
+    expect(await screen.findByText('settings.wechatBot.status.disconnected')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
   });
 });
 

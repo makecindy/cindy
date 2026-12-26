@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from 'node:util';
-import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -12,6 +12,10 @@ import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore, useRemoteProjectSessionById } from '@/features/device-link/remoteProjectsStore';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
+import { getBucket } from '@/features/right-sidebar/store';
+import { getPendingSideChat } from '@/features/right-sidebar/plugins/side-chat/pendingSideChat';
+import { getDraft } from '@/lib/composerDraftStore';
+import { appendQuoteToComposerDocument } from '@/lib/composerQuoteDocument';
 import { isRemoteSessionWriteBlocked } from '@/features/cc-agent/lib/remoteSessionWriteGuard';
 import { ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { CCAgentFeatureLayout } from '@/features/cc-agent/CCAgentFeatureLayout';
@@ -21,13 +25,18 @@ import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { getDefaultVoiceInputSettings } from '../../shared/voiceInputData';
 import type { AgentInputProjection } from '../../shared/agentInputQueue';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
+import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '@/lib/ccAgent.types';
+import type { BotProfile } from '@/features/bots/botStore';
+import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
 
 const h = vi.hoisted(() => ({
   owner: 'origin-view-owner',
   capabilities: { availableModels: [{ id: 'fixture-model', displayName: 'Fixture', contextWindow: 200000 }],
     permissionModes: [{ id: 'auto', displayName: 'Auto' }], effortLevels: [], hasFastMode: false },
+  providers: [] as ProviderView[],
+  botProfiles: [] as BotProfile[],
   devices: [{ deviceId: 'new-home', name: 'New home', online: true, remoteControlEnabled: true, controlEnabled: true }],
 }));
 vi.mock('@/contexts/AuthContext', async original => ({
@@ -39,7 +48,7 @@ vi.mock('@/hooks/useAgentCapabilities', async original => ({
   useAgentCapabilities: () => ({ capabilities: h.capabilities, loading: false, error: null }),
 }));
 vi.mock('@/hooks/useProviders', async original => ({
-  ...await original<typeof import('@/hooks/useProviders')>(), useProviders: () => ({ providers: [], loading: false }),
+  ...await original<typeof import('@/hooks/useProviders')>(), useProviders: () => ({ providers: h.providers, loading: false }),
 }));
 vi.mock('@/hooks/useDeviceProviders', async original => ({
   ...await original<typeof import('@/hooks/useDeviceProviders')>(),
@@ -48,6 +57,11 @@ vi.mock('@/hooks/useDeviceProviders', async original => ({
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', async original => ({
   ...await original<typeof import('@/features/device-link/useDeviceLinkDeviceList')>(),
   useDeviceLinkDeviceList: () => h.devices,
+}));
+vi.mock('@/features/bots/botStore', async original => ({
+  ...await original<typeof import('@/features/bots/botStore')>(),
+  getBotProfiles: () => h.botProfiles,
+  useBotProfiles: () => h.botProfiles,
 }));
 
 function session(title: string): Session {
@@ -65,6 +79,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  h.providers = [];
+  h.botProfiles = [];
   remoteProjectsStore.clear();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   setDataOwnerGeneration(null);
@@ -137,6 +153,8 @@ function installSessionViewApi(local?: {
   row: Session;
   detail: Promise<Session>;
   message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
+  turnInProgress?: boolean;
+  sideChats?: Array<{ id: string }>;
 }, remote = session('Current copy')) {
   type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
   const listeners = new Set<PatchListener>();
@@ -148,7 +166,7 @@ function installSessionViewApi(local?: {
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: () => {} });
   Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
   Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
-  const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: false,
+  const projection = (): AgentInputProjection => ({ sessionId: local?.row.id ?? 'migrated-canonical', turnInProgress: local?.turnInProgress ?? false,
     pendingQueue: [], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
     queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null,
     recovery: null, errorRetryText: null, credentialSwitchWait: null });
@@ -165,6 +183,10 @@ function installSessionViewApi(local?: {
   });
   const unsubscribe = () => () => {};
   const enqueue = vi.fn(async () => projection());
+  const createSideChat = vi.fn(async (_sessionId: string) => ({
+    ...local?.row, id: 'follow-up-child', source: 'side-chat', parentSessionId: local?.row.id,
+  }));
+  const listSideChats = vi.fn(async () => local?.sideChats ?? []);
   vi.stubGlobal('electronAPI', {
     remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: local?.platform ?? 'linux', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
@@ -186,12 +208,14 @@ function installSessionViewApi(local?: {
       subscribe: async () => undefined, unsubscribe: async () => undefined, onRemotePush: unsubscribe,
       onStatusChanged: unsubscribe, onPresenceChanged: unsubscribe, onControlTargetChanged: unsubscribe,
       onPeerLinkReset: unsubscribe, onResponsivenessChanged: unsubscribe },
-    maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats: async () => [],
+    maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats, createSideChat,
+      agent: { getStatus: async () => ({ binaryReady: true, authReady: true }) },
+      listProviders: async () => ({ providers: h.providers }),
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }), getGoalStatus: async () => null,
       onGoalStatusChanged: unsubscribe, getPendingInteractions: async () => [], onInteractionRequest: unsubscribe,
       onInteractionDismissed: unsubscribe, onTurnChangeSetUpdated: unsubscribe, listTurnChangeSets: async () => [],
-      listDesktopCommands: async () => ({ success: true, commands: [] }), listAgentCommands: async () => ({ success: true, commands: [] }),
+      listDesktopCommands: async () => ({ success: true, commands: [{ name: 'side', description: 'Side chat', kind: 'desktop' }] }), listAgentCommands: async () => ({ success: true, commands: [] }),
       listAgentSkills: async () => ({ success: true, skills: [] }), getSessionAgentSwitchIntent: async () => null,
       codexRuntimeRouteGet: async () => ({ authInjection: 'provider-oauth' }), onCodexRuntimeRouteChanged: unsubscribe,
       auth: { onStateChanged: unsubscribe }, input: { getProjection: async () => projection(), enqueue, onProjectionChanged: unsubscribe },
@@ -207,7 +231,7 @@ function installSessionViewApi(local?: {
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
-  return { invoke, listeners, enqueue };
+  return { invoke, listeners, enqueue, createSideChat, listSideChats };
 }
 
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
@@ -232,6 +256,169 @@ it('keeps the real session composer writable and sends to the new home with an o
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('new-home', 'maker:input:enqueue', expect.any(Array)));
   expect(invoke.mock.calls.some(([device]) => device === 'former-home')).toBe(false);
   expect(remoteProjectsStore.getDeviceSessions('former-home')).toHaveLength(1);
+});
+
+it.each(['selection', '/side'])('opens a companion follow-up via %s while the main turn runs', async entry => {
+  const row: Session = {
+    ...session('Companion chat'), id: entry === 'selection' ? 'companion-selection' : 'companion-command',
+    providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
+  };
+  const message = {
+    id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Select these words only', createdAt: row.createdAt,
+  };
+  const { createSideChat, enqueue } = installSessionViewApi({
+    platform: 'linux', row, detail: Promise.resolve(row), message, turnInProgress: true,
+  });
+  h.providers = [{
+    id: 'fixture-provider', name: 'Fixture', source: 'user', connected: true, agents: ['codex'], auth: { method: 'none' },
+    routing: { codex: { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: row.model, name: 'Fixture', mode: 'chat', contextWindow: 200000, efforts: [], defaultEffort: null, effortsUnknown: false }] },
+  }];
+  await i18n.changeLanguage('en');
+  const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  const reply = await screen.findByText(message.content);
+  const user = userEvent.setup();
+  if (entry === 'selection') {
+    const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
+      [new DOMRect(20, 50, 90, 16)] as unknown as DOMRectList,
+    );
+    try {
+      const range = document.createRange();
+      range.setStart(reply.firstChild!, 7);
+      range.setEnd(reply.firstChild!, 18);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      expect(selection.toString()).toBe('these words');
+      fireEvent.mouseUp(reply);
+      await user.click(await screen.findByRole('button', { name: 'Side chat' }));
+    } finally {
+      window.getSelection()!.removeAllRanges();
+      rects.mockRestore();
+    }
+  } else {
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
+    try {
+      const editor = view.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+      await user.type(editor, '/side Explain further{Enter}');
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(createSideChat).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  }
+  await waitFor(() => expect(createSideChat).toHaveBeenCalledTimes(1));
+  expect(createSideChat.mock.calls[0][0]).toBe(row.id);
+  const tab = getBucket(row.id).tabs.find(tab => tab.kind === 'side-chat')!;
+  const draftKey = getPendingSideChat(tab.id)!.draftKey;
+  if (entry === 'selection') {
+    expect(getDraft(draftKey)?.text).toEqual(appendQuoteToComposerDocument(null, { text: 'these words' }));
+  } else {
+    expect(JSON.stringify(getDraft(draftKey)?.text)).toContain('Explain further');
+  }
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(screen.getByText(message.content)).toBe(reply);
+});
+
+it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {
+  h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, status: 'active', hiddenAt: 123 } as BotProfile];
+  const row: Session = {
+    ...session('Hidden companion chat'), id: entry === 'selection' ? 'hidden-companion-selection' : 'hidden-companion-command',
+    providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
+  };
+  const message = {
+    id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Select these words only', createdAt: row.createdAt,
+  };
+  const { createSideChat } = installSessionViewApi({
+    platform: 'linux', row, detail: Promise.resolve(row), message, turnInProgress: true,
+  });
+  h.providers = [{
+    id: 'fixture-provider', name: 'Fixture', source: 'user', connected: true, agents: ['codex'], auth: { method: 'none' },
+    routing: { codex: { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: row.model, name: 'Fixture', mode: 'chat', contextWindow: 200000, efforts: [], defaultEffort: null, effortsUnknown: false }] },
+  }];
+  await i18n.changeLanguage('en');
+  const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+  try {
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const reply = await screen.findByText(message.content);
+    const user = userEvent.setup();
+    if (entry === 'selection') {
+      const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
+        [new DOMRect(20, 50, 90, 16)] as unknown as DOMRectList,
+      );
+      try {
+        const range = document.createRange();
+        range.setStart(reply.firstChild!, 7);
+        range.setEnd(reply.firstChild!, 18);
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        fireEvent.mouseUp(reply);
+        await screen.findByRole('button', { name: 'Add to chat' });
+        expect(screen.queryByRole('button', { name: 'Side chat' })).toBeNull();
+      } finally {
+        window.getSelection()!.removeAllRanges();
+        rects.mockRestore();
+      }
+    } else {
+      const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
+      try {
+        const editor = view.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+        await user.type(editor, '/side Explain further{Enter}');
+        await waitFor(() => expect(info).toHaveBeenCalledWith('Open a side chat from the main session.'));
+      } finally {
+        if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      }
+    }
+    expect(createSideChat).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+  }
+});
+
+it.each([
+  ['hidden', { status: 'active', hiddenAt: 123 }],
+  ['paused', { status: 'paused', hiddenAt: null }],
+])('still syncs existing side chats while viewing a %s companion main chat', async (label, profile) => {
+  h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, ...profile } as BotProfile];
+  const row: Session = {
+    ...session('Hidden companion chat'), id: `hidden-companion-restore-${label}`,
+    providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
+  };
+  const message = {
+    id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Existing side chats', createdAt: row.createdAt,
+  };
+  const { listSideChats } = installSessionViewApi({
+    platform: 'linux', row, detail: Promise.resolve(row), message, sideChats: [{ id: 'existing-child' }],
+  });
+  await i18n.changeLanguage('en');
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  await waitFor(() => expect(listSideChats).toHaveBeenCalledWith(row.id));
+  await waitFor(() => expect(getBucket(row.id).tabs).toContainEqual(
+    expect.objectContaining({ kind: 'side-chat', state: { sessionId: 'existing-child', deviceId: null } }),
+  ));
 });
 
 const remoteLead = {

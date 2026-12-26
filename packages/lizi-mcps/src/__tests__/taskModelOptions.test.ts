@@ -108,6 +108,19 @@ it('keeps namespaced model IDs without exposing email-shaped model or connection
   }
 });
 
+it('includes a host-routed plugin choice and excludes email-shaped provider IDs', () => {
+  const snapshot = catalog('local');
+  const providerId = 'acp-plugin:demo:engine@xai~alternate';
+  snapshot.pluginEngines.push({ ...snapshot.pluginEngines[0], providerId }, {
+    ...snapshot.pluginEngines[0], providerId: 'acp-plugin:demo:engine@private.example',
+  });
+  const options = taskModelOptions(snapshot, 'local').create_options;
+  expect(options?.choices).toContainEqual(expect.objectContaining({
+    select: { provider_device_id: 'local', agent_kind: 'acp', provider_id: providerId, model: 'sun' },
+  }));
+  expect(JSON.stringify(options)).not.toContain('private.example');
+});
+
 it('keeps provider location separate from the execution computer and excludes unrelated local group IDs', () => {
   const data = taskModelOptions({ ...catalog('local'), agentDeviceId: 'supplier' }, 'studio', 'supplier');
   expect(data.create_options?.choices.map(choice => choice.select)).toEqual([

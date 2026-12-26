@@ -110,14 +110,19 @@ export async function readDeviceProviderViews(
 }
 
 export function resolveDeviceHandoffWindow(
-  catalog: DeviceProviderCatalogRead, deviceId: string, agentKind: AgentKind, model: string, providerId: string | null,
+  catalog: DeviceProviderCatalogRead,
+  deviceId: string,
+  agentKind: AgentKind,
+  model: string,
+  providerId: string | null,
+  workingBudget?: number | null,
 ): number | null {
   if (catalog.stale) return null;
   const providers = catalog.views;
   const selected = providerId ?? effectiveSourceIdForModel(providers, null, model, agentKind);
   const provider = providers.find(view => view.id === selected);
   if (!provider || (isProviderShareAgentDeviceId(deviceId) && readProviderShareGroupSize(provider) !== null)) return null;
-  return resolveVerifiedContextWindow({ providers }, agentKind, provider.id, model);
+  return resolveVerifiedContextWindow({ providers }, agentKind, provider.id, model, workingBudget);
 }
 
 interface RemoteProviderRoute {
@@ -138,6 +143,8 @@ export function resolveRemoteProviderRoute(route: RemoteProviderRoute, catalog: 
   return {
     provider, model,
     verifiedContextWindow: resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, providerId),
+    resolveHandoffWindow: (workingBudget?: number | null) =>
+      resolveDeviceHandoffWindow(catalog, route.agentDeviceId, route.agentKind, route.model, provider.id, workingBudget),
   };
 }
 

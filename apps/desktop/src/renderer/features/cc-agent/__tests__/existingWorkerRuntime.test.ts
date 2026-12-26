@@ -231,8 +231,16 @@ describe('runtime writes', () => {
     expect(pendingWorkerRoute(read, { routes: [mixed] })).toEqual({ binding, model: undefined });
     const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
     expect(pendingWorkerRoute(read, { routes: [disabled] })).toEqual({ binding, model: undefined });
-    const acpOnly = { ...route, candidates: [{ ...candidate, agentKind: 'acp' as const }] };
+    const plugin = { agentKind: 'acp' as const, providerId: 'acp-plugin:demo:acp', model: 'plugin-model' };
+    const acpOnly = { ...route, candidates: [plugin] };
     expect(pendingWorkerRoute(read, { routes: [acpOnly] })).toEqual({ binding, model: undefined });
+    for (const candidates of [[plugin, candidate], [candidate, plugin]]) {
+      expect(pendingWorkerRoute(read, { routes: [{ ...route, candidates }] })).toEqual({ binding, model: undefined });
+    }
+    const same = { ...route, candidates: [{ ...plugin, model: candidate.model }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [same] })?.model).toBe(candidate.model);
+    const pluginOff = { ...route, candidates: [{ ...plugin, off: true }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [pluginOff] })?.model).toBe(candidate.model);
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {
@@ -674,6 +682,43 @@ it('saves permissions on the remote task host without requiring relocation capab
   expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
   expect(workerRuntimeFeatures(remoteTarget, modern).relocate).toBe(false);
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it('resolves a model group on a remote task host using that host’s own providers', async () => {
+  const group = { type: 'route' as const, id: 'local-group' };
+  const route = { agentKind: 'codex' as const, providerId: 'local-provider', model: 'local-model', effort: 'high' };
+  let task: Session = { ...settings };
+  let binding: Record<string, unknown> | null = null;
+  api.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return task;
+    if (channel === 'maker:get-capabilities') return modern;
+    if (channel === 'maker:get-session-agent-switch-intent') return null;
+    if (channel === 'model-groups:get-session-binding') return binding;
+    if (channel === 'model-groups:resolve') {
+      const request = args[0] as { remoteInvocableOnly?: boolean };
+      return request.remoteInvocableOnly
+        ? { outcome: 'unavailable', groupName: 'Local', trace: [] }
+        : { outcome: 'routed', route, supportsDeferredSessionSelection: false };
+    }
+    if (channel === 'maker:set-model') {
+      task = { ...task, model: route.model, providerId: route.providerId, effort: route.effort };
+      return { deferred: false };
+    }
+    if (channel === 'model-groups:bind-session') {
+      binding = { selection: group, routeName: 'Local', autoSwitch: false };
+      return { deferred: false, sessionId: 'worker-task', selection: group, pickedKey: modelGroupCandidateKey(route) };
+    }
+    return null;
+  });
+  const { result } = setupHook(remoteTarget);
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changeRuntime(selectWorkerModelGroup(result.current.runtime!, group)));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
+  expect(result.current.runtimeFeedback).toEqual({ result: 'effective' });
+  expect(result.current.runtimeDirty).toBe(false);
+  expect(task).toMatchObject({ model: 'local-model', providerId: 'local-provider' });
+  expect(api.invoke.mock.calls.find(([, channel]) => channel === 'model-groups:resolve')?.[2])
+    .toEqual([{ selection: group, context: {}, existingSession: true }]);
 });
 
 it('saves same-engine model changes before permissions and only retries the failed section', async () => {
