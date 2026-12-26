@@ -77,6 +77,10 @@ const canvasSchema = z.object({
   lead: z.object({
     name: z.string(),
     agent: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
+    providerId: locationId.optional(),
+    modelId: z.string().optional(),
+    agentDeviceId: locationId.optional(),
+    modelGroup: locationId.optional(),
     modelLabel: z.string().optional(),
     engineName: z.string().optional(),
     computer: z.object({ name: z.string(), platform: z.string().nullable(), isCurrent: z.boolean() }).optional(),
