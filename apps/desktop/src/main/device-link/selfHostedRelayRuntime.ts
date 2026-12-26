@@ -552,7 +552,10 @@ export function selfHostedRelayHostChanged(): void {
 }
 
 export async function reclaimSelfHostedRelayHost(handoverId: string): Promise<DesktopRelayResumeResult> {
-  await hostStarting?.catch(() => undefined);
+  // A rearmed return watch can start a replacement before this await resumes.
+  do {
+    await hostStarting?.catch(() => undefined);
+  } while (hostStarting);
   if (hostHandoverOwner === null && relayHandover.status().status === 'none') return 'resumed';
   return resumeSelfHostedRelayHost(handoverId);
 }
