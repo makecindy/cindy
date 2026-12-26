@@ -4250,6 +4250,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         { preSend: assertOwner, background: true }));
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
+    providerShareRuns: {
+      limitUsage: () => {
+        const host = remoteAgentHost;
+        return host && current() ? host.limitUsage() : null;
+      },
+      activeControllers: (): string[] => (current() ? dispatch.providerShareActiveControllers() : []),
+      async revalidateModelAccess(): Promise<void> {
+        const host = remoteAgentHost;
+        if (host && current()) await host.revalidateModelAccess();
+      },
+    },
+    async abortProviderShareReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
+      assertCurrent();
+      const host = remoteAgentHost;
+      if (!host) return;
+      await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
+    },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
