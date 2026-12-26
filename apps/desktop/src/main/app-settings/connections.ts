@@ -1,12 +1,14 @@
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery } from '../../shared/glmRealtimeDiscovery.js';
 import { randomUUID } from 'node:crypto';
 import {
+  defaultWireProtocol,
   isLoopbackProviderUrl,
   mergeDiscoveredRuntimeModels,
   openRouterDiscoveryCatalogUrl,
   runtimeCustomProviderId,
   type AgentKind,
   type CustomProviderConfig,
+  type CustomProviderRuntimeConfig,
 } from '@cindy/model-providers';
 import type { AppModelsRequest } from '@cindy/mcps';
 import type { registerProviderHandlers } from '../maker-ipc/providerHandlers.js';
@@ -47,6 +49,57 @@ function describeRuntimes(runtimes: CustomProviderConfig['runtimes']) {
       },
     ]),
   );
+}
+
+function definedFields<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined),
+  ) as Partial<T>;
+}
+
+function keepStoredUrl<T extends string | undefined>(stored: string | undefined, next: T): string | T {
+  return stored && next && URL.canParse(stored) && new URL(stored).href === new URL(next).href
+    ? stored
+    : next;
+}
+
+function resolveRuntimeEdit(
+  agent: AgentKind,
+  previous: CustomProviderRuntimeConfig | undefined,
+  incoming: Extract<Change, { action: 'setRuntime' }>['runtime'],
+): CustomProviderRuntimeConfig {
+  const { imageApi, videoApi, ...fields } = incoming;
+  const baseUrl = keepStoredUrl(previous?.baseUrl, incoming.baseUrl);
+  const modelsUrl = keepStoredUrl(previous?.modelsUrl, incoming.modelsUrl);
+  const retained =
+    previous &&
+    previous.baseUrl === baseUrl &&
+    previous.modelsUrl === modelsUrl &&
+    (previous.wireProtocol ?? defaultWireProtocol(agent)) === incoming.wireProtocol
+      ? previous
+      : undefined;
+  const runtime: CustomProviderRuntimeConfig = {
+    ...retained,
+    ...definedFields(fields),
+    baseUrl,
+    ...(modelsUrl ? { modelsUrl } : {}),
+    ...(imageApi ? { imageApi } : {}),
+    ...(videoApi ? { videoApi } : {}),
+    models: incoming.models.map((model) => {
+      const old = retained?.models.find((candidate) => candidate.id === model.id);
+      return {
+        ...old,
+        ...definedFields(model),
+        id: model.id,
+        name: model.name ?? old?.name ?? model.id,
+        ...(model.name !== undefined ? { nameExplicit: true } : {}),
+      };
+    }),
+  };
+  if (retained && retained.wireProtocol === undefined) delete runtime.wireProtocol;
+  if (imageApi === null) delete runtime.imageApi;
+  if (videoApi === null) delete runtime.videoApi;
+  return runtime;
 }
 
 const busyReceipt = (busyCount: number) => ({
@@ -180,17 +233,11 @@ export async function manageProviderConnection(
   if (change.action !== 'setRuntime' && !config.runtimes[change.agent])
     throw new Error('Runtime unavailable');
   if (change.action === 'setKey' || change.action === 'setRuntime') {
+    const previous = config.runtimes[change.agent];
     const runtime =
       change.action === 'setRuntime'
-        ? {
-            ...change.runtime,
-            models: change.runtime.models.map((model) => ({
-              ...model,
-              name: model.name ?? model.id,
-              ...(model.name !== undefined ? { nameExplicit: true } : {}),
-            })),
-          }
-        : config.runtimes[change.agent]!;
+        ? resolveRuntimeEdit(change.agent, previous, change.runtime)
+        : previous!;
     const next = { ...config, runtimes: { ...config.runtimes, [change.agent]: runtime } };
     const endpoints = [
       ...new Set([runtime.baseUrl, runtime.modelsUrl].filter((url): url is string => !!url)),
@@ -201,7 +248,6 @@ export async function manageProviderConnection(
       !endpoints.every(isLoopbackProviderUrl)
     )
       throw new Error('Unauthenticated connection must be local');
-    const previous = config.runtimes[change.agent];
     const requiresKey =
       change.action === 'setKey' ||
       (config.auth?.method !== 'none' &&
