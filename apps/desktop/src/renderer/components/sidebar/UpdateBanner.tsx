@@ -16,6 +16,7 @@ import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { useUpdateBannerDismiss } from '@/hooks/useUpdateBannerDismiss';
 import { useDeferUpdateBannerWhileBusy } from '@/hooks/useDeferUpdateBannerWhileBusy';
 import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
+import { isSameVersionAppUpdate } from '@/lib/checkForUpdateWithToast';
 import { useLocale } from '@/hooks/useLocale';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Tip } from '@/components/ui/tooltip';
@@ -84,7 +85,8 @@ export function UpdateBanner({
     : undefined;
   const downloadPercent = trustedDownload ? downloadPercentLabel(trustedDownload.percent) : null;
   const meterProgress = trustedDownload ?? initialDownloadProgress('downloading', null);
-  const downloadingLabel = downloadingTarget
+  const isNativeBuildDownload = isSameVersionAppUpdate(downloadingTarget);
+  const downloadingLabel = downloadingTarget && !isNativeBuildDownload
     ? t('update.banner.downloadingTooltipVersion', { version: downloadingTarget })
     : t('update.banner.downloadingTooltip');
   const downloadingBytesNote =
@@ -462,9 +464,11 @@ export function UpdateBanner({
           <Spinner size={36} className="text-sidebar-muted" strokeWidth={1.5} />
 
           <p className="text-sm font-medium text-foreground">
-            {downloadingTarget
-              ? t('update.banner.downloadingTitle', { version: downloadingTarget })
-              : t('update.banner.downloadingTitleNoVersion')}
+            {isNativeBuildDownload
+              ? downloadingLabel
+              : downloadingTarget
+                ? t('update.banner.downloadingTitle', { version: downloadingTarget })
+                : t('update.banner.downloadingTitleNoVersion')}
           </p>
 
           <p className="text-center text-xs text-sidebar-muted">

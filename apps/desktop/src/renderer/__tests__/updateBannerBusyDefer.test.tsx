@@ -443,6 +443,27 @@ describe('downloading update banner', () => {
     ...overrides,
   });
 
+  it.each(['expanded', 'collapsed', 'floating'])('uses neutral copy for a same-version native download in the %s banner', (mode) => {
+    Object.assign(window.electronAPI, { appVersion: '1.2.4' });
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.4',
+      downloadingVersion: '1.2.4',
+      download: download(),
+      errorCode: null,
+    };
+    requestUpdateBannerReveal();
+    render(mode === 'floating' ? <FloatingUpdateBanner enabled /> : <UpdateBanner isCollapsed={mode === 'collapsed'} />);
+
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('42');
+    expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
+    if (mode === 'collapsed') {
+      expect(screen.getByRole('progressbar').getAttribute('aria-label')).toBe('update.banner.downloadingTooltip');
+    } else {
+      expect(screen.getByText('update.banner.downloadingTooltip')).toBeTruthy();
+    }
+  });
+
   it('keeps a background download quiet and shows live progress when a manual check reveals it', async () => {
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     updateStatus.current = {
