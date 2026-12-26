@@ -362,8 +362,8 @@ export function AgentActivityBridge() {
           ...filterInputs,
           scope: currentScope,
           ongoingOnly: isAndroid,
-          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId)
-            || leadsWithRunningWorkers.has(session.id),
+          isRunning: (session) => remoteSessionStore.isSessionRunning(session.id, session.deviceLinkDeviceId),
+          hasRunningWorker: (session) => leadsWithRunningWorkers.has(session.id),
           pendingInteractionCount: (session) => pendingCounts.get(session.id) ?? 0,
           visibleWorkerIds: visibleWorkers,
           projectAliases: aliases,

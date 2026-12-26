@@ -2484,8 +2484,9 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    const extra = [...this.restoredAwaitingRows(now), ...this.leadRunningRows(now)];
-    this.refreshInboxFacts([...rows, ...extra.filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId))], now);
+    const extra = new Map([...this.leadRunningRows(now), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
+    for (const row of rows) extra.delete(row.sessionId);
+    this.refreshInboxFacts([...rows, ...extra.values()], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }

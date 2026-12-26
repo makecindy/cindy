@@ -10537,6 +10537,23 @@ describe('Leads with running Workers on the phone', () => {
     expect(counts(service).runningCount).toBe(0);
   });
 
+  it('reads the inbox facts of a Lead with a restored question and a running Worker a bounded number of times', async () => {
+    const service = await launch();
+    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.set('lead', Date.now() + 3_600_000);
+    await startWorker(service, 'w1');
+    for (let i = 0; i < 3; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    mocks.readSessionInboxFacts.mockClear();
+    for (let i = 0; i < 10; i += 1) {
+      service.getForegroundTaskActivity();
+      await settleAsyncReads();
+    }
+    expect(mocks.readSessionInboxFacts.mock.calls.filter(([id]) => id === 'lead')).toHaveLength(0);
+    expect(counts(service)).toMatchObject({ waitingCount: 1, runningCount: 0 });
+  });
+
   it('keeps the Lead out of the unread handoff and other overview readers', async () => {
     const service = await launch();
     await startWorker(service, 'w1');

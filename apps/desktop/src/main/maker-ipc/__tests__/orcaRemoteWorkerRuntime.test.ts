@@ -494,6 +494,18 @@ describe('orca remote worker runtime', () => {
     expect(runtime.runningLeadSessionIds()).toEqual([]);
   });
 
+  it('refreshes the Lead when a remote Worker is removed while its turn runs', async () => {
+    const { runtime, deps, state } = setup();
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });
+    state.running = true;
+    await runtime.pollNow();
+    const seen: string[][] = [];
+    vi.mocked(deps.onWorkerStateChanged).mockReset().mockImplementation(() => { seen.push(runtime.runningLeadSessionIds()); });
+    runtime.untrack('proxy-1');
+    expect(deps.onWorkerStateChanged).toHaveBeenCalledExactlyOnceWith('lead-1');
+    expect(seen).toEqual([[]]);
+  });
+
   it('reports the turn start once and the final reply once after the message was consumed', async () => {
     const { runtime, deps, state } = setup();
     await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: '转写', clientId: 'c-1' });

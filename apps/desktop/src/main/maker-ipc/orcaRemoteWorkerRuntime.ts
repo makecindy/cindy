@@ -846,8 +846,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     },
 
     untrack(proxySessionId: string): void {
+      const state = workers.get(proxySessionId);
       workers.delete(proxySessionId);
       if (workers.size === 0) schedule();
+      if (state?.inTurn) deps.onWorkerStateChanged(state.ref.leadSessionId);
     },
 
     isRemote(proxySessionId: string): boolean {
