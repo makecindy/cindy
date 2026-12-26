@@ -164,10 +164,29 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
   const [picking, setPicking] = useState(false);
   const [memberMenu, setMemberMenu] = useState<{ member: BotGroupMemberView; x: number; y: number } | null>(null);
   const nameFocusedRef = useRef(false);
-  const savingNameRef = useRef(false);
+  const nameSaveRef = useRef({
+    saving: false, inFlight: null as string | null, pending: null as string | null,
+    value: group.name, committed: group.name, groupId: group.id, mounted: true, stale: new Set<string>(),
+  });
+  nameSaveRef.current.groupId = group.id;
+  const updateName = (value: string) => { nameSaveRef.current.value = value; setName(value); };
 
   useEffect(() => {
-    if (!nameFocusedRef.current) setName(group.name);
+    const state = nameSaveRef.current;
+    state.mounted = true;
+    return () => { state.mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    const state = nameSaveRef.current;
+    if (group.name === state.committed) state.stale.clear();
+  }, [group.name, group.updatedAt, group.revision]);
+
+  useEffect(() => {
+    const state = nameSaveRef.current;
+    if (state.stale.delete(group.name) && group.name !== state.committed) return;
+    state.committed = group.name;
+    if (!nameFocusedRef.current && !state.saving && state.pending === null) updateName(group.name);
   }, [group.name]);
 
   const memberIds = group.members.map((member) => member.botId);
@@ -202,21 +221,44 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
   };
 
   const saveName = async () => {
-    const trimmed = name.trim();
+    const state = nameSaveRef.current;
+    const trimmed = state.value.trim();
     if (!trimmed) {
-      setName(group.name);
-      setNameError(null);
+      state.pending = null;
+      if (!state.saving) { updateName(state.committed); setNameError(null); }
       return;
     }
-    if (trimmed === group.name || savingNameRef.current) return;
-    savingNameRef.current = true;
-    const failure = await mutate(
-      (api) => api.updateBotGroup({ groupId: group.id, name: trimmed }),
-      'bots.groupChat.settings.nameSaveFailed',
-    );
-    savingNameRef.current = false;
-    setNameError(failure);
-    if (failure) setName(group.name);
+    if (state.saving) { state.pending = trimmed === state.inFlight ? null : trimmed; return; }
+    if (trimmed === state.committed) return;
+    const groupId = group.id;
+    const owner = getDataOwnerGeneration();
+    state.saving = true;
+    try {
+      for (let next: string | null = trimmed; next !== null;) {
+        const target = next;
+        state.inFlight = target;
+        setNameError(null);
+        const failure = await mutate(
+          (api) => api.updateBotGroup({ groupId, name: target }),
+          'bots.groupChat.settings.nameSaveFailed',
+        );
+        if (!state.mounted || state.groupId !== groupId || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!failure) state.committed = target;
+        const queued = state.pending;
+        state.pending = null;
+        if (queued !== null && queued !== state.committed) {
+          if (!failure) state.stale.add(target);
+          state.stale.delete(queued);
+          next = queued;
+          continue;
+        }
+        const settledFailure = queued === state.committed ? null : failure;
+        setNameError(settledFailure);
+        const current = state.value.trim();
+        if ((settledFailure || !current) && !nameFocusedRef.current && (!current || current === target)) updateName(state.committed);
+        next = null;
+      }
+    } finally { state.saving = false; state.inFlight = null; state.pending = null; }
   };
 
   const setMembers = async (botIds: string[]) => {
@@ -335,7 +377,7 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
               value={name}
               maxLength={BOT_GROUP_NAME_MAX_CHARS}
               onChange={(value) => {
-                setName(value);
+                updateName(value);
                 setNameError(null);
               }}
               onFocus={() => {

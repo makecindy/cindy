@@ -28,11 +28,6 @@ vi.mock('react-i18next', async (importOriginal) => ({
       options && 'name' in options ? `${key}:${String(options.name)}` : key,
   }),
 }));
-vi.mock('@/contexts/dataOwnerGeneration', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/contexts/dataOwnerGeneration')>(),
-  getDataOwnerGeneration: () => 1,
-  isDataOwnerGenerationCurrent: () => true,
-}));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }),
 }));
@@ -232,5 +227,306 @@ describe('BotGroupSettingsDrawer 分工 settings', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'bots.groupChat.settings.projectDirChange' }));
     expect((await screen.findByRole('alert')).textContent).toBe(`bots.groupChat.settings.${hint}`);
     expect(mocks.showOpenDirectory).toHaveBeenCalledWith({ defaultPath: '/Users/me/old-site' });
+  });
+});
+
+describe('BotGroupSettingsDrawer rename coalescing', () => {
+  it('coalesces two rapid edits during an in-flight save and only submits the latest name', async () => {
+    let resolveFirst!: (value: { ok: true }) => void;
+    const firstSave = new Promise<{ ok: true }>((resolve) => { resolveFirst = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReturnValueOnce(firstSave).mockResolvedValueOnce({ ok: true });
+
+    const view = renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第一次改名' } });
+    fireEvent.blur(input);
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(1, { groupId: 'g1', name: '第一次改名' });
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第二次改名' } });
+    fireEvent.blur(input);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第三次改名' } });
+    fireEvent.blur(input);
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+
+    mocks.groups = [group({ name: '第一次改名' })];
+    await act(async () => {
+      resolveFirst({ ok: true });
+      await firstSave;
+    });
+    view.rerender(
+      <MemoryRouter initialEntries={['/bots/groups/g1?groupSettings=1']}>
+        <BotGroupSettingsDrawer />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2));
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(2, { groupId: 'g1', name: '第三次改名' });
+    expect(input.value).toBe('第三次改名');
+  });
+
+  it('submits a second Enter rename after the first Enter save finishes', async () => {
+    let resolveFirst!: (value: { ok: true }) => void;
+    const firstSave = new Promise<{ ok: true }>((resolve) => { resolveFirst = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReturnValueOnce(firstSave).mockResolvedValueOnce({ ok: true });
+
+    renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '群名A' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.change(input, { target: { value: '群名B' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await act(async () => {
+      resolveFirst({ ok: true });
+      await firstSave;
+    });
+
+    await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2));
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(2, { groupId: 'g1', name: '群名B' });
+    expect(input.value).toBe('群名B');
+  });
+
+  it('keeps and submits the second rename when the first save fails', async () => {
+    let resolveFirst!: (value: { ok: false; errorCode: string }) => void;
+    const firstSave = new Promise<{ ok: false; errorCode: string }>((resolve) => { resolveFirst = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReturnValueOnce(firstSave).mockResolvedValueOnce({ ok: true });
+
+    renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第一次改名' } });
+    fireEvent.blur(input);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第二次改名' } });
+    fireEvent.blur(input);
+
+    await act(async () => {
+      resolveFirst({ ok: false, errorCode: 'INTERNAL' });
+      await firstSave;
+    });
+
+    await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2));
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(2, { groupId: 'g1', name: '第二次改名' });
+    expect(input.value).toBe('第二次改名');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('preserves focused second input when the first save fails and submits it on blur', async () => {
+    let resolveFirst!: (value: { ok: false; errorCode: string }) => void;
+    const firstSave = new Promise<{ ok: false; errorCode: string }>((resolve) => { resolveFirst = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReturnValueOnce(firstSave).mockResolvedValueOnce({ ok: true });
+
+    renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '第一次改名' } });
+    fireEvent.blur(input);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '编辑中未失焦' } });
+
+    await act(async () => {
+      resolveFirst({ ok: false, errorCode: 'INTERNAL' });
+      await firstSave;
+    });
+
+    expect(input.value).toBe('编辑中未失焦');
+    fireEvent.blur(input);
+    await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2));
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(2, { groupId: 'g1', name: '编辑中未失焦' });
+    expect(input.value).toBe('编辑中未失焦');
+  });
+
+  it('does not write a queued rename to another group when switching groups or closing the drawer during save', async () => {
+    let resolveSwitchFirst!: (value: { ok: true }) => void;
+    const switchFirst = new Promise<{ ok: true }>((resolve) => { resolveSwitchFirst = resolve; });
+    mocks.groups = [group({ id: 'g1', name: '第一群' }), group({ id: 'g2', name: '第二群' })];
+    mocks.updateBotGroup.mockReturnValueOnce(switchFirst).mockResolvedValue({ ok: true });
+
+    const router = createMemoryRouter([{ path: '*', element: <BotGroupSettingsDrawer /> }], {
+      initialEntries: ['/bots/groups/g1?groupSettings=1'],
+    });
+    render(<RouterProvider router={router} />);
+
+    const g1Input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+    fireEvent.focus(g1Input);
+    fireEvent.change(g1Input, { target: { value: '第一群新名1' } });
+    fireEvent.blur(g1Input);
+    fireEvent.focus(g1Input);
+    fireEvent.change(g1Input, { target: { value: '第一群新名2' } });
+    fireEvent.blur(g1Input);
+
+    await act(async () => { await router.navigate('/bots/groups/g2?groupSettings=1'); });
+    await act(async () => {
+      resolveSwitchFirst({ ok: true });
+      await switchFirst;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'g1', name: '第一群新名1' });
+    expect((screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement).value).toBe('第二群');
+
+    let resolveCloseFirst!: (value: { ok: true }) => void;
+    const closeFirst = new Promise<{ ok: true }>((resolve) => { resolveCloseFirst = resolve; });
+    mocks.updateBotGroup.mockReset().mockReturnValueOnce(closeFirst).mockResolvedValue({ ok: true });
+
+    const g2Input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+    fireEvent.focus(g2Input);
+    fireEvent.change(g2Input, { target: { value: '第二群新名1' } });
+    fireEvent.blur(g2Input);
+    fireEvent.focus(g2Input);
+    fireEvent.change(g2Input, { target: { value: '第二群新名2' } });
+    fireEvent.blur(g2Input);
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => { await router.navigate('/bots/groups/g1?groupSettings=1'); });
+    await act(async () => {
+      resolveCloseFirst({ ok: true });
+      await closeFirst;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'g2', name: '第二群新名1' });
+    expect((screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement).value).toBe('第一群');
+  });
+
+  it('restores the original name via follow-up save if first save succeeded, and skips redundant save if first save failed', async () => {
+    let resolveSucceeded!: (value: { ok: true }) => void;
+    const succeededSave = new Promise<{ ok: true }>((resolve) => { resolveSucceeded = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReturnValueOnce(succeededSave).mockResolvedValueOnce({ ok: true });
+
+    const view = renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '临时改名' } });
+    fireEvent.blur(input);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '初始群名' } });
+    fireEvent.blur(input);
+
+    await act(async () => {
+      resolveSucceeded({ ok: true });
+      await succeededSave;
+    });
+
+    await waitFor(() => expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2));
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(1, { groupId: 'g1', name: '临时改名' });
+    expect(mocks.updateBotGroup).toHaveBeenNthCalledWith(2, { groupId: 'g1', name: '初始群名' });
+    expect(input.value).toBe('初始群名');
+    view.unmount();
+
+    let resolveFailed!: (value: { ok: false; errorCode: string }) => void;
+    const failedSave = new Promise<{ ok: false; errorCode: string }>((resolve) => { resolveFailed = resolve; });
+    mocks.groups = [group({ name: '初始群名' })];
+    mocks.updateBotGroup.mockReset().mockReturnValueOnce(failedSave);
+
+    renderDrawer();
+    const input2 = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+
+    fireEvent.focus(input2);
+    fireEvent.change(input2, { target: { value: '临时改名' } });
+    fireEvent.blur(input2);
+
+    fireEvent.focus(input2);
+    fireEvent.change(input2, { target: { value: '初始群名' } });
+    fireEvent.blur(input2);
+
+    await act(async () => {
+      resolveFailed({ ok: false, errorCode: 'INTERNAL' });
+      await failedSave;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+    expect(input2.value).toBe('初始群名');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('rename review', () => {
+  const rename = (input: HTMLInputElement, value: string) => {
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value } });
+    fireEvent.blur(input);
+  };
+  const setup = () => {
+    let release!: (result: {ok: boolean; errorCode?: string}) => void;
+    const first = new Promise<{ok: boolean; errorCode?: string}>((resolve) => { release = resolve; });
+    mocks.updateBotGroup.mockReturnValueOnce(first);
+    mocks.groups = [group({ name: 'Original' })];
+    const view = renderDrawer();
+    const input = screen.getByLabelText('bots.groupChat.nameLabel') as HTMLInputElement;
+    rename(input, 'One');
+    return { input, view, finish: (ok: boolean) => act(async () => {
+      release(ok ? {ok} : {ok, errorCode: 'INTERNAL'});
+      await first;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }) };
+  };
+  it('stops after two failures without resubmitting either name', async () => {
+    const {input, finish} = setup();
+    mocks.updateBotGroup.mockRejectedValueOnce(new Error('failed again'));
+    rename(input, 'Two');
+    await finish(false);
+    expect(mocks.updateBotGroup.mock.calls.map(([item]) => item.name)).toEqual(['One', 'Two']);
+    expect(input.value).toBe('Original');
+  });
+  it('abandons pending work when the data owner changes', async () => {
+    const owner = await import('@/contexts/dataOwnerGeneration');
+    const initial = owner.getDataOwnerGeneration();
+    try {
+      const {input, finish} = setup();
+      rename(input, 'Old owner queued');
+      act(() => owner.setDataOwnerGeneration('other-owner'));
+      await finish(true);
+      expect(mocks.updateBotGroup).toHaveBeenCalledTimes(1);
+      expect(mocks.refreshBotGroups).not.toHaveBeenCalled();
+    } finally { act(() => owner.setDataOwnerGeneration(initial.dataOwnerId, initial.generation)); }
+  });
+  it('does not replay an old queued value on a later save if the same drawer survives an owner change', async () => {
+    const owner = await import('@/contexts/dataOwnerGeneration');
+    const initial = owner.getDataOwnerGeneration();
+    try {
+      const {input, finish} = setup();
+      rename(input, 'Old owner queued');
+      act(() => owner.setDataOwnerGeneration('other-owner'));
+      await finish(true);
+      await act(async () => { rename(input, 'New owner choice'); });
+      expect(mocks.updateBotGroup.mock.calls.map(([item]) => item.name)).toEqual(['One', 'New owner choice']);
+    } finally { act(() => owner.setDataOwnerGeneration(initial.dataOwnerId, initial.generation)); }
+  });
+  it('accepts a later legitimate change to a skipped intermediate name after returning to the original', async () => {
+    const {input, finish, view} = setup();
+    rename(input, 'Original');
+    await finish(true);
+    expect(mocks.updateBotGroup).toHaveBeenCalledTimes(2);
+    const refresh = (name: string, updatedAt: number) => {
+      mocks.groups = [group({ name, updatedAt })];
+      view.rerender(<MemoryRouter initialEntries={['/bots/groups/g1?groupSettings=1']}><BotGroupSettingsDrawer /></MemoryRouter>);
+    };
+    refresh('Original', 3);
+    refresh('One', 4);
+    expect(input.value).toBe('One');
   });
 });
