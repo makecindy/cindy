@@ -17,6 +17,7 @@ export interface LiveCompanionAvatarProps {
   size?: BotAvatarSize;
   className?: string;
   animateWhenIdle?: boolean;
+  preview?: BotAvatarProps['preview'];
 }
 
 function companionHubKey(
@@ -43,6 +44,7 @@ function LocalLiveCompanionAvatar({
   size,
   className,
   animateWhenIdle,
+  preview,
 }: Omit<LiveCompanionAvatarProps, 'companion' | 'remoteDeviceId' | 'visible'> & {
   companion: LiveCompanionAvatarCompanion;
 }) {
@@ -54,6 +56,7 @@ function LocalLiveCompanionAvatar({
       size={size}
       className={className}
       motion={{ ownerKey, activity, animateWhenIdle }}
+      preview={preview}
     />
   );
 }
@@ -65,6 +68,7 @@ function RemoteLiveCompanionAvatar({
   size,
   className,
   animateWhenIdle,
+  preview,
 }: Omit<LiveCompanionAvatarProps, 'companion' | 'visible' | 'remoteDeviceId'> & {
   companion: LiveCompanionAvatarCompanion;
   remoteDeviceId: string;
@@ -81,6 +85,7 @@ function RemoteLiveCompanionAvatar({
       size={size}
       className={className}
       motion={{ ownerKey, activity, animateWhenIdle }}
+      preview={preview}
     />
   );
 }
@@ -93,9 +98,10 @@ export function LiveCompanionAvatar({
   size,
   className,
   animateWhenIdle,
+  preview,
 }: LiveCompanionAvatarProps) {
   if (!companion) return null;
-  if (!visible) return <BotAvatar bot={companion} size={size} className={className} />;
+  if (!visible) return <BotAvatar bot={companion} size={size} className={className} preview={preview} />;
   if (remoteDeviceId) {
     return (
       <RemoteLiveCompanionAvatar
@@ -105,6 +111,7 @@ export function LiveCompanionAvatar({
         size={size}
         className={className}
         animateWhenIdle={animateWhenIdle}
+        preview={preview}
       />
     );
   }
@@ -115,6 +122,7 @@ export function LiveCompanionAvatar({
       size={size}
       className={className}
       animateWhenIdle={animateWhenIdle}
+      preview={preview}
     />
   );
 }

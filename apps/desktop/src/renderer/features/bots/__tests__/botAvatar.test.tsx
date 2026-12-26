@@ -1,12 +1,40 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi_mock_react_i18next();
 function vi_mock_react_i18next() {
   return undefined;
 }
+
+const portraitOverrides = vi.hoisted(() => ({
+  index: undefined as number | null | undefined,
+  art: null as string | null,
+}));
+
+vi.mock('../animated-avatar/companionPortraitIdentity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../animated-avatar/companionPortraitIdentity')>();
+  return {
+    ...actual,
+    useCompanionPortraitIndex: (avatar: string, artwork: string | null) =>
+      portraitOverrides.index !== undefined
+        ? portraitOverrides.index
+        : actual.useCompanionPortraitIndex(avatar, artwork),
+  };
+});
+
+vi.mock('../animated-avatar/companionPortraitArt', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../animated-avatar/companionPortraitArt')>();
+  return {
+    ...actual,
+    useCompanionPortraitArt: (index: number | null) =>
+      portraitOverrides.art !== null
+        ? portraitOverrides.art
+        : actual.useCompanionPortraitArt(index),
+  };
+});
 
 import {
   BOT_AVATAR_HUES,
@@ -21,6 +49,8 @@ import { resetCompanionAvatarCacheForTests } from '../companionAvatarCache';
 
 afterEach(() => {
   cleanup();
+  portraitOverrides.index = undefined;
+  portraitOverrides.art = null;
   resetCompanionAvatarCacheForTests();
   delete (window as { electronAPI?: unknown }).electronAPI;
 });
@@ -72,6 +102,72 @@ describe('Bot avatar auto assignment', () => {
 
 describe('Managed Bot avatar images', () => {
   const managed = `cindy-media://blobs/${'a'.repeat(64)}.webp`;
+
+  it('offers the loaded local portrait for pointer and keyboard preview', async () => {
+    const user = userEvent.setup();
+    const open = vi.fn();
+    const { container } = render(
+      <BotAvatar bot={{ name: 'Nova', avatar: managed }} size="sm" preview={{ label: 'View larger', open }} />,
+    );
+    const image = container.querySelector('img')!;
+    expect(image.getAttribute('data-share-avatar-fallback')).toBe('N');
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+    fireEvent.load(image);
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    await user.click(trigger);
+    expect(open).toHaveBeenLastCalledWith(managed, trigger);
+    trigger.blur();
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard('{Enter}');
+    expect(open).toHaveBeenCalledTimes(2);
+    fireEvent.error(image);
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+  });
+
+  it('focuses the portrait before opening it when a click leaves the composer focused', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <>
+        <input aria-label="Composer" />
+        <BotAvatar bot={{ name: 'Nova', avatar: managed }} preview={{ label: 'View larger', open }} />
+      </>,
+    );
+    fireEvent.load(container.querySelector('img')!);
+    screen.getByRole('textbox', { name: 'Composer' }).focus();
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    open.mockImplementation(() => expect(document.activeElement).toBe(trigger));
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(open).toHaveBeenCalledWith(managed, trigger);
+  });
+
+  it('keeps preview enabled when a managed portrait renders bundled portrait art', () => {
+    const open = vi.fn();
+    portraitOverrides.index = 1;
+    portraitOverrides.art = 'data:image/png;base64,portrait-art';
+    const { container } = render(
+      <BotAvatar bot={{ name: 'Nova', avatar: managed }} preview={{ label: 'View larger', open }} />,
+    );
+    const image = container.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe('data:image/png;base64,portrait-art');
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+    fireEvent.load(image);
+    const trigger = screen.getByRole('button', { name: 'View larger' });
+    fireEvent.click(trigger);
+    expect(open).toHaveBeenCalledWith(managed, trigger);
+  });
+
+  it('does not render a preview button for built-in preset sentinel portraits', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <BotAvatar bot={{ name: 'Cindy', avatar: 'cindy://avatar/preset/cindy' }} preview={{ label: 'View larger', open }} />,
+    );
+    const image = container.querySelector('img')!;
+    fireEvent.load(image);
+    expect(screen.queryByRole('button', { name: 'View larger' })).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
 
   it('renders a managed image address as artwork', () => {
     render(<BotAvatar bot={{ name: 'Nova', avatar: managed, avatarColor: 'teal' }} />);
