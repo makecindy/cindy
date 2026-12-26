@@ -132,7 +132,7 @@ export type BotGroupComposerAttachments = Pick<
   | 'updateFile'
   | 'restoreFiles'
   | 'clearFiles'
-> & Partial<Pick<UseAttachmentsReturn, 'clearRejections'>>;
+>;
 
 function filePathOf(file: File): string {
   try {
@@ -473,6 +473,12 @@ export function BotGroupComposer({
   }, [text, voice.displayText]);
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
+  // 发送期间仍可拖入文件，只移除本次发送前已有的提示。
+  const dismissSentRejections = () => {
+    for (const { id } of attachmentState.rejections) attachmentState.dismissRejection(id);
+    for (const { id } of extraRejections ?? []) onDismissExtraRejection?.(id);
+  };
+
   const sendThreadReply = async () => {
     if (!canSend || sendingRef.current || getBotGroupThreadReplyAttempt(draftKey)?.sending || !sendReply) return;
     const files = attachmentState.attachments;
@@ -539,9 +545,9 @@ export function BotGroupComposer({
         return !sent || !areAttachedFileSnapshotsEqual(file, sent);
       };
       const remaining = attachmentsRef.current.filter(keepFile);
-      attachmentState.clearFiles();
+      attachmentState.clearFiles({ keepRejections: true });
       if (remaining.length) attachmentState.restoreFiles(remaining);
-      onClearExtraRejections?.();
+      dismissSentRejections();
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
         saveDraft(draftKey, { ...saved,
@@ -696,12 +702,10 @@ export function BotGroupComposer({
     topicTitleRef.current = '';
     if (sentQuote && !onQuoteAccepted) onQuoteChange?.(null);
     if (files.length > 0) {
-      attachmentState.clearFiles();
+      attachmentState.clearFiles({ keepRejections: true });
       attachmentsRef.current = [];
-    } else {
-      attachmentState.clearRejections?.();
     }
-    onClearExtraRejections?.();
+    dismissSentRejections();
     onSending?.();
   };
 

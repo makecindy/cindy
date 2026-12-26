@@ -631,6 +631,43 @@ describe('ChatThreadPanel drag-and-drop attachments', () => {
     expect(await screen.findByText('bots.groupChat.errors.attachmentTooLarge')).toBeTruthy();
   });
 
+  it.each([
+    ['oversized', 'bots.groupChat.errors.attachmentTooLarge'],
+    ['virtual', 'logic.toasts.attachmentLocalOnly'],
+  ])('keeps a later %s file rejection when a pending reply succeeds', async (kind, message) => {
+    let finishReply!: () => void;
+    mocks.reply.mockImplementationOnce(() => new Promise((resolve) => {
+      finishReply = () => resolve({ ok: true, messageId: 'reply-1' });
+    }));
+    const group = makeGroup();
+    const root = group.messages[0]!;
+    mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false, following: true });
+
+    const { container } = render(
+      <Tooltip.Provider>
+        <ChatThreadPanel group={group} rootId="root-1" onClose={vi.fn()} />
+      </Tooltip.Provider>,
+    );
+    await screen.findByRole('textbox');
+    const aside = container.querySelector('aside')!;
+
+    const valid = makeDiskFile('valid.pdf', 'application/pdf', 256);
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([valid]) });
+    expect(await screen.findByText('valid.pdf')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+
+    const rejected = kind === 'oversized'
+      ? makeDiskFile('large.pdf', 'application/pdf', BOT_GROUP_ATTACHMENT_MAX_BYTES + 1)
+      : new File(['hello'], 'remote.pdf', { type: 'application/pdf' });
+    fireEvent.drop(aside, { dataTransfer: makeFileTransfer([rejected]) });
+    expect(await screen.findByText(message)).toBeTruthy();
+
+    await act(async () => { finishReply(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove valid.pdf' })).toBeNull());
+    expect(screen.queryByText(message)).toBeTruthy();
+  });
+
   it('clears drop rejections in ChatThreadPanel after sending a reply or adding files via picker', async () => {
     const group = makeGroup();
     const root = group.messages[0]!;
