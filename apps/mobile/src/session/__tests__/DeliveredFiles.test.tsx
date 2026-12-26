@@ -317,3 +317,85 @@ it('keeps long deliveries collapsed to five rows until expanded', () => {
   fireEvent.click(screen.getByRole('button', { name: en.browser.showAll }));
   expect(screen.getAllByTestId('thumbnail')).toHaveLength(7);
 });
+
+it.each(['all', 'single'] as const)('shows preparation immediately for %s sharing before any progress callback', async (selection) => {
+  let report!: (index: number, fraction?: number) => void;
+  let present!: () => void;
+  let finish!: () => void;
+  mocks.share.mockImplementation((_files, _resolve, signal: AbortSignal, progress, onPresent) => {
+    report = progress;
+    present = onPresent;
+    return new Promise<void>((resolvePromise, reject) => {
+      finish = resolvePromise;
+      if (signal.aborted) reject(new Error('aborted'));
+      else signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+  });
+  show();
+  fireEvent.click(selection === 'all' ? screen.getByRole('button', { name: shareAll }) : rowShareButtons()[0]!);
+  expect(screen.getByText(en.browser.exporting)).toBeDefined();
+  expect(screen.queryByText(exporting)).toBeNull();
+  expect(screen.queryByRole('button', { name: shareAll })).toBeNull();
+  for (const button of rowShareButtons()) {
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button);
+  }
+  fireEvent.click(screen.getAllByTestId('message.delivery.open')[1]!);
+  expect(open).toHaveBeenCalledExactlyOnceWith(files[1]);
+  await vi.waitFor(() => expect(mocks.share).toHaveBeenCalledOnce());
+  act(() => report(0, 0.5));
+  const count = selection === 'all' ? 2 : 1;
+  expect(screen.getByText(en.browser.exporting + ' 1/' + count + ' · 50%')).toBeDefined();
+  act(present);
+  expect(screen.queryByText(en.browser.exporting, { exact: false })).toBeNull();
+  for (const button of rowShareButtons()) {
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button);
+  }
+  expect(mocks.share).toHaveBeenCalledOnce();
+  await act(async () => { finish(); });
+  expect(screen.getByRole('button', { name: shareAll })).toBeDefined();
+  expect(screen.queryByRole('button', { busy: true })).toBeNull();
+});
+
+it('clears the preparation state and permits retry when sharing fails before the first progress event', async () => {
+  let rejectShare!: (error: Error) => void;
+  mocks.share.mockImplementation((_files, _resolve, signal: AbortSignal) => new Promise<void>((_resolvePromise, reject) => {
+    rejectShare = reject;
+    if (signal.aborted) reject(new Error('aborted'));
+    else signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  }));
+  show();
+  fireEvent.click(rowShareButtons()[0]!);
+  expect(screen.getByText(en.browser.exporting)).toBeDefined();
+  await vi.waitFor(() => expect(mocks.share).toHaveBeenCalledOnce());
+  await act(async () => { rejectShare(new Error('preparation failed')); });
+  expect(await screen.findByText(failure)).toBeDefined();
+  expect(screen.queryByText(en.browser.exporting, { exact: false })).toBeNull();
+  expect(screen.getByRole('button', { name: shareAll })).toBeDefined();
+  expect(screen.queryByRole('button', { busy: true })).toBeNull();
+  expect(mocks.announceQueued).toHaveBeenCalledExactlyOnceWith(failure, { queue: true });
+  mocks.share.mockResolvedValueOnce(undefined);
+  fireEvent.click(rowShareButtons()[0]!);
+  expect(screen.getByText(en.browser.exporting)).toBeDefined();
+  await screen.findByRole('button', { name: shareAll });
+  expect(mocks.share).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(failure)).toBeNull();
+});
+
+it('aborts without a failure announcement when unmounted during preparation before any progress event', async () => {
+  let pendingSignal: AbortSignal | undefined;
+  mocks.share.mockImplementation((_files, _resolve, signal: AbortSignal) => new Promise<void>((_resolvePromise, reject) => {
+    pendingSignal = signal;
+    if (signal.aborted) reject(new Error('aborted'));
+    else signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  }));
+  const page = show();
+  fireEvent.click(screen.getByRole('button', { name: shareAll }));
+  expect(screen.getByText(en.browser.exporting)).toBeDefined();
+  await vi.waitFor(() => expect(mocks.share).toHaveBeenCalledOnce());
+  await act(async () => { page.unmount(); });
+  expect(pendingSignal?.aborted).toBe(true);
+  expect(announced()).toEqual([]);
+});
