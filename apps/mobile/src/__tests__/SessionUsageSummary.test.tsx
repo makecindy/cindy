@@ -8,6 +8,7 @@ import { computeWeightedQuotaPool } from "@cindy/maker-shared/quota-pool-math";
 import { i18n } from "@/i18n";
 import type { RemoteSession } from "@/session/types";
 import type { useSessionMenuUsage } from "@/session/useSessionMenuUsage";
+import { useSessionMenuContextUsage } from "@/session/useSessionMenuContextUsage";
 
 const theme = vi.hoisted(() => ({ mode: "light" }));
 vi.mock('react-native-svg', () => ({
@@ -216,6 +217,51 @@ describe("task menu usage summary", () => {
     expect(host.textContent).toContain("估算价值≈ $12.30");
     expect(host.textContent).toContain("不代表实际扣款");
   });
+  it("does not pair an uninitialized zero with a window from a different reading", () => {
+    const task = { ...session, agentKind: "acp", contextTokens: 0, contextWindow: 0 } satisfies RemoteSession;
+    const onPress = vi.fn();
+    const render = (contextUsage: unknown) => act(() => root.render(
+      <SessionUsageSummary session={task} usage={usage} contextUsage={contextUsage} onPress={onPress} />,
+    ));
+    render({ rawMaxTokens: 8000 });
+    expect(host.textContent).toContain("上下文暂未获取");
+    expect(host.textContent).not.toContain("上下文0%");
+    render({ totalTokens: 4000, rawMaxTokens: 8000 });
+    expect(host.textContent).toContain("上下文50%");
+    render({ totalTokens: 0, rawMaxTokens: 8000 });
+    expect(host.textContent).toContain("上下文0%");
+  });
+
+  it("shows reported context when returning from details but not after switching task device", async () => {
+    const task = {
+      ...session, id: "task-a", deviceLinkDeviceId: "device-a", agentKind: "acp", contextTokens: 0, contextWindow: 0,
+    } satisfies RemoteSession;
+    const reply = { totalTokens: 4000, rawMaxTokens: 8000, percentage: 50 };
+    const reader = { getContextUsage: vi.fn().mockResolvedValue(reply) };
+    const onError = vi.fn();
+    const onPress = vi.fn();
+    function TaskMenu({ session, inspecting }: { session: RemoteSession; inspecting: boolean }) {
+      const { contextUsage } = useSessionMenuContextUsage(session, reader, inspecting, onError);
+      return <SessionUsageSummary session={session} usage={usage} contextUsage={contextUsage}
+        detail={inspecting} onPress={inspecting ? undefined : onPress} />;
+    }
+    const render = (session: RemoteSession, inspecting: boolean) => act(async () => root.render(
+      <TaskMenu session={session} inspecting={inspecting} />,
+    ));
+    await render(task, false);
+    expect(host.querySelector('[data-testid="session.menuUsageRow"]')).not.toBeNull();
+    expect(host.textContent).toContain("上下文暂未获取");
+    expect(reader.getContextUsage).not.toHaveBeenCalled();
+    await render(task, true);
+    expect(host.textContent).not.toContain("上下文50%");
+    await render(task, false);
+    expect(host.textContent).toContain("上下文50%");
+    await render({ ...task, deviceLinkDeviceId: "device-b" }, false);
+    expect(host.textContent).toContain("上下文暂未获取");
+    expect(host.textContent).not.toContain("上下文50%");
+    expect(reader.getContextUsage).toHaveBeenCalledTimes(1);
+  });
+
   it("prefers live context counters over a previous detail query", () => {
     act(() =>
       root.render(
