@@ -14,7 +14,7 @@ import { hostProviderGroupAccountFacts, type HostProviderGroupAccountFactsSource
 import type { SharedWiringServices } from './wiring/services.js';
 
 export const HOST_PROVIDER_GROUP_ACCOUNT_PORTS_NOTES = {
-  role: '分组执行账号的生产来源，接到 createHostProviderGroupHost 的 createAccountPorts，属主接线时建一次，返回的 pool、accountFacts、accounts 原样并进属主输入：pool 只给 legacyCanRun（allocator 与 memoryCooling 由属主装配从 accounts 取），accountFacts 是账号事实工厂，accounts 是分配器适配。',
+  role: '分组执行账号的生产来源，接到分组域装配入口的 createAccountPorts，属主接线时建一次，返回的 pool、accountFacts、accounts 原样并进属主输入：pool 只给 legacyCanRun（allocator 与 memoryCooling 由属主装配从 accounts 取），accountFacts 是账号事实工厂，accounts 是分配器适配。',
   services: 'services 必须是属主接线用的同一个 Host 服务对象：分组 API 密钥成员的可用与暂不可用按它读当前 bundle 那一份 OpenAI 账号实例（读口在 openAiAccountSourcesCore，provider-group-wiring 登记），不另建账号状态。hasKey、revision、accounts 不传时就用这些现有来源。',
   disable: '模型停用设置按当前属主目录逐次检查 model-disable-prefs.json：文件不存在是正常默认；读不出、损坏或含无法表示的条目时读取抛错，此刻没有属主时 Host 取不到属主目录同样抛错，分组的新路由、切换模型与 API 密钥成员准入因此拒绝。旧版 Codex 账号沿用原来的续接（不换路由、不换模型）不读停用设置，照旧放行。全局读取方退回默认设置的规则不在这里改。',
   facts: 'codexHome 与 Host 运行时同一个目录（profileDir/codex-home）；legacyCodexProvider 读 provider-config 的 codexAccounts.codexAccountState，provider-config 没就绪时按 provider_unavailable 处理，事实来源据此拒绝。',
