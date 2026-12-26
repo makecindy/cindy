@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useContext, useEffect, useLayoutEffect, useSyncExternalStore } from 'react';
+import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { Text } from '@/components/AppText';
+import { GeometryContext } from '@/platform/geometryContext';
+import { windowDivision } from '@/platform/windowGeometry';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
@@ -35,16 +37,26 @@ function dismiss(id: number): void {
 export function TaskArchiveUndoHost() {
   const notice = useSyncExternalStore(subscribe, () => current);
   const hasComposer = useSyncExternalStore(subscribe, () => composerSlots.size > 0);
-  const insets = useSafeAreaInsets();
-  const styles = useThemedStyles(makeStyles);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => dismiss(notice.id), TASK_ARCHIVE_UNDO_MS);
     return () => clearTimeout(timer);
   }, [notice]);
   if (!notice || hasComposer) return null;
+  return <FloatingArchiveUndo notice={notice} />;
+}
+
+function FloatingArchiveUndo({ notice }: { notice: Notice }) {
+  const insets = useSafeAreaInsets();
+  const styles = useThemedStyles(makeStyles);
+  const geometry = useContext(GeometryContext);
+  const split = geometry && Platform.OS === 'android' ? windowDivision(geometry) : null;
+  const pane = split?.axis === 'vertical'
+    ? (split.first.width > split.second.width ? split.first : split.second)
+    : null;
+  const bounds = geometry && pane ? { left: pane.x, right: geometry.width - pane.x - pane.width } : null;
   return (
-    <View pointerEvents="box-none" style={[styles.host, { bottom: insets.bottom + spacing.lg }]}>
+    <View pointerEvents="box-none" style={[styles.host, bounds, { bottom: insets.bottom + spacing.lg }]}>
       <ArchiveUndoPill notice={notice} />
     </View>
   );
