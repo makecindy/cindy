@@ -721,11 +721,22 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     const original = { kind: 'image' as const, url };
     const thumbnail = { ...original, thumbnail: true };
     let thumbBytes = WEBP_PREVIEW_BYTES;
+    let sourceVersion = SOURCE_VERSION;
+    let metadataChecks = 0;
     let offline = false;
     const openChat = () => createCachedRemoteMediaQueue(() => ({
       deviceId: 'desktop-1',
       fetchRemoteMedia: async (_u, opts) => {
         if (offline) throw new Error('DEVICE_OFFLINE');
+        if (opts?.metadataOnly) {
+          metadataChecks++;
+          return {
+            ossKey: '',
+            mimeType: 'image/png',
+            size: PNG_BYTES.length,
+            version: sourceVersion,
+          };
+        }
         if (opts?.thumbnail) {
           return {
             ossKey: '',
@@ -738,7 +749,7 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
           ossKey: '',
           mimeType: 'image/png',
           size: PNG_BYTES.length,
-          version: SOURCE_VERSION,
+          version: sourceVersion,
           inlineBase64: Buffer.from(PNG_BYTES).toString('base64'),
         };
       },
@@ -750,10 +761,17 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
     expect(h.fsFiles.get((await firstChat.queue.request(original)).url)).toEqual(PNG_BYTES);
     firstChat.releaseAll();
 
+    const unchangedChat = openChat();
+    expect(h.fsFiles.get((await unchangedChat.queue.request(thumbnail)).url)).toEqual(WEBP_PREVIEW_BYTES);
+    expect(metadataChecks).toBe(0);
+    unchangedChat.releaseAll();
+
     const nextThumb = WEBP_PREVIEW_BYTES.map((byte, index) => index === 15 ? byte + 1 : byte);
     thumbBytes = nextThumb;
+    sourceVersion = DOC_VERSION;
     const refreshedChat = openChat();
     expect(h.fsFiles.get((await refreshedChat.queue.request(thumbnail)).url)).toEqual(nextThumb);
+    expect(metadataChecks).toBe(1);
     refreshedChat.releaseAll();
 
     offline = true;
@@ -765,6 +783,115 @@ describe('mobile filePeer WebP preview & cache isolation', () => {
       offlineChat.releaseAll();
     }
   });
+
+  it.each(['versioned', 'versionless'] as const)(
+    'preserves already-current %s cached original when versionless inline thumbnail catches up to the new version',
+    async (originalKind) => {
+      const url = `xdt-file://open?path=%2Fworkspace%2Finline-thumb-catchup-${originalKind}.png`;
+      const original = { kind: 'image' as const, url };
+      const thumbnail = { ...original, thumbnail: true };
+      const nextOriginal = PNG_BYTES.map((byte, index) => index === 5 ? byte + 1 : byte);
+      const nextThumb = WEBP_PREVIEW_BYTES.map((byte, index) => index === 15 ? byte + 1 : byte);
+      let thumbBytes = WEBP_PREVIEW_BYTES;
+      let originalBytes = PNG_BYTES;
+      let sourceVersion: string | undefined = originalKind === 'versioned' ? SOURCE_VERSION : undefined;
+      let offline = false;
+      const openChat = () => createCachedRemoteMediaQueue(() => ({
+        deviceId: 'desktop-1',
+        fetchRemoteMedia: async (_u, opts) => {
+          if (offline) throw new Error('DEVICE_OFFLINE');
+          if (opts?.metadataOnly) {
+            return {
+              ossKey: '',
+              mimeType: 'image/png',
+              size: originalBytes.length,
+              ...(sourceVersion ? { version: sourceVersion } : {}),
+            };
+          }
+          if (opts?.thumbnail) {
+            return {
+              ossKey: '',
+              mimeType: 'image/webp',
+              size: thumbBytes.length,
+              inlineBase64: Buffer.from(thumbBytes).toString('base64'),
+            };
+          }
+          return {
+            ossKey: '',
+            mimeType: 'image/png',
+            size: originalBytes.length,
+            ...(sourceVersion ? { version: sourceVersion } : {}),
+            inlineBase64: Buffer.from(originalBytes).toString('base64'),
+          };
+        },
+        apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+        diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+      }));
+
+      const thumbChat = openChat();
+      expect(h.fsFiles.get((await thumbChat.queue.request(thumbnail)).url)).toEqual(WEBP_PREVIEW_BYTES);
+      thumbChat.releaseAll();
+
+      originalBytes = nextOriginal;
+      thumbBytes = nextThumb;
+      if (originalKind === 'versioned') sourceVersion = DOC_VERSION;
+
+      const originalChat = openChat();
+      expect(h.fsFiles.get((await originalChat.queue.request(original)).url)).toEqual(nextOriginal);
+      originalChat.releaseAll();
+
+      const refreshedThumbChat = openChat();
+      expect(h.fsFiles.get((await refreshedThumbChat.queue.request(thumbnail)).url)).toEqual(nextThumb);
+      refreshedThumbChat.releaseAll();
+
+      offline = true;
+      const offlineChat = openChat();
+      try {
+        expect(h.fsFiles.get((await offlineChat.queue.request(thumbnail)).url)).toEqual(nextThumb);
+        expect(h.fsFiles.get((await offlineChat.queue.request(original)).url)).toEqual(nextOriginal);
+      } finally {
+        offlineChat.releaseAll();
+      }
+    },
+  );
+
+  it.each(['file-hash', 'inline-hash'] as const)(
+    'preserves untagged legacy cached original (%s) when unchanged preview refreshes with a source version',
+    async (legacyHashKind) => {
+      installDesktopPeerMock('modern');
+      const url = `xdt-file://open?path=%2Fworkspace%2Flegacy-untagged-${legacyHashKind}.png`;
+      const maker = createMobileMakerTransport({ deviceId: 'desktop-1', invoke: h.rpc as RemoteInvoke });
+      const original = { kind: 'image' as const, url };
+      const thumbnail = { ...original, thumbnail: true };
+      const bareSource = remoteMediaDiskSource(h.userId, 'desktop-1', url);
+      const base64 = Buffer.from(PNG_BYTES).toString('base64');
+      const legacyVersion = createHash('sha256')
+        .update(legacyHashKind === 'file-hash' ? PNG_BYTES : base64)
+        .digest('hex');
+      const disk = await sharedRemoteMediaDiskCache();
+      expect(await disk.storeBytes(bareSource, base64, 'image/png', legacyVersion)).toBe(true);
+
+      const openChat = () => createCachedRemoteMediaQueue(() => ({
+        deviceId: 'desktop-1',
+        fetchRemoteMedia: maker.fetchRemoteMedia,
+        apiFetch: (async () => ({})) as unknown as AuthContextValue['apiFetch'],
+        diskSource: (u) => remoteMediaDiskSource(h.userId, 'desktop-1', u),
+      }));
+
+      const previewChat = openChat();
+      expect(h.fsFiles.get((await previewChat.queue.request(thumbnail)).url)).toEqual(WEBP_PREVIEW_BYTES);
+      previewChat.releaseAll();
+
+      h.rpc.mockRejectedValue(new Error('DEVICE_OFFLINE'));
+      const offlineChat = openChat();
+      try {
+        expect(h.fsFiles.get((await offlineChat.queue.request(thumbnail)).url)).toEqual(WEBP_PREVIEW_BYTES);
+        expect(h.fsFiles.get((await offlineChat.queue.request(original)).url)).toEqual(PNG_BYTES);
+      } finally {
+        offlineChat.releaseAll();
+      }
+    },
+  );
 
   it.each(['unchanged', 'changed', 'metadata-failed'] as const)(
     'verifies source before invalidating original when switching from filePeer preview to versionless inline thumbnail (%s)',

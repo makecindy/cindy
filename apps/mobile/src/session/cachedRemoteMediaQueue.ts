@@ -220,10 +220,6 @@ export function createCachedRemoteMediaQueue(
       const diskCache = await sharedRemoteMediaDiskCache().catch(() => null);
       const mutable = isMutableImage(media);
       const retain = mutable ? retainImageFile : undefined;
-      const entrySourceVersion = (
-        entry: RemoteMediaDiskCacheHit | null,
-        isOriginal: boolean,
-      ): string | undefined => entry?.sourceVersion ?? (isOriginal && !entry?.versionKind ? entry?.version : undefined);
       const invalidateCounterpart = async (
         source: string,
         sourceVersion: string | undefined,
@@ -235,25 +231,27 @@ export function createCachedRemoteMediaQueue(
         const counterpart = source === bareDiskSource ? thumbDiskSource : bareDiskSource;
         const existing = await diskCache.lookup(counterpart).catch(() => null);
         if (!existing) return;
-        const counterpartVersion = entrySourceVersion(existing, counterpart === bareDiskSource);
+        const counterpartVersion = existing.sourceVersion;
         let stale = false;
         if (sourceVersion) {
-          const previousSourceVersion = entrySourceVersion(previous, source === bareDiskSource);
+          const previousSourceVersion = previous?.sourceVersion;
           stale = counterpartVersion
             ? counterpartVersion !== sourceVersion
             : !!previousSourceVersion && previousSourceVersion !== sourceVersion;
-        } else if (
-          versionKind
-          && previous
-          && !previous.sourceVersion
-          && previous.versionKind === versionKind
-          && previous.version
-          && revision
-        ) {
-          stale = previous.version !== revision;
         } else if (counterpartVersion) {
-          const currentVersion = await fetchSourceVersion().catch(() => undefined);
-          stale = !!currentVersion && currentVersion !== counterpartVersion;
+          const sameVersionlessRevision = Boolean(
+            versionKind
+            && previous
+            && !previous.sourceVersion
+            && previous.versionKind === versionKind
+            && previous.version
+            && revision
+            && previous.version === revision,
+          );
+          if (!sameVersionlessRevision) {
+            const currentVersion = await fetchSourceVersion().catch(() => undefined);
+            stale = !!currentVersion && currentVersion !== counterpartVersion;
+          }
         }
         if (stale) await diskCache.remove(counterpart, existing).catch(() => undefined);
       };
@@ -347,8 +345,7 @@ export function createCachedRemoteMediaQueue(
               diskCache.lookup(thumbDiskSource).catch(() => null),
               diskCache.lookup(bareDiskSource).catch(() => null),
             ]);
-            const originalVersion = entrySourceVersion(originalHit, true);
-            if (thumbHit?.sourceVersion && originalVersion && thumbHit.sourceVersion !== originalVersion) {
+            if (thumbHit?.sourceVersion && originalHit?.sourceVersion && thumbHit.sourceVersion !== originalHit.sourceVersion) {
               throw error;
             }
           }
