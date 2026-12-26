@@ -909,6 +909,40 @@ describe('normalizeClaudeJsonlToolIdsText', () => {
     expect(secondPass.text).toBe(result.text);
   });
 
+  it('同 uuid 重放改写内容后，其新 uuid 副本仍映射到重放所属调用', () => {
+    const compactBoundary = JSON.stringify({
+      type: 'system',
+      subtype: 'compact_boundary',
+      uuid: 'cb-replay-signature',
+    });
+    const text = [
+      assistantEntry('a1', [toolUse('Edit_7', 'Edit'), toolUse('Edit_7', 'Edit')]),
+      userEntry('u1a', [toolResult('Edit_7', 'A')], 'a1', 'a1'),
+      userEntry('u1b', [toolResult('Edit_7', 'B')], 'a1', 'a1'),
+      userEntry('u1a', [toolResult('Edit_7', 'B')], 'a1', 'a1'),
+      userEntry('u1b', [toolResult('Edit_7', 'C')], 'a1', 'a1'),
+      compactBoundary,
+      userEntry('u1a-copy', [toolResult('Edit_7', 'B')], 'cb-replay-signature', 'a1'),
+      userEntry('u1b-copy', [toolResult('Edit_7', 'C')], 'cb-replay-signature', 'a1'),
+    ].join('\n') + '\n';
+
+    const result = normalizeClaudeJsonlToolIdsText(text);
+    expect(result.changed).toBe(true);
+    const entries = parseEntries(result.text);
+    expect(contentOf(entries[0]).map((b) => b.id)).toEqual(['Edit_x7', 'Edit_7_dup2']);
+    expect(contentOf(entries[1])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[2])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[3])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[4])[0].tool_use_id).toBe('Edit_7_dup2');
+    expect(contentOf(entries[6])[0].tool_use_id).toBe('Edit_x7');
+    expect(contentOf(entries[7])[0].tool_use_id).toBe('Edit_7_dup2');
+
+    const secondPass = normalizeClaudeJsonlToolIdsText(result.text);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.skipped).toBe(true);
+    expect(secondPass.text).toBe(result.text);
+  });
+
   it('已消费调用的迟到结果副本不窃取后续未配对调用的 open call', () => {
     const text = [
       assistantEntry('a1', [toolUse('Edit_7', 'Edit')]),

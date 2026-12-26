@@ -360,12 +360,13 @@ function planToolIdNormalization(
           const usedReplay = Boolean(
             replayed && replayed.batch === sourceBatch && replayed.entries.length === countInLine,
           );
+          const signature = block.resultSignature;
+          let record: AssistantCallRecord | undefined;
           if (usedReplay && replayed) {
             resolved = replayed.entries[ordinal];
+            record = sourceCalls.find((c) => c.finalId === resolved?.finalId);
           } else {
             const stack = openCalls.get(originalId);
-            const signature = block.resultSignature;
-            let record: AssistantCallRecord | undefined;
             let matched: OpenToolCall | undefined;
             if (countInLine === sourceCalls.length) {
               record = sourceCalls[ordinal];
@@ -392,10 +393,6 @@ function planToolIdNormalization(
               record = sourceCalls[0];
             }
             resolved = { finalId: record.finalId, deduped: record.deduped };
-            if (signature !== undefined) {
-              if (!record.resultSignatures) record.resultSignatures = new Set();
-              record.resultSignatures.add(signature);
-            }
             if (replayKey !== undefined) {
               if (!lineRecordedByOriginal) lineRecordedByOriginal = new Map();
               let recorded = lineRecordedByOriginal.get(originalId);
@@ -405,6 +402,10 @@ function planToolIdNormalization(
               }
               recorded.push({ finalId: resolved.finalId, deduped: resolved.deduped });
             }
+          }
+          if (signature !== undefined && record) {
+            if (!record.resultSignatures) record.resultSignatures = new Set();
+            record.resultSignatures.add(signature);
           }
         } else {
           const stack = openCalls.get(originalId);
