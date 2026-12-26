@@ -261,6 +261,10 @@ function insertCostMessage(
     });
 }
 
+function isCostRangeQuery(query: string): boolean {
+  return query.includes(`"role" IN ('user', 'assistant')`) && !query.includes(`"role" = 'user'`);
+}
+
 describe('local-db:messages:list cursor', () => {
   it.each([1000, 10000])('traces one shared history page across concurrent and warm reads of %i messages', async count => {
     const sqlite = createDb();
@@ -2303,7 +2307,7 @@ describe('local-db:messages:list cursor', () => {
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       const stmt = origPrepare(query);
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) {
+      if (isCostRangeQuery(query)) {
         const origAll = stmt.all.bind(stmt);
         stmt.all = ((...args: unknown[]) => {
           const rows = origAll(...args) as unknown[];
@@ -2365,7 +2369,7 @@ describe('local-db:messages:list cursor', () => {
     const origPrepare = sqlite.prepare.bind(sqlite);
     const prepareSpy = vi.spyOn(sqlite, 'prepare').mockImplementation(((query: string) => {
       if (query.includes('from "sessions"')) sessionReads += 1;
-      if (query.includes('"role" in')) hydrationRoleQueries += 1;
+      if (isCostRangeQuery(query)) hydrationRoleQueries += 1;
       return origPrepare(query);
     }) as typeof sqlite.prepare);
 
