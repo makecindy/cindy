@@ -647,10 +647,10 @@ export class DesktopInputHost {
           this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
           child.stderr.resume();
           child.stdin.on('error', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           child.on('exit', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           await new Promise<void>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
