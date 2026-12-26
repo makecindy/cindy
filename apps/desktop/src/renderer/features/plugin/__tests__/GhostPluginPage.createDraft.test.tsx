@@ -300,6 +300,20 @@ it('keeps the edited command when Create with Cindy is clicked again', async () 
   });
 });
 
+it.each(['cindy-plugin-creator', 'cindy:cindy-plugin-creator'])('does not add a second command when a restored draft starts with /%s', async (name) => {
+  const restored = plainTextToTiptapDoc(`/${name} Build a timer\n${unsentText}`);
+  saveDraft(NEW_MAKER_DRAFT_KEY, { text: restored, attachments: [] });
+  renderPluginPage();
+
+  await triggerCreateWithCindy();
+  await findNewTask();
+
+  expect(getDraft(NEW_MAKER_DRAFT_KEY)).toMatchObject({
+    text: restored,
+    builtInSkillIntent: { name: 'cindy-plugin-creator', commandName: name },
+  });
+});
+
 it('reads the latest draft after commands finish loading', async () => {
   const skills = Promise.withResolvers<{ success: true; skills: typeof creator[] }>();
   vi.stubGlobal('electronAPI', createElectronApi({ listAgentSkills: () => skills.promise }));
