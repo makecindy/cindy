@@ -6,7 +6,7 @@ import { admitDispatchedPluginEngineTarget } from '../../../../main/maker-ipc/pl
 // @vitest-environment jsdom
 import { reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults } from '../workerTeamRoleSettings';
 import { WorkerProjectField, useWorkerProjectSelection } from '../WorkerProjectField';
-import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot, readNewTaskTeamDraft } from '../newTaskTeamDraft';
+import { getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from '../newTaskTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, type WorkerProjectContext } from '../../../../shared/orca-worker-project';
 import { resolveDefaultOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
@@ -85,6 +85,7 @@ import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
 import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { createWorkerDraft } from '../workerFormDraft';
+import { getDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
@@ -1822,7 +1823,9 @@ describe('CreateWorkerPopover', () => {
     expect(JSON.stringify(prefs)).not.toContain('modelSettingsEdited');
   });
 
-  it.each(['effort', 'Fast'] as const)('preserves edited %s in a team draft reloaded from persisted storage', async setting => {
+  it.each([
+    ['effort', true], ['Fast', true], ['effort', false], ['Fast', false],
+  ] as const)('reloads team draft %s with member override = %s', async (setting, edited) => {
     const owner = 'reloaded-team-model-settings';
     setUpNewTaskFavorites(owner);
     const lead = model('gpt-5.5', ['low', 'high'], 'high');
@@ -1840,24 +1843,23 @@ describe('CreateWorkerPopover', () => {
     const view = render(<CreateWorkerPopover {...props}
       teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
     fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
-    fireEvent.click(screen.getByTestId(setting === 'effort' ? 'edit-active-effort' : 'edit-active-fast'));
-    const expected = setting === 'effort' ? { effort: 'low' } : { fast: true };
+    if (edited) fireEvent.click(screen.getByTestId(setting === 'effort' ? 'edit-active-effort' : 'edit-active-fast'));
+    const expected = setting === 'effort' ? { effort: 'low' as const } : { fast: true };
     await waitFor(() => expect(button().disabled).toBe(false));
     fireEvent.click(button());
     const [queued, saved] = submit.mock.calls[0];
-    const persisted = JSON.parse(JSON.stringify({
-      version: 1,
-      draft: {
-        ...saved,
-        members: saved.members.map(({ values: { modelSettingsEdited: _edited, ...values }, ...member }) => ({ ...member, values })),
-      },
-      members: queued,
-    }));
-    const reloaded = readNewTaskTeamDraft(persisted);
-    expect(reloaded?.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
     view.unmount();
-    render(<CreateWorkerPopover {...props}
-      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: reloaded!.draft, onSubmit: submit }} />);
+    setNewMakerDraftOwner(owner);
+    onTestFinished(() => setNewMakerDraftOwner(null));
+    patchDraft({ collab: { enabled: true, worker: 'codex', team: { version: 1, draft: saved, members: queued } } });
+    const key = `xdt:newMakerTeamDraft:v1:${owner}`;
+    await waitFor(() => expect(window.localStorage.getItem(key)).not.toBeNull());
+    expect(JSON.parse(window.localStorage.getItem(key)!).team.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
+    setNewMakerDraftOwner(null);
+    setNewMakerDraftOwner(owner);
+    const reloaded = getDraft().collab.team!;
+    render(<CreateWorkerPopover {...props} leadModel={edited ? leadModel : { ...leadModel, ...expected }}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: reloaded.draft, onSubmit: submit }} />);
     fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
     const selector = screen.getByTestId('model-selector');
     expect(setting === 'effort' ? selector.dataset.effort : selector.dataset.fast).toBe(setting === 'effort' ? 'low' : 'true');
@@ -1952,6 +1954,24 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(fallback.id);
     view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id }} />);
     await waitFor(() => expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(lead.id));
+  });
+
+  it('applies late Lead effort on the same model to an unconfigured team member', async () => {
+    setUpNewTaskFavorites('late-team-lead-model');
+    const lead = model(createWorkerDraft(false).model, ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [lead] };
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(),
+      teamEnable: { leadName: 'Lead', newTask: {}, editDraft, onSubmit: vi.fn() } };
+    const view = render(<CreateWorkerPopover {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('high');
+    view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id, effort: 'low' }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').dataset.effort).toBe('low'));
   });
 
   it.each([0, 2])('restores a single companion launch with %i source messages', async messageCount => {
