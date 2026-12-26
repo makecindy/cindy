@@ -1012,6 +1012,7 @@ export interface AgentDeps {
   claudeCommandGate?: ClaudeCommandGateAdapter;
 
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
+  resolveModelRequestControl?: (sessionId: string, signal?: AbortSignal) => Promise<ModelRequestControl | undefined> | ModelRequestControl | undefined;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
   registerClaudeSubagentTask?: (task: ClaudeSubagentTaskRegistration) => void;
@@ -1443,6 +1444,7 @@ export interface ModelRequestInput extends ModelRequestRoute {
   phase: 'select' | 'payload';
   requestIdentity?: import('./shared/tool-lifecycle.js').ModelRequestIdentity;
   request?: Record<string, unknown>;
+  requestBytes?: number;
   retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
   failure?: 'request-too-large';
 }

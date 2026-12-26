@@ -155,6 +155,7 @@ export interface HostAgentGraphOptions {
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   readInstalledPlugins?: () => readonly { id: string; enabled: boolean }[];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
+  resolveModelRequestControl?: AgentDeps['resolveModelRequestControl'];
   getManagedSkills?: AgentDeps['getManagedSkills'];
   harnessRoot?: string;
   appVersion?: string;
@@ -927,6 +928,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
           registerAgentProcess(pid, kind, role, sessionId),
         toolLifecycleControl: options.toolLifecycleControl,
+        resolveModelRequestControl: options.resolveModelRequestControl,
         nativeRecoveryObserver: undefined,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
         getGhostRosterSnapshot: undefined,

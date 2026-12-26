@@ -96,6 +96,7 @@ export function createRuntimePluginControl(deps: {
     warmSession: (sessionId: string) => { deps.warmSession?.(sessionId); },
     forgetSession: (sessionId: string) => { turns.delete(sessionId); },
     requestBudget: () => createWaitBudget(1_000, now),
+    turnBudget: () => createWaitBudget(TURN_WAIT_MS, now),
     run<Data extends GhostControlPointData>(
       point: RuntimeControlPoint,
       sessionId: string,
@@ -113,6 +114,7 @@ export function createRuntimePluginControl(deps: {
         taskSelectionOnly?: boolean;
         explicitTaskSelection?: boolean;
         independentTurnBudget?: boolean;
+        turnBudget?: WaitBudget;
         companionPayloadTargets?: readonly CompanionPayloadTarget[];
         onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
       },
@@ -132,7 +134,9 @@ export function createRuntimePluginControl(deps: {
       if (!targets?.length) return undefined;
       const optimizationOnly = point === 'will-model-request' && targets.every(target => target.onFailure === 'skip-optimization');
       let turnBudget: WaitBudget;
-      if (point === 'will-model-request' && scope?.independentTurnBudget) {
+      if (point === 'will-model-request' && scope?.turnBudget) {
+        turnBudget = scope.turnBudget;
+      } else if (point === 'will-model-request' && scope?.independentTurnBudget) {
         turnBudget = createWaitBudget(TURN_WAIT_MS, now);
       } else if (point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result') {
         turnBudget = createWaitBudget(GHOST_CONTROL_POINTS[point].timeoutMs, now);
