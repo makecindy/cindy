@@ -717,7 +717,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [entryMorph] = useState(() => readComposerEntry(readRouteString(params.composerMorph) ?? undefined));
   const navigation = useNavigation();
   useEffect(() => {
-    if (!entryMorph) return;
+    if (!entryMorph || Platform.OS === 'android') return;
     const restore = () => navigation.setOptions({ animation: 'default' });
     const unsubscribe = navigation.addListener('transitionEnd' as never, restore);
     const fallback = setTimeout(restore, 1600);

@@ -1,4 +1,8 @@
-import { taskListScreenAnimation, inheritSessionEntry } from '@/session/taskListNavigationPolicy';
+import {
+  rootStackScreenAnimation,
+  taskListScreenAnimation,
+  inheritSessionEntry,
+} from '@/session/taskListNavigationPolicy';
 import { SessionDrawerNavigationContext, TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
 import { act, useContext, useEffect } from 'react';
@@ -242,4 +246,15 @@ it('does not acknowledge a deferred navigation after its real route owner loses 
   act(() => dispatch!());
   expect(state.push).not.toHaveBeenCalled();
   expect(accepted).not.toHaveBeenCalled();
+});
+
+it('disables default Stack animation on Android while keeping iOS behavior intact', () => {
+  expect(rootStackScreenAnimation('android', {})).toBe('none');
+  expect(rootStackScreenAnimation('android', { sessionId: 'ordinary-link' })).toBe('none');
+  expect(rootStackScreenAnimation('android', { taskListEntry: 'sidebar' })).toBe('none');
+  expect(rootStackScreenAnimation('android', {}, true)).toBe('none');
+  expect(rootStackScreenAnimation('ios', {})).toBe('default');
+  expect(rootStackScreenAnimation('ios', { sessionId: 'ordinary-link' })).toBe('default');
+  expect(rootStackScreenAnimation('ios', { taskListEntry: 'sidebar' })).toBe('none');
+  expect(rootStackScreenAnimation('ios', {}, true)).toBe('none');
 });
