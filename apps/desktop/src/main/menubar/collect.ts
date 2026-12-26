@@ -42,6 +42,7 @@ import { usageModelResolver } from '../usage/usageModelCatalog.js';
 import { ANTIGRAVITY_LOGO, familyLogo, logoForKind, MENUBAR_CINDY_LOGO, monogramLogo, providerLogo } from './logos.js';
 import { menubarRouteInputs, type MenubarRouteInput } from './routing.js';
 import {
+  runningTaskUsage,
   topModels,
   type MenubarBalanceInput,
   type CodexCreditReading,
@@ -299,12 +300,14 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   };
 
   const enginesById = new Map(pluginEngines.map(engine => [engine.providerId, engine]));
-  const tasks = (await collectTasks(deps, localUsage, today, safe)).map(task => {
+  const taskRows = await collectTasks(deps, localUsage, today, safe);
+  usage.localRunningTasks = runningTaskUsage(taskRows);
+  const tasks = taskRows.slice(0, MAX_TASK_ROWS).map(task => {
     const engine = task.harness === 'acp' && task.providerId ? enginesById.get(task.providerId) : undefined;
     return engine ? { ...task, engineName: engine.name,
       ...(isAntigravityEngine(engine) ? { logoSvg: ANTIGRAVITY_LOGO } : {}) } : task;
   });
-  const consuming = consumingSourceIds(tasks, providers, pluginEngines);
+  const consuming = consumingSourceIds(taskRows, providers, pluginEngines);
   const collectedAt = deps.now?.() ?? deps.nowMs;
   const currentRemote = remote.map(source => source.family === 'zhipu'
     ? currentZhipuQuota(source, collectedAt) : source);
@@ -1234,22 +1237,23 @@ async function collectTasks(
   const resolveModel = usageModelResolver();
 
   const activities = new Map(deps.activities().map((activity) => [activity.sessionId, activity]));
-  const ids = new Set(tokensBySession.keys());
+  const runningIds = new Set<string>();
   for (const [sessionId, activity] of activities) {
-    if (isSessionActivityRunning(activity)) ids.add(sessionId);
+    if (isSessionActivityRunning(activity)) runningIds.add(sessionId);
   }
+  const ids = new Set([...tokensBySession.keys(), ...runningIds]);
   const ranked = [...ids]
     .filter((sessionId) => CINDY_MAKE_ENABLED || !isCindyMakeSource(meta.get(sessionId)?.source))
-    .sort((a, b) => {
-      const runningA = activities.get(a) && isSessionActivityRunning(activities.get(a)!) ? 1 : 0;
-      const runningB = activities.get(b) && isSessionActivityRunning(activities.get(b)!) ? 1 : 0;
-      return runningB - runningA || (tokensBySession.get(b) ?? 0) - (tokensBySession.get(a) ?? 0);
-    });
+    .sort((a, b) => Number(runningIds.has(b)) - Number(runningIds.has(a))
+      || (tokensBySession.get(b) ?? 0) - (tokensBySession.get(a) ?? 0));
 
   const rows: MenubarTaskInput[] = [];
-  for (let offset = 0; offset < ranked.length && rows.length < MAX_TASK_ROWS; offset += MAX_TASK_ROWS) {
+  for (let offset = 0; offset < ranked.length; offset += MAX_TASK_ROWS) {
+    const candidates = ranked.slice(offset, offset + MAX_TASK_ROWS)
+      .filter(id => rows.length < MAX_TASK_ROWS || runningIds.has(id));
+    if (!candidates.length) break;
     const batch = await Promise.all(
-      ranked.slice(offset, offset + MAX_TASK_ROWS).map(async (sessionId): Promise<MenubarTaskInput | null> => {
+      candidates.map(async (sessionId): Promise<MenubarTaskInput | null> => {
         const row = await safe(`session:${sessionId}`, () => deps.sessionRow(sessionId), null);
         if (!CINDY_MAKE_ENABLED && isCindyMakeSource(row?.source)) return null;
         const info = meta.get(sessionId);
@@ -1265,7 +1269,7 @@ async function collectTasks(
         const inferredAgent = row?.agentKind ?? (providerId?.startsWith('acp-plugin:') ? 'acp' : undefined);
         const harness = harnessOf(inferredAgent ?? nonAcpRate?.harness ?? acpRate?.harness);
         const rate = harness === 'acp' ? acpRate : nonAcpRate;
-        const running = activity ? isSessionActivityRunning(activity) : false;
+        const running = runningIds.has(sessionId);
         return {
           sessionId,
           title,
@@ -1285,7 +1289,7 @@ async function collectTasks(
     );
     rows.push(...batch.filter((row): row is MenubarTaskInput => row !== null));
   }
-  return rows.slice(0, MAX_TASK_ROWS);
+  return rows;
 }
 
 export function kimiSource(provider: ProviderView, result: ProviderAccountUsageResult | null, nowMs: number): MenubarSubscriptionInput {

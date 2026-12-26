@@ -1,4 +1,5 @@
 import type { Provider, ProviderView } from '@cindy/model-providers';
+import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { providerShareHostPeer } from '@cindy/device-link';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
@@ -1590,6 +1591,59 @@ describe('collectMenubarInputs', () => {
       expect.objectContaining({ kind: 'subscription', id: 'codex-b', account: 'b@example.com', windows: [] }),
     ]);
     expect(codexReads).toBe(0);
+  });
+
+  it.each([30, 31, 61])('counts every running task while limiting the list to 30 (%i tasks)', async count => {
+    const tasks = Array.from({ length: count }, (_, i) => task('running-' + i));
+    const payload = usage(tasks);
+    payload.taskDaily = tasks.map(({ taskKey }) => ({ day: payload.todayKey, taskKey, tokens: 10 }));
+    const view = await panel(deps({
+      readUsage: async () => payload,
+      activities: () => tasks.map(({ sessionId }) => projectSessionActivity({ sessionId, running: true })),
+    }));
+    expect(view.tasks).toHaveLength(30);
+    expect(view.statusTextByMode.task).toBe(String(count * 10));
+    expect(view.taskSummary).toBe(`${count} today · ${count} running`);
+    expect(view.taskTotals?.tokens).toBe(count * 10);
+    expect(view.taskTotals?.value).toBeCloseTo(count / 100);
+  });
+
+  it('includes finished rows in the usage summary but not the running status', async () => {
+    const payload = usage([task('active'), task('finished')]);
+    const view = await panel(deps({
+      readUsage: async () => payload,
+      activities: () => [projectSessionActivity({ sessionId: 'active', running: true })],
+    }));
+    expect(view.statusTextByMode.task).toBe('100');
+    expect(view.taskSummary).toBe('2 today · 1 running');
+    expect(view.taskTotals?.tokens).toBe(199);
+    expect(view.taskTotals?.value).toBeCloseTo(0.199);
+  });
+
+  it('checks live sources beyond the task limit without reading idle sessions', async () => {
+    const tasks = Array.from({ length: 30 }, (_, i) => task('running-' + i));
+    const active = [...tasks, task('hidden'), task('extra')];
+    const all = [...active, task('idle')];
+    const payload = usage(all);
+    payload.taskDaily = all.map(({ taskKey }) => ({ day: payload.todayKey, taskKey, tokens: 10 }));
+    const sessionRow = vi.fn(async (sessionId: string) => ({
+      title: sessionId, model: 'gpt-5.5', agentKind: 'codex' as const,
+      source: sessionId === 'hidden' ? 'cindy-make' as const : null,
+      providerId: sessionId === 'extra' ? 'openai' : null,
+    }));
+    const inputs = deps({
+      readUsage: async () => payload,
+      activities: () => active.map(({ sessionId }) => projectSessionActivity({ sessionId, running: true })),
+      sessionRow,
+    });
+    const collected = await collectMenubarInputs(inputs);
+    const view = await panel(inputs, 'en', collected);
+    expect(view.tasks.map(row => row.sessionId)).toEqual(tasks.map(row => row.sessionId));
+    expect(view.statusTextByMode.task).toBe('310');
+    expect(view.taskSummary).toBe('31 today · 31 running');
+    expect(collected.sources.find(source => source.id === 'openai')?.consuming).toBe(true);
+    expect(sessionRow).not.toHaveBeenCalledWith('idle');
+    expect(sessionRow).toHaveBeenCalledTimes(32);
   });
 
   it('puts the Cindy balance first and lists running tasks', async () => {
