@@ -1746,17 +1746,29 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   const imagePreparation = new WeakMap<Run, Promise<void>>();
 
+  function stripRemoteImagePath(stream: { t?: string; event?: AgentEvent }): { t?: string; event?: AgentEvent } {
+    const data = stream.event?.data as Record<string, unknown> | null;
+    if (data?.kind !== 'generation') return stream;
+    const metadata = { ...data };
+    delete metadata.path;
+    return { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
+  }
+
   function append(run: Run, item: unknown, upstream?: GeneratedImageUpstream): void {
     let stream = item as { t?: string; event?: AgentEvent };
-    if (stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex') {
-      const data = stream.event.data as Record<string, unknown> | null;
+    const isCodexImage = stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex';
+    if (isCodexImage) {
+      const data = stream.event!.data as Record<string, unknown> | null;
       if (data?.kind === 'generation') {
-        stream = { ...stream, event: { ...stream.event, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
+        stream = { ...stream, event: { ...stream.event!, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
         item = stream;
       }
     }
-    const prepare = stream.t === 'event' && stream.event?.type === 'image'
-      && stream.event.source === 'codex' && deps.prepareImageEvent && run.hostSessionId;
+    const prepare = isCodexImage && Boolean(deps.prepareImageEvent && run.hostSessionId);
+    if (isCodexImage && !prepare) {
+      stream = stripRemoteImagePath(stream);
+      item = stream;
+    }
     const previous = imagePreparation.get(run);
     if (prepare || previous) {
       const pending = (previous ?? Promise.resolve()).then(async () => {
@@ -1765,12 +1777,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           try {
             next = { ...stream, event: await deps.prepareImageEvent!(run.hostSessionId!, stream.event!, upstream, run.acceptsImageDeliveryReceipts === true) };
           } catch {
-            const data = stream.event!.data as Record<string, unknown> | null;
-            if (data?.kind === 'generation') {
-              const metadata = { ...data };
-              delete metadata.path;
-              next = { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
-            }
+            next = stripRemoteImagePath(stream);
           }
         }
         if (deps.isOwnerCurrent(run.owner) && deps.isControllerAuthorized(run.controller)) appendPrepared(run, next);

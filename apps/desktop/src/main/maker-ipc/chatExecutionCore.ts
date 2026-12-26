@@ -222,10 +222,15 @@ class ChatOnlyEngineUnsupportedError extends Error {
 const TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const LANE_SWEEP_MS = 10_000;
 const FAILURE_BATCH_CONCURRENCY = 4;
+const quotedBodyText = (m: Message) => bodyBlocks(m).filter(b => b.type !== 'media').map(b => b.text ?? b.fallback ?? '').join('\n');
 export const quotedText = (m: Message) => botGroupMessageSummaryText({
-  content: bodyBlocks(m).filter(b => b.type !== 'media').map(b => b.text ?? b.fallback ?? '').join('\n'),
+  content: quotedBodyText(m),
   task: taskCardOf(m) ?? undefined, liveTasks: liveTaskCardsOf(m), deleted: m.deleted,
 });
+const fullQuotedText = (m: Message) => {
+  const text = m.deleted ? '' : stripBotGroupAttachmentLinks(quotedBodyText(m));
+  return text.trim() ? text : quotedText(m);
+};
 export const quotedAttachments = (m: Message) => m.content.flatMap(b => b.type === 'media' ? [{ name: b.caption?.trim() || '…' }] : []);
 export const quoteAttachments = (count: number, name: string | null) => count ? { attachments: count, ...(name ? { attachmentName: name } : {}) } : {};
 const MAIN_GROUP_CONTEXT_MESSAGES = 12;
@@ -818,7 +823,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   function quotedLine(original: Message, options?: { full?: boolean }) {
     if (options?.full) {
-      const text = quotedText(original).replace(/\r\n?/g, '\n').trim();
+      const text = fullQuotedText(original).replace(/\r\n?/g, '\n').trim();
       const body = text
         ? formatContextText(text, TASK_CONTEXT_MESSAGE_CHARS, original.id, truncatedGroupMessageHint).text
         : botGroupQuoteAttachmentName(quotedAttachments(original)) || '';

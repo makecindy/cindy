@@ -1858,9 +1858,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       rawRequest,
       createDispatchBackedSessionCreateAndEnqueuePorts({
         modelGroupNoteText: {
-          t: key => routeI18n.t(key),
+          t: (key, locale) => routeI18n.t(key, locale),
           locale: () => routeI18n.getResolvedMainLocale(),
-          locationName: id => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice'),
+          locationName: (id, locale) => dispatch.getControllerDisplayName(id) || routeI18n.t('bots.cloud.unknownDevice', locale),
         },
         assertOwnerCurrent: () => {
           assertCurrent();

@@ -573,6 +573,7 @@ function subscribeCodexUpstreamCapacity(
 }
 
 const CODEX_USAGE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
+const CODEX_FAILURE_WS_INSPECT_MAX_BYTES = 4 * 1024 * 1024;
 
 function observeInboundWebSocketUsage(
   headers: Readonly<Record<string, string>>,
@@ -595,7 +596,8 @@ function observeInboundWebSocketUsage(
 }
 
 function observeInboundWebSocketFailure(threadId: string, message: Buffer, recoverChild: boolean): void {
-  if (!threadId || message.length === 0 || message.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) return;
+  if (!threadId || message.length === 0) return;
+  if (message.length > (recoverChild ? CODEX_FAILURE_WS_INSPECT_MAX_BYTES : CODEX_CAPACITY_WS_INSPECT_MAX_BYTES)) return;
   if (
     !message.includes('"error"')
     && !message.includes('"response.failed"')
