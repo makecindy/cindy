@@ -20,7 +20,7 @@ import {
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
-import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
 import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
@@ -187,7 +187,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
-    restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
+    isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
     hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,

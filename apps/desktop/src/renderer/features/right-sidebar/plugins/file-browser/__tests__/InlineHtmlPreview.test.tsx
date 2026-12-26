@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, expect, it, vi } from 'vitest';
 import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import { InlineHtmlPreview } from '../InlineHtmlPreview';
+import { projectLiveView } from '@/lib/liveProjection';
 
 const chat = vi.hoisted(() => ({ getSnapshot: vi.fn(), subscribe: vi.fn(() => () => {}) }));
 const closeTab = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -281,4 +282,49 @@ it('does not carry a failure to a new address in the reused guest', async () => 
   navigate(guest, 502);
   finishLoad(guest);
   expect(statusText(view)).toBeNull();
+});
+
+it('mirrors the preview screenshot into the live projection while visible', async () => {
+  const rect = {
+    left: 10,
+    top: 20,
+    right: 410,
+    bottom: 320,
+    width: 400,
+    height: 300,
+    x: 10,
+    y: 20,
+    toJSON: () => ({}),
+  } as DOMRect;
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(rect);
+  const bitmap = { width: 640, height: 360, close: vi.fn() };
+  const drawImage = vi.fn();
+  const capture = vi.fn(async () => ({ ok: true as const, data: new Uint8Array([137, 80, 78, 71]) }));
+  const decode = vi.fn(async () => bitmap);
+  vi.stubGlobal('createImageBitmap', decode);
+  vi.stubGlobal('electronAPI', {
+    onRsbBrowserCommand: () => () => {},
+    rsbBrowserBridge: { captureScreenshotData: capture },
+  });
+  render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
+  expect(document.querySelector('[data-pool-tab-id="files"]')?.getAttribute('data-pool-presentation')).toBe('visible');
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  Object.assign(frame.contentWindow!, { createImageBitmap: decode });
+  const contextSpy = vi
+    .spyOn(Object.getPrototypeOf(frame.contentDocument!.createElement('canvas')), 'getContext')
+    .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const stop = projectLiveView(document, frame.contentDocument!);
+  try {
+    await vi.waitFor(() => {
+      expect(frame.contentDocument!.querySelector('[data-browser-tab-slot="files"] canvas')).not.toBeNull();
+      expect(drawImage).toHaveBeenCalled();
+    });
+    expect(capture).toHaveBeenCalledWith({ tabId: 'files' });
+  } finally {
+    stop();
+    frame.remove();
+    rectSpy.mockRestore();
+    contextSpy.mockRestore();
+  }
 });

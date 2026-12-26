@@ -86,6 +86,7 @@ import {
   toRemoteMediaManualRetryUrl,
   toRemoteMediaPreviewUrl,
 } from '../../../shared/remoteMediaUrl';
+import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
 import { invalidateRemoteMediaPersistentWrites } from '../remoteMediaPersistentCache';
 import { invalidateFilePeerScopes } from '../filePeerScope';
 
@@ -407,6 +408,24 @@ describe('handleRemoteMedia', () => {
       recordLocal.mockReturnValue({ kind: 'local', ...remote });
       expect((await open(svg)).headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
       expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
+    });
+
+    it('对端 SVG 的预览请求轮到时才取件，并且只返回渲染后的图片', async () => {
+      const turns: Array<() => Promise<Response>> = [];
+      const png = new Response('png', { headers: { 'Content-Type': 'image/png' } });
+      const fromDownload = vi.fn(async (download: () => Promise<Response>) => { turns.push(download); return png; });
+      registerRemoteMediaProtocolHandler({ fromDownload, fromFile: vi.fn() });
+      const request = new Request(svgPreviewUrl(
+        buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-file://local/?path=%2Fwork%2Flogo.svg'),
+      ));
+      expect(await vi.mocked(protocol.handle).mock.lastCall![1](request as never)).toBe(png);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+
+      const remote = { bytes: Buffer.from('<svg/>'), mimeType: 'image/svg+xml' };
+      remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: 'oss/logo.svg', mimeType: remote.mimeType, size: 6 } });
+      downloadToBuffer.mockResolvedValue({ bytes: remote.bytes, contentType: remote.mimeType });
+      recordLocal.mockReturnValue({ kind: 'local', ...remote });
+      expect(await (await turns[0]()).text()).toBe('<svg/>');
     });
 
     it('本机无此 blob(ENOENT)→ 照常远程取件(发送端竞态之外的正常远端图)', async () => {

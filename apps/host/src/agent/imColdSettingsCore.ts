@@ -77,6 +77,9 @@ export interface ImColdSettingsLaneRuntime {
   recovery(): ImColdSettingsLaneRecovery | null;
   detachInteractions(sessionId: string): void;
   onSessionClosed(sessionId: string): void;
+  capturePendingSwitch?(sessionId: string): Promise<unknown>;
+  clearPendingSwitch?(sessionId: string, captured: unknown): Promise<boolean>;
+  onPendingSwitchCleared?(sessionId: string): void;
   withSessionLock?: typeof withSessionRestartLock;
 }
 
@@ -736,12 +739,18 @@ export function createImColdSettingsCore() {
               assertRebuildCurrent();
             };
             assertActive();
+            const pendingSwitch = await laneRuntime.capturePendingSwitch?.(targetId);
+            assertActive();
             await stopPending;
             assertActive();
             await laneRuntime.pauseGoalForExplicitStop(targetId);
             assertActive();
             laneRuntime.detachInteractions(targetId);
             await recovery.prepareNativeSessionRecovery(targetId, null, assertActive, combined);
+            assertActive();
+            if (pendingSwitch !== undefined && await laneRuntime.clearPendingSwitch?.(targetId, pendingSwitch)) {
+              laneRuntime.onPendingSwitchCleared?.(targetId);
+            }
           },
           onClosed: targetId => {
             laneRuntime.onSessionClosed(targetId);

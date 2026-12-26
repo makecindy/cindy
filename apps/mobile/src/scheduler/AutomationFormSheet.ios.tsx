@@ -273,6 +273,7 @@ export function AutomationFormSheet({
       cadenceTouched,
       localizer: automationsPresentationLocalizer,
       invalidClockMessage: t('automations.form.invalidTime'),
+      initialSchedule: mode === 'edit' ? initialScheduleRef.current : null,
     });
     if (!validated.ok) {
       setErrorText(validated.message);

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TOPIC_CARD, TOPIC_ROBOT, type DWClientDownStream } from "dingtalk-stream";
 
 import type { IMCardActionEvent, IMHost, IMMessageEvent, InteractiveCardSpec } from "../../types.js";
+import { socketClosed } from "../../createIM.js";
 import { DingTalkIM, type DingTalkStreamClient } from "../index.js";
 import * as cardSplit from "../../feishu/cardSplit.js";
 
@@ -298,6 +300,183 @@ describe('DingTalk connection recovery', () => {
       await im.dispose();
       vi.useRealTimers();
     }
+  });
+});
+
+class SocketClient extends FakeClient {
+  readonly socket = Object.assign(new EventEmitter(), { readyState: 1 });
+  closeRequests = 0;
+
+  async disconnectAndWait(): Promise<void> {
+    this.closeRequests += 1;
+    this.disconnect();
+    await socketClosed(this.socket);
+  }
+
+  closeSocket(): void {
+    this.socket.readyState = 3;
+    this.socket.emit("close");
+  }
+}
+
+function closeTimeoutHarness() {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0);
+  const made = makeHost();
+  const account = { current: 1 };
+  made.host.accountScope = {
+    capture: () => account.current,
+    isCurrent: (token) => token === account.current,
+    run: (_token, operation) => operation(),
+  };
+  const lease = new AbortController();
+  const confirmClosed = vi.fn();
+  const clients: SocketClient[] = [];
+  const openedKeys: string[] = [];
+  const socketsStillOpen: number[] = [];
+  const im = new DingTalkIM(made.host, {
+    fetcher: validCredentialFetcher(),
+    clientFactory: ({ appKey }) => {
+      socketsStillOpen.push(clients.filter((client) => client.socket.readyState !== 3).length);
+      openedKeys.push(appKey);
+      const client = new SocketClient();
+      clients.push(client);
+      return client;
+    },
+    captureOwnership: () => ({
+      signal: lease.signal,
+      assertCurrent: () => lease.signal.throwIfAborted(),
+      reserveCredential: () => () => {
+        lease.signal.throwIfAborted();
+        confirmClosed();
+      },
+    }),
+  });
+  im.registerIpc();
+  const received = vi.fn();
+  im.onMessage(received);
+  return {
+    ...made, im, account, lease, confirmClosed, clients, openedKeys, socketsStillOpen, received,
+    async dropUntilCloseTimesOut() {
+      await im.init(true);
+      clients[0].connected = false;
+      await vi.advanceTimersByTimeAsync(2_800);
+      expect(clients[0].closeRequests).toBe(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(im.getStatus()).toEqual({ kind: "error", reason: "DINGTALK_CONNECTION_ERROR" });
+    },
+    async cleanup() {
+      for (const client of clients) client.closeSocket();
+      await im.dispose();
+      random.mockRestore();
+      vi.useRealTimers();
+    },
+  };
+}
+
+describe("DingTalk reconnect after a close timeout", () => {
+  it("backs off and connects once the previous socket really closes", async () => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      await vi.advanceTimersByTimeAsync(1_599);
+      expect(h.clients[0].closeRequests).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.clients[0].closeRequests).toBe(2);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+
+      h.clients[0].closeSocket();
+      await vi.waitFor(() => expect(h.im.getStatus()).toEqual({ kind: "connected", appId: "app-key" }));
+      expect(h.openedKeys).toEqual(["app-key", "app-key"]);
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(2);
+    } finally { await h.cleanup(); }
+  });
+
+  it("never opens a second connection or acknowledges the old one while its close is unproven", async () => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      for (const [index, backoff] of [1_600, 3_200, 6_400].entries()) {
+        await vi.advanceTimersByTimeAsync(backoff);
+        expect(h.clients[0].closeRequests).toBe(index + 2);
+        h.clients[0].emit(directMessage({ msgId: `closing-${index}` }));
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(h.openedKeys).toEqual(["app-key"]);
+      }
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+      expect(h.clients[0].acknowledgements).toEqual([]);
+      expect(h.received).not.toHaveBeenCalled();
+
+      h.clients[0].closeSocket();
+      await vi.advanceTimersByTimeAsync(12_800);
+      await vi.waitFor(() => expect(h.im.getStatus().kind).toBe("connected"));
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      h.clients[0].emit(directMessage({ msgId: "stale" }));
+      h.clients[1].emit(directMessage({ msgId: "fresh" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.clients[0].acknowledgements).toEqual([]);
+      expect(h.clients[1].acknowledgements).toHaveLength(1);
+      expect(h.received).toHaveBeenCalledOnce();
+      expect(h.received).toHaveBeenCalledWith(expect.objectContaining({ messageId: "fresh" }));
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ["backoff", "account switch", "error"],
+    ["backoff", "lease revocation", "idle"],
+    ["backoff", "disposal", "idle"],
+    ["closing", "account switch", "error"],
+    ["closing", "stored credential change", "error"],
+    ["closing", "lease revocation", "idle"],
+    ["closing", "disposal", "idle"],
+  ] as const)("stops reconnecting during %s after %s", async (phase, change, status) => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(1_600);
+      const closeRequests = phase === "closing" ? 2 : 1;
+      expect(h.clients[0].closeRequests).toBe(closeRequests);
+
+      if (change === "account switch") h.account.current += 1;
+      if (change === "stored credential change") h.secrets.set("dingtalk-bot-app-secret", "rotated");
+      if (change === "lease revocation") h.lease.abort(new Error("revoked"));
+      if (change === "disposal") await h.im.dispose();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(15_000);
+      h.clients[0].closeSocket();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(h.clients[0].closeRequests).toBe(closeRequests);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      expect(h.confirmClosed).toHaveBeenCalledTimes(1);
+      expect(h.im.getStatus().kind).toBe(status);
+    } finally { await h.cleanup(); }
+  });
+
+  it.each([
+    ["backoff", "manual reconnect", "app-key"],
+    ["backoff", "credential save", "next-key"],
+    ["closing", "manual reconnect", "app-key"],
+    ["closing", "credential save", "next-key"],
+  ] as const)("lets only the replacement connect during %s after %s", async (phase, change, nextKey) => {
+    const h = closeTimeoutHarness();
+    try {
+      await h.dropUntilCloseTimesOut();
+      if (phase === "closing") await vi.advanceTimersByTimeAsync(1_600);
+      const replacing = change === "manual reconnect"
+        ? h.handlers.get("dingtalkBot:reconnect")!()
+        : h.im.saveCredentials({ appKey: nextKey, appSecret: "next-secret" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.openedKeys).toEqual(["app-key"]);
+      h.clients[0].closeSocket();
+      await replacing;
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(h.openedKeys).toEqual(["app-key", nextKey]);
+      expect(h.socketsStillOpen).toEqual([0, 0]);
+      expect(h.im.getStatus()).toEqual({ kind: "connected", appId: nextKey });
+    } finally { await h.cleanup(); }
   });
 });
 
