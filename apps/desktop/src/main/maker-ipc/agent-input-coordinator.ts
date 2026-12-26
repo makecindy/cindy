@@ -1136,6 +1136,7 @@ interface SteerOptions {
   expectedTurnGeneration?: number;
   controlInput?: { fromQueue: boolean; touchUserSend?: boolean };
   allowInputWritePause?: boolean;
+  queueStopped?: () => boolean;
 }
 
 function steerFallbackKind(opts: SteerOptions | undefined): 'turn' | 'tail' | 'none' {
@@ -2245,7 +2246,10 @@ export class AgentInputCoordinator {
     state.pendingQueue = quotaHead
       ? [quotaHead, ...restoredQueue, ...state.pendingQueue.filter(item => item !== quotaHead)]
       : [...restoredQueue, ...state.pendingQueue];
-    const unconfirmedReport = restoredQueue.find(item => item.orcaReportDelivery?.steerUnconfirmed || this.restoredUnconfirmedBatch.has(item));
+    const unconfirmedReport = restoredQueue.find(item =>
+      item.orcaReportDelivery?.steerUnconfirmed
+      || item.steerUnconfirmed === true
+      || this.restoredUnconfirmedBatch.has(item));
     if (unconfirmedReport) {
       state.queuePaused = true;
       state.queuePausedByRestore = false;
@@ -2583,6 +2587,7 @@ export class AgentInputCoordinator {
             touchUserSend: true,
             fallbackToTurn: false,
             fallback: 'tail',
+            queueStopped: hasStoppedQueue,
             ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
           }));
         if (observed.accepted) {
@@ -2611,6 +2616,7 @@ export class AgentInputCoordinator {
         touchUserSend: true,
         fallbackToTurn: false,
         fallback: 'tail',
+        queueStopped: hasStoppedQueue,
         ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
       });
       if (observed.accepted) {
@@ -3424,9 +3430,10 @@ export class AgentInputCoordinator {
       }
     };
     try {
-      if (requiresOrcaReportPersistence(item) && item.durableDelivery) {
-        if (!this.deps.awaitQueuePersistence) throw new Error('Durable input is unavailable');
+      if (item.durableDelivery && this.deps.awaitQueuePersistence) {
         await this.deps.awaitQueuePersistence(sessionId);
+      } else if (requiresOrcaReportPersistence(item) && item.durableDelivery) {
+        throw new Error('Durable input is unavailable');
       }
       const referenceContexts = await this.resolveReferenceContexts(item);
       const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'live');
@@ -3440,6 +3447,7 @@ export class AgentInputCoordinator {
       if (!matchesExpectedTurn() || !deliveryRuntimeCurrent || this.interactionLocksBlockSteer(current, opts)
         || current.queueAbortPending || inputBoundarySignal.aborted || steerAbort.signal.aborted
         || !this.isCurrentSteerRequest(current, item.clientId, steerGeneration, steerRequestToken)
+        || opts?.queueStopped?.() === true
         || (opts?.controlInput !== undefined && this.isControlSteerBlocked(
           sessionId, current, item, { fromQueue: opts.controlInput.fromQueue, ownSteer: true },
         ))
@@ -6410,8 +6418,11 @@ export class AgentInputCoordinator {
         if (edit) sanitized.pendingEdit = edit;
         const batchDispatch = this.orcaBatchDispatch.get(item);
         if (batchDispatch) sanitized.orcaBatchDispatch = batchDispatch;
-        if (sanitized.orcaReportDelivery && state.steeringQueueClientIds.includes(item.clientId)) {
-          sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
+        if (state.steeringQueueClientIds.includes(item.clientId)) {
+          sanitized.steerUnconfirmed = true;
+          if (sanitized.orcaReportDelivery) {
+            sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
+          }
         }
         const localTaskActionAuth = readPersistedLocalTaskActionAuth(sessionId, item);
         if (localTaskActionAuth) sanitized.localTaskActionAuth = localTaskActionAuth;
@@ -6639,6 +6650,7 @@ export class AgentInputCoordinator {
     delete projected.orcaReportDelivery;
     delete projected.orcaReportDeliveryFence;
     delete projected.mergedDeliveryClientIds;
+    delete projected.steerUnconfirmed;
     delete projected.autoReviewUserText;
     delete projected.feishuCardReply;
     delete projected.directSessionRecovery;
@@ -9253,6 +9265,7 @@ export class AgentInputCoordinator {
 
   private retainUnconfirmedSteer(state: SessionInputState, item: AgentInputQueuedMessage): void {
     if (item.orcaReportDelivery) item.orcaReportDelivery.steerUnconfirmed = true;
+    item.steerUnconfirmed = true;
     this.prependQueueHeadIfMissing(state, item);
     state.queuePaused = true;
     state.queuePausedByRestore = false;

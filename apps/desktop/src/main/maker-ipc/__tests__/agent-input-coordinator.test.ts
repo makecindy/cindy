@@ -14819,6 +14819,64 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-stop-references']);
   });
 
+  it.each([
+    ['screening', false],
+    ['references', false],
+    ['screening', true],
+  ] as const)(
+    'auto-steer retains the input at the tail when an earlier row is held during %s (deferDrain %s)',
+    async (stage, deferDrain) => {
+      const gate = deferred<{ action: 'allow' }>();
+      const entered = deferred<void>();
+      const h = createHarness();
+      if (stage === 'screening') {
+        h.setScreenUserMessage(() => {
+          entered.resolve();
+          return gate.promise;
+        });
+      } else {
+        h.resolveSessionReferences.mockImplementationOnce(async () => {
+          entered.resolve();
+          await gate.promise;
+          return [];
+        });
+      }
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(24);
+      const sid = `auto-steer-hold-${stage}-${deferDrain}`;
+      await h.coordinator.ensureQueueRestored(sid);
+      const earlier = makeItem(`q-earlier-${stage}-${deferDrain}`, 'earlier queued row');
+      h.coordinator.enqueue(sid, earlier);
+      const item = makeItem(
+        `q-auto-hold-${stage}-${deferDrain}`,
+        'auto during hold',
+        stage === 'references'
+          ? { sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }] }
+          : {},
+      );
+
+      const pending = h.coordinator.enqueueAutoSteer(
+        sid,
+        item,
+        deferDrain ? { deferDrain: true } : undefined,
+      );
+      await entered.promise;
+      h.coordinator.hold(sid, earlier.clientId);
+      gate.resolve({ action: 'allow' });
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId))
+        .toEqual([earlier.clientId, item.clientId]);
+      expect(result.projection.pendingQueue[0]?.held).toBe(true);
+    },
+  );
+
   it('auto-steer does not reapply the Stop pause after Resume during message screening', async () => {
     const gate = deferred<{ action: 'allow' }>();
     const entered = deferred<void>();
@@ -15000,9 +15058,92 @@ describe('AgentInputCoordinator steer transaction', () => {
     const result = await h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
     await flush();
 
-    expect(order).toEqual(['persist', 'steer']);
+    expect(order).toEqual(['persist', 'persist', 'steer']);
     expect(result.delivery).toBe('steered');
     expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('auto-steer with deferDrain persists an unconfirmed receipt before steering a durable input', async () => {
+    const receiptBlocked = deferred<void>();
+    const receiptRelease = deferred<void>();
+    let blockingReceipt = false;
+    let h!: ReturnType<typeof createHarness>;
+    h = createHarness({
+      awaitQueuePersistence: vi.fn(async () => {
+        const unconfirmed = h.persistQueueSnapshot.mock.calls.some(([, rows]) =>
+          rows.some((row) => row.clientId === 'q-auto-durable-receipt' && row.steerUnconfirmed === true));
+        if (unconfirmed && !blockingReceipt) {
+          blockingReceipt = true;
+          receiptBlocked.resolve();
+          await receiptRelease.promise;
+        }
+      }),
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(25);
+    const sid = 'auto-steer-durable-receipt';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = {
+      ...makeItem('q-auto-durable-receipt', 'durable in-flight receipt'),
+      durableDelivery: true as const,
+    };
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await receiptBlocked.promise;
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some((row) => row.clientId === item.clientId && row.steerUnconfirmed === true));
+    expect(inFlight).toBeDefined();
+    receiptRelease.resolve();
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(result.delivery).toBe('steered');
+  });
+
+  it('restores an in-flight durable Auto input as paused for uncertain delivery', async () => {
+    const blocker = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(26);
+    const sid = 'auto-steer-durable-crash';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = {
+      ...makeItem('q-auto-durable-crash', 'durable auto accepted before commit'),
+      durableDelivery: true as const,
+    };
+    h.steerToAgent.mockImplementationOnce(async () => {
+      entered.resolve();
+      await blocker.promise;
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item, { deferDrain: true });
+    await entered.promise;
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some((row) => row.clientId === item.clientId && row.steerUnconfirmed === true));
+    expect(inFlight).toBeDefined();
+    const crashed = createHarness({ awaitQueuePersistence: async () => {} });
+    crashed.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(inFlight![1])));
+    await crashed.coordinator.ensureQueueRestored(sid);
+    await flush();
+
+    expect(crashed.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+    expect(crashed.coordinator.isPausedForUncertainDelivery(sid)).toBe(true);
+    expect(crashed.sendToAgent).not.toHaveBeenCalled();
+    expect(crashed.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId))
+      .toEqual([item.clientId]);
+    crashed.coordinator.enqueue(sid, makeItem('q-after-uncertain', 'ordinary send after crash'));
+    await flush();
+    expect(crashed.sendToAgent).not.toHaveBeenCalled();
+    blocker.resolve();
+    await pending;
+    await flush();
   });
 
   it('auto-steer with deferDrain drains the retained row when a turn ends during steering', async () => {
