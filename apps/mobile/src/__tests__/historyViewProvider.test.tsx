@@ -46,6 +46,9 @@ const peerSession = vi.hoisted(() => ({ current: null as null | {
   closedReason: null; open: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>;
 } }));
 const agentNetPrimary = vi.hoisted(() => ({ socket: null as null | object }));
+const agentNetSessions = vi.hoisted(() => ({ config: null as null | {
+  handlers(peer: string): { onClose?(reason: string): void | Promise<void> };
+} }));
 const agentNetNetworkChanged = vi.hoisted(() => vi.fn());
 const agentNetPeerStates = vi.hoisted(() => new Map<string, 'online' | 'offline'>());
 const agentNetDirectoryListeners = vi.hoisted(() => new Set<() => void>());
@@ -54,6 +57,10 @@ vi.mock('../device-link/agentNetRuntime', async original => {
   const actual = await original<typeof import('../device-link/agentNetRuntime')>();
   return {
     ...actual,
+    useMobileAgentNetSessions: (config: Parameters<typeof actual.useMobileAgentNetSessions>[0]) => {
+      agentNetSessions.config = config;
+      actual.useMobileAgentNetSessions(config);
+    },
     mobileAgentNetPeerState: (peer: string) => agentNetPeerStates.get(peer) ?? actual.mobileAgentNetPeerState(peer),
     isMobileAgentNetDirectoryPending: () => agentNetDirectory.pending,
     subscribeMobileAgentNetDirectory: (listener: () => void) => {
@@ -170,6 +177,8 @@ const transport = vi.hoisted(() => {
     getStatus = () => this.status;
     getConnectionIssue = () => null;
     getConnectionEpoch = () => 1;
+    getPeerLinkGeneration = (_deviceId: string) => 0;
+    getSelfDeviceId = () => 'mobile';
     needsLinkRecovery = (_deviceId: string) => false;
     getReliableSendQueueDepth = () => 0;
     getPeerLinkSnapshots = (): ReturnType<DeviceLinkClient['getPeerLinkSnapshots']> => [];
@@ -2598,6 +2607,96 @@ describe('pending catalog recovery', () => {
       expect(channels(peer).filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(channels(peer)).toHaveLength(5);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps refreshing the catalog through a healthy fallback Device Link while the Agent-Net session link recovers', async () => {
+    vi.useFakeTimers();
+    const peer = 'host';
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      client.readyPeers.add(peer);
+      const session = { closedReason: null,
+        open: vi.fn(async () => accepted(supported)),
+        request: vi.fn(async (_channel: string) => ({ ok: true, result: { ok: true, result: 'ok' } })) };
+      peerSession.current = session;
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      await act(async () => { await context.invoke(peer, historyChannel); });
+      expect(session.open).toHaveBeenCalledTimes(1);
+      await act(async () => { await agentNetSessions.config!.handlers(peer).onClose?.('transport-timeout'); });
+      const channels = () => client.invoke.mock.calls.filter(([dst]) => dst === peer).map(([, payload]) => payload.channel);
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels().filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels().filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+      expect(session.request.mock.calls.filter(([channel]) => channel === 'maker:provider:list')).toEqual([]);
+    } finally {
+      peerSession.current = null;
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps catalog refresh off a relay-recovering fallback link and resumes once the fallback is healthy', async () => {
+    vi.useFakeTimers();
+    const peer = 'host';
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      client.readyPeers.add(peer);
+      const session = { closedReason: null,
+        open: vi.fn(async () => accepted(supported)),
+        request: vi.fn(async (_channel: string) => ({ ok: true, result: { ok: true, result: 'ok' } })) };
+      peerSession.current = session;
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      await act(async () => { await context.invoke(peer, historyChannel); });
+      expect(session.open).toHaveBeenCalledTimes(1);
+      await act(async () => { await agentNetSessions.config!.handlers(peer).onClose?.('transport-timeout'); });
+      client.needsLinkRecovery = id => id === peer;
+      const refresh = () => client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+        payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+      const channels = () => client.invoke.mock.calls.filter(([dst]) => dst === peer).map(([, payload]) => payload.channel);
+      await act(async () => { refresh(); await vi.advanceTimersByTimeAsync(10_050); });
+      expect(channels()).toEqual([]);
+      client.needsLinkRecovery = () => false;
+      await act(async () => { refresh(); await vi.advanceTimersByTimeAsync(10_050); });
+      expect(channels().filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels().filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+    } finally {
+      peerSession.current = null;
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps catalog refresh off a peer whose Device Link still awaits relay recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = transport.clients[0];
+      const peer = 'relay-recovering';
+      client.readyPeers.add(peer);
+      client.needsLinkRecovery = id => id === peer;
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const channels = () => client.invoke.mock.calls.filter(([dst]) => dst === peer).map(([, payload]) => payload.channel);
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels()).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
 
