@@ -105,9 +105,7 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
         const access = await botLinkedProjectAccess(companionId);
         guard();
         const options = await access.read();
-        const hiddenKeys = inspectSidebarHiddenProjectKeys();
-        if (!hiddenKeys) throw Object.assign(new Error('Sidebar settings are unavailable'), { code: 'PRECONDITION_FAILED' });
-        return { options, hiddenKeys };
+        return { options, readHiddenKeys: inspectSidebarHiddenProjectKeys };
       });
     },
     async avatar(companionId, guard) {

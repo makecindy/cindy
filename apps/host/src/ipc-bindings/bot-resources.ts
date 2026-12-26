@@ -65,7 +65,8 @@ export async function readHostBotProjectSnapshot(
   profileDir: string, ownerId: string, db: DbClient, botId: string, assertCurrent: () => void,
 ) {
   assertCurrent();
-  const hiddenKeys = inspectSidebarHiddenProjectKeys(profileDir);
+  const readHiddenKeys = () => inspectSidebarHiddenProjectKeys(profileDir);
+  const hiddenKeys = readHiddenKeys();
   if (!hiddenKeys) throwIpcError('PRECONDITION_FAILED', 'Sidebar settings are unavailable');
   const [linked, registered, aliases] = await Promise.all([
     readOwnerLinkedProjects(profileDir, ownerId, botId), listRecentWorkdirs(db, hiddenKeys), listProjectAliases(db),
@@ -73,7 +74,7 @@ export async function readHostBotProjectSnapshot(
   const options = await listBotProjectOptions(linked, registered, aliases,
     () => hiddenKeys, assertCurrent);
   assertCurrent();
-  return { options, hiddenKeys };
+  return { options, readHiddenKeys };
 }
 
 export async function readHostBotProjectOptions(

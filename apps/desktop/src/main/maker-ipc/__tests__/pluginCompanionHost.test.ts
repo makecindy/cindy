@@ -11,8 +11,9 @@ const mocks = vi.hoisted(() => ({
   rows: [] as Array<{ id?: string; role: string; createdAt: number; text: string | null }>,
   clearedAt: null as number | null,
 }));
+const listSources = vi.hoisted(() => vi.fn(async () => mocks.sources));
 vi.mock('../../localDb/ipc/bots.js', () => ({
-  listBotRemoteResourceSources: async () => mocks.sources,
+  listBotRemoteResourceSources: listSources,
   mergeHostReadPositions: (positions: Map<string, number>) => positions,
 }));
 vi.mock('../../localDb/ipc/botRemoteResourceProjection.js', () => ({
@@ -88,6 +89,23 @@ it('only exposes visible available linked local projects of a visible local comp
   sidebarSettings.hiddenProjectKeys = ['local:/hidden'];
   await expect(host.projects('far', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
   await expect(host.projects('gone', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+});
+
+it.each(['hidden', 'unreadable'])('rechecks sidebar visibility when it becomes %s during the final local check', async state => {
+  const host = createPluginCompanionHost(deps());
+  listSources
+    .mockResolvedValueOnce(mocks.sources)
+    .mockImplementationOnce(async () => {
+      sidebarSettings.hiddenProjectKeys = state === 'hidden' ? ['local:/hidden', 'local:/local'] : null;
+      return mocks.sources;
+    });
+  try {
+    const result = host.projects('ada', answering.guard);
+    if (state === 'hidden') await expect(result).resolves.toEqual([]);
+    else await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  } finally {
+    sidebarSettings.hiddenProjectKeys = ['local:/hidden'];
+  }
 });
 
 beforeEach(() => {

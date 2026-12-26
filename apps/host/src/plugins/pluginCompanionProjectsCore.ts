@@ -4,7 +4,7 @@ import type { PluginCompanionProject } from '../../../desktop/src/shared/pluginC
 
 export interface CompanionProjectSource {
   options: BotProjectOption[];
-  hiddenKeys: readonly string[];
+  readHiddenKeys: () => readonly string[] | null;
 }
 
 export async function readCompanionProjects(
@@ -20,9 +20,11 @@ export async function readCompanionProjects(
   };
   await assertLocal();
   guard();
-  const { options, hiddenKeys } = await readSource();
+  const { options, readHiddenKeys } = await readSource();
   await assertLocal();
   guard();
+  const hiddenKeys = readHiddenKeys();
+  if (!hiddenKeys) throw Object.assign(new Error('Sidebar settings are unavailable'), { code: 'PRECONDITION_FAILED' });
   const hidden = new Set(hiddenKeys.map(key => projectKeyComparisonKey(key, process.platform)));
   return options
     .filter(item => item.linked && !item.deviceId && item.available
