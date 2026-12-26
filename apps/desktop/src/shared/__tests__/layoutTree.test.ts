@@ -534,6 +534,24 @@ describe('transferSplitFraction(缝把手拖宽提交)', () => {
     expect(transferSplitFraction(layout, 'root', 0, 9, 0.1).applied).toBe(false);
     expect(transferSplitFraction(layout, 'ghost', 0, 1, 0.1).applied).toBe(false);
   });
+
+  it('显式下限按在场份额给：停放面板占着大树份额时仍能分账', () => {
+    const layout = createDefaultLayout();
+    (layout.content as SplitNode).children = [
+      { fraction: 0.5533, node: { type: 'pane', id: 'ghost-canvas', panelKind: 'ghost:canvas' } },
+      { fraction: 0.3451, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+      { fraction: 0.0515, node: { type: 'pane', id: 'chat', panelKind: 'chat-main' } },
+      { fraction: 0.05, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+    ];
+    expect(transferSplitFraction(layout, 'root', 3, 2, 0.014).applied).toBe(false);
+    const r = transferSplitFraction(layout, 'root', 3, 2, 0.014, 0.05 * 0.1015);
+    expect(r.applied).toBe(true);
+    const children = (r.layout.content as SplitNode).children;
+    expect(children[3].fraction).toBeCloseTo(0.036, 4);
+    expect(children[2].fraction).toBeCloseTo(0.0655, 4);
+    expect(children[0].fraction).toBeCloseTo(0.5533, 3);
+    expect(validateLayout(r.layout)).toEqual({ ok: true });
+  });
 });
 
 describe('transferSplitFractionRelay(压缩 chat 的多来源接力提交)', () => {

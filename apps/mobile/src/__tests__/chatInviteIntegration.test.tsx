@@ -25,6 +25,8 @@ vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => {
   return { owner: `${owner.accountKey}:${owner.generation}`, enabled: !!owner.accountKey && !owner.switching,
     current: () => isMobileAuthOwnerCurrent(owner), client: { previewInvite: h.preview, acceptInvite: h.accept } };
 } }));
+vi.mock('@/config/env', () => ({ BUILD_AUTH_REGION: 'global', getActiveMobileSessionRealm: () => 'global',
+  getMobileEndpointForRealm: () => 'https://invite.example.test' }));
 import { ChatInviteHost } from '@/chat/ChatInviteHost';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, setMobileAuthOwner } from '@/auth/authOwnerGeneration';

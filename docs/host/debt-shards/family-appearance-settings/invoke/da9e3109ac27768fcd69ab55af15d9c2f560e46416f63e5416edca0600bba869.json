@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "appearance-settings:select-theme",
+  "row": "| `appearance-settings:select-theme` | invoke | contract | — | 0 | `appearance-settings-ipc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -392,6 +392,15 @@ describe('device HTML preview IPC', () => {
     expect((await get('..%2fother.html')).status).toBe(404);
     revoked = true;
     expect((await get('late.js')).status).toBe(502);
+    for (const [name, text] of files) {
+      const repeated = await get(name);
+      if (device === guest) {
+        expect(repeated.status).toBe(502);
+        expect(await repeated.text()).not.toContain(text);
+      } else {
+        expect(await repeated.text()).toContain(text);
+      }
+    }
     expect(reads).toHaveLength(3);
   });
 

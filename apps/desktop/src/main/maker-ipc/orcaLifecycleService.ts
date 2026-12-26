@@ -38,6 +38,7 @@ export interface OrcaEnableTeamParams {
   label?: string;
   model?: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   effort?: OrcaWorkerEffort;
   fast?: boolean | 'ultrafast';
   providerId?: string | null;
@@ -185,6 +186,7 @@ function normalizeEnableParams(params: OrcaEnableTeamParams): OrcaWorkerCreatePa
     agent: params.workerAgent,
     model: params.model?.trim() || undefined,
     modelGroup: params.modelGroup,
+    routeTaskEffort: params.routeTaskEffort,
     effort: params.effort,
     fast: params.fast,
     providerId: params.providerId,
@@ -364,7 +366,7 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
       assertLease: check,
       workerPermissionMode,
     }, assertCurrent, (guard, release) => { assertCreatedCurrent = guard; releaseCreatedSession = release; });
-    if (!created.ok) return created;
+    if (!created.ok || created.recovered) return created;
     const abandonCreatedWorker = async (err: unknown) => {
       await rollbackWorkerUnderLease({
         workerId: created.workerId,

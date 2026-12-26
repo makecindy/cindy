@@ -19,10 +19,15 @@ appId: ${APP_ID}
     commands:
       - tapOn:
           id: "connection.syncButton"
-# 排队消息 inline 在消息流末尾,无需打开面板。
 - extendedWaitUntil:
     visible:
-      id: "queue.inline.section"
+      id: "pendingSend.bubble.visual-queue-1"
     timeout: 15000
+- assertVisible: "^Review the visual baseline queue item before sending[.]$"
 - takeScreenshot:
     path: visual-session-queue
+- runFlow:
+    file: queue_cancel_edit.yaml
+    env:
+      QUEUE_CLIENT_ID: visual-queue-1
+      QUEUED_TEXT: 'Review the visual baseline queue item before sending[.]'

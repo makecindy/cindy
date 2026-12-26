@@ -62,6 +62,10 @@ export const BOT_SETTINGS_OPS = [
   'channels.wechat.cancelAuthorization',
   'channels.x.get',
   'channels.x.setCompanion',
+  'groupSettings.list',
+  'groupSettings.get',
+  'groupSettings.set',
+  'groupSettings.resumeGuests',
 ] as const;
 export type BotSettingsOp = (typeof BOT_SETTINGS_OPS)[number];
 
@@ -79,6 +83,7 @@ export const BOT_SETTINGS_HOST_OPS: readonly BotSettingsOp[] = [
   'channels.im.personalDiscord.status',
   'channels.im.personalDiscord.listChannels',
   'channels.im.personalDiscord.setChannelAccess',
+  'groupSettings.list',
 ];
 
 export interface BotSettingsCaps {

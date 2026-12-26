@@ -10,8 +10,21 @@ export default {
     off: { about: 'Follow system selected: three choices for when you leave, each with one line; nothing else in the section.' },
     default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
     shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
+    battery: { about: 'Keep awake while plugged in and follow system sleep settings on battery power.' },
   },
   async check(page, ui) {
+    if (ui.case === 'battery') {
+      const battery = page.getByRole('switch', { name: await ui.t('settings.awayFromComputer.keepAwakeOnBattery') });
+      await battery.waitFor();
+      const selectedMode = page.locator('[role="radio"][aria-checked="true"]');
+      assert.ok((await selectedMode.textContent()).includes(await ui.t('settings.awayFromComputer.mode.awake.label')));
+      assert.equal(await battery.getAttribute('aria-checked'), 'false');
+      await ui.capture('battery-settings');
+      await battery.click();
+      assert.equal(await battery.getAttribute('aria-checked'), 'true');
+      assert.ok((await selectedMode.textContent()).includes(await ui.t('settings.awayFromComputer.mode.awake.label')));
+      return;
+    }
     const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
     const preview = page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.preview') });
     if (ui.case === 'shortcut') {
@@ -35,11 +48,11 @@ export default {
     assert.equal(await toggle.getAttribute('aria-checked'), 'true');
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
-    assert.match(await alert.innerText(), /\/Applications\/Cindy Personal\.app/);
+    assert.equal((await alert.getByTestId('permission-listed-app').innerText()).trim(), 'Cindy Personal');
     await page.getByText(shortcutLabel).waitFor();
     assert.equal(await preview.count(), 0);
     await ui.capture('permission-denied');
-    await alert.getByRole('button', { name: await ui.t('regionScreenshot.permission.openSettings') }).click();
+    await alert.getByRole('button', { name: new RegExp(await ui.t('regionScreenshot.permission.openSettings')) }).click();
     await page.waitForFunction(() => document.documentElement.dataset.openedPermission === 'accessibility');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     assert.ok(await alert.isVisible());

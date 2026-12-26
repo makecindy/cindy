@@ -262,6 +262,171 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     }
   });
 
+  describe.each(['desktop', 'host'] as const)('%s automatic Windows auth linking', (side) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    afterEach(() => { Object.defineProperty(process, 'platform', platform); });
+
+    function deniedLink(code = 'EPERM', syscall = 'symlink') {
+      const f = fixture({ local: 'missing', binding: 'none' });
+      f.enter();
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const symlink = vi.spyOn(fs.promises, 'symlink').mockRejectedValue(
+        Object.assign(new Error('denied'), { code, syscall }),
+      );
+      let adapter = side === 'desktop' ? new DesktopCodexAuthAdapter() : createHostAuth(f.codexHome, f.systemAuth);
+      const nextSession = () => {
+        h.generation++;
+        if (side === 'host') adapter = createHostAuth(f.codexHome, f.systemAuth);
+      };
+      return {
+        f,
+        symlink,
+        read: (opts?: Record<string, unknown>) => adapter.getState(opts),
+        nextSession,
+      };
+    }
+
+    it('backs off repeated symlink denial without losing independent login or extending the retry window', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      for (const elapsed of [0, 1_000, 9 * 60_000]) {
+        clock.mockReturnValue(start + elapsed);
+        expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      }
+      expect(symlink).toHaveBeenCalledTimes(1);
+      expect(f.systemUntouched()).toBe(true);
+      expect(fs.existsSync(f.authPath)).toBe(false);
+      expect(isNativeProviderAuthBound('openai')).toBe(false);
+      clock.mockReturnValue(start + 10 * 60_000);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries after system login changes, session changes or a local login appears and goes away', async () => {
+      const { f, symlink, read, nextSession } = deniedLink();
+      await read();
+      const changed = new Date(fs.statSync(f.systemAuth).mtimeMs + 5_000);
+      f.systemRelogin();
+      fs.utimesSync(f.systemAuth, changed, changed);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+      nextSession();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      fs.writeFileSync(f.authPath, authJson('independent', 'workspace-b'), { mode: 0o600 });
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      expect(fs.readFileSync(f.authPath, 'utf8')).toBe(authJson('independent', 'workspace-b'));
+      fs.unlinkSync(f.authPath);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([['EBUSY', 'symlink'], ['EPERM', 'stat']])('does not delay %s from %s', async (code, syscall) => {
+      const { symlink, read } = deniedLink(code, syscall);
+      await read();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('bypasses backoff once on explicit retrySharedLink, keeps background reads backed off, and recovers once symlink succeeds', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 60_000);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 120_000);
+      expect(await read({ retrySharedLink: true })).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+
+      clock.mockReturnValue(start + 11 * 60_000);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+
+      if (canLinkFile) {
+        symlink.mockRestore();
+        clock.mockReturnValue(start + 11 * 60_000 + 5_000);
+        const recovered = await read({ retrySharedLink: true });
+        expect(recovered).toMatchObject({
+          authenticated: true,
+          authSource: 'oauth',
+          credentialScope: 'system-shared',
+        });
+        expect(fs.lstatSync(f.authPath).isSymbolicLink()).toBe(true);
+        expect(isNativeProviderAuthBound('openai')).toBe(true);
+      } else {
+        symlink.mockImplementationOnce(async (_target, sidecarPath) => {
+          fs.linkSync(f.systemAuth, String(sidecarPath));
+        });
+        clock.mockReturnValue(start + 11 * 60_000 + 5_000);
+        const recovered = await read({ retrySharedLink: true });
+        expect(recovered).toMatchObject({
+          authenticated: true,
+          authSource: 'oauth',
+          credentialScope: 'system-shared',
+        });
+        expect(isNativeProviderAuthBound('openai')).toBe(true);
+      }
+      expect(f.systemUntouched()).toBe(true);
+    });
+
+    it('awaits an inflight background reconcile before running a manual retrySharedLink attempt', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      let releaseStat!: () => void;
+      const statGate = new Promise<void>((resolve) => { releaseStat = resolve; });
+      const origStat = fs.promises.stat.bind(fs.promises);
+      let gated = false;
+      vi.spyOn(fs.promises, 'stat').mockImplementation(async (target, opts) => {
+        if (!gated && String(target) === f.systemAuth) {
+          gated = true;
+          await statGate;
+        }
+        return origStat(target as never, opts as never);
+      });
+
+      clock.mockReturnValue(start + 60_000);
+      const backgroundRead = read();
+      await Promise.resolve();
+      const manualRetry = read({ retrySharedLink: true });
+      releaseStat();
+      await Promise.all([backgroundRead, manualRetry]);
+
+      expect(symlink).toHaveBeenCalledTimes(2);
+      expect(f.systemUntouched()).toBe(true);
+    });
+
+    it('keeps an existing standalone independent login untouched even when retrySharedLink is set', async () => {
+      const { f, symlink, read } = deniedLink();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(1);
+      fs.writeFileSync(f.authPath, authJson('independent', 'workspace-b'), { mode: 0o600 });
+      bindNativeProviderAuth('openai', { instanceIsolated: true });
+
+      const state = await read({ retrySharedLink: true });
+      expect(symlink).toHaveBeenCalledTimes(1);
+      expect(state).toMatchObject({
+        authenticated: true,
+        authSource: 'oauth',
+        credentialScope: 'instance-isolated',
+      });
+      expect(fs.readFileSync(f.authPath, 'utf8')).toBe(authJson('independent', 'workspace-b'));
+      expect(f.systemUntouched()).toBe(true);
+    });
+  });
+
   it('a healthy hardlink is migrated without copying the system login', async () => {
     const [open] = await both({ local: 'hardlink', binding: 'shared' });
     expect(open!.desktop).toMatchObject(canLinkFile

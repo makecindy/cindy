@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,13 +20,17 @@ import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
 
+import { verifyImageBytes } from './mediaBufferIngress.js';
+
+type Transfer = { name: string; digest: string; mimeType: string };
 type Purpose = 'attachment-stage' | 'image-from-path';
 type Check = () => void;
 interface Ports {
   authority: HostTaskWriteAdmissionDeps;
   admission(): (AdmissionLease & { assertDeliveryCurrent(): void }) | null;
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
-  takeSelection(registration: DocumentRegistration, purpose: Purpose): { file: string; signal: AbortSignal } | null;
+  published?(file: string, stat: fs.BigIntStats): void;
+  takeSelection(registration: DocumentRegistration, purpose: Purpose): { file: string; signal: AbortSignal; transfer?: Transfer } | null;
 }
 function deny(): never {
   throwIpcError('PRECONDITION_FAILED', 'Original media grant unavailable');
@@ -35,7 +39,7 @@ function same(a: fs.BigIntStats, b: fs.BigIntStats) {
   return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 }
 
-function sourceSnapshot(file: string, purpose: Purpose) {
+function sourceSnapshot(file: string, purpose: Purpose, transfer?: Transfer) {
   if (!path.isAbsolute(file) || path.resolve(file) !== file) deny();
   const limit = purpose === 'image-from-path' ? REMOTE_IMAGE_MAX_BYTES : 100 * 1024 * 1024;
   const parent = () => pinDirectory(path.parse(file).root, path.dirname(file));
@@ -76,22 +80,27 @@ function sourceSnapshot(file: string, purpose: Purpose) {
       async function read(target?: FileHandle) {
         const length = Number(original.size);
         const buffer = Buffer.alloc(target ? Math.min(length, 256 * 1024) : length);
+        const hash = transfer && createHash('sha256');
         let offset = 0;
         while (offset < length) {
           check();
           const { bytesRead } = await handle.read(buffer, target ? 0 : offset, Math.min(length - offset, 256 * 1024), offset);
           if (!bytesRead) deny();
           check();
+          const start = target ? 0 : offset;
+          hash?.update(buffer.subarray(start, start + bytesRead));
           if (target) await target.writeFile(buffer.subarray(0, bytesRead));
           offset += bytesRead;
         }
         if (BigInt(offset) !== (await verifyHandle()).size) deny();
+        if (transfer && hash?.digest('hex') !== transfer.digest) deny();
+        if (transfer && !target) verifyImageBytes(buffer, transfer.mimeType);
         return buffer;
       }
       return { stat: verifyHandle, read, async copyTo(target: FileHandle) { await read(target); }, close: () => handle.close() };
     } finally { anchor.close(); }
   }
-  return { file, current, open };
+  return { file, current, open, name: transfer?.name ?? path.basename(file) };
 }
 
 function guardedInsert(db: LedgerDb, check: Check, committed: Check, rollback: Check) {
@@ -151,7 +160,7 @@ export function createMediaFileGrants(ports: Ports) {
     const signal = AbortSignal.any([selected.signal, registration.signal]);
     ctx.registerReplyCheck!(() => !signal.aborted);
     signal.throwIfAborted();
-    const source = sourceSnapshot(selected.file, purpose);
+    const source = sourceSnapshot(selected.file, purpose, selected.transfer);
     write();
     const revoke = () => grants.delete(ticket);
     signal.addEventListener('abort', revoke, { once: true });
@@ -182,9 +191,9 @@ export function createMediaFileGrants(ports: Ports) {
         realpath: async () => fs.promises.realpath(source.file), stat: async () => source.current(),
         openSource: () => source.open(check),
         stageCopy: input => stagePinnedAttachment(profile, chatAttachmentOwnerCacheRoot(profile, snapshot.userId),
-          path.basename(input.suggestedName), input),
+          path.basename(input.suggestedName), { ...input, published: ports.published }),
       });
-      const result = await stage({ sourcePath: source.file, suggestedName: path.basename(source.file) });
+      const result = await stage({ sourcePath: source.file, suggestedName: source.name });
       deliver();
       return result;
     }
@@ -214,7 +223,7 @@ export function createMediaFileGrants(ports: Ports) {
       },
     } });
     const result = await image.ingestChatImageFromPath({
-      sourcePath: source.file, assertStillValid,
+      sourcePath: source.file, originalName: source.name, assertStillValid,
       readAuthorized: async () => {
         const opened = await source.open(check);
         try { return await opened.read(); } finally { await opened.close(); }

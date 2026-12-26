@@ -28,7 +28,8 @@ describe('mobile Orca collaboration wiring', () => {
     expect(block).toContain('onSelect: collab.workerForm.modelPicker.select');
     expect(block).not.toContain('selectUnifiedComposerModel');
     expect(block).toContain('onClosed={collab.workerForm.modelPicker.closed}');
-    expect(block).toContain('collab.workerForm.maker.getCapabilities(agent)');
+    expect(block).toContain('loadMobileAgentCapabilities({');
+    expect(block).toContain('collab.workerForm.maker.getCapabilities(kind as MobileSessionAgentKind)');
     expect(block).toContain('providersReady={collabDeviceProviders.ready}');
     expect(block).toContain('pricing={collabModelPricing}');
   });

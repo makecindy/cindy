@@ -1,6 +1,7 @@
+import { ORG_BYOK_PREFIX, stripContextWindowSuffix } from '@cindy/model-providers/model-identity';
 import { isCodexGatewayWireModel, stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
 import { modelPriceQuoteCandidates } from './modelPriceQuote.js';
-import { BYOK_PREFIX, MODEL_CONTEXT_WINDOW_SUFFIX, modelCandidates, publicUsagePolicyModel } from './usageModelIdentity.js';
+import { canonicalUsageModelId as canonicalModelId, publicUsagePolicyModel } from './usageModelIdentity.js';
 
 interface UsageModelEntry {
   id: string;
@@ -8,13 +9,7 @@ interface UsageModelEntry {
 }
 
 function localModelId(raw: string): string {
-  return raw.trim().replace(/#billing=(?:api|subscription)$/, '').replace(BYOK_PREFIX, '').toLowerCase();
-}
-
-function canonicalModelId(id: string, mode: 'aliases' | 'all'): string {
-  let key = id;
-  for (const candidate of modelCandidates([id], mode)) key = candidate;
-  return key;
+  return raw.trim().replace(/#billing=(?:api|subscription)$/, '').replace(ORG_BYOK_PREFIX, '').toLowerCase();
 }
 
 export function usageModelIdentity(raw: string): string {
@@ -24,8 +19,8 @@ export function usageModelIdentity(raw: string): string {
 export function usageModelSelection(raw: string | null | undefined) {
   const id = localModelId(raw ?? '');
   const discounted = isCodexGatewayWireModel(id);
-  const window = id.match(MODEL_CONTEXT_WINDOW_SUFFIX)?.[0] ?? '';
-  const baseId = stripCodexGatewayWirePrefix(id).replace(MODEL_CONTEXT_WINDOW_SUFFIX, '');
+  const window = id.slice(stripContextWindowSuffix(id).length);
+  const baseId = stripContextWindowSuffix(stripCodexGatewayWirePrefix(id));
   const model = canonicalModelId(baseId, 'aliases');
   const stable = model.startsWith('claude-') ? modelPriceQuoteCandidates('anthropic', model)[1] : undefined;
   const usageId = discounted ? `codex/${model}` : model;

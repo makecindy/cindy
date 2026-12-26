@@ -337,6 +337,18 @@ export function updatePresenceAvailability(
   };
 }
 
+export function keepPendingOpenOnInitialPresence(input: {
+  previousAvailable: boolean | undefined;
+  available: boolean;
+  recovered: boolean;
+  wasDisabledVerdict: boolean;
+  wasRetained: boolean;
+  pending?: boolean;
+}): boolean {
+  return input.pending === true && input.previousAvailable === undefined && input.available
+    && !input.recovered && !input.wasDisabledVerdict && !input.wasRetained;
+}
+
 export function shouldAdvanceDeviceAvailabilityEpoch(input: {
   previousAvailable: boolean | undefined;
   nextAvailable: boolean;

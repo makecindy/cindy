@@ -1,21 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const { JSDOM } = createRequire(import.meta.url)("jsdom");
 import { pluginPageHtml } from "../plugins/pluginPageHtml";
 import { loadPluginPageAssets } from "../plugins/pluginClient";
 import type { PluginPageDocument } from "@cindy/device-link";
 
-const document: PluginPageDocument = {
-  pageId: "page",
-  pluginId: "practice",
-  title: "Practice",
-  entry: "panel.html",
-  surface: "panel",
-  channels: ["practice-ui"],
-  files: [],
-};
+const releasedDocument = readFileSync(new URL("./fixtures/plugin-page-v0.1.97.json", import.meta.url));
+const document = JSON.parse(releasedDocument.toString()) as PluginPageDocument;
 describe("mobile plugin page transport", () => {
-  it("assembles chunk boundaries without corrupting base64 and stops when the owner changes", async () => {
+  it("assembles v0.1.97 page chunks without corrupting base64 and stops when the owner changes", async () => {
+    expect(createHash("sha256").update(releasedDocument).digest("hex")).toBe("a69175ebb02cb19652ec90442c63ae844fe053cf0d906462bdacda558a9ef19e");
     const data = Buffer.alloc(48 * 1024 + 13, 65);
     const doc = {
       ...document,

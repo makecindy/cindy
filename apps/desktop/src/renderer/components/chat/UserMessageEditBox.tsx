@@ -43,6 +43,7 @@ interface UserMessageEditBoxProps {
   slashCommandRanges?: readonly SlashCommandRange[];
   sessionRunning?: boolean;
   isPendingPersist?: boolean;
+  ownBubble?: boolean;
   onRequestStop: () => void;
   onCancel: () => void;
   onSent: () => void;
@@ -69,6 +70,7 @@ export function UserMessageEditBox({
   slashCommandRanges,
   sessionRunning,
   isPendingPersist,
+  ownBubble = false,
   onRequestStop,
   onCancel,
   onSent,
@@ -331,6 +333,7 @@ export function UserMessageEditBox({
   return (
     <div
       className={cn(
+        ownBubble && 'chat-own-bubble',
         'w-full rounded-xl',
         'border border-[var(--msg-user-border)]',
         'bg-[var(--msg-user-bg)]',

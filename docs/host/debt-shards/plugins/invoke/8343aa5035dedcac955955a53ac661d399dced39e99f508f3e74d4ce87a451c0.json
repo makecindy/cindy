@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-publisher:start-installed",
+  "row": "| `plugin-publisher:start-installed` | invoke | contract | — | 0 | `plugin-publisher/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

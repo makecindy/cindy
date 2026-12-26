@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
 import type { StorageIpcDeps } from '../storageIpc';
+import { cleanupStorageInBatches } from '../../../renderer/components/settings/storageCleanupBatches';
 
 let tmpUserData = '';
 vi.mock('../../device-link/broadcast-tap', () => ({
@@ -63,6 +64,16 @@ afterEach(() => {
 });
 
 const OLD_MS = 100 * 60 * 60 * 1000;
+
+function seedStaleTmp(bytes: number) {
+  const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+  fs.mkdirSync(bucket, { recursive: true });
+  const file = path.join(bucket, '.tmp-stale');
+  fs.writeFileSync(file, Buffer.alloc(bytes), { flag: 'wx' });
+  const stale = new Date(Date.now() - OLD_MS);
+  fs.utimesSync(file, stale, stale);
+  return file;
+}
 
 it('clears remote cache indexes while preserving attachments, shared bytes and other integrations', async () => {
   const remote = await seedBlob('remote', { isCache: true });
@@ -271,6 +282,131 @@ describe('scan(清理预检:三个暂存区保护贯通)', () => {
 });
 
 describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
+  it.each([1, 2])('counts a failed removal among %i stale temporary files and retries only the remainder', async count => {
+    const handlers = makeHandlers();
+    const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(bucket, { recursive: true });
+    const past = new Date(Date.now() - OLD_MS);
+    const files = Array.from({ length: count }, (_, i) => path.join(bucket, `.tmp-old-${i}`));
+    for (const file of files) {
+      fs.writeFileSync(file, 'stale');
+      fs.utimesSync(file, past, past);
+    }
+    const fresh = path.join(bucket, '.tmp-writing');
+    fs.writeFileSync(fresh, 'fresh');
+    const params = { draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true };
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: count });
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockRejectedValueOnce(new Error('busy'));
+    try {
+      expect(await handlers.cleanup(params)).toMatchObject({
+        protectionComplete: true, tmpFilesRemoved: count - 1, tmpFilesSkipped: 1, freedBytes: (count - 1) * 5,
+      });
+      expect(files.filter(file => fs.existsSync(file))).toEqual([unlink.mock.calls[0][0]]);
+    } finally {
+      unlink.mockRestore();
+    }
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: 1 });
+    expect(await handlers.cleanup(params)).toMatchObject({
+      protectionComplete: true, tmpFilesRemoved: 1, tmpFilesSkipped: 0, freedBytes: 5,
+    });
+    expect(files.some(file => fs.existsSync(file))).toBe(false);
+    expect(fs.readFileSync(fresh, 'utf8')).toBe('fresh');
+  });
+  it('reports a single expired 1 MiB file once and finds nothing on rescan', async () => {
+
+    const bytes = 1024 * 1024;
+    const file = seedStaleTmp(bytes);
+    const handlers = makeHandlers();
+    const params = { draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true };
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: 1 });
+    const result = await handlers.cleanup(params);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(await handlers.scan({ draftUrls: [] })).toMatchObject({ success: true, tmpFileCount: 0 });
+    expect(result).toMatchObject({ tmpFilesRemoved: 1, tmpFilesSkipped: 0, freedBytes: bytes });
+    expect(await handlers.cleanup(params)).toMatchObject({ tmpFilesRemoved: 0, freedBytes: 0 });
+  });
+
+  it.each(['zeroRef', 'cacheEvicted', 'protected'] as const)(
+    'counts a stale temporary link and its %s blob only when the last link is removed',
+    async (category) => {
+      const bytes = 1024 * 1024;
+      const isCache = category === 'cacheEvicted';
+      const keepBlob = category === 'protected';
+      const blob = await seedBlob('x'.repeat(bytes), { aged: true, isCache });
+      const { absPath } = blobStore.resolveHashRef(blob.hash, blob.ext);
+      const tmpPath = path.join(path.dirname(absPath), '.tmp-published');
+      fs.linkSync(absPath, tmpPath);
+      fs.utimesSync(tmpPath, 1, 1);
+
+      const result = await makeHandlers().cleanup({
+        draftUrls: keepBlob ? [blob.url] : [],
+        zeroRefHashes: isCache ? [] : [blob.hash],
+        evictCacheHashes: isCache ? [blob.hash] : [],
+        deadDirNames: [],
+        cleanTmpFiles: true,
+      });
+
+      expect(fs.existsSync(tmpPath)).toBe(false);
+      expect(fs.existsSync(absPath)).toBe(keepBlob);
+      expect(result.tmpFilesRemoved).toBe(1);
+      expect(result[isCache ? 'cacheEvicted' : 'zeroRef'].deleted).toBe(keepBlob ? 0 : 1);
+      expect(result.freedBytes).toBe(keepBlob ? 0 : bytes);
+    },
+  );
+
+  it('keeps first-batch temporary bytes once when protection fails in the next batch', async () => {
+    const tmpBytes = 73;
+    seedStaleTmp(tmpBytes);
+    const first = await seedBlob('first', { aged: true });
+    const second = await seedBlob('second', { aged: true });
+    const getRegisteredDraftUrls = vi.fn<() => string[]>()
+      .mockReturnValueOnce([])
+      .mockImplementation(() => { throw new Error('Draft protection unavailable'); });
+    const handlers = makeHandlers({ getRegisteredDraftUrls });
+    const cleanup = vi.fn(handlers.cleanup);
+    const result = await cleanupStorageInBatches(cleanup, {
+      readDraftUrls: () => [], isCurrent: () => true, zeroRefHashes: [first.hash, second.hash],
+      evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true,
+    }, 1);
+    expect(cleanup.mock.calls.map(([params]) => params.cleanTmpFiles)).toEqual([true, false]);
+    expect(result).toMatchObject({ protectionComplete: false, zeroRef: { deleted: 1, skipped: 1 },
+      tmpFilesRemoved: 1, tmpFilesSkipped: 0, freedBytes: first.bytes + tmpBytes });
+    expect(await ledger.getBlobInfo(second.hash, db)).not.toBeNull();
+  });
+
+  it('keeps temporary file counts when draft protection expires during cleanup', async () => {
+    const bucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(bucket, { recursive: true });
+    const past = new Date(Date.now() - OLD_MS);
+    const files = ['.tmp-first', '.tmp-second'].map(name => path.join(bucket, name));
+    for (const file of files) {
+      fs.writeFileSync(file, 'stale');
+      fs.utimesSync(file, past, past);
+    }
+    let draftRevision = 0;
+    const handlers = createStorageIpcHandlers({
+      db, legacyRootDir: legacyRoot,
+      getQueueScanTexts: () => [],
+      loadSnapshotPayloads: async () => [],
+      getRegisteredDraftUrls: () => [],
+      draftRevision: () => draftRevision,
+    });
+    const remove = fs.promises.unlink.bind(fs.promises);
+    const unlink = vi.spyOn(fs.promises, 'unlink').mockImplementationOnce(async (...args) => {
+      await remove(...args);
+      draftRevision++;
+    });
+    try {
+      expect(await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: true,
+      })).toMatchObject({ protectionComplete: false, tmpFilesRemoved: 1, tmpFilesSkipped: 1, freedBytes: 5 });
+      expect(unlink).toHaveBeenCalledTimes(1);
+      expect(files.filter(file => fs.existsSync(file))).toHaveLength(1);
+    } finally {
+      unlink.mockRestore();
+    }
+  });
+
   it('withholds legacy directories and tmp files while protection is incomplete', async () => {
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const outboxDir = path.join(tmpUserData, 'owners', 'queued-owner');
@@ -281,11 +417,7 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     fs.writeFileSync(queuedAttachment, 'queued-bytes');
     const stale = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000);
     fs.utimesSync(queuedAttachment, stale, stale);
-    const tmpBucket = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
-    fs.mkdirSync(tmpBucket, { recursive: true });
-    const staleTmp = path.join(tmpBucket, '.tmp-stale');
-    fs.writeFileSync(staleTmp, 'tmp');
-    fs.utimesSync(staleTmp, stale, stale);
+    const staleTmp = seedStaleTmp(3);
 
     let boundaryPending = false;
     const store = createDesktopRemoteOutboxStore({
@@ -318,6 +450,7 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     expect(cleanup.deadDirs).toEqual({ removed: [], skipped: ['mivo'], freedBytes: 0 });
     expect(cleanup.tmpFilesRemoved).toBe(0);
     expect(cleanup.tmpFilesSkipped).toBe(1);
+    expect(cleanup.freedBytes).toBe(0);
     expect(fs.readFileSync(queuedAttachment, 'utf8')).toBe('queued-bytes');
     expect(fs.existsSync(staleTmp)).toBe(true);
     expect(JSON.parse(fs.readFileSync(outboxFile, 'utf8')).records).toHaveLength(1);
@@ -394,6 +527,83 @@ describe('cleanup(执行:全类别 + 执行时重新取证)', () => {
     expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
     expect(await ledger.getBlobInfo(b.hash, db)).not.toBeNull();
   });
+
+  it('reports bytes already freed when a later draft update interrupts cleanup', async () => {
+    const removed = await seedBlob('free-first', { aged: true });
+    const retained = await seedBlob('keep-after-update', { aged: true });
+    const removeBlobFile = blobStore.deleteBlobFile;
+    let draftRevision = 0;
+    const deleteBlobFile = vi.spyOn(blobStore, 'deleteBlobFile').mockImplementation(async (...args) => {
+      await removeBlobFile(...args);
+      draftRevision++;
+    });
+    try {
+      const handlers = createStorageIpcHandlers({
+        db, legacyRootDir: legacyRoot,
+        getQueueScanTexts: () => [],
+        loadSnapshotPayloads: async () => [],
+        getRegisteredDraftUrls: () => draftRevision ? [retained.url] : [],
+        draftRevision: () => draftRevision,
+      });
+      const result = await handlers.cleanup({
+        draftUrls: [], zeroRefHashes: [removed.hash, retained.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
+      });
+      expect(result.protectionComplete).toBe(false);
+      expect(result.zeroRef).toEqual({ deleted: 1, freedBytes: removed.bytes, skipped: 1 });
+      expect(result.freedBytes).toBe(removed.bytes);
+      expect(await ledger.getBlobInfo(retained.hash, db)).not.toBeNull();
+      expect(fs.readFileSync(blobStore.resolveHashRef(retained.hash, retained.ext).absPath, 'utf8')).toBe('keep-after-update');
+      expect(deleteBlobFile).toHaveBeenCalledTimes(1);
+    } finally {
+      deleteBlobFile.mockRestore();
+    }
+  });
+
+  it.each(['draft', 'memory'] as const)(
+    'reports interrupted remote-media cleanup when %s protection changes mid-eviction',
+    async (cause) => {
+      const removed = await seedBlob(`remote-free-${cause}`, { isCache: true });
+      const retained = await seedBlob(`remote-keep-${cause}`, { isCache: true });
+      for (const row of [removed, retained]) await ledger.addRef({
+        hash: row.hash, refKind: 'integration-cache', refId: `remote-media:${row.hash}`,
+        originId: 'remote-media', originKind: 'integration',
+      }, db);
+      const removeBlobFile = blobStore.deleteBlobFile;
+      let draftRevision = 0;
+      let memoryVersion = 0;
+      const deleteBlobFile = vi.spyOn(blobStore, 'deleteBlobFile').mockImplementation(async (...args) => {
+        await removeBlobFile(...args);
+        if (cause === 'draft') draftRevision++;
+        else memoryVersion++;
+      });
+      try {
+        const handlers = createStorageIpcHandlers({
+          db, legacyRootDir: legacyRoot,
+          getQueueScanTexts: () => [],
+          loadSnapshotPayloads: async () => [],
+          getRegisteredDraftUrls: () => draftRevision ? [retained.url] : [],
+          draftRevision: () => draftRevision,
+          clearRemoteMediaMemory: () => {
+            const stamp = memoryVersion;
+            return () => { if (memoryVersion !== stamp) throw new Error('memory repopulated'); };
+          },
+        });
+        const result = await handlers.cleanup({
+          scope: 'remote-media', draftUrls: [], zeroRefHashes: [],
+          evictCacheHashes: [removed.hash, retained.hash], deadDirNames: [], cleanTmpFiles: false,
+        });
+        expect(result.protectionComplete).toBe(false);
+        expect(result.cacheEvicted).toEqual({ deleted: 1, freedBytes: removed.bytes, skipped: 1 });
+        expect(result.freedBytes).toBe(removed.bytes);
+        expect(await ledger.getBlobInfo(retained.hash, db)).not.toBeNull();
+        expect(fs.readFileSync(blobStore.resolveHashRef(retained.hash, retained.ext).absPath, 'utf8'))
+          .toBe(`remote-keep-${cause}`);
+        expect(deleteBlobFile).toHaveBeenCalledTimes(1);
+      } finally {
+        deleteBlobFile.mockRestore();
+      }
+    },
+  );
 
   it('params 缺失抛 INVALID_PARAMS(规则 13)', async () => {
     await expect(
@@ -478,7 +688,11 @@ describe('fixed cache directories', () => {
 });
 
 describe('cleanup keeps media a committed document reports while protection is loading', () => {
-  it('withholds an aged blob reported by the replacement frame during the snapshot read', async () => {
+  it.each([true, false])('withholds an aged blob reported by a replacement frame (cleanup root enrolled: %s)', async (enrolled) => {
+    if (!enrolled) {
+      const { filterOutboxCandidates } = await import('../outboxProtection.js');
+      vi.mocked(filterOutboxCandidates).mockRestore();
+    }
     const { EventEmitter } = await import('node:events');
     const registry = await import('../draftUrlRegistry');
     const blob = await seedBlob('navigated-draft', { aged: true });
@@ -509,7 +723,7 @@ describe('cleanup keeps media a committed document reports while protection is l
       const result = await handlers.cleanup({
         draftUrls: [], zeroRefHashes: [blob.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
-      expect(result.protectionComplete).toBe(true);
+      expect(result.protectionComplete).toBe(false);
       expect(result.zeroRef).toEqual({ deleted: 0, freedBytes: 0, skipped: 1 });
       expect(await ledger.getBlobInfo(blob.hash, db)).not.toBeNull();
       expect(fs.readFileSync(blobStore.resolveHashRef(blob.hash, blob.ext).absPath, 'utf8')).toBe('navigated-draft');

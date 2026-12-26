@@ -7,6 +7,12 @@ import type {
   RemoteResourceChangedPayload,
 } from '@cindy/device-link';
 import { sharedTaskHostPeer } from '@cindy/device-link';
+import {
+  createDeviceLinkStateStore,
+  DeviceLinkStateStoreContext,
+  type DeviceLinkStateSnapshot,
+  type DeviceLinkStateStore,
+} from '@/device-link/deviceLinkStateStore';
 
 const h = vi.hoisted(() => ({
   get: vi.fn(),
@@ -185,6 +191,108 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   vi.useRealTimers();
+});
+
+function peers(
+  status: DeviceLinkStateSnapshot['status'],
+  macEpoch: number,
+  macAvailable = true,
+): DeviceLinkStateSnapshot {
+  return {
+    status, connectionEpoch: 1,
+    getConnectionState: (id) => id === 'mac'
+      ? { status: 'online', connectionEpoch: macEpoch, connectionIssue: null }
+      : { status, connectionEpoch: 1, connectionIssue: null },
+    getPresenceAvailability: (id) => id === 'mac' ? macAvailable : null,
+  };
+}
+
+async function renderPeers(store: DeviceLinkStateStore, second = false) {
+  root ??= createRoot(document.createElement('div'));
+  await act(async () => root!.render(createElement(
+    DeviceLinkStateStoreContext.Provider, { value: store },
+    createElement(Probe, { device: 'mac' }),
+    second ? createElement(Probe, { device: 'pc' }) : null,
+  )));
+}
+
+describe('the card host connection', () => {
+  it('loads cards through retained Mac direct transport while only relay signaling reconnects', async () => {
+    const store = createDeviceLinkStateStore(peers('connecting', 7));
+    h.get.mockResolvedValue(resource('direct', 'available'));
+    await renderPeers(store);
+    expect(views.get('mac')).toMatchObject({ fresh: true, blocked: false });
+    expect(h.manifest.mock.calls.map(([, host]) => host.deviceId)).toEqual(['mac']);
+    await act(async () => store.publish({ ...peers('online', 7), connectionEpoch: 2 }));
+    expect(h.manifest).toHaveBeenCalledTimes(1);
+    expect(h.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops only the unavailable host and keeps its cards inactive until same-epoch recovery is verified', async () => {
+    const store = createDeviceLinkStateStore(peers('online', 7));
+    const card = resource('online', 'available');
+    const link = { rel: 'detail', label: 'Open detail', target: { kind: 'session' as const, sessionId: 'linked' } };
+    card.links = [link];
+    h.get.mockResolvedValue(card);
+    await renderPeers(store, true);
+    const previous = views.get('mac')!;
+    expect(previous.fresh).toBe(true);
+    const pendingRead = deferred<RemoteResource>();
+    await act(async () => store.publish(peers('online', 7, false)));
+    expect(views.get('mac')).toMatchObject({ fresh: false, blocked: true, resources: [card] });
+    expect(views.get('pc')).toMatchObject({ fresh: true, blocked: false });
+    await act(async () => {
+      previous.openLink(card, link);
+      await previous.act(card, 'start');
+    });
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.action).not.toHaveBeenCalled();
+    await advance(5_200);
+    expect(h.get.mock.calls.filter(([, host]) => host.deviceId === 'mac')).toHaveLength(1);
+    h.get.mockReturnValueOnce(pendingRead.promise);
+    await act(async () => store.publish(peers('online', 7)));
+    expect(views.get('mac')).toMatchObject({ fresh: false, blocked: true, resources: [card] });
+    await act(async () => pendingRead.resolve(resource('recovered', 'available')));
+    expect(views.get('mac')).toMatchObject({ fresh: true, blocked: false, resources: [{ revision: 'recovered' }] });
+    await act(async () => {
+      previous.openLink(card, link);
+      await previous.act(card, 'start');
+    });
+    expect(h.action).not.toHaveBeenCalled();
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
+  it('discards a response from the previous connection epoch but keeps the current host cards', async () => {
+    const store = createDeviceLinkStateStore(peers('online', 7));
+    const oldRead = deferred<RemoteResource>();
+    h.get.mockReturnValueOnce(oldRead.promise);
+    await renderPeers(store);
+    expect(views.get('mac')?.fresh).toBe(false);
+    h.get.mockResolvedValue(resource('current', 'available'));
+    await act(async () => store.publish(peers('online', 8)));
+    await act(async () => oldRead.resolve(resource('old', 'available')));
+    expect(views.get('mac')).toMatchObject({ fresh: true, resources: [{ revision: 'current' }] });
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reuse a confirmation from before the target alone reconnects', async () => {
+    const store = createDeviceLinkStateStore(peers('online', 7));
+    const card = resource('prompt', 'available');
+    card.actions = [{ id: 'start', label: 'Start', confirmation: { title: 'Start?' } }];
+    h.get.mockResolvedValue(card);
+    await renderPeers(store);
+    let pending!: Promise<void>;
+    act(() => { pending = views.get('mac')!.act(card, 'start'); });
+    const accept = h.alert.mock.calls[0][2][1].onPress;
+    await act(async () => store.publish(peers('online', 8)));
+    expect(views.get('mac')?.fresh).toBe(true);
+    await act(async () => {
+      accept();
+      await pending;
+    });
+    expect(h.action).not.toHaveBeenCalled();
+    expect(views.get('mac')?.pending).toBeNull();
+  });
 });
 
 describe('host task cards on Mobile', () => {
@@ -450,5 +558,32 @@ describe('host task cards on Mobile', () => {
     await render('task', false, false);
     expect(h.manifest).toHaveBeenCalledTimes(manifestsBefore);
     expect(h.get).toHaveBeenCalledTimes(getsBefore);
+  });
+  it('backs off repeated manifest failures and slows healthy fallback polling to 60s', async () => {
+    h.manifest.mockRejectedValue(new Error('offline'));
+    await render();
+    expect(h.manifest).toHaveBeenCalledTimes(1);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(2);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(2);
+    await advance(5_200);
+    expect(h.manifest).toHaveBeenCalledTimes(3);
+
+    h.manifest.mockResolvedValue({
+      collections: [
+        {
+          id: 'workflow',
+          resourceKind: 'session',
+          placement: 'session:host-feature',
+        },
+      ],
+    });
+    await advance(20_500);
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await advance(30_000);
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await advance(31_000);
+    expect(h.get).toHaveBeenCalledTimes(2);
   });
 });

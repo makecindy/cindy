@@ -240,11 +240,13 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ...result, errorCode: result.errorCode === 'WORKER_NOT_FOUND' ? 'WORKER_NOT_FOUND' as const : 'INTERNAL' as const };
     }),
     updateWorker: params => fromLead(params.callerLeadSessionId, () => team.updateWorker(params)),
-    endTeam: ({ leadSessionId }) => fromLead(leadSessionId, async () => {
-      const result = await orca.endTeam(leadSessionId);
-      orca.publishWorkerChanged(leadSessionId);
-      return result;
-    }),
+    endTeam: ({ leadSessionId, retryOnly }) => retryOnly
+      ? Promise.resolve({ ok: false, errorCode: 'NOT_ENABLED', message: '当前 session 未开启协同模式, 无需结束。' })
+      : fromLead(leadSessionId, async () => {
+        const result = await orca.endTeam(leadSessionId);
+        orca.publishWorkerChanged(leadSessionId);
+        return result;
+      }),
     setWorkerRuntime: ({ callerLeadSessionId, workerId, expectedGeneration, patch }) =>
       fromLead(callerLeadSessionId, async check => {
         const found = await team.resolveWorkerSession({ callerLeadSessionId, workerId });

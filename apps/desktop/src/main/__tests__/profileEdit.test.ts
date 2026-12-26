@@ -401,6 +401,26 @@ describe('chooseAvatarFile(选图预校验,不上传)', () => {
   });
 });
 
+describe('本机伙伴头像选图允许 GIF', () => {
+  const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+
+  it('伙伴选图路径保留 GIF 字节，账号头像选图仍拒绝 GIF', async () => {
+    const { deps } = makeDeps({
+      showAvatarOpenDialog: vi.fn(async () => '/pics/companion.gif'),
+      readFile: vi.fn(async () => GIF),
+      toSdrAvatar: toSdrAvatarImage,
+    });
+    const result = await chooseAvatarSource(deps, undefined, { allowGif: true });
+    expect(result).toEqual({
+      canceled: false,
+      previewDataUrl: `data:image/gif;base64,${GIF.toString('base64')}`,
+    });
+    await expect(chooseAvatarSource(deps)).rejects.toSatisfy((e) => ipcCode(e) === 'INVALID_PARAMS');
+    await expect(chooseAvatarFile(deps)).rejects.toSatisfy((e) => ipcCode(e) === 'INVALID_PARAMS');
+    expect(deps.uploadAvatar).not.toHaveBeenCalled();
+  });
+});
+
 describe('cleanupLegacyProfileOverride(旧本地覆写退役的一次性清理)', () => {
   function makeCleanupDeps(initialContent: string | null): {
     deps: LegacyOverrideCleanupDeps;

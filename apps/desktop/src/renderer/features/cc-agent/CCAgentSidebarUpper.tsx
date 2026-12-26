@@ -1,6 +1,7 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
+import { pickMoveProjectFolder, registerProjectFolderForMove, type MoveProjectFolderPick } from './lib/moveSessionToProjectFolder';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { useHeaderProjectMenu, useProjectSettings, setProjectSettings } from '@/state/headerProjectMenu';
 import { rememberDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
@@ -25,7 +26,6 @@ import {
 } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
-import { createPortal } from 'react-dom';
 import {
   Archive,
   Bot,
@@ -42,18 +42,17 @@ import {
 } from 'lucide-react';
 import { useNavigate, useMatch, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 
 import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
+import { useSidebarSessionScope, useSidebarSessionStatus } from './SessionNotificationProvider';
 import { toast } from '@/lib/toast';
 import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { useCCSessions } from '@/hooks/useCCSessions';
 import { useSyncActiveSessionList } from './hooks/useSyncActiveSessionList';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
@@ -71,9 +70,10 @@ import { setSessionOrdinalBadges } from './sidebar/sessionOrdinalBadges';
 import { useOwnTopNavScrollableRows, useSidebarCollapsedState } from '../feature-context';
 import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/SidebarTopNav';
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
+import { shouldIgnoreSidebarBlankContextMenu } from './sidebar/sidebarBlankContextMenu';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useLocalRunningActivityAtMap, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -86,7 +86,6 @@ import { TeammateSearchResults, useTeammateSearchMatches } from '@/features/bots
 import { useNavigationAttention } from '@/lib/navigationAttentionStore';
 import { useActiveMainView } from '@/hooks/useActiveMainView';
 import { CountBadge } from '@/components/ui/badge';
-import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { sharedTaskErrorKey } from '@/features/device-link/sharedTaskCompatibility';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -117,31 +116,17 @@ import {
   summarizeWorktreesForRemoval,
   type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
-import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
-import {
-  BOT_GROUP_LANE_SESSION,
-  botOwnedSessionNotificationTitle,
-  findSessionNotificationSession,
-  isReviewSessionNotificationTarget,
-  isBackgroundTaskNotificationTarget,
-  sendSessionEventNotification,
-} from '@/lib/sessionEventNotification';
-import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   clearSystemSessionAttention,
-  registerActiveViewedSession,
   releaseManualUnreadHold,
   useSessionAttentionSnapshot,
-  useViewedSessionSource,
 } from '@/lib/sessionAttentionStore';
 import {
-  findOrcaLeadSessionIdForWorker,
-  formatOrcaWorkerNotificationTitle,
   pendingOrcaWorkerQuestion,
   mergeOrcaLeadNotifications,
-  shouldNotifyOrcaWorkerEvent,
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
@@ -173,15 +158,16 @@ import {
   attachArchivedWorkerSearchSessionIds,
   deviceLinkProjectKey,
   buildPersistentLocalProjects,
+  groupSessions,
   filterPersistentLocalProjectsByLastActivity,
   normalizeProjectKey,
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
-  persistentProjectMatchesVendor,
-  withProjectSessions,
+  filterSidebarProjectNodes,
   type PersistentLocalProject,
   type ProjectNode,
 } from './lib/projectGrouping';
@@ -207,10 +193,11 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isTaskListSession, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isTaskListSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
   buildProjectKeyComparisonSet,
   isProjectHidden,
+  mergeSidebarFocusProjects,
   projectKeyComparisonSetHas,
   sidebarSessionsWithHiddenProjectsAsDialogues,
   visibleSidebarProjects,
@@ -221,7 +208,9 @@ import {
   restoreSelectedHiddenProject,
 } from './lib/sidebarProjectRestore';
 import { PinnedSection, type PinnedSidebarEntry } from './sidebar/sections/PinnedSection';
+import { EmptyProjectsDialog } from './sidebar/EmptyProjectsDialog';
 import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
+import { AddFolderAsProjectDialog } from './sidebar/AddFolderAsProject';
 import { HOST_PROJECT_SETTINGS_VERSION_ASYNC_IMPORT } from '@cindy/maker-shared/project-alias-sync';
 import {
   pruneRemoteDeviceProjectImports,
@@ -231,9 +220,8 @@ import {
 } from './lib/projectImportStore';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
-import { projectKeyComparisonKey } from '../../../shared/projectKeys';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { buildRunningActivityAtByRow, sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteActiveWorkerLinks, useRemoteSidebarWaitingRows, useSidebarRunningActivity } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -263,15 +251,12 @@ import {
   type AutomationSessionGroup,
 } from './lib/automationSidebarGrouping';
 import {
-  getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
-  useRemoteRunningActivityAtByRow,
-  useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { resolveCollapsedProjectAttentionTone } from './sidebar/projectCollapsedAttention';
@@ -294,16 +279,29 @@ import {
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
 } from '@/components/sidebar/SidebarIconButton';
 import { RailNav } from './sidebar/RailNav';
+import {
+  RAIL_PANEL_KEEPALIVE_SELECTOR,
+  RAIL_PROJECT_KEEPALIVE_SELECTOR,
+  RailPanelHead,
+  RailPanelShell,
+} from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
   panelHasBlockingOverlay,
+  panelHasInteractivePopper,
   panelHasEditingFocus,
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import {
+  findSidebarSessionLocation,
+  SidebarSessionLocationContext,
+  useSidebarSessionLocator,
+} from './sidebar/useSidebarSessionLocator';
 import { useTaskInboxSettlement } from './sidebar/TaskInbox';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -332,7 +330,7 @@ import {
 import { moveTaskNow } from './sidebar/taskMoveDispatch';
 import type { SessionMoveTarget } from './sidebar/sessionMoveTarget';
 import {
-  sidebarContentFilterCount,
+  canHideEmptyProjects,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
   buildManualPinnedReorder,
@@ -345,11 +343,13 @@ import {
   buildPinnedSidebarRank,
   pinnedProjectEntryId,
   pinnedProjectDisplaySessions,
+  pinnedProjectRow,
   sortPinnedSidebarEntries,
   pinnedSidebarEntryComparisonKey,
   projectKeyFromPinnedEntryId,
 } from './lib/pinnedSidebarOrder';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { prefetchDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
@@ -599,18 +599,11 @@ export function CCAgentSidebarUpper() {
   const { mode: taskListMode } = useTaskListMode();
   const includeArchived = sidebarFilter.status;
   const sessionsHook = useCCSessions({ includeArchived });
-  const allSessionsForAttentionRaw = useCCSessionsAllStatuses();
-  const allSessionsForAttention = useMemo(
-    () => CINDY_MAKE_ENABLED
-      ? allSessionsForAttentionRaw
-      : allSessionsForAttentionRaw.filter((session) => !isCindyMakeSource(session.source)),
-    [allSessionsForAttentionRaw],
-  );
-  const remoteProjectSessionsRaw = useSyncExternalStore(
-    remoteProjectsStore.subscribe,
-    remoteProjectsStore.getMergedRemoteSessions,
-  );
-  const remoteProjectSessions = useRemoteProjectSessions();
+  const {
+    allSessionsForAttention, remoteProjectSessions, activeSessionId, filesSessionId, viewedSessionId,
+    allSessionsForNotification: allSessionsForAttentionRaw,
+    activeViewedSessionId, activeViewedDeviceId, viewedSessionSource,
+  } = useSidebarSessionScope();
   const pluginSourceOptions = useMemo(() => [...new Map(
     [...allSessionsForAttention, ...remoteProjectSessions].flatMap(session => session.pluginSession
       ? [[session.pluginSession.instanceId, session.pluginSession] as const] : []),
@@ -758,37 +751,7 @@ export function CCAgentSidebarUpper() {
     () => mergeOrcaLeadNotifications(rawAttentionNotifications, orcaLeadWorkerAttention),
     [rawAttentionNotifications, orcaLeadWorkerAttention],
   );
-  const match = useMatch('/cc-agent/:sessionId');
-  const orcaMatch = useMatch('/cc-agent/orca/:sessionId');
-  const filesMatch = useMatch('/cc-agent/files/:sessionId');
-  const provisionalDraftId = useSyncExternalStore(subscribeProvisionalDraftTask, provisionalDraftTaskId);
-  const routeSessionId = orcaMatch?.params.sessionId ?? match?.params.sessionId;
   const { search } = useLocation();
-  const activeSessionId =
-    routeSessionId === 'new' && provisionalDraftId ? provisionalDraftId : routeSessionId;
-  const filesSessionId = filesMatch?.params.sessionId;
-  const viewedBotSessionId = useViewedBotSessionId();
-  const viewedSessionId = activeSessionId ?? filesSessionId;
-  const activeViewedSessionId = viewedSessionId ?? viewedBotSessionId;
-  const rawRouteDeviceId = viewedSessionId ? new URLSearchParams(search).get('device') : null;
-  const activeViewedDeviceId = activeViewedSessionId
-    ? rawRouteDeviceId === 'local'
-      ? undefined
-      : rawRouteDeviceId ??
-        (viewedSessionId && !allSessionsForAttention.some((session) => session.id === viewedSessionId)
-          ? getSessionDeviceId(viewedSessionId) ??
-            remoteProjectSessions.find((session) => session.id === viewedSessionId)?.deviceLinkDeviceId
-          : undefined)
-    : undefined;
-  useEffect(() => {
-    if (!activeViewedSessionId) return;
-    return registerActiveViewedSession(activeViewedSessionId, activeViewedDeviceId);
-  }, [activeViewedSessionId, activeViewedDeviceId]);
-  const viewedDetailSource = useViewedSessionSource(viewedSessionId);
-  const viewedListRow = viewedSessionId ? remoteProjectSessions.find(session => session.id === viewedSessionId)
-    ?? allSessionsForAttention.find(session => session.id === viewedSessionId) : undefined;
-  const viewedSessionSource = viewedDetailSource !== undefined ? viewedDetailSource
-    : viewedListRow ? viewedListRow.source ?? null : viewedSessionId ? undefined : null;
   const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const unreadFailedScheduleSessionIds = useMemo(() => {
@@ -811,7 +774,7 @@ export function CCAgentSidebarUpper() {
   );
   const docModeSwitchProjects = useMemo(() => {
     const switchableSessions = allSessionsForAttention.filter((s) => isTaskListSession(s));
-    return buildDocModeSwitchProjects(switchableSessions).filter(
+    return buildDocModeSwitchProjects(switchableSessions, projectKeyScope).filter(
       (project) =>
         !projectKeyComparisonSetHas(hiddenProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
@@ -864,7 +827,7 @@ export function CCAgentSidebarUpper() {
   const taskPublisherRef = useRef<SidebarTaskPublisher | null>(null);
   const sidebarRootRef = useRef<HTMLDivElement>(null);
   const publishSidebarTasks = useStableCallback(() => {
-    if (isSecondaryWindow()) return;
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     const renderedIds = getVisibleSidebarSessionIds();
     const sidebarOrder = new Map(renderedIds.map((id, index) => [id, index] as const));
     const catalogSessionIds = new Set<string>();
@@ -911,12 +874,21 @@ export function CCAgentSidebarUpper() {
     taskPublisherRef.current.publish(tasks);
   });
   useEffect(() => {
-    publishSidebarTasks();
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      publishSidebarTasks();
+      return;
+    }
+    const frame = requestAnimationFrame(() => publishSidebarTasks());
+    return () => cancelAnimationFrame(frame);
+  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  useEffect(() => {
+    if (isSecondaryWindow() || !window.electronAPI?.workLouderCodex?.publishTasks) return;
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
     const sidebarRoot = sidebarRootRef.current;
     if (!sidebarRoot) return;
     return observeSidebarTaskChanges(sidebarRoot, publishSidebarTasks);
-  }, [publishSidebarTasks, sessionsWithRemote, visibleSessionsWithRemote]);
+  }, [publishSidebarTasks]);
 
   const railNotifications = useMemo(() => {
     const unread = new Set<string>();
@@ -967,7 +939,7 @@ export function CCAgentSidebarUpper() {
           >
             {filesSession && filesSession.workingDir ? (
               <WorkdirBrowseSidebar
-                key={filesProjectKey}
+                key={filesProjectKey ? (projectKeyComparisonKey(filesProjectKey, projectKeyScope) ?? filesProjectKey) : null}
                 sessionId={filesSession.id}
                 workdir={filesSession.workingDir}
                 remoteHostId={filesSession.deviceLinkDeviceId ? null : filesSession.remoteHostId ?? null}
@@ -975,6 +947,7 @@ export function CCAgentSidebarUpper() {
                 displayName={basenameOfPath(filesSession.workingDir)}
                 projectKey={filesProjectKey}
                 switchProjects={docModeSwitchProjects}
+                projectKeyScope={projectKeyScope}
               />
             ) : null}
             <div
@@ -988,14 +961,11 @@ export function CCAgentSidebarUpper() {
                 sessionsHook={sessionsHook}
                 allSessionsForAttention={allSessionsForAttention}
                 unreadPluginPageIds={unreadPluginPageIds}
-                allSessionsForNotification={allSessionsForAttentionRaw}
-                remoteSessionsForNotification={remoteProjectSessionsRaw}
                 navigate={navigate}
                 activeSessionId={activeSessionId}
                 viewedSessionId={viewedSessionId}
                 viewedSessionSource={viewedSessionSource}
                 viewedSessionDeviceId={activeViewedDeviceId}
-                attentionSessionId={viewedSessionId ?? viewedBotSessionId}
                 filter={filter}
                 hiddenProjects={hiddenProjects}
                 projectAliases={projectAliases}
@@ -1026,7 +996,7 @@ export function CCAgentSidebarUpper() {
               activeSessionId={activeSessionId}
               viewedSessionSource={viewedSessionSource}
               viewedSessionDeviceId={activeViewedDeviceId}
-              attentionSessionId={viewedSessionId ?? viewedBotSessionId}
+              attentionSessionId={activeViewedSessionId}
               notifications={railNotifications}
               manualPinnedOrder={filter.manualPinnedOrder}
               pinnedSortBy={filter.pinnedSortBy}
@@ -1047,14 +1017,11 @@ interface ExpandedProps {
   sessionsHook: SessionsHook;
   allSessionsForAttention: Session[];
   unreadPluginPageIds: readonly string[];
-  allSessionsForNotification: Session[];
-  remoteSessionsForNotification: Session[];
   navigate: ReturnType<typeof useNavigate>;
   activeSessionId: string | undefined;
   viewedSessionId: string | undefined;
   viewedSessionSource: string | null | undefined;
   viewedSessionDeviceId: string | undefined;
-  attentionSessionId: string | undefined;
   filter: ReturnType<typeof useSidebarFilter>;
   hiddenProjects: UseHiddenProjectsReturn;
   projectAliases: ReturnType<typeof useProjectAliases>;
@@ -1093,14 +1060,11 @@ function ExpandedView({
   sessionsHook,
   allSessionsForAttention,
   unreadPluginPageIds,
-  allSessionsForNotification,
-  remoteSessionsForNotification,
   navigate,
   activeSessionId,
   viewedSessionId,
   viewedSessionSource,
   viewedSessionDeviceId,
-  attentionSessionId,
   filter,
   hiddenProjects,
   projectAliases,
@@ -1110,6 +1074,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const railCollapsed = useSidebarCollapsedState();
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -1154,7 +1119,11 @@ function ExpandedView({
   const confirmTaskArchive = useConfirmTaskArchive();
   const handleScheduleDeleted = useStableCallback(
     async ({ disposition, affectedSessionIds }: DeletedScheduleGeneratedSessionResult) => {
-      await refreshSessions();
+      try {
+        await refreshSessions();
+      } catch (err) {
+        log.error('[schedule delete] refresh sessions failed', err);
+      }
       if (
         disposition !== 'keep' &&
         viewedSessionId &&
@@ -1361,88 +1330,10 @@ function ExpandedView({
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const allSessionsForNotificationRef = useRef(allSessionsForNotification);
-  allSessionsForNotificationRef.current = allSessionsForNotification;
-  const remoteSessionsForNotificationRef = useRef(remoteSessionsForNotification);
-  remoteSessionsForNotificationRef.current = remoteSessionsForNotification;
-  const unnamedLabelRef = useRef('');
-  unnamedLabelRef.current = t('ccAgent.common.unnamedSession');
-  const fireSessionNotification = useStableCallback(
-    (sessionId: string, kind: 'done' | 'error' | 'needs-reply', options?: {
-      inputHandoff?: true;
-      inputHandoffRequestId?: string;
-      alertEventId?: string;
-    }) => {
-      const session = findSessionNotificationSession(sessionId, [
-        sessionsRef.current,
-        allSessionsForNotificationRef.current,
-        remoteSessionsForNotificationRef.current,
-      ]);
-      if (!CINDY_MAKE_ENABLED && session && isCindyMakeSource(session.source)) return;
-      if (session && isOrcaWorkerSession(session)) {
-        if (!shouldNotifyOrcaWorkerEvent(kind, session)) return;
-        const leadSessionId = findOrcaLeadSessionIdForWorker(sessionId);
-        const leadSession = leadSessionId
-          ? findSessionNotificationSession(leadSessionId, [
-              sessionsRef.current,
-              allSessionsForNotificationRef.current,
-            ])
-          : null;
-        const title = formatOrcaWorkerNotificationTitle(
-          projectDraftSessionTitle(session.title, unnamedLabelRef.current),
-          leadSession ? projectDraftSessionTitle(leadSession.title, unnamedLabelRef.current) : null,
-        );
-        if (options) sendSessionEventNotification(sessionId, title, kind, options);
-        else sendSessionEventNotification(sessionId, title, kind);
-        return;
-      }
-      if (session && isReviewSessionSource(session.source)) return;
-      if (session && isBackgroundTaskNotificationTarget(session)) return;
-      if (session) {
-        if (session.companion?.role === 'group' || session.companion?.role === 'channel') return;
-        const title = projectDraftSessionTitle(session.title, unnamedLabelRef.current);
-        sendSessionEventNotification(sessionId, title, kind, {
-          remoteDevice: !!session.deviceLinkDeviceId,
-          remoteDeviceId: session.deviceLinkDeviceId,
-          ...options,
-        });
-        return;
-      }
-      void (async () => {
-        if (await isReviewSessionNotificationTarget(sessionId)) return;
-        const botTitle = await botOwnedSessionNotificationTitle(sessionId);
-        if (botTitle === BOT_GROUP_LANE_SESSION) return;
-        if (options) sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind, options);
-        else sendSessionEventNotification(sessionId, botTitle ?? unnamedLabelRef.current, kind);
-      })();
-    },
-  );
-  const handleSessionDone = useStableCallback((sessionId: string) =>
-    fireSessionNotification(sessionId, 'done'),
-  );
-  const handleSessionError = useStableCallback((sessionId: string, alertEventId?: string) =>
-    fireSessionNotification(sessionId, 'error', alertEventId ? { alertEventId } : undefined),
-  );
-  const handleSessionNeedsReply = useStableCallback(
-    (sessionId: string, options?: {
-      inputHandoff?: true;
-      inputHandoffRequestId?: string;
-      alertEventId?: string;
-    }) => fireSessionNotification(sessionId, 'needs-reply', options),
-  );
 
   const attachedSessionIds = useAttachedSessionIds();
 
-  const { runningSessionIds, notifications, clearNotification } = useSessionRunningStatus(
-    attentionSessionId,
-    {
-      viewedSessionSource,
-      viewedSessionDeviceId,
-      onSessionDone: handleSessionDone,
-      onSessionError: handleSessionError,
-      onSessionNeedsReply: handleSessionNeedsReply,
-    },
-  );
+  const { runningSessionIds, notifications, clearNotification } = useSidebarSessionStatus(sessions);
   const remoteScheduleIndex = useRemoteScheduleIndex();
   const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
   const remoteWaitingRows = useRemoteSidebarWaitingRows();
@@ -1480,8 +1371,16 @@ function ExpandedView({
       void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
     },
   );
+  const { mode: taskListMode } = useTaskListMode();
+  const runningStateSessions = useMemo(
+    () => taskListMode === 'inbox'
+      ? allSessionsForAttention.filter((session) =>
+          session.status === 'active' || (session.status === 'archived' && session.pinnedAt != null))
+      : sessions,
+    [taskListMode, allSessionsForAttention, sessions],
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
-    sessions,
+    runningStateSessions,
     runningSessionIds,
   );
   const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
@@ -1717,7 +1616,7 @@ function ExpandedView({
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
-    if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
+    if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
     const scoped = selectVisibleSessions(sessions, remoteProjectSessions, MACHINE_ALL)
       .filter(session => !session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId))
@@ -1732,35 +1631,34 @@ function ExpandedView({
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
+  }, [deviceView, taskListMode, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, projectKeyScope, hideAutomations,
     hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
-  const deviceLamps = useMemo(
-    () => aggregateDeviceLamps(deviceLampSessions, {
-      runningSessionIds: displayRunningSessionIds,
-      notifications: sidebarNotifications,
-      attentionKinds,
-      urgentSessionIds: urgentSet,
-    }),
-    [deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision],
-  );
-  const statusIndependentSidebarSessions = useMemo(() => {
-    const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
+  const scopeInboxSessions = useCallback((selection: typeof selectedMachineId) => {
+    const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selection)
       .filter(session => isTaskListSession(session)
         && session.status !== 'deleted'
         && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, projectKeyScope);
-  }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, projectKeyScope]);
-  const inboxSourceSessions = useMemo(
-    () => filterSidebarTasks(
-      statusIndependentSidebarSessions,
+  }, [allSessionsForAttention, remoteProjectSessions, hiddenProjectKeys, projectKeyScope]);
+  const statusIndependentSidebarSessions = useMemo(
+    () => scopeInboxSessions(selectedMachineId),
+    [scopeInboxSessions, selectedMachineId],
+  );
+  const filterInboxSessions = useCallback(
+    (scoped: Session[]) => filterSidebarTasks(
+      scoped,
       inboxFilter,
       taskCreatorIndex,
       undefined,
       inboxHideAttentionSignals,
     )
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
+    [inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
+  );
+  const inboxSourceSessions = useMemo(
+    () => filterInboxSessions(statusIndependentSidebarSessions),
+    [filterInboxSessions, statusIndependentSidebarSessions],
   );
   const isInboxTeammateTask = isTeammateOwnInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
@@ -1774,9 +1672,11 @@ function ExpandedView({
       ),
     [filter.lastActivity, filter.creators, visiblePersistentLocalProjects],
   );
-  const includeEmptyRemoteProjects = !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
+  const hideEmptyProjectRows = Boolean(filter.hideEmptyProjects) && canHideEmptyProjects(filter, taskListMode);
+  const includeEmptyLocalProjects = !hideEmptyProjectRows;
+  const includeEmptyRemoteProjects =
+    !hideEmptyProjectRows && !Array.isArray(filter.creators) && cutoffForLastActivity(filter.lastActivity) === null;
 
-  const { mode: taskListMode } = useTaskListMode();
   const pinnedSourceSessions = taskListMode === 'inbox' ? statusIndependentSidebarSessions : sidebarSessions;
   useMarkActiveTaskUnpinned(
     activeSessionId,
@@ -1802,35 +1702,45 @@ function ExpandedView({
     projectAliasMembers,
     visiblePersistentRemoteProjects,
   );
+  const canReuseAllGroups = activityFilteredSessions === sidebarSessions &&
+    activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
+    (includeEmptyLocalProjects || activityFilteredPersistentLocalProjects.length === 0) &&
+    (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0);
   const groups = useProjectGroups(
     activityFilteredSessions,
     projectAliases.aliases,
     false,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allGroups
-      : undefined,
+    canReuseAllGroups ? allGroups : undefined,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
+  const inboxProjectSessions = useMemo(
+    () =>
+      hideEmptyProjectRows && taskListMode === 'inbox'
+        ? inboxSourceSessions.filter(
+            (session) =>
+              isTaskListSession(session) &&
+              (session.pinnedAt != null || session.status === 'active'),
+          )
+        : null,
+    [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
+  );
+  const reusableProjectGroups = canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
-    activityFilteredSessions,
+    inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
     true,
     activityFilteredPersistentLocalProjects,
     localPlatform,
-    activityFilteredSessions === sidebarSessions &&
-      activityFilteredPersistentLocalProjects === visiblePersistentLocalProjects &&
-      (includeEmptyRemoteProjects || visiblePersistentRemoteProjects.length === 0)
-      ? allProjectGroups
-      : undefined,
+    inboxProjectSessions ? undefined : reusableProjectGroups,
     projectAliasMembers,
     visiblePersistentRemoteProjects,
     includeEmptyRemoteProjects,
+    includeEmptyLocalProjects,
   );
   const activeWorkingDirs = useMemo(
     () => allProjectGroups.projects.map((p) => p.projectKey),
@@ -1873,15 +1783,6 @@ function ExpandedView({
   );
 
   const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  useSidebarProjectFocus({
-    projects: groupsWithPinnedProjects.projects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   useEffect(
     () =>
@@ -1955,12 +1856,8 @@ function ExpandedView({
       )
         return [];
 
-      return [
-        {
-          project,
-          displaySessions: pinnedProjectDisplaySessions(project.sessions, taskListMode),
-        },
-      ];
+      const row = pinnedProjectRow(project, taskListMode, hideEmptyProjectRows);
+      return row ? [row] : [];
     });
   }, [
     allProjectGroups.projects,
@@ -1968,6 +1865,7 @@ function ExpandedView({
     projectKeyScope,
     pinnedProjectComparisonKeys,
     taskListMode,
+    hideEmptyProjectRows,
   ]);
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
@@ -2080,15 +1978,10 @@ function ExpandedView({
 
   const trackRunningRecency =
     filter.sortBy !== 'created' ||
-    taskListMode === 'inbox' ||
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
-  const localRunningActivityAt = useLocalRunningActivityAtMap(trackRunningRecency);
-  const remoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(trackRunningRecency);
-  const runningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(localRunningActivityAt, remoteRunningActivityAtByRow),
-    [localRunningActivityAt, remoteRunningActivityAtByRow],
-  );
+  const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const projectPriorityProjection = useMemo(() => {
     const waiting = new Set<string>(urgentSet);
     for (const [sessionId, kind] of attentionKinds) {
@@ -2136,6 +2029,7 @@ function ExpandedView({
     displayRunningSessionIds,
     runningActivityAtByRow,
     remoteActivityRevision,
+    remoteWorkerLinks,
     remoteUnreadScheduleRows,
     remoteWaitingRows,
     sidebarNotifications,
@@ -2231,19 +2125,9 @@ function ExpandedView({
       (project) =>
         !projectKeyComparisonSetHas(pinnedProjectComparisonKeys, project.projectKey, projectKeyScope),
     );
-    const projects = unpinnedProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        withProjectSessions(project, matchingSessions.filter((session) => session.pinnedAt == null)),
-      ];
+    const projects = filterSidebarProjectNodes(unpinnedProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2260,27 +2144,87 @@ function ExpandedView({
     pinnedProjectComparisonKeys,
     projectKeyScope,
     vendorPredicate,
+    hideEmptyProjectRows,
     hostProjectSort,
     projectPriorityContext,
     filter.manualSessionOrders,
   ]);
 
-  const inboxSessions = useMemo(() => {
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        visibleProjectsWithVendor,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [visibleProjectsWithVendor, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
+
+  const inboxProjectComparisonKeys = useMemo(
+    () => inboxFilter.projectsAsSet === null ? null : buildProjectKeyComparisonSet(
+      [...inboxFilter.projectsAsSet].filter(key => key !== DIALOGUE_FILTER_KEY), projectKeyScope),
+    [inboxFilter.projectsAsSet, projectKeyScope],
+  );
+  const selectInboxRows = useCallback((grouped: typeof inboxGroups) => {
     const projects = visibleSidebarProjects(
-      withoutTeammateProjectsElsewhere(inboxGroups.projects, teammatesElsewhere),
+      withoutTeammateProjectsElsewhere(grouped.projects, teammatesElsewhere),
       hiddenProjectKeys, projectKeyScope,
     ).filter(project =>
-      (inboxFilter.projectsAsSet === null || isTeammateProjectPath(project.workingDir)
-        || projectFilterIncludes(inboxFilter.projectsAsSet, project.projectKey, projectKeyScope)));
+      (inboxProjectComparisonKeys === null || isTeammateProjectPath(project.workingDir)
+        || projectKeyComparisonSetHas(inboxProjectComparisonKeys, project.projectKey, projectKeyScope)));
     const scoped = [
       ...projects.flatMap(project => project.sessions),
-      ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? inboxGroups.dialogues : []),
-      ...(inboxFilter.projects === 'all' ? inboxGroups.unclassified : []),
+      ...(inboxFilter.projectsAsSet === null || inboxFilter.projectsAsSet.has(DIALOGUE_FILTER_KEY) ? grouped.dialogues : []),
+      ...(inboxFilter.projects === 'all' ? grouped.unclassified : []),
     ];
     const inboxVendorPredicate = harnessFilterPredicate(inboxFilter.vendor);
     return inboxVendorPredicate ? scoped.filter(inboxVendorPredicate) : scoped;
-  }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, projectKeyScope,
-    inboxFilter]);
+  }, [teammatesElsewhere, hiddenProjectKeys, projectKeyScope,
+    inboxFilter, inboxProjectComparisonKeys]);
+  const inboxSessions = useMemo(() => selectInboxRows(inboxGroups), [selectInboxRows, inboxGroups]);
+  const inboxLampsShown = taskListMode === 'inbox' && deviceView === 'devices';
+  const lampsNeedOtherDevices = inboxLampsShown && selectedMachineId !== MACHINE_ALL;
+  const lampScopeSessions = useMemo(
+    () => lampsNeedOtherDevices ? scopeInboxSessions(MACHINE_ALL) : statusIndependentSidebarSessions,
+    [lampsNeedOtherDevices, scopeInboxSessions, statusIndependentSidebarSessions],
+  );
+  const lampSourceSessions = useMemo(
+    () => lampsNeedOtherDevices ? filterInboxSessions(lampScopeSessions) : inboxSourceSessions,
+    [lampsNeedOtherDevices, filterInboxSessions, lampScopeSessions, inboxSourceSessions],
+  );
+  const lampInboxGroups = useProjectGroups(lampSourceSessions, projectAliases.aliases, true,
+    undefined, localPlatform, lampsNeedOtherDevices ? undefined : inboxGroups, projectAliasMembers);
+  const lampPinnedGroups = useProjectGroups(lampScopeSessions, projectAliases.aliases, true,
+    undefined, localPlatform,
+    lampsNeedOtherDevices && pinnedProjectComparisonKeys.size > 0 ? undefined : allProjectGroups,
+    projectAliasMembers);
+  const inboxDeviceLampSessions = useMemo(() => inboxLampsShown ? [
+    ...(lampsNeedOtherDevices ? selectInboxRows(lampInboxGroups) : inboxSessions)
+      .filter(session => session.status !== 'archived'),
+    ...lampScopeSessions.filter(session => session.pinnedAt != null),
+    ...visibleSidebarProjects(lampPinnedGroups.projects, hiddenProjectKeys, projectKeyScope)
+      .filter(project => projectKeyComparisonSetHas(pinnedProjectComparisonKeys, project.projectKey, projectKeyScope))
+      .flatMap(project => pinnedProjectDisplaySessions(project.sessions, 'inbox')),
+  ] : EMPTY_DEVICE_LAMP_SESSIONS, [inboxLampsShown, lampsNeedOtherDevices, inboxSessions, selectInboxRows, lampInboxGroups, lampScopeSessions,
+    lampPinnedGroups, hiddenProjectKeys, projectKeyScope, pinnedProjectComparisonKeys]);
+  const deviceLamps = useMemo(
+    () => aggregateDeviceLamps(taskListMode === 'inbox' ? inboxDeviceLampSessions : deviceLampSessions, {
+      runningSessionIds: displayRunningSessionIds,
+      notifications: sidebarNotifications,
+      attentionKinds,
+      urgentSessionIds: urgentSet,
+    }),
+    [taskListMode, inboxDeviceLampSessions, deviceLampSessions, displayRunningSessionIds, sidebarNotifications, attentionKinds, urgentSet, remoteActivityRevision],
+  );
 
   const inboxLocalUrgentSessionIds = useMemo(() => new Set(
     [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
@@ -2311,7 +2255,7 @@ function ExpandedView({
   }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
     attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
   const { now: inboxNow, hasUnread } = useInboxUnread(
-    inboxSessions, inboxPriorityContext, isInboxTeammateTask,
+    inboxSessions, inboxPriorityContext, isInboxTeammateTask, useInboxAutoRuns(),
   );
   const inboxErrorSessionIds = useMemo(() => {
     if (taskListMode !== 'inbox') return undefined;
@@ -2335,22 +2279,9 @@ function ExpandedView({
   }, [reportUnread, hasUnread]);
 
   const visibleRailProjectsWithVendor = useMemo(() => {
-    const projects = visibleProjects.flatMap((project) => {
-      const matchingSessions = vendorPredicate
-        ? project.sessions.filter(vendorPredicate)
-        : project.sessions;
-      if (
-        matchingSessions.length === 0 &&
-        ((!project.isPersistentLocal && !project.isPersistentRemote) ||
-          (vendorPredicate && !persistentProjectMatchesVendor(project, vendorPredicate)))
-      )
-        return [];
-      return [
-        {
-          ...project,
-          sessions: matchingSessions.filter((session) => session.pinnedAt == null),
-        },
-      ];
+    const projects = filterSidebarProjectNodes(visibleProjects, {
+      vendorPredicate,
+      hideEmptyProjects: hideEmptyProjectRows,
     });
     return sortProjectsForSidebar(
       projects,
@@ -2365,6 +2296,7 @@ function ExpandedView({
   }, [
     visibleProjects,
     vendorPredicate,
+    hideEmptyProjectRows,
     hostProjectSort,
     projectKeyScope,
     projectPriorityContext,
@@ -2417,7 +2349,14 @@ function ExpandedView({
     || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
-  const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
+  const selectionAnchorSessionIdRef = useRef<string | null>(null);
+  const setSelectionAnchorSessionId = useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      selectionAnchorSessionIdRef.current =
+        typeof next === 'function' ? next(selectionAnchorSessionIdRef.current) : next;
+    },
+    [],
+  );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const viewedSessionDeviceIdRef = useRef(viewedSessionDeviceId);
@@ -2436,16 +2375,32 @@ function ExpandedView({
   viewedSessionIdRef.current = viewedSessionId;
   const selectedSessionIdsRef = useRef(selectedSessionIds);
   selectedSessionIdsRef.current = selectedSessionIds;
-  const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
-  selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
-  const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent) => {
+  const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent<HTMLElement>) => {
+    if (shouldIgnoreSidebarBlankContextMenu(event)) return;
     event.preventDefault();
     setOrganizeMenuPos({ x: event.clientX, y: event.clientY });
   });
   const [topFade, setTopFade] = useState(false);
   const searchActive = Boolean(search.trimmed);
+  const sessionLocation = useMemo(
+    () => taskListMode === 'tasks' && !searchActive
+      ? findSidebarSessionLocation(activeSessionId, viewedSessionDeviceId, {
+          pinned: sortedPinnedEntries,
+          projects: visibleProjectsWithVendor,
+          dialogues: visibleDialogues,
+          unclassified: railUnclassified,
+        })
+      : null,
+    [
+      taskListMode, searchActive, activeSessionId, viewedSessionDeviceId, sortedPinnedEntries,
+      visibleProjectsWithVendor, visibleDialogues, railUnclassified,
+    ],
+  );
+  const { locating, onLocateSession } = useSidebarSessionLocator(
+    sessionLocation, sidebarScrollRef, collapse.expand,
+  );
   const searchActiveRef = useRef(searchActive);
   searchActiveRef.current = searchActive;
   const sidebarScrollAnchor = useSidebarScrollAnchor(sidebarScrollRef, { disabled: searchActive });
@@ -2663,71 +2618,6 @@ function ExpandedView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [hasSidebarSelection, handleClearSelection]);
-
-
-  const activeSessionRemoteReceiptKey = useMemo(() => {
-    if (!viewedSessionId) return undefined;
-    const deviceId = getSessionDeviceId(viewedSessionId);
-    if (!deviceId) return undefined;
-    const remote = remoteProjectSessions.find((s) => s.id === viewedSessionId);
-    return `${deviceId}:${remote?.deviceLinkConnectionStatus ?? 'unknown'}`;
-  }, [viewedSessionId, remoteProjectSessions]);
-  const activeRemoteActivity = useRemoteSessionActivity(
-    viewedSessionId ?? '',
-    getSessionDeviceId(viewedSessionId ?? ''),
-  );
-  const activeRemoteAttention = activeRemoteActivity?.attention === true;
-  const activeRemoteActivitySig = activeRemoteActivity
-    ? `${activeRemoteActivity.phase}|${activeRemoteActivity.attention === true ? 1 : 0}|${activeRemoteActivity.interactionKind ?? ''}|${activeRemoteActivity.compactDetail}`
-    : 'none';
-  const [activeRemoteAttentionRev, setActiveRemoteAttentionRev] = useState(0);
-  const prevActiveRemoteActivitySigRef = useRef<string | null>(null);
-  useEffect(() => {
-    const prevSig = prevActiveRemoteActivitySigRef.current ?? activeRemoteActivitySig;
-    if (activeRemoteAttention && activeRemoteActivitySig !== prevSig) {
-      setActiveRemoteAttentionRev((rev) => rev + 1);
-    }
-    prevActiveRemoteActivitySigRef.current = activeRemoteActivitySig;
-  }, [activeRemoteActivitySig, activeRemoteAttention]);
-  const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
-    if (viewedSessionDeviceId) {
-      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
-    } else {
-      clearSystemSessionAttention(viewedSessionId);
-    }
-  }, [
-    viewedSessionId,
-    viewedSessionDeviceId,
-    activeSessionRemoteReceiptKey,
-    activeRemoteAttentionRev,
-    markAutomationSessionRunsRead,
-    scheduleSessionIndex,
-    remoteScheduleIndex,
-    viewingOrdinarySession,
-  ]);
-
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    const handler = () => {
-      clearSystemSessionAttention(viewedSessionId);
-    };
-    window.addEventListener('focus', handler);
-    return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewingOrdinarySession]);
-
-  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
-  const activeLocalUnreadCompletion =
-    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
-      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
-      : null;
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
-    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
-    clearSystemSessionAttention(viewedSessionId);
-  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
@@ -3021,6 +2911,10 @@ function ExpandedView({
         if (!loaded && hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
           hydratedRemoteImportsRef.current.delete(deviceId);
         }
+      }).catch(() => {
+        if (hydratedRemoteImportsOwnerRef.current === ownerKeyAtStart) {
+          hydratedRemoteImportsRef.current.delete(deviceId);
+        }
       });
     }
   }, [readyRemoteImportKey, remoteImportsOwnerKey, sidebarSettingsSnapshot.dataOwnerId]);
@@ -3057,7 +2951,7 @@ function ExpandedView({
 
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
-      const href = projectFilesRoute(project, activeSessionId, candidates, localPlatform);
+      const href = projectFilesRoute(project, activeSessionId, candidates, projectKeyScope);
       if (href) navigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
@@ -3153,7 +3047,15 @@ function ExpandedView({
         }
       } catch (err) {
         log.warn('failed to persist project pin', err);
-        toast.error(t('ccAgent.sidebar.pinFailed'));
+        const ipcError = extractIpcError(err);
+        if (
+          ipcError?.code === 'INTERNAL' &&
+          ipcError.message === 'failed to persist sidebar settings'
+        ) {
+          toast.error(t('ccAgent.sidebar.projectPinSaveFailed'));
+        } else {
+          toast.error(t('ccAgent.sidebar.pinFailed'));
+        }
       }
     },
   );
@@ -3193,11 +3095,13 @@ function ExpandedView({
       }
 
       let targetWorkingDir = target.kind === 'project' ? target.workingDir : undefined;
+      let moveProjectRegistration: MoveProjectFolderPick | null = null;
       if (target.kind === 'browseProject') {
         try {
-          const result = await window.electronAPI.showOpenDirectoryDialog();
-          if (result.canceled || !result.path) return;
-          targetWorkingDir = result.path;
+          const picked = await pickMoveProjectFolder();
+          if (!picked) return;
+          targetWorkingDir = picked.workingDir;
+          moveProjectRegistration = picked;
         } catch (err) {
           log.warn('[session move to project] directory picker failed', err);
           toast.error(t('ccAgent.sidebar.sessionMenu.moveToProjectFailed'));
@@ -3209,6 +3113,15 @@ function ExpandedView({
       const request = target.kind === 'dialogue'
         ? { workspaceKind: 'dialogue' as const }
         : { workspaceKind: 'project' as const, workingDir: targetWorkingDir };
+      const registerPickedProject = async () => {
+        if (!moveProjectRegistration) return true;
+        try {
+          return await registerProjectFolderForMove(moveProjectRegistration);
+        } catch (err) {
+          log.warn('[session move to project] project registration failed', err);
+          return true;
+        }
+      };
       const move = async () => {
         const moved = await sessionService.update(sessionId, request);
         patchLocal(sessionId, { workingDir: moved.workingDir, projectDir: moved.projectDir, workspaceKind: moved.workspaceKind });
@@ -3237,6 +3150,7 @@ function ExpandedView({
         const name = taskMoveTargetName(t, targetWorkingDir, projectPickerOptions);
         const choice = await askRunningTaskMove(confirmThree, t, name);
         if (!choice) return;
+        if (!(await registerPickedProject())) return;
         moveTaskAfterTurn({
           sessionId,
           memberIds: members,
@@ -3250,6 +3164,7 @@ function ExpandedView({
         return;
       }
 
+      if (!(await registerPickedProject())) return;
       await moveTaskNow(sessionId, null, move).catch(reportFailure);
     },
   );
@@ -3294,7 +3209,7 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
-      if (action === 'unarchive' && session && isHandledImTask(session)) {
+      if (action === 'unarchive' && session && isHandledCompletedTask(session)) {
         if (await markCompletedTaskHandled(sessionId, session, true)) return 'handled' as const;
         toast.error(t('ccAgent.sidebar.unarchiveFailed'));
         return;
@@ -3550,6 +3465,13 @@ function ExpandedView({
     setConfirm(CONFIRM_INITIAL);
   });
 
+  const deleteConfirmDescription =
+    t('ccAgent.sidebar.confirmDelete.description') +
+    (isOrcaLeadSession(confirm.session ?? sessionsById.get(confirm.sessionId) ?? {})
+      ? ' ' + t('ccAgent.sidebar.confirmDelete.collaborationHint')
+      : '') +
+    (confirm.worktreeWarningKey ? ' ' + t(confirm.worktreeWarningKey) : '');
+
   const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
@@ -3571,6 +3493,9 @@ function ExpandedView({
         t('ccAgent.sidebar.bulkSelection.confirmDelete.description', {
           count: candidates.length,
         }),
+        candidates.some((session) => session.orcaRole === 'lead')
+          ? t('ccAgent.sidebar.confirmDelete.collaborationHint')
+          : '',
         dirtyCount > 0
           ? t('ccAgent.sidebar.bulkSelection.confirmDelete.dirtyWorktreeWarning', {
               count: dirtyCount,
@@ -3688,6 +3613,45 @@ function ExpandedView({
     navigate,
   });
 
+  const [reviewEmptyProjects, setReviewEmptyProjects] = useState(false);
+  const removalProjects = useMemo(() => {
+    if (!reviewEmptyProjects) return [];
+    const { projects } = groupSessions(
+      allSessionsForAttention.filter(session => session.status !== 'deleted'),
+      {
+        projectAliases: projectAliases.aliases,
+        includePinnedInProjects: true,
+        includeDraftsInProjects: true,
+        persistentLocalProjects,
+        localPlatform,
+      },
+    );
+    return visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope);
+  }, [reviewEmptyProjects, allSessionsForAttention, projectAliases.aliases,
+    persistentLocalProjects, localPlatform, hiddenProjectKeys, projectKeyScope]);
+
+  const finishProjectRemoval = useStableCallback(async (
+    project: ProjectNode, owner: ReturnType<typeof getDataOwnerGeneration>,
+  ) => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await window.electronAPI.localDb.projectAliases.updateInfo({
+      projectKey: project.projectKey,
+      field: 'profile',
+      value: { name: '', icon: null },
+      dataOwnerId: owner.dataOwnerId,
+      ownerGeneration: owner.generation,
+    });
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await filter.removePin(pinnedProjectEntryId(project.projectKey));
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await window.electronAPI.localDb.recentWorkdirs.remove({ path: project.workingDir });
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    await setProjectHidden(project.projectKey, true);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    handleClearSelection();
+    railPanelStore.closeAll();
+  });
+
   const handleRemoveProject = useStableCallback(async (project: ProjectNode) => {
     if (project.scope !== 'local') return;
     const owner = getDataOwnerGeneration();
@@ -3697,25 +3661,7 @@ function ExpandedView({
         project,
         removal: {
           confirm: confirmWithCheckbox,
-          finish: async () => {
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await window.electronAPI.localDb.projectAliases.updateInfo({
-              projectKey: project.projectKey,
-              field: 'profile',
-              value: { name: '', icon: null },
-              dataOwnerId: owner.dataOwnerId,
-              ownerGeneration: owner.generation,
-            });
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await filter.removePin(pinnedProjectEntryId(project.projectKey));
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await window.electronAPI.localDb.recentWorkdirs.remove({ path: project.workingDir });
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            await setProjectHidden(project.projectKey, true);
-            if (!isDataOwnerGenerationCurrent(owner)) return;
-            handleClearSelection();
-            railPanelStore.closeAll();
-          },
+          finish: () => finishProjectRemoval(project, owner),
         },
       });
     } catch (error) {
@@ -3770,6 +3716,7 @@ function ExpandedView({
       {creatingProject && (
         <ProjectSettingsDialog
           create
+          navigate={navigate}
           project={{
             projectKey: 'local:',
             scope: 'local',
@@ -3913,7 +3860,8 @@ function ExpandedView({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div
           ref={sidebarScrollRef}
-          className="flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1"
+          data-sidebar-locating={locating ? '' : undefined}
+          className={cn('flex flex-col gap-2 pt-0 pb-4 overflow-y-auto flex-1', locating && '[--motion-base:0ms]')}
           onContextMenu={handleSidebarBlankContextMenu}
           style={
             {
@@ -3939,6 +3887,7 @@ function ExpandedView({
               <SearchResultsBody
                 poolCapped={search.poolCapped}
                 trimmed={search.trimmed}
+                highlightQuery={search.requestQuery}
                 status={search.status}
                 results={search.results}
                 onSelect={search.handleSelect}
@@ -3950,7 +3899,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -4027,7 +3976,7 @@ function ExpandedView({
                 </div>
               </>
             ) : (
-              <>
+              <SidebarSessionLocationContext.Provider value={locating}>
                 {remoteSessionBootstrapFailures.length > 0 && (
                   <RemoteSidebarLoadNotice
                     kind="tasks"
@@ -4117,6 +4066,7 @@ function ExpandedView({
                 />
                 <ProjectsSection
                   sessionGroupKeys={manualSessionGroupKeys}
+                  onLocateSession={onLocateSession}
                   scrollAnchor={sidebarScrollAnchor}
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
@@ -4130,6 +4080,7 @@ function ExpandedView({
                   onDismissInboxHealthAlert={inboxEnvironmentHealth.onDismiss}
                   unclassified={visibleUnclassified}
                   projects={visibleProjectsWithVendor}
+                  allProjectSessions={projectAliasMembers}
                   dialogues={visibleDialogues}
                   dialogueActionSessions={dialogueActionSessions}
                   allKnownProjects={visibleProjectUniverse}
@@ -4142,6 +4093,7 @@ function ExpandedView({
                   isAllCollapsed={collapse.isAllCollapsed}
                   activeSessionId={activeSessionId}
                   viewedSessionId={viewedSessionId}
+                  viewedSessionDeviceId={viewedSessionDeviceId}
                   priorityContext={projectPriorityContext}
                   priorityHold={projectPriorityProjection.hold}
                   runningSessionIds={displayRunningSessionIds}
@@ -4173,7 +4125,7 @@ function ExpandedView({
                   onCreateDialogue={handleCreateDialogue}
                   isCreateDialogueDisabled={dialogueCreatePending}
                 />
-              </>
+              </SidebarSessionLocationContext.Provider>
             )}
           </div>
         </div>
@@ -4206,18 +4158,20 @@ function ExpandedView({
           if (!open) handleCancelConfirm();
         }}
         title={t('ccAgent.sidebar.confirmDelete.title')}
-        description={
-          t('ccAgent.sidebar.confirmDelete.description') +
-            (confirm.worktreeWarningKey
-              ? ' ' + t(confirm.worktreeWarningKey)
-              : '')
-        }
+        description={deleteConfirmDescription}
         confirmText={t('ccAgent.sidebar.confirmDelete.confirm')}
         cancelText={t('ccAgent.sidebar.confirmDelete.cancel')}
         confirmVariant="destructive"
         onConfirm={handleConfirm}
         onCancel={handleCancelConfirm}
       />
+      {reviewEmptyProjects && (
+        <EmptyProjectsDialog
+          projects={removalProjects}
+          finish={finishProjectRemoval}
+          onClose={() => setReviewEmptyProjects(false)}
+        />
+      )}
       {settingsProject && (
         <ProjectSettingsDialog
           key={settingsProject.projectKey}
@@ -4226,9 +4180,11 @@ function ExpandedView({
           onTogglePin={handleToggleProjectPin}
           onImport={handleImportFromTools}
           onRemove={handleRemoveProject}
+          onRemoveEmpty={() => setReviewEmptyProjects(true)}
           onClose={() => setSettingsProject(null)}
         />
       )}
+      <AddFolderAsProjectDialog navigate={navigate} />
       {headerMenu && headerProject && (
         <HeaderProjectDropdown
           project={headerProject}
@@ -4244,6 +4200,7 @@ function ExpandedView({
       )}
       <RailPanels
         projects={visibleRailProjectsWithVendor}
+        hideEmptyProjects={hideEmptyProjectRows}
         sortBy={filter.sortBy}
         unclassified={railUnclassified}
         dialogues={railDialogues}
@@ -4270,6 +4227,8 @@ function ExpandedView({
     </DeviceLampsContext.Provider>
   );
 }
+
+const isTeammatesRailPanelOpen = () => railPanelStore.getSnapshot().openSection === 'teammates';
 
 interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
@@ -4312,6 +4271,11 @@ function CollapsedView({
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
   const teammateUnread = useNavigationAttention().teammates;
+  const teammatesPanelOpen = useSyncExternalStore(railPanelStore.subscribe, isTeammatesRailPanelOpen);
+  const openTeammatesPanel = (el: HTMLElement, viaKeyboard = false) => {
+    const rect = el.getBoundingClientRect();
+    railPanelStore.openSection('teammates', { right: rect.right, top: rect.top }, el, viaKeyboard);
+  };
   const { navigateToView } = useActiveMainView();
   const onBotsRoute = location.pathname === '/bots' || location.pathname.startsWith('/bots/');
   const selectedMachineId = useEffectiveSelectedMachineId();
@@ -4321,6 +4285,7 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
+  const newTaskHint = t('ccAgent.layout.newHint');
   const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, {
     viewedSessionSource,
     viewedSessionDeviceId,
@@ -4361,6 +4326,8 @@ function CollapsedView({
         <SidebarIconButton
           icon={CirclePlus}
           label={t('ccAgent.layout.new')}
+          title={newTaskHint}
+          aria-description={newTaskHint}
           onClick={handleNewCCS}
           onContextMenu={newTaskMenu.onContextMenu}
           onKeyDown={newTaskMenu.onKeyDown}
@@ -4398,10 +4365,22 @@ function CollapsedView({
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
-        onMouseEnter={() => {
+        data-rail-panel-trigger="teammates"
+        aria-haspopup="menu"
+        aria-expanded={teammatesPanelOpen}
+        panelOpen={teammatesPanelOpen}
+        onMouseEnter={(event) => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
           preloadBotChatRoute('group');
+          if (teammatesPanelOpen) railPanelStore.cancelClose();
+          else openTeammatesPanel(event.currentTarget);
+        }}
+        onMouseLeave={() => railPanelStore.scheduleClose()}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          openTeammatesPanel(event.currentTarget, true);
         }}
         onFocus={() => {
           preloadBotChatRoute('home');
@@ -4430,71 +4409,10 @@ function CollapsedView({
   );
 }
 
-const RAIL_PANEL_KEEPALIVE_SELECTOR =
-  '[data-rail-panel],[data-rail-panel-trigger],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-const RAIL_PROJECT_KEEPALIVE_SELECTOR =
-  '[data-rail-panel-level="2"],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-function RailPanelShell({
-  anchorRight,
-  anchorTop,
-  level,
-  onEnter,
-  onLeave,
-  children,
-}: {
-  anchorRight: number;
-  anchorTop: number;
-  level: 1 | 2;
-  onEnter: () => void;
-  onLeave: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState<number | null>(null);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const desired = anchorTop - 6;
-    setTop(Math.max(8, Math.min(desired, window.innerHeight - el.offsetHeight - 8)));
-  }, [anchorTop, children]);
-
-  return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      data-rail-panel="true"
-      data-rail-panel-level={level}
-      onMouseEnter={onEnter}
-      onMouseLeave={(e) => {
-        const next = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-        const keepalive =
-          level === 1 ? RAIL_PANEL_KEEPALIVE_SELECTOR : RAIL_PROJECT_KEEPALIVE_SELECTOR;
-        if (next?.closest(keepalive)) return;
-        onLeave();
-      }}
-      className={cn(
-        'fixed w-[264px] rounded-xl border border-sidebar-border bg-[var(--surface-elevated)] p-1.5',
-        'shadow-[shadow:var(--shadow-menu)]',
-        level === 1 ? 'z-[48]' : 'z-[49]',
-      )}
-      style={{
-        left: anchorRight + (level === 1 ? 12 : 8),
-        top: top ?? anchorTop - 6,
-        visibility: top === null ? 'hidden' : undefined,
-      }}
-    >
-      {children}
-    </div>,
-    document.body,
-  );
-}
-
 interface RailPanelsProps {
   sortBy: Parameters<typeof sortSessionsForMainList>[1];
   projects: ProjectNode[];
+  hideEmptyProjects?: boolean;
   unclassified: Session[];
   dialogues: Session[];
   activeSessionId: string | undefined;
@@ -4519,6 +4437,7 @@ interface RailPanelsProps {
 
 function RailPanels({
   projects: inputProjects,
+  hideEmptyProjects = false,
   unclassified: inputUnclassified,
   dialogues: inputDialogues,
   sortBy,
@@ -4542,15 +4461,18 @@ function RailPanels({
   onSettings,
 }: RailPanelsProps) {
   const { t } = useTranslation();
-  const { projects, dialogues, unclassified, cindyMake } = useMemo(
-    () =>
-      partitionCindyMakeSessions({
-        projects: inputProjects,
-        dialogues: inputDialogues,
-        unclassified: inputUnclassified,
-      }),
-    [inputProjects, inputDialogues, inputUnclassified],
-  );
+  const { projects, dialogues, unclassified, cindyMake } = useMemo(() => {
+    const partitioned = partitionCindyMakeSessions({
+      projects: inputProjects,
+      dialogues: inputDialogues,
+      unclassified: inputUnclassified,
+    });
+    if (!hideEmptyProjects) return partitioned;
+    return {
+      ...partitioned,
+      projects: partitioned.projects.filter((project) => project.sessions.length > 0),
+    };
+  }, [inputProjects, inputDialogues, inputUnclassified, hideEmptyProjects]);
   const [cindyMakeCollapsed, setCindyMakeCollapsed] = useState(false);
   const panelState = useSyncExternalStore(railPanelStore.subscribe, railPanelStore.getSnapshot);
   const [projectMenu, setProjectMenu] = useState<{
@@ -4666,11 +4588,7 @@ function RailPanels({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (panelHasEditingFocus()) return;
-      if (
-        document.querySelector('[data-radix-popper-content-wrapper]') ||
-        panelHasBlockingOverlay()
-      )
-        return;
+      if (panelHasInteractivePopper() || panelHasBlockingOverlay()) return;
       railPanelStore.closeAll();
     };
     const onDown = (e: MouseEvent) => {
@@ -4704,12 +4622,7 @@ function RailPanels({
   );
 
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
-  const railLocalRunningActivityAt = useLocalRunningActivityAtMap(sortBy !== 'created');
-  const railRemoteRunningActivityAtByRow = useRemoteRunningActivityAtByRow(sortBy !== 'created');
-  const railRunningActivityAtByRow = useMemo(
-    () => buildRunningActivityAtByRow(railLocalRunningActivityAt, railRemoteRunningActivityAtByRow),
-    [railLocalRunningActivityAt, railRemoteRunningActivityAtByRow],
-  );
+  const railRunningActivityAtByRow = useSidebarRunningActivity(sortBy !== 'created');
   const cindyMakeSessions = useMemo(() => {
     const running = new Set(runningSessionIds);
     const remoteRunningRows = new Set<string>();
@@ -4788,13 +4701,7 @@ function RailPanels({
   } as const;
 
   const panelHead = (title: string, count: number, action?: ReactNode) => (
-    <div className="flex items-baseline gap-1.5 px-2.5 pb-1 pt-1.5">
-      <span className="min-w-0 flex-1 truncate text-12 font-semibold text-foreground">{title}</span>
-      <span className="shrink-0 text-10 text-[var(--text-tertiary)]">
-        {t('ccAgent.sidebar.railNavCount', { count })}
-      </span>
-      {action}
-    </div>
+    <RailPanelHead title={title} count={t('ccAgent.sidebar.railNavCount', { count })} action={action} />
   );
 
   const panelHeadCreateButton = (
@@ -4837,7 +4744,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || !panelState.anchor) return null;
+  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

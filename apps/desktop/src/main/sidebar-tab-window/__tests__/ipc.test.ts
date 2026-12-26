@@ -22,6 +22,7 @@ vi.mock('../../deepLink.js', () => ({
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
+import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
 import {
@@ -110,6 +111,29 @@ describe('sidebar-tab-window IPC', () => {
     });
     expect(focusMainWindow).toHaveBeenCalledTimes(2);
   });
+  it('only accepts complete Subagent focus pairs from the active main window', async () => {
+    const controller = makeController();
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    const pair = { selectedRunId: 'child', selectedProvider: 'acp' };
+    const send = (statePatch: unknown, sender = mainSender) => call(focus, { sender }, 'tab-a', { statePatch });
+    for (const patch of [
+      { selectedProvider: 'acp' }, { selectedRunId: 'child' },
+      { ...pair, selectedRunId: ' ' }, { ...pair, selectedRunId: 'a'.repeat(513) },
+      { ...pair, selectedProvider: 'unknown' }, { ...pair, filter: 'mine' },
+    ]) await expect(send(patch)).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(send(pair, otherSender)).rejects.toThrow(/PERMISSION_DENIED/);
+    const finish = beginAppSessionBoundary();
+    try {
+      await send(pair);
+      expect(controller.focus).not.toHaveBeenCalled();
+    } finally {
+      finish();
+    }
+    await send(pair);
+    expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', { userInitiated: true, statePatch: pair });
+  });
+
   it('validates optional focus intent and preserves legacy foreground requests', async () => {
     const controller = makeController();
     register(controller);
@@ -132,6 +156,30 @@ describe('sidebar-tab-window IPC', () => {
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { url: 'https://evil.example' } })).rejects.toThrow(/INVALID_PARAMS/);
     await expect(call(focus, { sender: mainSender }, 'tab-a', { statePatch: { filter: 'invalid' } })).rejects.toThrow(/INVALID_PARAMS/);
     expect(controller.focus).toHaveBeenCalledTimes(3);
+  });
+  it('authenticates preview navigation and returns the controller delivery result', async () => {
+    const controller = makeController();
+    controller.focus.mockReturnValue(true);
+    register(controller);
+    const focus = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_FOCUS)!;
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const valid = {
+      sessionId: 's1', url: 'http://localhost:8792/wall',
+      pluginPreview: { instanceId: '_root__taptap-play', ownerStamp, slot: 'studio', reload: true },
+    };
+    const send = (navigation: typeof valid) => call(focus, { sender: mainSender }, 'tab-a', {
+      userInitiated: true, statePatch: { pluginPreviewNavigation: navigation },
+    });
+    await expect(send({ ...valid, pluginPreview: {
+      ...valid.pluginPreview, ownerStamp: { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1 },
+    } })).resolves.toBe(false);
+    await expect(send({ ...valid, url: 'file:///tmp/test.html' })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(send(valid)).resolves.toBe(true);
+    expect(controller.focus).toHaveBeenCalledExactlyOnceWith('tab-a', {
+      userInitiated: false, statePatch: { pluginPreviewNavigation: valid },
+    });
+    controller.focus.mockReturnValue(false);
+    await expect(send(valid)).resolves.toBe(false);
   });
   it('only the main window may pop a tab out, and the payload must be well-formed', async () => {
     const controller = makeController();

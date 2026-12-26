@@ -75,6 +75,7 @@ export function createMarketDeferredInstalls(watch: (tick: () => void) => () => 
 
   return {
     cancel,
+    activeCount: () => pending.size,
     async enqueue(key: string, source: string, job: DeferredInstall) {
       job.check();
       cancel(key);

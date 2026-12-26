@@ -13,12 +13,14 @@ import { defaultHomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   hasActiveMobileLiveActivityFilters,
   projectAgentActivity,
+  projectTaskBadgeCounts,
   resolveMobileLiveActivityFilterScope,
 } from '@/widgets/agentActivity';
 import { createAgentActivitySync, type AgentActivityRetention } from '@/widgets/agentActivitySync';
 
 function activityWrite(json: string, id = json, workerQuestion = false) {
-  return { json, identity: { scopeKey: 'scope', row: { id, deviceLinkDeviceId: 'desktop' }, workerQuestion } };
+  const status = json === 'completed' ? 'completed' : json === 'waiting' ? 'attention' : 'running';
+  return { json, status, identity: { scopeKey: 'scope', row: { id, deviceLinkDeviceId: 'desktop' }, workerQuestion } } as const;
 }
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
@@ -421,6 +423,27 @@ describe('mobile Home live activity', () => {
       read, labels, url, 'Outdated',
       { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
     )?.state).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
+
+    expect(projectTaskBadgeCounts(
+      [autoTask, imTask, childTask, botTask, pinnedAuto, normalDone, normalErr, orcaWorker],
+      read,
+      { scope: hideScope, nowMs },
+    )).toEqual({
+      waitingCount: 0,
+      unreadCount: 2,
+      runningCount: 1,
+      badgeCount: 2,
+    });
+    expect(projectTaskBadgeCounts(
+      [autoTask, imTask, snoozed, botTask, normalDone, normalErr],
+      read,
+      { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
+    )).toEqual({
+      waitingCount: 0,
+      unreadCount: 0,
+      runningCount: 1,
+      badgeCount: 0,
+    });
   });
 
   it('keeps awaiting and errored task-created sessions in live activity when hideTaskCreated is enabled', () => {
@@ -540,4 +563,21 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
     controller.dispose();
     expect(vi.getTimerCount()).toBe(0);
   } finally { controller.dispose(); vi.useRealTimers(); }
+});
+
+it('does not badge a result that is held in Working until its next automatic run', () => {
+  const nowMs = Date.parse('2026-12-23T03:00:00Z');
+  const task = session('held', { deviceLinkDeviceId: 'mac-a', lastActivityAt: new Date(nowMs).toISOString() });
+  const count = (at: number, phase: 'completed' | 'error' = 'completed') => projectTaskBadgeCounts(
+    [task],
+    () => ({ sessionId: task.id, phase, compactDetail: '', attention: true }),
+    {
+      scope: resolveMobileLiveActivityFilterScope({ ...defaultHomeViewPreferences(), taskListMode: 'inbox' }),
+      nowMs: at,
+      homeMetadata: { ownedSharedSessions: new Set(), autoRuns: () => [{ nextFireAt: nowMs + 300_000 }] },
+    },
+  ).badgeCount;
+  expect(count(nowMs)).toBe(0);
+  expect(count(nowMs, 'error')).toBe(1);
+  expect(count(nowMs + 360_000)).toBe(1);
 });

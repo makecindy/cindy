@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type {
-  ClipboardSyncIntent,
-  RemoteDesktopCapabilities,
-  RemoteDesktopLease,
-  RemoteDesktopRequest,
+import {
+  supportsRemoteDesktopPrivacyStart,
+  type ClipboardSyncIntent,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
+  type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
@@ -13,7 +14,10 @@ import {
   type ClipboardSyncBaseline,
   type LocalClipboardReadCache,
 } from "./clipboardSync";
-import { clipboardSyncFailure } from "./clipboardSyncFailure";
+import {
+  clipboardSyncErrorCode,
+  clipboardSyncFailure,
+} from "./clipboardSyncFailure";
 
 const localReadCache: LocalClipboardReadCache = {};
 const CLIPBOARD_POLL_MS = 1000;
@@ -29,11 +33,18 @@ export function useRemoteDesktopSafety(
     preSend?: () => void,
   ) => Promise<T>,
   lockOnExit = false,
+  singleWindow = false,
 ) {
-  const [privacy, setPrivacy, privacyLoaded] = useRemoteDesktopPreference(
+  const [privacy, setPrivacy, privacyLoaded, readPrivacy] = useRemoteDesktopPreference(
     deviceId,
     "privacy-screen",
     true,
+  );
+  const protectedDesktop = !singleWindow && caps?.platform === "win32";
+  const requirePrivacy = useCallback(
+    async (host: RemoteDesktopCapabilities) =>
+      !singleWindow && host.platform === "win32" && (await readPrivacy()),
+    [singleWindow, readPrivacy],
   );
   const [hostMute, setHostMute, hostMuteLoaded] = useRemoteDesktopPreference(
     deviceId,
@@ -94,6 +105,7 @@ export function useRemoteDesktopSafety(
   useEffect(() => {
     setPrivacyActive(false);
     setPrivacyNotice(null);
+    if (protectedDesktop) return;
     if (
       !lease?.controlling ||
       !connected ||
@@ -112,8 +124,13 @@ export function useRemoteDesktopSafety(
       .then((result) => {
         if (current) setPrivacyActive(result.enabled);
       })
-      .catch(() => {
-        if (current) setPrivacyNotice("privacyFailed");
+      .catch((error) => {
+        if (current)
+          setPrivacyNotice(
+            clipboardSyncErrorCode(error) === "DESKTOP_ACCESSIBILITY_REQUIRED"
+              ? "privacyPermissionRequired"
+              : "privacyFailed",
+          );
       });
     return () => {
       current = false;
@@ -124,6 +141,7 @@ export function useRemoteDesktopSafety(
     connected,
     privacy,
     privacyLoaded,
+    protectedDesktop,
     lockOnExit,
     caps?.privacyScreen,
     request,
@@ -355,8 +373,11 @@ export function useRemoteDesktopSafety(
   );
   return {
     privacy,
-    privacyActive,
-    privacyAvailable: privacyLoaded && caps?.privacyScreen === true,
+    requirePrivacy,
+    privacyActive: protectedDesktop ? lease?.privacyActive === true : privacyActive,
+    privacyAvailable: privacyLoaded && (protectedDesktop
+      ? supportsRemoteDesktopPrivacyStart(caps)
+      : caps?.privacyScreen === true),
     onPrivacy: setPrivacy,
     clipboardSyncSupported: syncSupported,
     syncClipboardNow,

@@ -42,10 +42,10 @@ describe('任务列表行首的 Agent 图标', () => {
 
   it('波纹跟随图标取色,随运行中呼吸一起变化', () => {
     const icon = readSource('src/components/MobileVendorIcon.tsx');
-    const animated = icon.indexOf('<Animated.View');
+    const animated = icon.indexOf('<LoopMotion');
     const remote = icon.indexOf('<RemoteSourceMark color={color}');
     expect(animated).toBeGreaterThan(0);
     expect(remote).toBeGreaterThan(animated);
-    expect(icon.indexOf('</Animated.View>')).toBeGreaterThan(remote);
+    expect(icon.indexOf('</LoopMotion>')).toBeGreaterThan(remote);
   });
 });

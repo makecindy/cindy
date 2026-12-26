@@ -1,0 +1,6 @@
+{
+  "replyChannels": [
+    "appearance-settings:ensure-wallpaper-image",
+    "appearance-settings:ensure-wallpaper-video"
+  ]
+}

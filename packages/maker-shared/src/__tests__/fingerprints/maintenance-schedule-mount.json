@@ -1,5 +1,6 @@
 {
   "maker:memory:reset": "90c17ea41ab3f73a",
+  "maker:schedule:create-from-template": "093327263f706109",
   "maker:schedule:webhook-account": "f0d156fd310484d7",
   "maker:schedule:webhook-receiver": "f7e59f8d40afb771",
   "maker:schedule:webhook-release": "f8590d3175a6cfce",

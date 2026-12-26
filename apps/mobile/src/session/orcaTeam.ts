@@ -11,6 +11,7 @@ import {
   formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
+  withTransientRemoteRetry,
 } from '@cindy/maker-shared/device-link-contract';
 import { isSubscriptionDirectRoute } from '@cindy/model-providers/classification';
 import { isLocalOnlyProviderForAgent } from '@cindy/model-providers/provider-identity';
@@ -217,8 +218,20 @@ const ORCA_ERROR_CODES = [
   'ORCA_ACTION_UNCONFIRMED',
 ] as const;
 
+const DETERMINISTIC_SETTINGS_DENIAL_MARKERS = [
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+] as const;
+
 export function isOrcaUnsupportedError(error: unknown): boolean {
   return formatRemoteError(error).includes('CHANNEL_NOT_ALLOWED');
+}
+
+export function isOrcaSettingsDeterministicallyDenied(error: unknown): boolean {
+  const text = formatRemoteError(error);
+  return DETERMINISTIC_SETTINGS_DENIAL_MARKERS.some((marker) => text.includes(marker));
 }
 
 export function isOrcaDuplicateLabelError(error: unknown): boolean {
@@ -295,9 +308,11 @@ export async function readOrcaCollabEntryStatus(
   let capabilities;
   try {
     const probeAgent = agent === 'acp'
-      ? (await maker.listAvailableAgents().catch(() => []))[0] ?? 'claude-code'
+      ? (await withTransientRemoteRetry(() => maker.listAvailableAgents(), { maxAttempts: 3 }).catch(() => []))[0] ?? 'claude-code'
       : agent;
-    capabilities = normalizeMobileAgentCapabilities(await maker.getCapabilities(probeAgent));
+    capabilities = normalizeMobileAgentCapabilities(
+      await withTransientRemoteRetry(() => maker.getCapabilities(probeAgent), { maxAttempts: 3 }),
+    );
   } catch (error) {
     return isOrcaUnsupportedError(error) ? 'unsupported' : 'unavailable';
   }
@@ -306,7 +321,7 @@ export async function readOrcaCollabEntryStatus(
   const workingDir = session.remoteHostId ? undefined : session.workingDir?.trim() || undefined;
   try {
     const policy = readOrcaCollabPolicy(
-      await maker.orca.getCollabPolicy(workingDir, session.workspaceKind),
+      await withTransientRemoteRetry(() => maker.orca.getCollabPolicy(workingDir, session.workspaceKind), { maxAttempts: 3 }),
       session.workspaceKind,
     );
     if (policy.unsupported) return 'unsupported';

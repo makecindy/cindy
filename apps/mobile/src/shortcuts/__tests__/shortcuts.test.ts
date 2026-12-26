@@ -538,6 +538,38 @@ describe('iOS Shortcuts & Action Button', () => {
         todayTokens: '2.4M',
         summary: 'Mac Studio: Claude 62%, Codex 18% · 2.4M tokens',
       });
+      const dailyTokens = store.states['mac-1'];
+      if (dailyTokens?.kind !== 'snapshot') throw new Error('Missing usage snapshot');
+      const todayUsage = dailyTokens.snapshot.usage?.daily[1];
+      if (!todayUsage) throw new Error('Missing synthetic daily usage');
+      const tokenCases: Array<[typeof todayUsage.tokens, string]> = [
+        [[0, 0, 0], '0'],
+        [[999, 0, 0], '999'],
+        [[999.4, 0, 0], '999'],
+        [[999.5, 0, 0], '1000'],
+        [[999_949.9, 0, 0], '999.9K'],
+        [[1000, 0, 0], '1.0K'],
+        [[999_949, 0, 0], '999.9K'],
+        [[500_000, 499_950, 0], '1.0M'],
+        [[2_400_000, 0, 0], '2.4M'],
+        [[999_949_999, 0, 0], '999.9M'],
+        [[500_000_000, 499_950_000, 0], '1.0B'],
+        [[1_000_000_000_000, 0, 0], '1000.0B'],
+      ];
+      for (const [counts, expectedTodayTokens] of tokenCases) {
+        todayUsage.tokens = counts;
+        const formatted = await executeShortcutBackgroundRequest(
+          { id: `q-token-${counts.join('-')}`, kind: 'get_quota_summary' },
+          makeDeps({ readUsageWidgetStore: () => store, now }),
+          { untilMs: now() + 20_000 },
+        );
+        expect(formatted).toMatchObject({
+          ok: true,
+          todayTokens: expectedTodayTokens,
+          summary: `Mac Studio: Claude 62%, Codex 18% · ${expectedTodayTokens} tokens`,
+        });
+      }
+      todayUsage.tokens = [2_400_000, 0, 0];
       const nextDay = () => new Date(2026, 11, 5, 0, 1).getTime();
       expect(await executeShortcutBackgroundRequest(
         { id: 'q-next-day', kind: 'get_quota_summary' },
@@ -548,6 +580,23 @@ describe('iOS Shortcuts & Action Button', () => {
         computerName: 'Mac Studio',
         lowestRemainingPercent: 18,
         summary: 'Mac Studio: Claude 62%, Codex 18%',
+      });
+
+      const state = store.states['mac-1'];
+      if (state?.kind !== 'snapshot') throw new Error('Missing usage snapshot');
+      state.snapshot.routing = {
+        defaultScope: 'routes',
+        scopes: [{ id: 'routes', label: 'Smart routing', sources: [
+          { ...state.snapshot.sources[0]!, id: 'r:daily', name: 'Daily', value: '40', fill: 0.4, accountCount: 2 },
+        ] }],
+      };
+      expect(await executeShortcutBackgroundRequest(
+        { id: 'q-route', kind: 'get_quota_summary' },
+        makeDeps({ readUsageWidgetStore: () => store, now }),
+        { untilMs: now() + 20_000 },
+      )).toMatchObject({
+        lowestRemainingPercent: 40,
+        summary: 'Mac Studio: Daily 40% · 2.4M tokens',
       });
     });
   });

@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -52,7 +53,7 @@ export const SCHEDULED_RELAUNCH_SETTING_KEY = 'scheduledRelaunch' satisfies keyo
 const IDLE_AUTO_UPDATE_KEYS: readonly string[] = ['autoRelaunchOnIdle', 'autoUpdateWindow'] satisfies Array<keyof AutoUpdateSettings>;
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'auto-update-settings.json');
+  return path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'auto-update-settings.json');
 }
 
 function normalize(raw: unknown): AutoUpdateSettings {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, AppState } from 'react-native';
+import { useIsFocused } from 'expo-router';
 
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 
@@ -130,15 +131,22 @@ export function useMobileSessionRebalancePrefetch(input: {
   idle: boolean;
 }): void {
   const { invoke, hostDeviceId, sessionId, idle } = input;
+  const focused = useIsFocused();
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
   useEffect(() => {
-    if (!hostDeviceId || !sessionId || !idle) return;
+    const subscription = AppState.addEventListener('change', (state) => setAppActive(state === 'active'));
+    return () => subscription.remove();
+  }, []);
+  const run = idle && focused && appActive;
+  useEffect(() => {
+    if (!hostDeviceId || !sessionId || !run) return;
     void prefetchMobileSessionRebalance(invoke, hostDeviceId, sessionId);
     const timer = setInterval(
       () => void prefetchMobileSessionRebalance(invoke, hostDeviceId, sessionId),
       SESSION_REBALANCE_REFRESH_MS,
     );
     return () => clearInterval(timer);
-  }, [invoke, hostDeviceId, sessionId, idle]);
+  }, [invoke, hostDeviceId, sessionId, run]);
 }
 
 function takePrefetched(hostDeviceId: string, sessionId: string): MobileRebalanceSuggestion | null {

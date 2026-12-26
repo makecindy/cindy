@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "shell:open-with-plugin",
+  "row": "| `shell:open-with-plugin` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

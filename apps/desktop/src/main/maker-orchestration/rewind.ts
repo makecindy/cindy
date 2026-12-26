@@ -9,7 +9,7 @@ import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/n
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
-import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
+import { readReplayHistoryPage } from '../localDb/agentHandoffHistory.js';
 import type { MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -721,12 +721,12 @@ async function loadCodexRewindNativeBoundary(
     : { sdkSessionId, expectedClearedAt: clearedAt };
 }
 
-async function buildNativeContextReset(
+export async function buildNativeContextReset(
   ports: RewindOrchestrationPorts,
   sessionId: string,
   ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'agentKind'>,
 ): Promise<NonNullable<RewindCommitArgs['nativeContextReset']>> {
-  const kept = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay', {
+  const { messages: kept, complete } = await readReplayHistoryPage(sessionId, {
     createdAt: ctx.targetCreatedAt, rowid: ctx.targetRowid,
   });
   const label =
@@ -737,29 +737,41 @@ async function buildNativeContextReset(
         : ctx.agentKind === 'acp'
           ? 'the plugin engine'
           : 'Claude Code';
-  const hasUserHistory = kept.some((message) => message.role === 'user');
-  const route = hasUserHistory ? await ports.getMaker().getSessionMeta(sessionId) : null;
+  const needsReplay = !complete || kept.some((message) => message.role === 'user');
+  const route = needsReplay ? await ports.getMaker().getSessionMeta(sessionId) : null;
   let targetContextWindow: number | null = null;
-  if (hasUserHistory) {
+  let acpRow: { contextWindow: number | null; model: string | null; providerId: string | null } | undefined;
+  if (needsReplay) {
     if (ctx.agentKind === 'acp') {
-      const [row] = await getDbClient()
-        .drizzle.select({ contextWindow: sessions.contextWindow })
+      [acpRow] = await getDbClient()
+        .drizzle.select({
+          contextWindow: sessions.contextWindow,
+          model: sessions.model,
+          providerId: sessions.providerId,
+        })
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
-      targetContextWindow = row?.contextWindow && row.contextWindow > 0 ? row.contextWindow : null;
+      targetContextWindow = acpRow?.contextWindow && acpRow.contextWindow > 0 ? acpRow.contextWindow : null;
     } else if (route) {
       targetContextWindow = await ports.resolveHandoffWindow(sessionId, { ...route, providerId: route.providerId ?? null });
     }
   }
-  const replay = hasUserHistory ? buildHandoff(kept, {
+  const replay = needsReplay ? buildHandoff(kept, {
         fromLabel: label,
         toLabel: label,
         targetContextWindow,
         sessionId,
+        sqlTruncated: !complete,
         reason: 'message-rewind',
       })
     : { handoff: '' };
+  const sourceAgentKind = ctx.agentKind === 'claude-code' ? 'cc' : ctx.agentKind;
+  const sourceModel = acpRow?.model ?? route?.model;
+  const hasSourceProvider = acpRow
+    ? Object.hasOwn(acpRow, 'providerId')
+    : Boolean(route && Object.hasOwn(route, 'providerId'));
+  const sourceProviderId = acpRow ? (acpRow.providerId ?? null) : (route?.providerId ?? null);
   return {
     markerId: createId(),
     markerClientId: `context-rebuild:${createId()}`,
@@ -767,7 +779,9 @@ async function buildNativeContextReset(
       ...replay,
       consumed: false,
       reason: 'message-rewind',
-      ...(ctx.agentKind === 'acp' ? { sourceAgentKind: 'acp' } : {}),
+      sourceAgentKind,
+      ...(typeof sourceModel === 'string' && sourceModel ? { sourceModel } : {}),
+      ...(hasSourceProvider ? { sourceProviderId } : {}),
     }),
   };
 }

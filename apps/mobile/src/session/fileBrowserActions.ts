@@ -40,6 +40,16 @@ export function shareMimeForFileName(name: string): string {
   return (ext && SHARE_MIME_BY_EXT[ext]) || 'application/octet-stream';
 }
 
+function containsPathToken(text: string, token: string): boolean {
+  for (let start = text.indexOf(token); start >= 0; start = text.indexOf(token, start + 1)) {
+    const end = start + token.length;
+    if ((start === 0 || /\s/.test(text[start - 1])) && (end === text.length || /\s/.test(text[end]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function mergePathIntoComposerDraft(
   sessionId: string,
   relPath: string,
@@ -47,8 +57,11 @@ export function mergePathIntoComposerDraft(
 ): string {
   const existing = readComposerDraftSync(sessionId) ?? '';
   const token = serializeAtResource({ type: kind, relPath });
-  if (existing.includes(token)) return existing;
   const currentDocument = readComposerDocumentDraftSync(sessionId) ?? textComposerDocument(existing);
+  if (currentDocument.nodes.some(node =>
+    (node.type === 'mention' && node.kind === kind && node.raw === token)
+    || (node.type === 'text' && containsPathToken(node.text, token))
+  )) return existing;
   const separated = existing.length > 0 && !existing.endsWith(' ') && !existing.endsWith('\n')
     ? appendComposerNode(currentDocument, { type: 'text', text: ' ' })
     : currentDocument;

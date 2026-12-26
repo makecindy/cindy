@@ -6,7 +6,7 @@ import { Switch } from '@/components/ui/switch';
 import { subagentModelSettings } from '@/components/settings/SubagentModelSection.settings-search';
 import { SubagentModelSectionView } from '@/components/settings/SubagentModelSection';
 import { AuxiliaryModelSectionView } from '@/components/settings/AuxiliaryModelSection';
-import { AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS } from '../../../shared/auxiliaryModelChain';
+import { AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS, auxiliaryRouteRefId } from '../../../shared/auxiliaryModelChain';
 import { decodeCatalogModelPin } from '../../../shared/catalogModelPin';
 import type { AuxiliaryModelOption } from '../../../shared/auxiliaryModelSettings';
 import type { CloudSettingsDomain, CloudSettingsState } from '../../../shared/cloudSettings';
@@ -39,10 +39,16 @@ export function CloudSubagentSettings({
   const { t } = useTranslation();
   const route = isRoute(state.value?.claudeCode) ? state.value.claudeCode : null;
   if (!attempt) {
-    const selected = state.choices?.claudeCode?.find(({ value }) =>
+    const choices = state.choices?.claudeCode;
+    const selected = choices?.find(({ value }) =>
       isRoute(value) && value.providerId === route?.providerId && value.modelId === route?.modelId,
     );
     const smart = subagentModelSettings.subagentModelsSmartRoutingLabel;
+    const fallback = route?.providerId === null && auxiliaryRouteRefId(route.modelId)
+      ? t(choices?.length && choices.every(({ value }) => isRoute(value) && value.providerId !== null)
+        ? 'modelGroups.title'
+        : 'settings.remoteControl.v2.popover.routeUnavailable')
+      : [route?.modelId, route?.providerId].filter(Boolean).join(' · ');
     return (
       <SettingsSection
         title={t('settings.subagentModels.title')}
@@ -51,8 +57,7 @@ export function CloudSubagentSettings({
         <SettingsCard>
           <SettingsRow
             title="Claude Code"
-            value={route ? selected?.label ?? [route.modelId, route.providerId].filter(Boolean).join(' · ')
-              : t('settings.subagentModels.unspecified')}
+            value={route ? selected?.label ?? fallback : t('settings.subagentModels.unspecified')}
           />
           <SettingsRow
             title={<span id={smart.targetId}>{t(smart.titleKey)}</span>}
@@ -106,7 +111,7 @@ export function CloudSubagentSettings({
 function auxiliaryOption(id: string, label: string, available: boolean): AuxiliaryModelOption {
   const route = decodeCatalogModelPin(id);
   const [agentSuffix = '', modelName = route?.model ?? id, group = route?.providerId ?? ''] =
-    label.split(' · ');
+    auxiliaryRouteRefId(id) ? ['', label] : label.split(' · ');
   return {
     id,
     label,
@@ -136,6 +141,9 @@ export function CloudAuxiliarySettings({
   const { t } = useTranslation();
   const [drafting, setDrafting] = useState(false);
   const models = Array.isArray(state.value?.models) ? state.value.models.map(String) : [];
+  const fallbackLabel = (id: string) => auxiliaryRouteRefId(id)
+    ? `${t('modelGroups.title')} · ${t('settings.auxiliaryModels.unavailable')}`
+    : id;
   if (!attempt) {
     const slots = ['preferred', 'fallback1', 'fallback2'] as const;
     return (
@@ -149,7 +157,7 @@ export function CloudAuxiliarySettings({
             <SettingsRow
               key={slots[index]}
               title={t(`settings.auxiliaryModels.${slots[index]}.label`)}
-              value={state.choices?.models?.find(({ value }) => value === id)?.label ?? id}
+              value={state.choices?.models?.find(({ value }) => value === id)?.label ?? fallbackLabel(id)}
             />
           )) : (
             <SettingsRow
@@ -166,7 +174,7 @@ export function CloudAuxiliarySettings({
   );
   const options = [
     ...offered,
-    ...models.filter((id) => !offered.some((option) => option.id === id)).map((id) => auxiliaryOption(id, id, false)),
+    ...models.filter((id) => !offered.some((option) => option.id === id)).map((id) => auxiliaryOption(id, fallbackLabel(id), false)),
   ];
   return (
     <AuxiliaryModelSectionView

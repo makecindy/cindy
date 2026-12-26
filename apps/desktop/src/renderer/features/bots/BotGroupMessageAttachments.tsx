@@ -4,7 +4,10 @@ import {
 } from '@/components/chat/AttachmentCollection';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { ImageGalleryContext, type GalleryImage } from '@/components/chat/ImageGalleryContext';
-import { useRef, useState } from 'react';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import type { MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
+import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { ChatImageView } from '@/components/chat/ChatImageView';
@@ -15,13 +18,165 @@ import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { Spinner } from '@/components/ui/spinner';
+import { Button } from '@/components/ui/button';
+import { SHARE_EXCLUDE_ATTR } from '@/lib/shareConversationImage';
+import {
+  isSafetyDowngradedAttachment,
+  saveChatAttachmentWithToasts,
+} from '@/lib/chatAttachmentSave';
+import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { BotGroupAttachment } from '../../../shared/botGroupChat';
 import {
   botGroupAttachmentRows,
+  type BotGroupAttachmentRow,
   type BotGroupAttachmentSlot,
   type BotGroupPendingSlot,
 } from './botGroupAttachments';
+
+function buildAttachmentPreviewCollections(
+  rows: readonly BotGroupAttachmentRow[],
+  untitled: string,
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>,
+) {
+  const slots = rows.flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots));
+  const gallery: GalleryImage[] = slots.flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
+    src: slot.url,
+    galleryId: slot.attachment.id,
+    resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
+  }] : []);
+  const collection: AttachmentCollectionItem[] = slots.flatMap((slot): AttachmentCollectionItem[] =>
+    slot.kind === 'pending'
+      ? []
+      : [
+          {
+            id: slot.attachment.id,
+            name: slot.attachment.name || untitled,
+            source: slot.kind === 'image' ? slot.url : slot.path,
+            kind:
+              slot.kind === 'image'
+                ? 'image'
+                : attachmentPreviewKind(slot.attachment.name || slot.path),
+            media: slot.kind === 'image',
+          },
+        ],
+  );
+  return { slots, gallery, collection };
+}
+
+export function useBotGroupInlineAttachments({
+  attachments,
+  onRetryAttachment,
+  resolveAttachmentPath,
+  resolveAttachmentImage,
+}: {
+  attachments: readonly BotGroupAttachment[];
+  onRetryAttachment?: (attachment: BotGroupAttachment) => void;
+  resolveAttachmentPath?: (attachment: BotGroupAttachment, path: string) => Promise<string>;
+  resolveAttachmentImage?: (attachment: BotGroupAttachment, url: string) => Promise<string>;
+}) {
+  const { t } = useTranslation();
+  const sessionFileCtx = useChatSessionFile();
+  const untitled = t('bots.groupChat.files.untitled');
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const [preview, setPreview] = useState<
+    | { kind: 'image'; src: string; filename: string; attachment: BotGroupAttachment }
+    | { kind: 'text'; path: string; name: string }
+    | null
+  >(null);
+
+  const rows = useMemo(() => botGroupAttachmentRows(attachments), [attachments]);
+  const { slots, gallery, collection } = useMemo(
+    () => buildAttachmentPreviewCollections(rows, untitled, resolveAttachmentImage),
+    [rows, untitled, resolveAttachmentImage],
+  );
+  const slotById = useMemo(
+    () => new Map(slots.map((slot) => [slot.attachment.id, slot])),
+    [slots],
+  );
+
+  const resolveInlineAttachment = useCallback(
+    (attachmentId: string): MarkdownInlineAttachmentInfo | null => {
+      const slot = slotById.get(attachmentId);
+      if (!slot) return null;
+      return {
+        name: slot.attachment.name || untitled,
+        ...(slot.kind === 'pending' ? { state: slot.state } : {}),
+      };
+    },
+    [slotById, untitled],
+  );
+
+  const openInlineAttachment = useCallback(
+    (attachmentId: string, trigger: HTMLElement) => {
+      const slot = slotById.get(attachmentId);
+      if (!slot) return;
+      triggerRef.current = trigger;
+      if (slot.kind === 'pending') {
+        if (slot.state === 'unavailable') onRetryAttachment?.(slot.attachment);
+        return;
+      }
+      const name = slot.attachment.name || untitled;
+      if (slot.kind === 'image') {
+        setPreview({ kind: 'image', src: slot.url, filename: name, attachment: slot.attachment });
+        return;
+      }
+      void (async () => {
+        try {
+          const resolvedPath = resolveAttachmentPath
+            ? await resolveAttachmentPath(slot.attachment, slot.path)
+            : slot.path;
+          if (isSafetyDowngradedAttachment({ name, path: resolvedPath })) {
+            await saveChatAttachmentWithToasts(sessionFileCtx, { name, path: resolvedPath });
+            return;
+          }
+          if (isBrowserOpenablePath(name) && isBrowserOpenablePath(resolvedPath)) {
+            await openHtmlFileByPreference('', resolvedPath, t, undefined, 'external');
+            return;
+          }
+          if (await shouldOpenTextLightboxForOrigin(sessionFileCtx, resolvedPath)) {
+            setPreview({ kind: 'text', path: resolvedPath, name });
+          }
+        } catch {
+          toast.error(t('chat.markdownRenderer.openLinkFailed'));
+        }
+      })();
+    },
+    [onRetryAttachment, resolveAttachmentPath, sessionFileCtx, slotById, t, untitled],
+  );
+
+  const previewNode = preview ? (
+    <AttachmentCollectionContext.Provider value={collection}>
+      <ImageGalleryContext.Provider value={gallery}>
+        {preview.kind === 'image' ? (
+          <ImageLightbox
+            src={preview.src}
+            filename={preview.filename}
+            resolveOpeningSource={resolveAttachmentImage
+              ? () => resolveAttachmentImage(preview.attachment, preview.src)
+              : undefined}
+            enableGallery
+            onClose={() => setPreview(null)}
+          />
+        ) : (
+          <TextLightbox
+            filePath={preview.path}
+            fileName={preview.name}
+            triggerRef={triggerRef}
+            onClose={() => setPreview(null)}
+          />
+        )}
+      </ImageGalleryContext.Provider>
+    </AttachmentCollectionContext.Provider>
+  ) : null;
+
+  return {
+    resolveInlineAttachment: attachments.length > 0 ? resolveInlineAttachment : undefined,
+    openInlineAttachment: attachments.length > 0 ? openInlineAttachment : undefined,
+    previewNode,
+  };
+}
 
 export function BotGroupMessageAttachments({
   attachments,
@@ -69,7 +224,12 @@ export function BotGroupMessageAttachments({
           className="w-[280px] max-w-full"
         />
       ) : (
-        <PendingAttachmentChip key={slot.attachment.id} state={slot.state} name={name} />
+        <PendingAttachmentChip
+          key={slot.attachment.id}
+          state={slot.state}
+          name={name}
+          onRetry={slot.state === 'unavailable' && onRetryAttachment ? () => onRetryAttachment(slot.attachment) : undefined}
+        />
       );
     }
     return (
@@ -88,31 +248,7 @@ export function BotGroupMessageAttachments({
       />
     );
   };
-  const gallery = rows
-    .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot): GalleryImage[] => slot.kind === 'image' ? [{
-      src: slot.url,
-      galleryId: slot.attachment.id,
-      resolveActionSource: resolveAttachmentImage && ((src) => resolveAttachmentImage(slot.attachment, src)),
-    }] : []);
-  const collection: AttachmentCollectionItem[] = rows
-    .flatMap((row) => (row.kind === 'picture' ? [row.slot] : row.slots))
-    .flatMap((slot): AttachmentCollectionItem[] =>
-      slot.kind === 'pending'
-        ? []
-        : [
-            {
-              id: slot.attachment.id,
-              name: slot.attachment.name || untitled,
-              source: slot.kind === 'image' ? slot.url : slot.path,
-              kind:
-                slot.kind === 'image'
-                  ? 'image'
-                  : attachmentPreviewKind(slot.attachment.name || slot.path),
-              media: slot.kind === 'image',
-            },
-          ],
-    );
+  const { gallery, collection } = buildAttachmentPreviewCollections(rows, untitled, resolveAttachmentImage);
   return (
     <AttachmentCollectionContext.Provider value={collection}>
       <ImageGalleryContext.Provider value={gallery}>
@@ -155,15 +291,19 @@ export function BotGroupMessageAttachments({
 function PendingAttachmentChip({
   state,
   name,
+  onRetry,
 }: {
   state: BotGroupPendingSlot['state'];
   name: string;
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation();
+  const statusId = useId();
   const loading = state === 'loading';
   const status = t(loading ? 'bots.groupChat.files.loading' : 'bots.groupChat.files.unavailable');
-  return (
+  const chip = (
     <span
+      id={statusId}
       role="status"
       aria-label={`${name}, ${status}`}
       title={`${name}, ${status}`}
@@ -183,6 +323,29 @@ function PendingAttachmentChip({
       <span aria-hidden="true" className="min-w-0 truncate font-normal text-[var(--text-tertiary)]">
         {status}
       </span>
+    </span>
+  );
+  if (!onRetry) return chip;
+  return (
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      {chip}
+      <Button
+        {...{ [SHARE_EXCLUDE_ATTR]: '' }}
+        type="button"
+        variant="secondary"
+        size="sm"
+        aria-describedby={statusId}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onRetry();
+        }}
+      >
+        {t('commonUi.retry')}
+      </Button>
     </span>
   );
 }

@@ -24,6 +24,19 @@ interface AgentBinaryVersionOptions {
 }
 
 const versionCache = new Map<string, string>();
+const inflightProbes = new Map<string, Promise<string>>();
+
+function readBinaryVersionCoalesced(binaryPath: string): Promise<string> {
+  const existing = inflightProbes.get(binaryPath);
+  if (existing) return existing;
+  const probe = readBinaryVersionOutput(binaryPath).finally(() => {
+    if (inflightProbes.get(binaryPath) === probe) {
+      inflightProbes.delete(binaryPath);
+    }
+  });
+  inflightProbes.set(binaryPath, probe);
+  return probe;
+}
 
 let latestManifestPromise: Promise<Manifest | null> | null = null;
 
@@ -69,7 +82,7 @@ async function probeLocalVersion(
   }
 
   try {
-    const version = await readBinaryVersionOutput(binaryPath);
+    const version = await readBinaryVersionCoalesced(binaryPath);
     if (agentKind !== 'pi') versionCache.set(binaryPath, version);
     return { kind: agentKind, binaryPath, version };
   } catch (err) {

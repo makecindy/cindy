@@ -11,11 +11,12 @@ export const aboutSettings = defineSettings({
   },
   appVersionLabel: {
     id: 'settings.about.appVersionLabel',
-    isVisible: ({ region, hostClientMode }) => region === 'cn' && !hostClientMode,
+    isVisible: ({ hostClientMode }) => !hostClientMode,
     fallbackTargetId: 'settings-panel-about',
     tab: 'about',
     targetId: 'settings-search-settings-about-appVersionLabel',
     titleKey: 'settings.about.appVersionLabel',
+    aliases: ['检查更新', '手动更新', '更新版本', 'check for updates'],
     sectionKey: 'settings.tabs.about',
   },
   desktopClientVersionLabel: {
@@ -24,6 +25,7 @@ export const aboutSettings = defineSettings({
     tab: 'about',
     targetId: 'settings-search-settings-about-desktopClientVersionLabel',
     titleKey: 'settings.about.desktopClientVersionLabel',
+    aliases: ['检查更新', '手动更新', '更新版本', 'check for updates'],
     sectionKey: 'settings.tabs.about',
   },
   hostVersionLabel: {
@@ -98,6 +100,17 @@ export const aboutSettings = defineSettings({
     sectionKey: 'settings.tabs.about',
     descriptionKey: 'settings.about.analyticsDescription',
     aliases: ['token', '模型用量', 'model usage'],
+  },
+  engineRoot: {
+    id: 'settings.about.storage.engineRoot',
+    isVisible: ({ hostClientMode }) => !hostClientMode,
+    fallbackTargetId: 'settings-panel-about',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-engineRoot',
+    titleKey: 'settings.about.storage.engineRoot',
+    descriptionKey: 'settings.about.storage.engineRootHint',
+    aliases: ['引擎目录', '引擎下载目录', '下载目录', 'engine directory', 'engine folder', 'download folder', 'Claude Code', 'Codex'],
+    sectionKey: 'settings.tabs.about',
   },
   debugLogLabel: {
     id: 'settings.about.debugLogLabel',

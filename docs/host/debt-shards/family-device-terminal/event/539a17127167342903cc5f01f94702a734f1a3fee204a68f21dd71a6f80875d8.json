@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "device-terminal:resize",
+  "row": "| `device-terminal:resize` | event | contract | — | 0 | `device-terminal-window/windows.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   Maker,
   Session,
+  SessionMeta,
   SessionSendResult,
 } from '@cindy/maker-core';
 import type {
@@ -52,6 +53,7 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import { createScheduledSessionBootstrap } from '../../maker-ipc/scheduledSessionBootstrap';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -128,6 +130,7 @@ function createFireContext(): FireContext {
 function createRunnerHarness(
   session: Session,
   opts: {
+    bootstrapSession?: ConstructorParameters<typeof MakerScheduleRunner>[0]['bootstrapSession'];
     projectForNewTask?: ConstructorParameters<typeof MakerScheduleRunner>[0]['projectForNewTask'];
     resolveDefaultModelRoute?: ConstructorParameters<
       typeof MakerScheduleRunner
@@ -151,6 +154,8 @@ function createRunnerHarness(
     notifier,
     logger,
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
+    bootstrapSession: opts.bootstrapSession,
+    resolveModelSelection: async selection => selection,
     projectForNewTask: opts.projectForNewTask,
   });
   const schedulerUpdate = vi.fn(async () => ({}) as never);
@@ -159,7 +164,7 @@ function createRunnerHarness(
     isRunSilenced: () => false,
     isRunAbandoned: () => false,
   } as unknown as Scheduler);
-  return { runner, createSession, schedulerUpdate };
+  return { runner, createSession, schedulerUpdate, maker };
 }
 
 async function fireToCompletion(
@@ -226,6 +231,39 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ workingDir, projectDir, workspaceKind }));
   });
 
+  it.each([
+    ['user', 'project', true],
+    ['user', 'dialogue', false],
+    ['project', 'project', false],
+  ] as const)('attests only a new user project before remote launch (%s, %s)', async (source, workspaceKind, expected) => {
+    const h = createSessionHarness();
+    const workingDir = '/projects/cindy';
+    const projectDir = workspaceKind === 'project' ? workingDir : null;
+    const checks: boolean[] = [];
+    const { runner, maker } = createRunnerHarness(h.session, {
+      projectForNewTask: async () => ({ projectDir, workspaceKind }),
+      bootstrapSession: createScheduledSessionBootstrap(async opts => {
+        expect(opts.agentDeviceId).toBe('other-computer');
+        expect(opts.makerMemoryEnabled).toBeUndefined();
+        checks.push(await opts.isNewMakerTask?.() === true);
+        if (opts.isNewMakerTask) {
+          expect(maker.getSessionMeta).toHaveBeenCalledWith(opts.id);
+          vi.mocked(maker.getSessionMeta).mockRejectedValueOnce(new Error('read failed'));
+          checks.push(await opts.isNewMakerTask());
+          vi.mocked(maker.getSessionMeta).mockResolvedValueOnce({ id: opts.id } as SessionMeta);
+          checks.push(await opts.isNewMakerTask());
+        }
+        return { session: h.session };
+      }),
+    });
+    await fireToCompletion(runner, baseSchedule({
+      source, workingDir, workspaceKind, agentKind: 'claude-code', agentDeviceId: 'other-computer',
+    }), h);
+
+    expect(checks).toEqual(expected ? [true, false, false] : [false]);
+    expect(h.session.send).toHaveBeenCalledTimes(1);
+  });
+
   it('creates unattended Pi schedules with a connected model/provider pair and non-blocking permission mode', async () => {
     const h = createSessionHarness();
     const resolveDefaultModelRoute = vi.fn(async () => ({
@@ -279,5 +317,90 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({ workingDir: '/wt/dir' }),
     );
+  });
+
+  it('persists dialogue workspaceKind via updateFromCurrent and advances Cindy group delivery grant', async () => {
+    const cindyDelivery = await import('../cindyGroupDelivery.js');
+    const advanceHostScheduleUpdate = vi.fn(async () => undefined);
+    const finish = vi.fn(async () => undefined);
+    const groupId = '20000000-0000-4000-8000-000000000101';
+    const beginSpy = vi.spyOn(cindyDelivery, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
+      targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
+      finish,
+      advanceHostScheduleUpdate,
+    });
+    try {
+      const h = createSessionHarness();
+      const { runner } = createRunnerHarness(h.session);
+      const initial = baseSchedule({
+        workingDir: undefined,
+        workspaceKind: 'project',
+        groupDelivery: { groupId, sender: 'assistant' },
+      });
+      let stored = initial;
+      const updateFromCurrent = vi.fn(async (_id: string, buildPatch: (current: Schedule) => Promise<Partial<Schedule> | null>) => {
+        const patch = await buildPatch(stored);
+        if (patch === null) return stored;
+        stored = { ...stored, ...patch, updatedAt: stored.updatedAt + 1 };
+        return stored;
+      });
+      runner.attachScheduler({
+        get: vi.fn(async () => stored),
+        updateFromCurrent,
+        isRunSilenced: () => false,
+        isRunAbandoned: () => false,
+      } as unknown as Scheduler);
+
+      await fireToCompletion(runner, initial, h);
+
+      expect(updateFromCurrent).toHaveBeenCalledTimes(1);
+      expect(stored.workspaceKind).toBe('dialogue');
+      expect(advanceHostScheduleUpdate).toHaveBeenCalledExactlyOnceWith(initial, stored);
+      expect(finish).toHaveBeenCalledTimes(1);
+    } finally {
+      beginSpy.mockRestore();
+    }
+  });
+
+  it('skips dialogue workspaceKind write when schedule concurrently gained a workingDir', async () => {
+    const cindyDelivery = await import('../cindyGroupDelivery.js');
+    const advanceHostScheduleUpdate = vi.fn(async () => undefined);
+    const groupId = '20000000-0000-4000-8000-000000000102';
+    const beginSpy = vi.spyOn(cindyDelivery, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
+      targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
+      finish: vi.fn(async () => undefined),
+      advanceHostScheduleUpdate,
+    });
+    try {
+      const h = createSessionHarness();
+      const { runner } = createRunnerHarness(h.session);
+      const initial = baseSchedule({
+        workingDir: undefined,
+        workspaceKind: 'project',
+        groupDelivery: { groupId, sender: 'assistant' },
+      });
+      const concurrentlyEdited = { ...initial, workingDir: '/user/added-repo', updatedAt: initial.updatedAt + 10 };
+      let stored = concurrentlyEdited;
+      const updateFromCurrent = vi.fn(async (_id: string, buildPatch: (current: Schedule) => Promise<Partial<Schedule> | null>) => {
+        const patch = await buildPatch(stored);
+        if (patch === null) return stored;
+        stored = { ...stored, ...patch, updatedAt: stored.updatedAt + 1 };
+        return stored;
+      });
+      runner.attachScheduler({
+        get: vi.fn(async () => stored),
+        updateFromCurrent,
+        isRunSilenced: () => false,
+        isRunAbandoned: () => false,
+      } as unknown as Scheduler);
+
+      await fireToCompletion(runner, initial, h);
+
+      expect(updateFromCurrent).toHaveBeenCalledTimes(1);
+      expect(stored).toBe(concurrentlyEdited);
+      expect(advanceHostScheduleUpdate).not.toHaveBeenCalled();
+    } finally {
+      beginSpy.mockRestore();
+    }
   });
 });

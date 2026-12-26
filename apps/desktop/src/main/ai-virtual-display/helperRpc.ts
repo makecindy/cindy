@@ -1,3 +1,4 @@
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import { AiVirtualDisplayError } from './types';
 
 export interface HelperRpcProcess {
@@ -188,7 +189,7 @@ export class HelperRpcClient {
 
         this.active = { reqId, resolve, reject, timer };
         try {
-          this.child.stdin.write(`${JSON.stringify({ ...payload, reqId })}\n`);
+          this.child.stdin.write(encodeNativeJsonLine({ ...payload, reqId }));
         } catch {
           if (this.active?.reqId === reqId) {
             this.active = null;

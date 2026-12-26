@@ -45,6 +45,8 @@
     "alwaysAllow": "Selalu izinkan untuk tugas ini",
     "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk tugas ini",
     "alwaysAllowConfirm": "Konfirmasi izinkan untuk tugas ini",
+    "alwaysAllowForgePlugin": "Selalu izinkan",
+    "alwaysAllowForgePluginAccessibility": "Selalu izinkan pemasangan dan pembaruan plugin pengembangan lokal ini",
     "allowOnce": "Izinkan sekali",
     "allowOnceAccessibility": "Izinkan permintaan izin sekali",
     "allowOnceConfirm": "Konfirmasi izinkan sekali",

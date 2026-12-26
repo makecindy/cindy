@@ -102,11 +102,13 @@ function stripUrlSecrets(value: string): string {
   }
 }
 
-function stripNestedUrlSecrets(value: unknown, depth: number): unknown {
+function scrubSharedProviderFields(value: unknown, depth: number, upstreamAccess = false): unknown {
   if (typeof value === 'string') return stripUrlSecrets(value);
   if (!value || typeof value !== 'object' || depth > 8) return value;
-  if (Array.isArray(value)) return value.map((item) => stripNestedUrlSecrets(item, depth + 1));
-  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, stripNestedUrlSecrets(item, depth + 1)]));
+  if (Array.isArray(value)) return value.map((item) => scrubSharedProviderFields(item, depth + 1, upstreamAccess));
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => key !== 'upstreamGuide' && !(upstreamAccess && key === 'applyUrl'))
+    .map(([key, item]) => [key, scrubSharedProviderFields(item, depth + 1, key === 'upstreamAccess')]));
 }
 
 export function scrubProviderShareLabel(label: string, identities: readonly (string | undefined)[] = [], fallback = 'Provider'): string {
@@ -150,7 +152,7 @@ export function scrubSharedProvider<T>(provider: T): T {
   if (groupSize !== null && fields.connected === false) fields.connected = true;
   if (groupStatus !== null) fields[PROVIDER_SHARE_GROUP_STATUS_FIELD] = groupStatus;
   if (guestRunning !== null) fields[PROVIDER_SHARE_GUEST_RUNNING_FIELD] = guestRunning;
-  const rest = stripNestedUrlSecrets(fields, 0) as Record<string, unknown>;
+  const rest = scrubSharedProviderFields(fields, 0) as Record<string, unknown>;
   if (typeof rest.name === 'string') {
     rest.name = scrubProviderShareLabel(rest.name, [accountIdentity(subscriptionAccount), accountIdentity(openAiAccount)],
       typeof rest.id === 'string' ? rest.id : 'Provider');

@@ -42,15 +42,15 @@ function makeSelectChain(rows: unknown[]): SelectChain {
   return chain;
 }
 
-function makeUpdateChain(): SelectChain {
-  const chain = {} as SelectChain;
-  chain.set = vi.fn((payload: Record<string, unknown>) => {
-    updateSetCalls.push(payload);
-    return chain;
-  });
-  chain.where = vi.fn(() => chain);
-  chain.then = (resolve: (v: unknown) => unknown) => Promise.resolve(undefined).then(resolve);
-  return chain;
+const runUpdate = vi.fn(async () => ({ changes: 1 }));
+
+function makeUpdateChain() {
+  return {
+    set(payload: Record<string, unknown>) {
+      updateSetCalls.push(payload);
+      return { where: () => ({ run: runUpdate }) };
+    },
+  };
 }
 
 const fakeDb = {
@@ -71,6 +71,7 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runUpdate.mockReset();
   selectQueue.length = 0;
   updateSetCalls.length = 0;
 });
@@ -94,7 +95,7 @@ describe('patchMessageAgentMeta', () => {
   });
 
   it('merge:保留已有 meta 字段(uuid 等 fork/rewind 锚点),合并 patch 字段', async () => {
-    selectQueue.push([{ agentMeta: JSON.stringify({ uuid: 'sdk-u1', model: 'claude-fable-5' }) }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: JSON.stringify({ uuid: 'sdk-u1', model: 'claude-fable-5' }) }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', {
       turnCostUsd: 0.05,
       turnCostIsEstimate: false,
@@ -110,17 +111,40 @@ describe('patchMessageAgentMeta', () => {
   });
 
   it('agent_meta 为 null → 以 {} 为底写入 patch 字段', async () => {
-    selectQueue.push([{ agentMeta: null }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: null }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.01 });
     expect(ok).toBe(true);
     expect(JSON.parse(updateSetCalls[0].agentMeta as string)).toEqual({ turnCostUsd: 0.01 });
   });
 
   it('agent_meta 是损坏 JSON → 不抛错,以 {} 为底重建', async () => {
-    selectQueue.push([{ agentMeta: '{broken' }]);
+    selectQueue.push([{ id: 'row-1', agentMeta: '{broken' }]);
     const ok = await patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.02 });
     expect(ok).toBe(true);
     expect(JSON.parse(updateSetCalls[0].agentMeta as string)).toEqual({ turnCostUsd: 0.02 });
+  });
+
+  it('并发写入导致首次更新未命中时,重新读取并保留其他写入方的字段', async () => {
+    runUpdate.mockResolvedValueOnce({ changes: 0 });
+    selectQueue.push(
+      [{ id: 'row-1', agentMeta: null }],
+      [{ id: 'row-1', agentMeta: JSON.stringify({ turnCompleted: true }) }],
+    );
+
+    await expect(patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.03 })).resolves.toBe(true);
+    expect(runUpdate).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(updateSetCalls[1].agentMeta as string)).toEqual({
+      turnCompleted: true,
+      turnCostUsd: 0.03,
+    });
+  });
+
+  it('重试时同一个 clientId 已换成新行,不得写入旧的补丁', async () => {
+    runUpdate.mockResolvedValueOnce({ changes: 0 });
+    selectQueue.push([{ id: 'row-1', agentMeta: null }], [{ id: 'row-2', agentMeta: null }]);
+
+    await expect(patchMessageAgentMeta('s1', 'm1', { turnCostUsd: 0.03 })).resolves.toBe(false);
+    expect(runUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('行不存在(rewind 已删)→ 返回 false 且不 UPDATE', async () => {

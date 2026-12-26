@@ -68,6 +68,7 @@ async function fixture(t: TestContext, productionLease = false) {
   const toolRequest = Promise.withResolvers<void>();
   const notifications: string[] = [];
   const manager = createHookControlManager({ store, getAuthToken: async () => null, refreshAuthToken: async () => false,
+    resolveTelegramDispatcher: async () => undefined,
     getTelegramUrl: () => 'wss://telegram.invalid', getXUrl: () => '', getFeishuUrl: () => '', getDiscordUrl: () => '',
     deviceInfo: () => ({ deviceId: 'fixture', deviceName: 'fixture' }), agents: [], log,
     createTransport(opts) { transports.set(opts.url, opts); return { dispose() {}, send(msg) { sent.push(msg.type); if (msg.type === 'tool.request') toolRequest.resolve(); return true; } }; },

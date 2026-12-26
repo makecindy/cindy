@@ -3,14 +3,21 @@ import os from 'node:os';
 import v8 from 'node:v8';
 import { constants } from 'node:buffer';
 
-export function memoryBudgetDetail() {
+export function memoryInputs(platform: NodeJS.Platform = process.platform) {
   const heap = v8.getHeapStatistics();
-  const inputs = {
-    freeMemory: os.freemem(),
-    availableMemory: process.availableMemory(),
+  const bounds = {
     heapRemaining: heap.heap_size_limit - heap.used_heap_size,
     maxBufferLength: constants.MAX_LENGTH,
   };
+  if (platform === 'darwin' && !process.constrainedMemory())
+    return { ...bounds, physicalShare: Math.floor(os.totalmem() / 4) };
+  return { freeMemory: os.freemem(), availableMemory: process.availableMemory(), ...bounds };
+}
+
+export const memorySource = { read: (): Record<string, number> => memoryInputs() };
+
+export function memoryBudgetDetail() {
+  const inputs = memorySource.read();
   return { ...inputs, budget: Math.max(0, Math.floor(Math.min(...Object.values(inputs)) / 4)) };
 }
 

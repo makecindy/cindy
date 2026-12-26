@@ -27,7 +27,6 @@ export function BotTaskStatusIcon({
   return (
     <span
       data-task-status={status}
-      title={label}
       aria-label={label}
       role={label ? 'img' : undefined}
       aria-hidden={label ? undefined : true}

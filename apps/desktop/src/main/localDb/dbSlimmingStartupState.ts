@@ -14,7 +14,10 @@ interface ActiveProgressJob {
   ownerId: string;
   state: DbSlimmingStartupProgress;
   abortController: AbortController;
+  stageAllowsCancel?: () => boolean;
 }
+
+export type DbSlimmingStartupJobCancelOutcome = 'cancelled' | 'not-cancellable' | 'not-running';
 
 export interface DbSlimmingStartupProgressJob {
   signal: AbortSignal;
@@ -50,6 +53,7 @@ export function beginDbSlimmingStartupProgress(
   request: DbSlimmingRequestRecord,
   now: () => number = Date.now,
   cancellable = request.phase === 'scheduled',
+  stageAllowsCancel?: () => boolean,
 ): DbSlimmingStartupProgressJob {
   if (activeJob) throw new Error('database cleanup startup progress is already active');
   const startedAt = now();
@@ -57,6 +61,7 @@ export function beginDbSlimmingStartupProgress(
   const job: ActiveProgressJob = {
     ownerId: request.ownerId,
     abortController,
+    stageAllowsCancel,
     state: {
       requestId: request.id,
       phase: 'preparing',
@@ -107,19 +112,32 @@ export function getDbSlimmingStartupProgress(): DbSlimmingStartupProgress | null
   return activeJob ? { ...activeJob.state } : null;
 }
 
-export function cancelDbSlimmingStartupProgress(ownerId?: string): boolean {
-  if (!activeJob || (ownerId !== undefined && ownerId !== activeJob.ownerId) || !activeJob.state.cancellable || activeJob.abortController.signal.aborted) {
-    return false;
-  }
-  activeJob.state = {
-    ...activeJob.state,
+export function readDbSlimmingStartupProgress(ownerId: string): DbSlimmingStartupProgress | null {
+  return activeJob && activeJob.ownerId === ownerId ? { ...activeJob.state } : null;
+}
+
+function cancelActiveJob(job: ActiveProgressJob): boolean {
+  if (!job.state.cancellable || job.abortController.signal.aborted || job.stageAllowsCancel?.() === false) return false;
+  job.state = {
+    ...job.state,
     phase: 'cancelling',
     cancellable: false,
     updatedAt: Date.now(),
   };
-  emit(activeJob.state);
-  activeJob.abortController.abort();
+  emit(job.state);
+  job.abortController.abort();
   return true;
+}
+
+export function cancelDbSlimmingStartupProgress(ownerId?: string): boolean {
+  if (!activeJob || (ownerId !== undefined && ownerId !== activeJob.ownerId)) return false;
+  return cancelActiveJob(activeJob);
+}
+
+export function cancelDbSlimmingStartupJob(ownerId: string, requestId: string): DbSlimmingStartupJobCancelOutcome {
+  const job = activeJob;
+  if (!job || job.ownerId !== ownerId || job.state.requestId !== requestId) return 'not-running';
+  return cancelActiveJob(job) ? 'cancelled' : 'not-cancellable';
 }
 
 export function subscribeDbSlimmingStartupProgress(listener: ProgressListener): () => void {

@@ -31,7 +31,7 @@ beforeAll(() => {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, working_dir TEXT,
       status TEXT NOT NULL DEFAULT 'active', source TEXT NOT NULL DEFAULT 'desktop',
-      orca_role TEXT, remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER,
+      orca_role TEXT, orca_remote_lead TEXT, remote_host_id TEXT, agent_device_id TEXT, hidden_at INTEGER,
       user_send_at INTEGER, updated_at INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE bot_profiles (
@@ -100,6 +100,7 @@ it.each([
   'UPDATE sessions SET hidden_at = 1',
   "UPDATE sessions SET remote_host_id = 'ssh'",
   "UPDATE sessions SET orca_role = 'worker'",
+  `UPDATE sessions SET orca_remote_lead = '{"leadDeviceId":"other","leadSessionId":"lead","workerLabel":"developer"}'`,
   "UPDATE sessions SET source = 'review'",
   "UPDATE sessions SET source = 'bot'",
 ])('keeps the existing task availability boundary: %s', async change => {

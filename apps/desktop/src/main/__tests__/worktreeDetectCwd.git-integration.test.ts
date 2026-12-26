@@ -2,14 +2,18 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core';
 
+import { readProjectSnapshot } from '../worktree/projectSnapshotCore';
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
-import { awaitBackgroundCheckout, createWorktree, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
+import { awaitBackgroundCheckout, createWorktree, createWorktreeForHandoff, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
+import { AgentInputCoordinator } from '../maker-ipc/agent-input-coordinator';
+import { createHandoffProvisioningService, WORKTREE_PROVISIONING_LOCK_ID } from '../worktree/handoffProvisioning';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
 
@@ -102,6 +106,33 @@ beforeEach(() => {
   }
   vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+});
+
+it('distinguishes a multi-repo directory inside an outer checkout from its nested repositories', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-nested-repos-'));
+  const outer = await fs.realpath(fixture);
+  const workspace = path.join(outer, 'src', 'search-workspace');
+  const tracked = path.join(outer, 'packages');
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  const init = async (cwd: string, file: string) => {
+    await fs.mkdir(path.dirname(path.join(cwd, file)), { recursive: true });
+    await git(cwd, 'init', '--initial-branch=main');
+    await fs.writeFile(path.join(cwd, file), 'fixture');
+    await git(cwd, 'add', file);
+    await git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'fixture');
+  };
+  await init(outer, 'packages/tracked.ts');
+  for (const name of ['api', 'web']) {
+    const nested = path.join(workspace, name);
+    await init(nested, 'index.ts');
+    expect((await detectCwd(nested)).repoRoot).toBe(nested);
+  }
+  expect((await detectCwd(tracked)).repoRoot).toBe(outer);
+  expect((await detectCwd(workspace)).repoRoot).toBe(outer);
+  const commit = await git(outer, 'rev-parse', 'HEAD');
+  const snapshot = JSON.parse(await readProjectSnapshot(outer, commit, 'snapshot_list', {}));
+  expect(snapshot.items).toEqual([{ path: 'packages', kind: 'directory' }]);
 });
 
 it('preserves real Git snapshots for attached, detached, unborn, missing and nested directories', async () => {
@@ -400,6 +431,82 @@ it.each([
   }
 });
 
+it.each([false, true])('batches missing blobs and dispatches once in a complete worktree (offline first: %s)', async offline => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-partial-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const source = path.join(fixture, 'source');
+  const repo = path.join(fixture, 'repo');
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(fixture, 'init', '-b', 'main', source);
+  await git(source, 'config', 'uploadpack.allowFilter', 'true');
+  await git(source, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const files = ['first', 'second', 'third', 'fourth'];
+  for (const file of files) await fs.writeFile(path.join(source, file), file);
+  await git(source, 'add', '.');
+  await git(source, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  await git(fixture, 'clone', '--filter=blob:none', '--no-checkout', pathToFileURL(source).href, repo);
+  const missing = await git(repo, 'rev-list', '--objects', '--missing=print', 'HEAD');
+  expect(missing.match(/^[?]/gm)).toHaveLength(files.length);
+  const sessionId = 'partial';
+  const owner = {};
+  const sendToAgent = vi.fn(async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true } as const));
+  const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {}, sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => null,
+    getSdkSessionId: async () => 'sdk-session', createUserMessage: vi.fn().mockResolvedValue(undefined),
+    touchUserSend: async () => {}, emitProjection: vi.fn(),
+  });
+  const userData = path.join(fixture, 'data');
+  const service = createHandoffProvisioningService({
+    getUserDataDir: () => userData, getOwnerScopeKey: () => 'test', captureOwnerToken: () => owner,
+    isOwnerTokenCurrent: token => token === owner, isQueueBusy: async () => false,
+    readSessionLifecycle: async () => ({ state: 'active' }),
+    bindWorktreeToSession: async (_id, meta) => {
+      for (const file of files) expect(await fs.readFile(path.join(meta.path, file), 'utf8')).toBe(file);
+      expect(await git(meta.path, 'status', '--porcelain')).toBe('');
+    },
+    setProvisioningLock: (id, locked) => queue.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, locked),
+    updateQueuedWorkingDir: (id, dir) => queue.updateQueuedWorkingDir(id, dir),
+    discardOrphanWorktree: vi.fn(),
+    createWorktree: async ({ signal }) => {
+      const created = await createWorktreeForHandoff({ sessionId, baseRepo: repo, name: 'partial', sourceBranch: 'main' }, { signal });
+      return created.ok ? { ok: true, sessionId, meta: created.meta } : { ok: false, message: created.error.kind };
+    },
+  });
+  const trace = path.join(fixture, 'trace');
+  if (offline) await git(repo, 'remote', 'set-url', 'origin', pathToFileURL(path.join(fixture, 'offline')).href);
+  else vi.stubEnv('GIT_TRACE2_EVENT', trace);
+  await service.beginProvisioning({ sessionId, baseRepo: repo, workingDir: repo, fastWaitMs: 0 });
+  queue.enqueue(sessionId, {
+    clientId: 'first', text: 'hello', persistedContent: 'hello', model: 'test', effort: 'medium',
+    permissionMode: 'default', workingDir: repo,
+    chatMessage: { clientId: 'first', role: 'user', content: 'hello', isStreaming: false, createdAt: new Date().toISOString() },
+    createOpts: { agentKind: 'codex', workingDir: repo, model: 'test', effort: 'medium', permissionMode: 'default',
+      userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+  });
+  if (offline) {
+    await service.whenIdle();
+    expect(service.getSnapshot(sessionId)?.status).toBe('failed');
+    expect(sendToAgent).not.toHaveBeenCalled();
+    expect(queue.getProjection(sessionId).pendingQueue.map(item => item.clientId)).toEqual(['first']);
+    expect(metadata.has(sessionId)).toBe(false);
+    await git(repo, 'remote', 'set-url', 'origin', pathToFileURL(source).href);
+    vi.stubEnv('GIT_TRACE2_EVENT', trace);
+    expect(await service.retryProvisioning(sessionId)).toMatchObject({ ok: true });
+  }
+  await service.whenIdle();
+  expect(service.getSnapshot(sessionId)).toBeNull();
+  expect(metadata.get(sessionId)?.path).toBeTruthy();
+  await vi.waitFor(() => expect(sendToAgent).toHaveBeenCalledOnce());
+  expect(sendToAgent).toHaveBeenCalledWith(sessionId, expect.anything(),
+    expect.objectContaining({ workingDir: metadata.get(sessionId)?.path }), expect.anything());
+  expect(queue.getProjection(sessionId).pendingQueue).toHaveLength(0);
+  const events = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  expect(events.filter(event => event.event === 'cmd_name' && event.name === 'fetch')).toHaveLength(1);
+  for (const file of files) await expect(fs.access(path.join(repo, file))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
@@ -447,7 +554,7 @@ it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async
   }
 });
 
-it('keeps checkout pending when a post-checkout hook fails on the only excluded directory', async () => {
+it('keeps checkout pending when a post-checkout hook fails on the only tracked config directory', async () => {
   fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-hook-'));
   vi.spyOn(app, 'getPath').mockReturnValue(fixture);
   const git = (...args: string[]) => exec('git', args, { cwd: fixture, windowsHide: true });
@@ -468,7 +575,7 @@ it('keeps checkout pending when a post-checkout hook fails on the only excluded 
   expect(created.ok, JSON.stringify(created)).toBe(true);
   if (!created.ok) return;
   expect(await fs.readFile(path.join(created.meta.path, 'hook-ran'), 'utf8')).toBe('ran');
-  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow('HEAD -- .claude failed with exit code 1');
+  await expect(ensureBackgroundCheckoutReady(sessionId)).rejects.toThrow(/failed with exit code 1/);
   expect(metadata.get(sessionId)?.backgroundCheckoutPending).toBe(true);
 }, 30_000);
 
@@ -766,6 +873,9 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   await git(repo, 'update-ref', 'refs/remotes/origin/team/gone', latest);
   expect(await resolveExplicitSourceRef(repo, 'origin/team/gone'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/gone', fetched: false, reason: 'not-on-remote' });
+  const cached = await prepare('origin/team/gone');
+  expect(cached).toMatchObject({ ok: true, staleBaseReason: 'not-on-remote' });
+  if (cached.ok) expect(await git(cached.meta.path, 'rev-parse', 'HEAD')).toBe(latest);
 
   await git(repo, 'branch', 'origin/team/work', 'main');
   for (const ref of ['main', latest, 'origin/team/work', 'refs/heads/main', 'origin/HEAD', 'origin/team/fresh~0']) {
@@ -778,3 +888,53 @@ it('cuts a task worktree from an explicit base, fetching a remote branch another
   expect(await resolveExplicitSourceRef(repo, 'refs/remotes/origin/team/work'))
     .toEqual({ sourceBranch: 'refs/remotes/origin/team/work', fetched: false, reason: 'fetch-failed' });
 });
+
+it('reports real checkout progress while the background full checkout runs slow smudge filters', async () => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bg-checkout-progress-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(repo, 'init', '-b', 'main');
+  await git(repo, 'config', 'user.name', 'Test');
+  await git(repo, 'config', 'user.email', 'test@example.invalid');
+  await git(repo, 'config', 'filter.slow.smudge', 'sleep 0.1; cat');
+  await git(repo, 'config', 'filter.slow.clean', 'cat');
+  await git(repo, 'config', 'filter.slow.required', 'true');
+  await fs.writeFile(path.join(repo, '.gitattributes'), '*.slow filter=slow\n');
+  await fs.mkdir(path.join(repo, '.claude'));
+  await fs.writeFile(path.join(repo, '.claude', 'rule'), 'tracked rule');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'agents');
+  for (let index = 0; index < 6; index += 1) {
+    await fs.writeFile(path.join(repo, `file-${index}.slow`), `content ${index}`);
+  }
+  await git(repo, 'add', '.');
+  await git(repo, 'commit', '-m', 'fixture');
+  await fs.writeFile(path.join(repo, '.claude', 'local.json'), 'local rule');
+  const hooks = path.join(repo, '.git', 'hooks');
+  await git(repo, 'config', 'core.hooksPath', hooks);
+  await fs.writeFile(path.join(hooks, 'post-checkout'),
+    '#!/bin/sh\nif test ! -f file-0.slow; then printf changed-by-hook > .claude/rule; fi\n', { mode: 0o755 });
+  vi.stubEnv('GIT_PROGRESS_DELAY', '0');
+
+  const progress: Array<import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress> = [];
+  const created = await createWorktree(
+    { sessionId: 'bg-progress-real', baseRepo: repo, name: 'bg-progress-real', sourceBranch: 'main' },
+    { trackBackgroundCheckout: true, onProgress: (update) => progress.push(update) },
+  );
+  expect(created.ok, JSON.stringify(created)).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady('bg-progress-real');
+
+  const checkoutProgress = progress.filter((update) => update.phase === 'checkout');
+  expect(checkoutProgress.length).toBeGreaterThan(0);
+  expect(checkoutProgress.some((update) => update.percent !== undefined && update.percent < 100)).toBe(true);
+  expect(checkoutProgress.at(-1)).toMatchObject({ phase: 'checkout', percent: 100 });
+  for (let index = 0; index < 6; index += 1) {
+    expect(await fs.readFile(path.join(created.meta.path, `file-${index}.slow`), 'utf8')).toBe(`content ${index}`);
+  }
+  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('agents');
+  expect(await fs.readFile(path.join(created.meta.path, '.claude', 'rule'), 'utf8')).toBe('changed-by-hook');
+  expect(await fs.readFile(path.join(created.meta.path, '.claude', 'local.json'), 'utf8')).toBe('local rule');
+}, 30_000);

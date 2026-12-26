@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghosts:release-panel-slot",
+  "row": "| `ghosts:release-panel-slot` | invoke | contract | — | 0 | `cindy-brain/ghostPanelGuestRegistry.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

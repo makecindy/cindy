@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "cindy-files:open",
+  "row": "| `cindy-files:open` | invoke | contract | — | 0 | `cindy-files/register.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

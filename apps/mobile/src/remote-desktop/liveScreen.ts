@@ -42,6 +42,17 @@ export function parseLiveScreenParam(
     : undefined;
 }
 
+export function liveScreenBackAction(view: {
+  focused: boolean;
+  hidden: boolean;
+  open: boolean;
+  zooming: boolean;
+}): "panel" | "zoom" | null {
+  if (!view.focused || view.hidden) return null;
+  if (view.open) return "panel";
+  return view.zooming ? "zoom" : null;
+}
+
 export const LIVE_SCREEN_ICONS: Record<LiveScreenButtonIcon, LucideIcon> = {
   home: House,
   back: Undo2,

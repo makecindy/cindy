@@ -5,12 +5,12 @@ import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, i
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, parseGhostCardSessionLink, PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
-import { PLUGIN_CARD_PENDING_PRIMITIVE, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
+import { PLUGIN_CARD_PENDING_PRIMITIVE, normalizeGhostCardTaskShortcut, type GhostCardTaskShortcut, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import type { PrStatusKind, PrStatusResult } from '@cindy/maker-shared';
-import { getGhostCard, listGhostSpawnCallIds, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
+import { getGhostCard, listGhostSpawnCallIds, listTaskShortcutCards, upsertGhostCard, type GhostCardRecord } from './cardStoreDb.js';
 import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
@@ -434,6 +434,7 @@ export function projectRichCardParts(html: string, options: { structured?: boole
 
 
 export interface RemotePluginCardAction {
+  taskShortcut?: GhostCardTaskShortcut;
   id: string; label: string; prompt?: string; url?: string; disabled: boolean; submit?: boolean;
   primary?: true;
   selected?: true;
@@ -506,6 +507,9 @@ export function projectGhostCardActions(
 ): RemotePluginCardAction[] {
   const source = stripStyleAndScript(html);
   const items: RemotePluginCardAction[] = [];
+  const allowShortcut = source.includes('data-ghost-task-shortcut="') &&
+    !readGhostCardForm(source) && !readMailCard(source) && !isLegacyMailCard(source) &&
+    !readGhostCardSupersededBy(source) && !source.includes('data-ghost-pr-open-only=');
   const details = structured && rich ? markedElements(source, DETAILS_MARK) : [];
   for (const { id, tag: match, action, url } of cardActionElements(source, externalLinks, sessionLinks, remoteSessionLinks)) {
     const attrs = match[2];
@@ -533,10 +537,17 @@ export function projectGhostCardActions(
     const clearAction = clearId && GHOST_CARD_ACTION_ID_RE.test(clearId) && clearLabel
       ? { id: clearId, label: clearLabel, selected: (read('data-ghost-model-select') ?? '') === '' }
       : undefined;
+    const disabled = /(?:^|\s)disabled(?:\s|$|=)/.test(attrs);
+    const shortcut = allowShortcut && action && !url && !disabled && match[1] === 'button' &&
+      !['data-ghost-prompt', 'data-ghost-submit', 'data-ghost-model-select', 'data-ghost-session-link',
+        'data-ghost-toggle', 'data-ghost-disclosure', 'data-ghost-pr-merge-ready'].some(name => read(name) !== undefined)
+      ? normalizeGhostCardTaskShortcut(read('data-ghost-task-shortcut'), read('data-ghost-task-shortcut-title'))
+      : undefined;
     items.push({ id, label: label || action || url!,
+      ...(shortcut ? { taskShortcut: shortcut } : {}),
       ...(read('data-ghost-submit') === 'true' ? { submit: true } : {}),
       ...(action && read('data-ghost-prompt') !== undefined ? { prompt: read('data-ghost-prompt') } : {}),
-      ...(!action && url ? { url } : {}), disabled: /(?:^|\s)disabled(?:\s|$|=)/.test(attrs),
+      ...(!action && url ? { url } : {}), disabled,
       ...(rich && action && read('data-ghost-primary') !== undefined ? { primary: true as const } : {}),
       ...(rich && action && read('data-ghost-selected') !== undefined ? { selected: true as const } : {}),
       ...(toggle ? { toggle: { on: toggleState === 'on', ...toggle } } : {}),
@@ -544,9 +555,18 @@ export function projectGhostCardActions(
       ...(clearAction ? { clearAction } : {}),
       ...hints });
   }
+  if (allowShortcut) {
+    let selected = false;
+    for (const item of items) {
+      if (!item.taskShortcut) continue;
+      if (selected || items.some(other => other !== item && other.id === item.id)) delete item.taskShortcut;
+      else selected = true;
+    }
+  }
   return items;
 }
 interface CardInteractions {
+  taskShortcutPlugins?(): ReadonlySet<string>;
   externalLinks(ghostId: string): boolean;
   dispatch(callId: string, actionId: string, prompt: string | undefined, pageId: string, ghostId: string, controllerId: string, formValues?: Record<string, string>, formChange?: boolean, upload?: MailAttachmentUpload, modelSelection?: GhostCardModelSelection): Promise<boolean>;
   pendingView?(callId: string): GhostCardPendingView | null;
@@ -559,6 +579,7 @@ function mailUploadAction(html: string): RemotePluginCardAction | undefined {
 export function createGhostCardRemoteProvider(deps: {
   readCard: (callId: string) => Promise<GhostCardRecord | null>;
   listSpawnCallIds?: typeof listGhostSpawnCallIds;
+  listTaskShortcuts?: typeof listTaskShortcutCards;
   authorize: (sessionId: string) => Promise<void>;
   captureScope: () => () => boolean;
   interactions?: CardInteractions;
@@ -611,6 +632,33 @@ export function createGhostCardRemoteProvider(deps: {
       };
     },
     async get(_context, request) {
+      if (request.query === 'task-shortcuts') {
+        const id = request.ref.id;
+        const current = deps.captureScope();
+        if (!id || id.length > 128 || !deps.listTaskShortcuts || !deps.interactions?.taskShortcutPlugins ||
+            !request.client.primitives.includes('plugin-card-actions'))
+          throw new RemoteResourceRegistryError('NOT_FOUND', 'Task shortcuts unavailable');
+        await deps.authorize(id);
+        if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
+        const cards = await deps.listTaskShortcuts(id);
+        if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
+        await deps.authorize(id);
+        if (!current()) throw new RemoteResourceRegistryError('NOT_FOUND', 'Task unavailable');
+        const blocks: RemoteResourceBlock[] = [];
+        const enabled = cards.length ? deps.interactions.taskShortcutPlugins() : undefined;
+        for (const card of cards) {
+          if (card.sessionId !== id || !card.callId || card.callId.length > 128 ||
+              !enabled?.has(card.ghostId)) continue;
+          const shortcut = projectGhostCardActions(card.html, false).find(item => item.taskShortcut);
+          if (!shortcut) continue;
+          const revision = createHash('sha256').update(card.html).digest('hex');
+          blocks.push({ id: card.callId, primitive: 'plugin-card-actions', fallbackMarkdown: '',
+            data: { pluginId: card.ghostId, revision, items: [shortcut] } });
+          if (blocks.length >= 16) break;
+        }
+        return { ref: request.ref, revision: createHash('sha256').update(JSON.stringify(blocks)).digest('hex'),
+          display: { title: 'Task shortcuts' }, links: [], blocks };
+      }
       if (request.query === 'task-auto-archive') {
         const id = request.ref.id;
         const current = deps.captureScope();
@@ -774,6 +822,7 @@ export function registerGhostCardRemoteProvider(
   remoteResourceRegistry.register(createGhostCardRemoteProvider({
     readCard: getGhostCard,
     listSpawnCallIds: listGhostSpawnCallIds,
+    listTaskShortcuts: listTaskShortcutCards,
     interactions,
     prStatus,
     taskArchive,

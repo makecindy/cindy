@@ -1,7 +1,7 @@
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 
-export function throwIpcError(code: IpcErrorCode, message: string): never {
-  throw createIpcError(code, message);
+export function throwIpcError(code: IpcErrorCode, message: string, options?: { cause?: unknown }): never {
+  throw createIpcError(code, message, options);
 }
 
 export function requireString(value: unknown, name: string): string {

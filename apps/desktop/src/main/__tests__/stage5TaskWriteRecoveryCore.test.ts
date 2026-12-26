@@ -50,6 +50,11 @@ async function fixture(afterGrant?: (step: 'dispatch' | 'persist') => Promise<vo
   const configuration = vi.fn(() => { if (active.fail) throw new Error('config failure'); });
   const publish = vi.fn();
   const ports: TaskRecoveryPorts = {
+    observation: task => ({
+      document: active, bindings: [db, session], revision: task.revision, generation: [],
+      receipt: { id: 'task', pluginId: 'plugin', operation: 'create', requestKey: 'key', fingerprint: 'fp',
+        targetId: 'task', createdAt: 1, revision: 1, payload: '{}' },
+    }),
     gate, database: () => db, receipt: async () => ({ operation: 'create', pluginId: 'plugin' }),
     installation: () => active.identity, live: () => session, configuration: () => ({ mode: 'ask', revision: 'r1' }),
     permissionAllowed: (m, ceiling) => m === ceiling,
@@ -60,6 +65,7 @@ async function fixture(afterGrant?: (step: 'dispatch' | 'persist') => Promise<vo
   const check = () => { if (!active.authorized) throw new Error('revoked'); };
   const run = (retry: boolean) => createTaskWriteRecovery(ports)('task', retry, check);
   const saved = () => storage.prepare('SELECT permission_mode FROM sessions').pluck().get();
+  expect(await run(false)).toMatchObject({ available: true });
   return { active, entered, resume, dispatched, cli, unhold, session, run, saved, configuration, publish, gate, key };
 }
 
@@ -84,6 +90,8 @@ it.each(['revoke','upgrade','revision','plan','approved'])('confirmation recheck
   if (scenario === 'upgrade') {
     expect(await f.run(false)).toMatchObject({ available: false });
     await f.gate.request(f.key, f.active.identity, 'acceptEdits', false, async () => ({ granted: false }));
+    await expect(f.run(true)).rejects.toThrow('Task permission request changed');
+    expect(await f.run(false)).toMatchObject({ available: true });
     await expect(f.run(true)).resolves.toMatchObject({ granted: true });
     expect(f.dispatched).toEqual(['acceptEdits']);
     expect(f.saved()).toBe('acceptEdits');
@@ -182,4 +190,29 @@ it.each([
   expect(f.dispatched).toEqual(['acceptEdits', 'ask']);
   expect(f.saved()).toBe('ask');
   expect(f.publish).not.toHaveBeenCalled();
+});
+
+it('never promotes a declined mode or reuses a retry queued before another confirmation', async () => {
+  const f = await fixture();
+  const attempt = vi.fn(async () => ({ granted: true }));
+  await expect(f.gate.request(f.key, f.active.identity, 'bypassPermissions', true, attempt))
+    .rejects.toThrow('Task permission request changed');
+  const scope = {
+    document: f.active, bindings: [f.active, f.session] as const, revision: 1, generation: [],
+    receipt: { id: 'task', pluginId: 'plugin', operation: 'create' as const, requestKey: 'key',
+      fingerprint: 'fp', targetId: 'task', createdAt: 1, revision: 1, payload: '{}' },
+  };
+  f.gate.windowRecovery(f.key, f.active.identity, scope, false);
+  const queued = f.gate.windowRecovery(f.key, f.active.identity, scope, true)!;
+  const wait = deferred();
+  const pending = f.gate.request(f.key, f.active.identity, 'acceptEdits', true, async () => {
+    await wait.promise;
+    return { granted: false };
+  });
+  expect(f.gate.windowRecovery(f.key, f.active.identity, scope, true)).toBeNull();
+  await expect(f.gate.request(f.key, f.active.identity, 'acceptEdits', true, attempt)).resolves.toEqual({ granted: false });
+  wait.release();
+  await pending;
+  expect(queued.beforeRequest).toThrow('Task permission request changed');
+  expect(attempt).not.toHaveBeenCalled();
 });

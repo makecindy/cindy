@@ -1,3 +1,4 @@
+import { matchesLocalAgentService, type LocalAgentServiceStamp } from '../../../../desktop/src/main/local-agent/settingsCore.js';
 import { realpathSync } from 'node:fs';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -18,7 +19,7 @@ interface LiveReads {
   developerConnection(assertCaller: () => void): Promise<LocalAgentDeveloperConnection | null>;
 }
 
-export interface LocalAgentReadBinding {
+export interface LocalAgentReadBinding extends LocalAgentServiceStamp {
   readonly registration: DocumentRegistration;
   readonly window: object;
   readonly document: object;
@@ -30,7 +31,6 @@ export interface LocalAgentReadBinding {
   readonly instanceKind: LocalAgentInstanceInfo['kind'];
   readonly packaged: boolean;
   readonly personalRuntime: boolean;
-  readonly serviceGeneration: number;
   readonly reads: LiveReads;
 }
 
@@ -100,7 +100,8 @@ export function createLocalAgentReadOwner(ports: LocalAgentReadPorts) {
         original.owner !== dataOwnerId || original.ownerGeneration !== ownerGeneration ||
         realpathSync.native(original.profile) !== profile) deny();
     const { window, document: frame, serviceGeneration, reads, personalRuntime, instanceKind, packaged } = original;
-    if (!window || !frame || !reads || !Number.isSafeInteger(serviceGeneration) || serviceGeneration < 0 ||
+    const instance = { serviceGeneration, serviceInstance: original.serviceInstance };
+    if (!window || !frame || !reads || !matchesLocalAgentService(original, instance) ||
         (developer && (original.developerWindow !== true || instanceKind !== 'development' ||
           packaged !== false || typeof personalRuntime !== 'boolean'))) deny();
 
@@ -118,7 +119,7 @@ export function createLocalAgentReadOwner(ports: LocalAgentReadPorts) {
           live.owner !== dataOwnerId || live.ownerGeneration !== ownerGeneration ||
           ctx.owner.dataOwnerId !== dataOwnerId || ctx.owner.ownerGeneration !== ownerGeneration ||
           owner.dataOwnerId !== dataOwnerId || owner.ownerGeneration !== ownerGeneration || isAppSessionBoundaryPending() ||
-          live.serviceGeneration !== serviceGeneration || live.reads !== reads ||
+          !matchesLocalAgentService(live, instance) || live.reads !== reads ||
           live.lease !== lease || ports.admission() !== lease || lease.profile !== profile ||
           getCurrentDbClientSnapshot() !== db || realpathSync.native(getUserDataDir()) !== profile ||
           realpathSync.native(live.profile) !== profile || invalid ||

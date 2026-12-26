@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
+import { captureExistingProject } from '../existingProjectCore';
+import type { DbClient } from '../../localDb/client/DbClient';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -85,6 +88,26 @@ describe('cross-machine project snapshots', () => {
     state.duringArchive = undefined;
     state.duringCapture = undefined;
     await fs.rm(state.root, { recursive: true, force: true });
+  });
+
+  it('extracts an explicit project snapshot through the pinned destination', async () => {
+    const db = new Database(path.join(state.root, 'recent.db'));
+    try {
+      db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+      db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(target);
+      const client: Pick<DbClient, 'withMemberDatabase'> = { withMemberDatabase: read => read(db) };
+      const selection = captureExistingProject({ db: client, assertCurrent() {} }, target);
+      const child = path.join(target, 'task');
+      selection.create(child);
+      await fs.writeFile(path.join(target, 'draft'), 'project');
+      await fs.writeFile(path.join(source, 'draft'), 'from source');
+      const snapshot = await snapshotWorkspace(source, artifacts, randomUUID());
+      await selection.restore(child, dir => restoreWorkspace(snapshot, artifacts, dir));
+      expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('from source');
+      expect(await fs.readFile(path.join(target, 'draft'), 'utf8')).toBe('project');
+    } finally {
+      db.close();
+    }
   });
 
   it('copies ordinary directory bytes without consuming the shared source', async () => {

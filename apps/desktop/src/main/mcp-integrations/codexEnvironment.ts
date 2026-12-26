@@ -53,6 +53,7 @@ function tomlDottedKeySegment(key: string): string {
 let cached: Promise<CodexExtraSpawnConfig> | null = null;
 let activeBridge: CodexHttpBridge | null = null;
 let activeBridgeServerNames: string[] | null = null;
+const descendantMcpProbes = new Map<string, { sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }>();
 const disabledPluginPolicyByThread = new Map<
   string,
   { sessionInstanceId?: string; disabledPolicy: unknown; allowedPolicy: unknown }
@@ -91,6 +92,35 @@ function getActiveCodexBridgeServerNames(): string[] | null {
   return activeBridgeServerNames ? [...activeBridgeServerNames] : null;
 }
 
+function hasAttestedCodexDescendantMcpContext(threadId: string, rootThreadId: string, sessionId: string): boolean {
+  return activeBridgeServerNames?.includes('cindy') === true &&
+    activeBridge?.hasAttestedDescendantContext(threadId, rootThreadId, sessionId) === true;
+}
+
+function registerCodexDescendantMcpProbe(input: { threadId: string; sessionInstanceId: string; workingDir: string; probe: () => Promise<boolean> }): void {
+  const provenance = callerProvenanceByThread.get(input.threadId);
+  if (provenance?.sessionInstanceId !== input.sessionInstanceId || provenance.mcpCallerKind !== 'descendant' || provenance.mcpCallerAttested !== true) return;
+  descendantMcpProbes.set(input.threadId, { sessionInstanceId: input.sessionInstanceId, workingDir: input.workingDir, probe: input.probe });
+}
+
+function getAttestedCodexDescendantWorkingDir(threadId: string, rootThreadId: string, sessionId: string): string | undefined {
+  if (!hasAttestedCodexDescendantMcpContext(threadId, rootThreadId, sessionId)) return undefined;
+  return descendantMcpProbes.get(threadId)?.workingDir;
+}
+
+async function canCodexDescendantCallGhost(threadId: string, rootThreadId: string, sessionId: string): Promise<boolean> {
+  const entry = descendantMcpProbes.get(threadId);
+  const bridge = activeBridge;
+  if (!entry || !bridge || !hasAttestedCodexDescendantMcpContext(threadId, rootThreadId, sessionId)) return false;
+  try {
+    const available = await entry.probe();
+    return available && activeBridge === bridge && descendantMcpProbes.get(threadId) === entry &&
+      hasAttestedCodexDescendantMcpContext(threadId, rootThreadId, sessionId);
+  } catch {
+    return false;
+  }
+}
+
 async function shutdownCodexEnvironment(): Promise<void> {
   const cur = cached;
   if (!cur) return;
@@ -105,6 +135,7 @@ async function shutdownCodexEnvironment(): Promise<void> {
     if (!bridge || activeBridge === bridge) {
       activeBridge = null;
       activeBridgeServerNames = null;
+      descendantMcpProbes.clear();
     }
     disabledPluginPolicyByThread.clear();
     callerProvenanceByThread.clear();
@@ -120,6 +151,12 @@ function registerCodexMcpThreadContext(
   ctx: LiziMcpSessionContext,
   opts?: { refreshDisabledPolicy?: boolean },
 ): void {
+  descendantMcpProbes.delete(threadId);
+  if (ctx.mcpCallerKind === 'root' && ctx.sessionInstanceId) {
+    for (const [childId, entry] of descendantMcpProbes) {
+      if (entry.sessionInstanceId === ctx.sessionInstanceId) descendantMcpProbes.delete(childId);
+    }
+  }
   const requestedPolicy = ctx.vendorOptions?.[CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY];
   const requestedAllowedPolicy = ctx.vendorOptions?.[CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY];
   const frozen = disabledPluginPolicyByThread.get(threadId);
@@ -199,13 +236,17 @@ function unregisterCodexMcpThreadContext(
   ) {
     return;
   }
+  descendantMcpProbes.delete(threadId);
   disabledPluginPolicyByThread.delete(threadId);
   callerProvenanceByThread.delete(threadId);
   activeBridge?.unregisterThreadContext(threadId, expectedSessionInstanceId);
 }
 
 function closeCodexMcpSessionInstance(sessionInstanceId: string): void {
-  activeBridge?.closeSessionInstance(sessionInstanceId);
+  for (const [threadId, entry] of descendantMcpProbes) {
+    if (entry.sessionInstanceId === sessionInstanceId) descendantMcpProbes.delete(threadId);
+  }
+  activeBridge?.closeSessionInstance(sessionInstanceId, 'task');
 }
 
 const TELEGRAM_BOT_MCP_SERVER_NAME = 'cindy_telegram_bot';
@@ -274,8 +315,14 @@ async function doStart(
     if (!toClaudeSdkConfig) continue;
 
     const createServer = (startup?: LiziMcpSessionContext): McpServer => {
+      const startupAgentKind = provider.name === 'cindy_orca'
+        && (startup?.agentKind === 'claude-code'
+          || startup?.agentKind === 'codex'
+          || startup?.agentKind === 'pi')
+        ? startup.agentKind
+        : ctx.agentKind;
       const cfg = toClaudeSdkConfig.call(provider, startup
-        ? { ...ctx, ...startup, agentKind: ctx.agentKind, getSessionContext: ctx.getSessionContext }
+        ? { ...ctx, ...startup, agentKind: startupAgentKind, getSessionContext: ctx.getSessionContext }
         : ctx) as
         | { type?: string; name?: string; instance?: unknown }
         | null;
@@ -416,5 +463,5 @@ function withCodexMcpDiscoveryContext<T>(
 ): Promise<T> {
   return activeBridge ? activeBridge.withDiscoveryContext(ctx, run) : run();
 }
-return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, closeCodexMcpSessionInstance, withCodexMcpDiscoveryContext };
+return { getCodexExtraSpawnConfig, setCodexEnvironmentShutdownHook, getActiveCodexBridgeInstanceId, getActiveCodexBridgeServerNames, hasAttestedCodexDescendantMcpContext, registerCodexDescendantMcpProbe, getAttestedCodexDescendantWorkingDir, canCodexDescendantCallGhost, shutdownCodexEnvironment, registerCodexMcpThreadContext, prepareCodexMcpToolCancellation, unregisterCodexMcpThreadContext, closeCodexMcpSessionInstance, withCodexMcpDiscoveryContext };
 }

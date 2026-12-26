@@ -117,7 +117,7 @@ async function setup(t: TestContext, legacy = false) {
         status: () => ({ enabled: true, connected: true }), ownedBots: () => ({ bots: [] }), joined() {}, changed() {},
         resolveToken: async (_link, check) => { check(); return 'token'; },
         preview: async (_target, check) => { check(); return { groupId: 'room', name: 'test', expiresAt: null, joined: false }; },
-        projections: { mask: unexpected, mentions: unexpected, thread: unexpected, listThreads: unexpected, readers: unexpected },
+        projections: { mask: unexpected, mentions: unexpected, thread: unexpected, listThreads: unexpected, readers: unexpected, reactorsPage: unexpected },
         group: { cached: unexpected, hidden: unexpected, isLocal: unexpected, canDisplayCached: unexpected,
           local: unexpected, detail: unexpected, forget: unexpected, save: unexpected, missingOrDenied: unexpected },
         mutateMask: unexpected, markMentions: unexpected, markThread: unexpected, reactorPage: unexpected,

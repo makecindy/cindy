@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 
 import { createLogger } from '../logger.js';
 import { parseRangeHeader } from '../localFileProtocol.js';
+import { decodePercentEncodedFallbackPath } from '../percentEncodedPathCore.js';
 import { extractMediaPathQuery } from '../../shared/remoteMediaUrl.js';
 import { fetchRemoteFileToCache, type FetchExecutor, type FetchProgressFn } from './remote-file-cache.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
@@ -251,10 +252,6 @@ export async function materializeSshRemoteMedia(
   }
   const abs = path.posix.resolve(rawAbs);
   const allowOutside = limits?.allowOutsideWorkdir !== false;
-  const relPath = toWorkdirRelPosix(origin.workdir, abs);
-  if (!relPath && !allowOutside) {
-    return { ok: false, status: 403, message: '媒体路径不在 SSH 会话工作目录内' };
-  }
 
   const baseDir = limits?.baseDir;
   let normalizedBaseDir: string | undefined;
@@ -269,123 +266,176 @@ export async function materializeSshRemoteMedia(
         return { ok: false, status: 403, message: '资源基目录不在 SSH 会话工作目录内' };
       }
     }
-    if (!isPosixPathInsideBase(abs, normalizedBaseDir)) {
-      return { ok: false, status: 403, message: '资源不在允许的基目录内' };
-    }
   }
 
-  const ext = path.posix.extname(abs).toLowerCase();
-  const mime = MIME_BY_EXT[ext] ?? (limits?.allowAnyMime ? 'application/octet-stream' : undefined);
-  if (!mime) return { ok: false, status: 415, message: '该扩展名不是允许的媒体类型' };
+  const materializeAbs = async (
+    targetAbs: string,
+  ): Promise<{ result: MaterializedSshRemoteMedia; retryableMiss: boolean }> => {
+    const relPath = toWorkdirRelPosix(origin.workdir, targetAbs);
+    if (!relPath && !allowOutside) {
+      return {
+        result: { ok: false, status: 403, message: '媒体路径不在 SSH 会话工作目录内' },
+        retryableMiss: true,
+      };
+    }
+    if (normalizedBaseDir && !isPosixPathInsideBase(targetAbs, normalizedBaseDir)) {
+      return {
+        result: { ok: false, status: 403, message: '资源不在允许的基目录内' },
+        retryableMiss: true,
+      };
+    }
 
-  const fetchViaAbs = async (): Promise<MaterializedSshRemoteMedia> => {
+    const ext = path.posix.extname(targetAbs).toLowerCase();
+    const mime = MIME_BY_EXT[ext] ?? (limits?.allowAnyMime ? 'application/octet-stream' : undefined);
+    if (!mime) {
+      return {
+        result: { ok: false, status: 415, message: '该扩展名不是允许的媒体类型' },
+        retryableMiss: false,
+      };
+    }
+
+    const fetchViaAbs = async (): Promise<MaterializedSshRemoteMedia> => {
+      try {
+        const stat = await deps.request<{
+          absPath?: string;
+          type: 'file' | 'directory';
+          size: number;
+          mtimeMs: number;
+        }>(origin.remoteHostId, 'statAbs', {
+          absPath: targetAbs,
+          ...(normalizedBaseDir ? { baseDir: normalizedBaseDir } : {}),
+        });
+        if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' };
+        const maxBytes = limits?.maxBytes;
+        if (maxBytes !== undefined && stat.size > maxBytes) {
+          return {
+            ok: false,
+            status: 403,
+            reason: 'oversize',
+            message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
+          };
+        }
+        const canonicalAbs = stat.absPath ?? targetAbs;
+        const cachePath = await deps.fetchToCache(
+          {
+            transport: 'ssh',
+            endpointId: origin.remoteHostId,
+            workdir: '',
+            relPath: canonicalAbs,
+            size: stat.size,
+            mtimeMs: stat.mtimeMs,
+          },
+          makeSshAbsChunkExecutor(deps.request, origin.remoteHostId, canonicalAbs, {
+            ...(normalizedBaseDir ? { baseDir: normalizedBaseDir } : {}),
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+          }),
+          noopProgress,
+        );
+        const sourceVersion = createHash('sha256')
+          .update(
+            JSON.stringify(['ssh-abs', origin.remoteHostId, canonicalAbs, stat.size, stat.mtimeMs]),
+          )
+          .digest('hex');
+        return { ok: true, cachePath, sourceVersion, size: stat.size, mime, relPath: canonicalAbs };
+      } catch (err) {
+        const status = classifySshRpcErrorStatus(err);
+        log.warn('ssh remote abs media fetch failed', { abs: targetAbs, status, error: String(err) });
+        const message =
+          status === 403
+            ? '该路径受限，已阻止远程读取'
+            : status === 404
+              ? 'SSH 媒体文件不存在'
+              : 'SSH 远程媒体取回失败';
+        return { ok: false, status, message };
+      }
+    };
+
+    if (!relPath) {
+      const result = await fetchViaAbs();
+      return {
+        result,
+        retryableMiss: !result.ok && result.status === 404 && result.reason !== 'directory',
+      };
+    }
+
     try {
-      const stat = await deps.request<{
-        absPath?: string;
-        type: 'file' | 'directory';
-        size: number;
-        mtimeMs: number;
-      }>(origin.remoteHostId, 'statAbs', {
-        absPath: abs,
-        ...(normalizedBaseDir ? { baseDir: normalizedBaseDir } : {}),
-      });
-      if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' };
+      const stat = await deps.request<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>(
+        origin.remoteHostId,
+        'stat',
+        { workdir: origin.workdir, relPath },
+      );
+      if (stat.type !== 'file') {
+        return {
+          result: { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' },
+          retryableMiss: false,
+        };
+      }
       const maxBytes = limits?.maxBytes;
       if (maxBytes !== undefined && stat.size > maxBytes) {
         return {
-          ok: false,
-          status: 403,
-          reason: 'oversize',
-          message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
+          result: {
+            ok: false,
+            status: 403,
+            reason: 'oversize',
+            message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
+          },
+          retryableMiss: false,
         };
       }
-      const canonicalAbs = stat.absPath ?? abs;
+
       const cachePath = await deps.fetchToCache(
         {
           transport: 'ssh',
           endpointId: origin.remoteHostId,
-          workdir: '',
-          relPath: canonicalAbs,
+          workdir: origin.workdir,
+          relPath,
           size: stat.size,
           mtimeMs: stat.mtimeMs,
         },
-        makeSshAbsChunkExecutor(deps.request, origin.remoteHostId, canonicalAbs, {
-          ...(normalizedBaseDir ? { baseDir: normalizedBaseDir } : {}),
-          ...(maxBytes !== undefined ? { maxBytes } : {}),
-        }),
+        makeSshChunkExecutor(deps.request, origin.remoteHostId, origin.workdir, relPath),
         noopProgress,
       );
       const sourceVersion = createHash('sha256')
         .update(
-          JSON.stringify(['ssh-abs', origin.remoteHostId, canonicalAbs, stat.size, stat.mtimeMs]),
+          JSON.stringify(['ssh', origin.remoteHostId, origin.workdir, relPath, stat.size, stat.mtimeMs]),
         )
         .digest('hex');
-      return { ok: true, cachePath, sourceVersion, size: stat.size, mime, relPath: canonicalAbs };
+      return {
+        result: { ok: true, cachePath, sourceVersion, size: stat.size, mime, relPath },
+        retryableMiss: false,
+      };
     } catch (err) {
+      if (isSymlinkEscapeError(err)) {
+        if (allowOutside) {
+          const result = await fetchViaAbs();
+          return {
+            result,
+            retryableMiss: !result.ok && result.status === 404 && result.reason !== 'directory',
+          };
+        }
+        return {
+          result: { ok: false, status: 403, message: '媒体路径不在 SSH 会话工作目录内' },
+          retryableMiss: false,
+        };
+      }
       const status = classifySshRpcErrorStatus(err);
-      log.warn('ssh remote abs media fetch failed', { abs, status, error: String(err) });
-      const message =
-        status === 403
-          ? '该路径受限，已阻止远程读取'
-          : status === 404
-            ? 'SSH 媒体文件不存在'
-            : 'SSH 远程媒体取回失败';
-      return { ok: false, status, message };
+      log.warn('ssh remote media fetch failed', { relPath, status, error: String(err) });
+      return {
+        result: {
+          ok: false,
+          status,
+          message: status === 404 ? 'SSH 媒体文件不存在' : 'SSH 远程媒体取回失败',
+        },
+        retryableMiss: status === 404,
+      };
     }
   };
 
-  if (!relPath) {
-    return fetchViaAbs();
-  }
-
-  try {
-    const stat = await deps.request<{ type: 'file' | 'directory'; size: number; mtimeMs: number }>(
-      origin.remoteHostId,
-      'stat',
-      { workdir: origin.workdir, relPath },
-    );
-    if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' };
-    const maxBytes = limits?.maxBytes;
-    if (maxBytes !== undefined && stat.size > maxBytes) {
-      return {
-        ok: false,
-        status: 403,
-        reason: 'oversize',
-        message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
-      };
-    }
-
-    const cachePath = await deps.fetchToCache(
-      {
-        transport: 'ssh',
-        endpointId: origin.remoteHostId,
-        workdir: origin.workdir,
-        relPath,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
-      },
-      makeSshChunkExecutor(deps.request, origin.remoteHostId, origin.workdir, relPath),
-      noopProgress,
-    );
-    const sourceVersion = createHash('sha256')
-      .update(
-        JSON.stringify(['ssh', origin.remoteHostId, origin.workdir, relPath, stat.size, stat.mtimeMs]),
-      )
-      .digest('hex');
-    return { ok: true, cachePath, sourceVersion, size: stat.size, mime, relPath };
-  } catch (err) {
-    if (isSymlinkEscapeError(err)) {
-      if (allowOutside) return fetchViaAbs();
-      return { ok: false, status: 403, message: '媒体路径不在 SSH 会话工作目录内' };
-    }
-    const status = classifySshRpcErrorStatus(err);
-    log.warn('ssh remote media fetch failed', { relPath, status, error: String(err) });
-    return {
-      ok: false,
-      status,
-      message: status === 404 ? 'SSH 媒体文件不存在' : 'SSH 远程媒体取回失败',
-    };
-  }
+  const primary = await materializeAbs(abs);
+  if (primary.result.ok || !primary.retryableMiss) return primary.result;
+  const fallbackAbs = decodePercentEncodedFallbackPath(abs, 'posix');
+  if (!fallbackAbs) return primary.result;
+  return (await materializeAbs(fallbackAbs)).result;
 }
 
 export async function serveSshRemoteMedia(

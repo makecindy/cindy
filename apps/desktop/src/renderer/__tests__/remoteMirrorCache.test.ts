@@ -547,6 +547,149 @@ describe('冷缓存 hydrate', () => {
     } finally { invoke.mockImplementation(original); }
   });
 
+  it('isolates a scan-budget session failure from healthy siblings and skips it on repeated prefetch passes', async () => {
+    const huge = sid();
+    const healthy = sid();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+      { id: huge, status: 'active', updatedAt: '2026-10-11T00:00:10Z' },
+      { id: healthy, status: 'active', updatedAt: '2026-10-11T00:00:09Z' },
+    ] as never);
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation((async (_device: string, channel: string, args: unknown[]) => {
+      expect(channel).toBe('local-db:messages:view');
+      const id = String(args[0]);
+      if (id === huge) {
+        throw new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded');
+      }
+      return {
+        version: 1,
+        items: projectHistoryView([dbMessage(id, 'reply', 'healthy body', '2026-10-11T00:00:09Z')], false),
+        hasMore: false,
+        nextCursor: null,
+      };
+    }) as unknown as Parameters<typeof invoke.mockImplementation>[0]);
+    try {
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await flush(30);
+      expect(invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view').map(([, , a]) => a[0])).toEqual([huge, healthy]);
+      expect(putMessages.mock.calls.find(([, id]) => id === healthy)?.[6]).toContain('healthy body');
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(invoke.mock.calls.filter(([, ch, a]) => ch === 'local-db:messages:view' && a[0] === huge)).toHaveLength(1);
+
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+        { id: huge, status: 'active', updatedAt: '2026-10-11T00:00:10Z' },
+        { id: healthy, status: 'active', updatedAt: '2026-10-11T00:00:09Z' },
+      ] as never);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(invoke.mock.calls.filter(([, ch, a]) => ch === 'local-db:messages:view' && a[0] === huge)).toHaveLength(1);
+
+      clearCachedMessages(DEVICE_ID, huge);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(invoke.mock.calls.filter(([, ch, a]) => ch === 'local-db:messages:view' && a[0] === huge)).toHaveLength(2);
+    } finally {
+      invoke.mockImplementation(original);
+    }
+  });
+
+  it('caches whole-device history view unavailability until capability recovery or disconnect and isolates stale failures after foreground success', async () => {
+    const s1 = sid();
+    const s2 = sid();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+      { id: s1, status: 'active', updatedAt: '2026-10-11T00:00:10Z' },
+      { id: s2, status: 'active', updatedAt: '2026-10-11T00:00:09Z' },
+    ] as never);
+    const original = invoke.getMockImplementation()!;
+    let mode: 'unsupported' | 'ok' | 'stale-race' = 'unsupported';
+    const deferredFailure = Promise.withResolvers<never>();
+    invoke.mockImplementation((async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'local-db:messages:view') return original(_device, channel, args);
+      if (mode === 'unsupported') {
+        throw new Error("[CHANNEL_NOT_ALLOWED] channel 'local-db:messages:view' not allowed remotely");
+      }
+      if (mode === 'stale-race' && args[0] === s1 && !(args[1] as { workLines?: boolean })?.workLines) {
+        return deferredFailure.promise;
+      }
+      return {
+        version: 1,
+        items: projectHistoryView([dbMessage(String(args[0]), 'ok', 'recovered body', '2026-10-11T00:00:10Z')], false),
+        hasMore: false,
+        nextCursor: null,
+      };
+    }) as unknown as Parameters<typeof invoke.mockImplementation>[0]);
+    try {
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view')).toHaveLength(1);
+
+      mode = 'ok';
+      makerChatStore.clearRemoteHistoryPrefetchDeviceCapability(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(invoke.mock.calls.filter(([, ch]) => ch === 'local-db:messages:view')).toHaveLength(3);
+
+      clearCachedMessages(DEVICE_ID, s1);
+      mode = 'stale-race';
+      const inFlightPrefetch = makerChatStore.prefetchRemoteHistories(DEVICE_ID, new Set([s1]));
+      await flush(10);
+      makerChatStore.ensureInitialMessages(s1);
+      await flush(30);
+      makerChatStore.purgeSession(s1);
+      deferredFailure.reject(new Error('[NOT_FOUND] Session does not exist'));
+      await inFlightPrefetch;
+
+      mode = 'ok';
+      invoke.mockClear();
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID, new Set([s1]));
+      expect(invoke.mock.calls.filter(([, ch, a]) => ch === 'local-db:messages:view' && a[0] === s1)).toHaveLength(1);
+    } finally {
+      invoke.mockImplementation(original);
+    }
+  });
+
+  it('suppresses consecutive identical transient prefetch abort warnings until code changes or prefetch recovers', async () => {
+    const s1 = sid();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [
+      { id: s1, status: 'active', updatedAt: '2026-10-11T00:00:10Z' },
+    ] as never);
+    const original = invoke.getMockImplementation()!;
+    let mode: 'timeout' | 'offline' | 'ok' = 'timeout';
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    invoke.mockImplementation((async (_device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'local-db:messages:view') return original(_device, channel, args);
+      if (mode === 'timeout') throw new Error('[INVOKE_TIMEOUT] timed out');
+      if (mode === 'offline') throw new Error('[PEER_OFFLINE] offline');
+      return {
+        version: 1,
+        items: projectHistoryView([dbMessage(String(args[0]), 'ok', 'recovered', '2026-10-11T00:00:10Z')], false),
+        hasMore: false,
+        nextCursor: null,
+      };
+    }) as unknown as Parameters<typeof invoke.mockImplementation>[0]);
+    const abortedWarnings = () => warnSpy.mock.calls.filter((call) => call.includes('remote history prefetch aborted'));
+    try {
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(abortedWarnings()).toHaveLength(1);
+
+      mode = 'offline';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      expect(abortedWarnings()).toHaveLength(2);
+
+      mode = 'ok';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID);
+      clearCachedMessages(DEVICE_ID, s1);
+      mode = 'timeout';
+      await makerChatStore.prefetchRemoteHistories(DEVICE_ID, new Set([s1]));
+      expect(abortedWarnings()).toHaveLength(3);
+    } finally {
+      warnSpy.mockRestore();
+      invoke.mockImplementation(original);
+    }
+  });
+
   it('restores the structured view through the actual offline session entry', async () => {
     const s = sid();
     const rows = [{ id: 'cached', clientId: 'cached', role: 'user', content: 'offline history', createdAt: '2026-09-17T00:00:00Z' }];
@@ -1255,6 +1398,54 @@ describe('作废式重载 → 缓存一起清', () => {
 
     expect(putMessages).not.toHaveBeenCalledWith(DEVICE_ID, s, []);
   });
+
+  it('connecting 镜像热分配触发 allowCacheHydrate 重载且远端离线/超时后仍保留离线缓存并在重连后更新为权威页', async () => {
+    const s = sid();
+    makerChatStore.initGlobalListeners();
+    remoteProjectsStore.hydrateFromCache([
+      {
+        deviceId: DEVICE_ID,
+        deviceName: 'Remote Mac',
+        sessions: [
+          {
+            id: s,
+            title: 'Mirrored task',
+            status: 'active',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ] as never,
+      },
+    ]);
+    cachedMessages.set(`${DEVICE_ID}::${s}`, [
+      dbMessage(s, 'offline-m1', 'cached history', '2026-01-01T00:00:00.000Z') as unknown as Record<
+        string,
+        unknown
+      >,
+    ]);
+    remoteListPromise = Promise.reject(new Error('DEVICE_OFFLINE'));
+    putMessages.mockClear();
+
+    makerChatStore.reloadMessages(s, { allowCacheHydrate: true });
+    await flush(30);
+
+    expect(putMessages).not.toHaveBeenCalledWith(DEVICE_ID, s, []);
+    expect(cachedMessages.get(`${DEVICE_ID}::${s}`)).toHaveLength(1);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+
+    remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+    makerChatStore.ensureInitialMessages(s);
+    await flush(30);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-offline-m1']);
+
+    registerRemote(s);
+    remoteListPromise = null;
+    remoteList = [dbMessage(s, 'fresh-m2', 'authoritative history', '2026-01-02T00:00:00.000Z')];
+    makerChatStore.reloadMessages(s, { allowCacheHydrate: true });
+    await flush(30);
+    expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+    expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
+  });
 });
 
 describe('权威侧删消息 → 缓存一起清', () => {
@@ -1368,6 +1559,32 @@ describe('cancelSessionListPersist 不丢 owner token(relay-stopped 非账号边
       expect(putSessionList).toHaveBeenCalledTimes(1);
       expect(putSessionList.mock.calls[0]?.[1]).toBe(cachedOwnerToken);
       expect(putSessionList.mock.calls[0]?.[2]).toBe(cachedAccountCounter);
+    } finally {
+      cancelSessionListPersist();
+      vi.useRealTimers();
+    }
+  });
+
+  it('连续排程完全相同的 session-list 快照时不重复跨 IPC 序列化写入', async () => {
+    vi.useFakeTimers();
+    try {
+      await readCachedSessionList();
+      const snapshot = [
+        { deviceId: 'dev-A', deviceName: 'Mac A', sessions: [{ id: 's-a', title: 'Task A' }] as never },
+      ];
+      scheduleSessionListPersist(() => snapshot);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(1);
+
+      scheduleSessionListPersist(() => snapshot);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(1);
+
+      scheduleSessionListPersist(() => [
+        { deviceId: 'dev-A', deviceName: 'Mac A', sessions: [{ id: 's-a', title: 'Task A updated' }] as never },
+      ]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(putSessionList).toHaveBeenCalledTimes(2);
     } finally {
       cancelSessionListPersist();
       vi.useRealTimers();

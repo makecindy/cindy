@@ -18,7 +18,7 @@ import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { boundByokModelsForRecord, readByokPluginDirectory, setByokPluginInstallState } from '../../model-access/byokCredentials.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { admitPluginEngineSession } from '../../maker-ipc/pluginEngineSessionAdmission.js';
-import { listPluginEngineViews, pluginEngineModelsOf, pluginEngineSettingsOf } from '../../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineModelsOf, pluginEngineSettingsOf, refreshPluginEngineModelsForAdmission } from '../../maker-ipc/pluginEnginesIpc.js';
 import { readModelDisableOverrides } from '../model-disable-store.js';
 import { openDesktopByokModelRelay } from '../byokModelRelay.desktop.js';
 
@@ -122,7 +122,7 @@ it.each([false, true])('projects approved enterprise-market engines through the 
     publishedHarnessesStore: () => ({ read: () => ({ harnesses: [{ id: 'droid', available: true }] }) }),
     currentGhostAppContext: () => ({ context: { uiLocale: 'en' } }),
     captureDataOwnerBroadcastScope: () => ({}), isAppSessionBoundaryPending: () => false,
-    pluginEngineAccountRoot: () => null, log: { warn: vi.fn() },
+    pluginEngineAccountRoot: () => null, createPluginHarnessUsagePersistence: () => undefined, log: { warn: vi.fn() },
     getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'org', orgId: record.organizationId, orgSlug: namespace } }),
     getGhostManager: () => ({
       findInstalledInstance: findGhostForInstanceId,
@@ -206,7 +206,7 @@ it.each([false, true])('projects approved enterprise-market engines through the 
     callbacks: { admit: ['setSessionOpeningModelAdmission'] },
   })({
     isPluginEngineKind, readModelDisableOverrides, isProviderDisabled, remoteProviderDisableKey,
-    getPluginHarnessRegistry, admitPluginEngineSession, pluginEngineModelsOf, pluginEngineSettingsOf,
+    getPluginHarnessRegistry, admitPluginEngineSession, pluginEngineModelsOf, pluginEngineSettingsOf, refreshPluginEngineModelsForAdmission,
   });
   const body: SessionOpenBody = {
     agentKind: 'acp', providerId: routed,

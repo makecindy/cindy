@@ -1,4 +1,6 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { BrowserWindow, ipcMain } from 'electron';
+import { getUserDataDir } from '../userDataPath.js';
 import path from 'node:path';
 import { release } from 'node:os';
 
@@ -7,7 +9,7 @@ import type { PortableOverrideSettings } from '../maker-host/override-settings-f
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { t } from '../i18n.desktop.js';
-import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
+import { formatAppShortcutCombo, voiceInputShortcutToAppShortcutCombo, type AppShortcutId, type AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
   resolveWaylandVoicePreferredTrigger,
   type WaylandGlobalShortcutsConfigureResult,
@@ -64,7 +66,11 @@ function setRecordingActive(active: boolean): void {
 export function getAppShortcutStore(): AppShortcutStore {
   if (!storeSingleton) {
     storeSingleton = new AppShortcutStore({
-      getFilePath: () => path.join(app.getPath('userData'), APP_SHORTCUTS_FILE_NAME),
+      getFilePath: () => path.join(getUserDataDir(), APP_SHORTCUTS_FILE_NAME),
+      getVoiceShortcut: () => {
+        const shortcut = voiceInputDataStore.getShortcut();
+        return shortcut && voiceInputShortcutToAppShortcutCombo(shortcut);
+      },
       platform: process.platform,
       linuxX11,
       osRelease: release(),
@@ -76,7 +82,7 @@ export function getAppShortcutStore(): AppShortcutStore {
 
 export const appShortcutsPortableSettings: PortableOverrideSettings = {
   readCustomized: () => getAppShortcutStore().portableSettings().readCustomized(),
-  applyPatch: (select) => getAppShortcutStore().portableSettings().applyPatch(select),
+  applyPatch: (...args) => getAppShortcutStore().portableSettings().applyPatch(...args),
 };
 
 export function registerAppShortcutIpc(): void {
@@ -114,10 +120,7 @@ export function registerAppShortcutIpc(): void {
   );
 
   ipcMain.handle('app-shortcuts:set-override', async (_event, id: unknown, combo: unknown) => {
-    const rejection = await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)));
-    if (rejection) {
-      throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
-    }
+    await runStoreMutation(() => store.editLocked(() => store.setOverride(id, combo)), id);
     return { overrides: store.getOverrides() };
   });
 
@@ -136,26 +139,32 @@ export function registerAppShortcutIpc(): void {
     if (active === true && !recordingResetHooked.has(event.sender)) {
       recordingResetHooked.add(event.sender);
       const reset = () => setRecordingActive(false);
-      event.sender.once('destroyed', reset);
-      event.sender.once('render-process-gone', reset);
+      onceWebContentsEvent(event.sender, 'destroyed', reset);
+      onceWebContentsEvent(event.sender, 'render-process-gone', reset);
     }
   });
 }
 
-async function runStoreMutation<T>(mutation: () => Promise<T>): Promise<T> {
+async function runStoreMutation(mutation: () => Promise<AppShortcutOverrideRejection | null>, id?: unknown): Promise<void> {
+  let rejection: AppShortcutOverrideRejection | null;
   try {
-    return await mutation();
+    rejection = await mutation();
   } catch (error) {
     throwIpcError(
       'APP_SHORTCUTS_WRITE_FAILED',
       `failed to save app shortcut overrides: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
+  if (!rejection) return;
+  if (typeof rejection === 'object') {
+    throwIpcError('APP_SHORTCUT_UNAVAILABLE', formatAppShortcutCombo(rejection.unavailable, process.platform));
+  }
+  throwIpcError('INVALID_PARAMS', rejectionMessage(rejection, id));
 }
 
 const recordingResetHooked = new WeakSet<Electron.WebContents>();
 
-function rejectionMessage(rejection: AppShortcutOverrideRejection, id: unknown): string {
+function rejectionMessage(rejection: Extract<AppShortcutOverrideRejection, string>, id: unknown): string {
   switch (rejection) {
     case 'unknown-id':
       return `unknown app shortcut id: ${String(id)}`;

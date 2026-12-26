@@ -152,13 +152,18 @@ function groupActivityRuns<TItem, TChild extends TItem>(
   adapter: WorkRunGroupingAdapter<TItem, TChild>,
 ): TItem[] {
   let lastCompletedBoundary = -1;
+  let streamingActivityIndex = -1;
   if (active) {
-    for (let index = 0; index < items.length; index++) {
+    for (let index = items.length - 1; index >= 0; index--) {
       if (
         adapter.isAnswer(items[index]) ||
         adapter.isCompactBoundary(items[index])
       ) {
         lastCompletedBoundary = index;
+        break;
+      }
+      if (streamingActivityIndex === -1 && adapter.isActivity(items[index])) {
+        streamingActivityIndex = index;
       }
     }
   }
@@ -172,7 +177,7 @@ function groupActivityRuns<TItem, TChild extends TItem>(
     const group = adapter.createGroup(
       run,
       next,
-      active && runLastIndex > lastCompletedBoundary,
+      runLastIndex === streamingActivityIndex,
       previousBoundary,
       active,
     );

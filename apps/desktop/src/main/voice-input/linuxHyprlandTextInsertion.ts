@@ -53,6 +53,8 @@ const TERMINAL_WINDOW_CLASSES = new Set([
   'lxterminal',
   'mate-terminal',
   'org.wezfurlong.wezterm',
+  'org.gnome.ptyxis',
+  'ptyxis',
   'qterminal',
   'rio',
   'rxvt',

@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { app, type WebContents } from 'electron';
 
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -81,9 +82,9 @@ function requesterFor(contents: WebContents): PublisherRequester {
     send: (channel, payload) => contents.send(channel, payload),
     documentToken: () => contents.mainFrame,
     watchGone(cancel) {
-      contents.once('destroyed', cancel);
-      contents.on('render-process-gone', cancel);
-      contents.on('did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
+      onceWebContentsEvent(contents, 'destroyed', cancel);
+      onWebContentsEvent(contents, 'render-process-gone', cancel);
+      onWebContentsEvent(contents, 'did-start-navigation', (details, _url, isSameDocument, isMainFrame) => {
         if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isSameDocument)) cancel();
       });
     },

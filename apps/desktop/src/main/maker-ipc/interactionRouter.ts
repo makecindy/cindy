@@ -5,7 +5,18 @@ import type {
   InteractionResolver,
   TurnPermissionOrigin,
 } from '@cindy/maker-core';
+import { hasPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
+import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../shared/ghostInstallConsent.js';
+import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON } from '../cindy-brain/ghostInstallAutoConsent.js';
 import { createSharedPermission, type SharedPermission } from './sharedPermission';
+
+function isForgeRecheckPermissionAbort(request: InteractionRequest, signal?: AbortSignal): boolean {
+  return request.kind === 'permission'
+    && request.toolName === GHOST_INSTALL_CONSENT_TOOL_NAME
+    && request.metadata?.hostOwnedConfirmation === 'plugin_install'
+    && hasPluginInstallAlwaysAllowForge(request.suggestions)
+    && signal?.reason === FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON;
+}
 import {
   hasUnattendedPermissionBlock,
   isUnattendedTurn,
@@ -83,7 +94,7 @@ type ActiveRoute = RouteRegistration & {
 
 interface PendingRequest {
   shared?: SharedPermission;
-  desktopQuestion?: boolean;
+  cancelOnDesktop: boolean;
   routeToken: symbol | null;
   request: InteractionRequest;
   cancel(decision: InteractionDecision): void;
@@ -194,7 +205,7 @@ class SessionInteractionRouter {
         for (const [requestId, pending] of this.pending) {
           if (pending.routeToken !== active.token) continue;
           const decision = safeDecision(pending.request, reason);
-          if (pending.desktopQuestion) {
+          if (pending.cancelOnDesktop) {
             callSafely(() => this.desktopCancel?.(requestId, decision));
             pending.cancel(decision);
             continue;
@@ -275,6 +286,8 @@ class SessionInteractionRouter {
       }
     }
 
+    const cancelOnDesktop = Boolean(questionPresentation) ||
+      (active?.route.interactionSurface === 'desktop' && request.kind === 'permission' && Boolean(request.metadata?.mcpApp));
     const shared = request.kind === 'permission' && active?.route.interactionSurface === 'channel-card'
       ? createSharedPermission() : undefined;
 
@@ -289,7 +302,7 @@ class SessionInteractionRouter {
     });
     this.pending.set(request.requestId, {
       shared,
-      desktopQuestion: !!questionPresentation,
+      cancelOnDesktop,
       routeToken: active?.token ?? null,
       request,
       cancel,
@@ -300,7 +313,9 @@ class SessionInteractionRouter {
       },
     });
     const abort = () => {
-      const decision = safeDecision(request, 'session_aborted');
+      const decision = isForgeRecheckPermissionAbort(request, signal)
+        ? ({ kind: 'permission', behavior: 'allow', reason: 'forge_always_allow_recheck' } as const)
+        : safeDecision(request, 'session_aborted');
       cancel(decision);
       if (!questionPresentation && (active?.route.interactionSurface === 'channel-card' || active?.route.interactionSurface === 'headless')) {
         callSafely(() => active.onCancel?.(request.requestId, decision));
@@ -317,7 +332,7 @@ class SessionInteractionRouter {
       timeoutMs && timeoutMs > 0
         ? setTimeout(() => {
             const decision = safeDecision(request, 'interaction_timeout');
-            if (questionPresentation) {
+            if (cancelOnDesktop) {
               callSafely(() => this.desktopCancel?.(request.requestId, decision));
               cancel(decision);
               return;

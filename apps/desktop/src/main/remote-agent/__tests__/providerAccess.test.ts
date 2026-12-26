@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startRemoteAgentSession } from '../controller/startRemote';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from '../host/providerAccess';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
-import { captureGuestRequestUsage, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
+import { captureGuestRequestUsage, checkGuestProviderModel, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
 
 const RG = path.resolve(__dirname, '../../../../../ripgrep-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'rg.exe' : 'rg');
 
@@ -158,6 +158,36 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(checks).toEqual(['alice', 'alice', 'alice', undefined]);
   });
 
+  it('propagates relay 30d token limit denials and treats memberTokenLimit as restricted', async () => {
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus', 'sonnet'])],
+      guestAccess: () => ({ providerId: 'spark', memberId: 'alice' }),
+      ownerAllowed: () => true,
+      providerAllowed: () => true,
+      modelAccess: {
+        allows: () => true,
+        read: () => ({ models: null, providerModels: null, memberTokenLimit: { enabled: true } }),
+      },
+    });
+    const guest = await binder({
+      kind: 'claude-code',
+      hostSessionId: 'guest-token-limit',
+      sessionId: 'guest-task-limit',
+      providerId: 'spark',
+      controller: providerShareGuestPeer('share', 'alice', 'phone'),
+      isCurrent: () => true,
+      relayModelAccess: {
+        models: ['opus', 'sonnet'],
+        allows: async () => {
+          throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] limit reached');
+        },
+      },
+    });
+    expect(await guest!.allowsModel!('opus')).toBe(false);
+    expect(guest!.modelDenial?.('opus')?.code).toBe('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+    guest?.release();
+  });
+
   it('pins each concurrent delegated task to its own local provider and model', async () => {
     const peer = providerShareGuestPeer('share-1', 'member-1', 'guest-device');
     const taskProviders = new Map([['task-spark', 'spark'], ['task-xd', 'xd']]);
@@ -212,6 +242,29 @@ describe('guest proxy binding for direct shares and same-account group relays', 
     expect(await binding?.allowsModel?.('sonnet')).toBe(true);
     binding?.release();
   });
+  it('tells a failed relay check apart from a refusal and a usage limit, then recovers', async () => {
+    const binder = createGuestProviderRouteBinder({
+      readProviders: async () => [view('spark', ['opus'])], ownerAllowed: () => false, providerAllowed: () => true,
+      guestAccess: () => ({ providerId: 'spark', memberId: 'm' }),
+      modelAccess: { allows: () => true, read: () => ({ models: null, providerModels: null }) },
+    });
+    let answer: () => Promise<boolean> = async () => true;
+    await binder({ kind: 'claude-code', controller: providerShareGuestPeer('share', 'alice', 'phone'), providerId: 'spark',
+      sessionId: 'remote', hostSessionId: 'relay-check', isCurrent: () => true,
+      relayModelAccess: { models: ['opus'], allows: () => answer() } });
+    const check = () => checkGuestProviderModel('spark', 'opus', 'relay-check');
+
+    answer = () => Promise.reject(new Error('aborted'));
+    expect(await check()).toBe('check-failed');
+    expect(await guestProviderModelAllowed('spark', 'opus', 'relay-check')).toBe(false);
+    answer = async () => false;
+    expect(await check()).toBe('denied');
+    answer = () => Promise.reject(new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] limit'));
+    expect(await check()).toBe('denied');
+    answer = async () => true;
+    expect(await check()).toBe('allowed');
+  });
+
   it('rejects a failed grant query or one arriving after the task binding was released', async () => {
     let finish!: (allowed: boolean) => void;
     let unavailable = true;

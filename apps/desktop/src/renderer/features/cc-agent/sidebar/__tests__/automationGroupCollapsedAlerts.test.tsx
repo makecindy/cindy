@@ -138,6 +138,8 @@ function GroupHarness({
   notifications,
   urgentSessionIds,
   initialCollapsed,
+  runningSessionIds = [],
+  activeSessionId,
   selectedSessionIds,
   onSessionClick = noop,
   onScheduleAction = noop,
@@ -148,6 +150,8 @@ function GroupHarness({
   notifications: string[];
   urgentSessionIds: ReadonlySet<string>;
   initialCollapsed: boolean;
+  runningSessionIds?: string[];
+  activeSessionId?: string;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick?: (sessionId: string, modifiers?: unknown) => void;
   onScheduleAction?: (group: AutomationSessionGroup, action: AutomationScheduleAction) => void;
@@ -167,7 +171,8 @@ function GroupHarness({
         sessions,
         attentionSessionIds: notifications,
       },
-      runningSessionIds: new Set<string>(),
+      activeSessionId,
+      runningSessionIds: new Set(runningSessionIds),
       attachedSessionIds: new Set<string>(),
       notifications: new Set(notifications),
       selectedSessionIds,
@@ -187,6 +192,8 @@ function renderGroup({
   notifications = [],
   urgentSessionIds = new Set<string>(),
   collapsed = true,
+  runningSessionIds,
+  activeSessionId,
   selectedSessionIds,
   onSessionClick,
 }: {
@@ -194,6 +201,8 @@ function renderGroup({
   notifications?: string[];
   urgentSessionIds?: ReadonlySet<string>;
   collapsed?: boolean;
+  runningSessionIds?: string[];
+  activeSessionId?: string;
   selectedSessionIds?: ReadonlySet<string>;
   onSessionClick?: (sessionId: string, modifiers?: unknown) => void;
 } = {}) {
@@ -203,6 +212,8 @@ function renderGroup({
       notifications,
       urgentSessionIds,
       initialCollapsed: collapsed,
+      runningSessionIds,
+      activeSessionId,
       selectedSessionIds,
       onSessionClick,
     }),
@@ -565,5 +576,26 @@ describe('AutomationSessionGroupItem — 收起态的未处理告警', () => {
     const expandedIds = childRunIds(container);
     expect(expandedIds).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4']);
     expect(expandedIds).not.toContain('run-7');
+  });
+
+  it('运行中或未读时加粗自动化分组标题，已读空闲后恢复常态', () => {
+    const runningView = renderGroup({ runningSessionIds: ['run-0'] });
+    expect(screen.getByText('产品决策巡检').className).toContain('font-semibold');
+    runningView.unmount();
+
+    const runningActiveView = renderGroup({
+      runningSessionIds: ['run-0'],
+      activeSessionId: 'run-0',
+    });
+    expect(screen.getByText('产品决策巡检').className).toContain('font-semibold');
+    runningActiveView.unmount();
+
+    const unreadDoneView = renderGroup({ notifications: ['run-0'] });
+    expect(screen.getByText('产品决策巡检').className).toContain('font-semibold');
+    unreadDoneView.unmount();
+
+    const readIdleView = renderGroup({ activeSessionId: 'run-0' });
+    expect(screen.getByText('产品决策巡检').className).not.toContain('font-semibold');
+    readIdleView.unmount();
   });
 });

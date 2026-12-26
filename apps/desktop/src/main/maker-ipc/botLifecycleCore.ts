@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import type { BotLifecycleActionRequest, BotLifecycleActionResult } from '../../shared/botLifecycle.js';
+import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { botLifecycleEvents, botProfiles, botSessionLinks } from '../localDb/schema.js';
@@ -15,6 +16,7 @@ import {
 import { withBotProfileLocks } from './botProfileLock.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type { resolveBotCanonicalSession } from './botCanonicalSessionRegistry.js';
+import { companionHomes } from '../companion-cloud/homes.js';
 
 export interface BotDeletedContext {
   keepLocalProject: boolean;
@@ -58,6 +60,7 @@ export interface BotLifecycleCorePorts {
   now?: () => number;
   onPaused?: (botId: string) => void | Promise<void>;
   onBeforeDelete?: (botId: string) => void | Promise<void>;
+  onDeleteAborted?: (botId: string) => void | Promise<void>;
   onDeleted?: (
     botId: string,
     assertOwnerCurrent: () => void,
@@ -339,46 +342,56 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         if (deletion.keepLocalProject && closed.warnings.length) throw new Error(closed.warnings[0]);
 
         assertOwnerUnchanged();
-        await deps.onBeforeDelete?.(request.botId);
-        assertOwnerUnchanged();
         let retainedProjectDir: string | null = null;
-        if (deletion.keepLocalProject) {
-          const promoted = await promoteBotWorkspaceToProject({
-            ownerRoot: ownerRootAtEntry,
-            botId: request.botId,
-            displayName: profile.displayName,
-            assertCurrent: assertOwnerUnchanged,
-          });
-          retainedProjectDir = promoted.retainedProjectDir;
-          if (retainedProjectDir) {
-            await deps.migrateProjectSchedules?.(projectDir, retainedProjectDir, assertOwnerUnchanged);
-          }
-        }
-        assertOwnerUnchanged();
         try {
-          await deleteProfileAndDetachSessions(
-            request.botId,
-            ownedSessionIds,
-            deletion.keepTaskHistory,
-            projectSessionIds,
-            deletion.keepLocalProject
-              ? {
-                  preserveProjectSessions: true,
-                  oldProjectDir: projectDir,
-                  retainedProjectDir: retainedProjectDir ?? undefined,
-                  recycleWorktrees: false,
-                }
-              : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
-          );
+          await deps.onBeforeDelete?.(request.botId);
+          assertOwnerUnchanged();
+          if (deletion.keepLocalProject) {
+            const promoted = await promoteBotWorkspaceToProject({
+              ownerRoot: ownerRootAtEntry,
+              botId: request.botId,
+              displayName: profile.displayName,
+              assertCurrent: assertOwnerUnchanged,
+            });
+            retainedProjectDir = promoted.retainedProjectDir;
+            if (retainedProjectDir) {
+              await deps.migrateProjectSchedules?.(projectDir, retainedProjectDir, assertOwnerUnchanged);
+            }
+          }
+          assertOwnerUnchanged();
+          try {
+            await deleteProfileAndDetachSessions(
+              request.botId,
+              ownedSessionIds,
+              deletion.keepTaskHistory,
+              projectSessionIds,
+              deletion.keepLocalProject
+                ? {
+                    preserveProjectSessions: true,
+                    oldProjectDir: projectDir,
+                    retainedProjectDir: retainedProjectDir ?? undefined,
+                    recycleWorktrees: false,
+                  }
+                : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
+            );
+          } catch (error) {
+            if (isDbTransportOutcomeUnknown(error)) throw error;
+            assertOwnerUnchanged();
+            const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
+              .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
+              .catch(() => { throw error; });
+            assertOwnerUnchanged();
+            if (remaining.length) throw error;
+            preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
+            log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
+          }
         } catch (error) {
-          assertOwnerUnchanged();
-          const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
-            .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
-            .catch(() => { throw error; });
-          assertOwnerUnchanged();
-          if (remaining.length) throw error;
-          preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
-          log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
+          try {
+            await deps.onDeleteAborted?.(request.botId);
+          } catch (cause) {
+            log.warn('Bot delete compensation failed', { botId: request.botId, error: String(cause) });
+          }
+          throw error;
         }
         try {
           assertCurrent?.();
@@ -389,6 +402,9 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
         try {
           assertOwnerUnchanged();
+          if (!options?.skipCloudRetire && (companionHomes.isShadowed(request.botId) || !companionHomes.isHomeHere(request.botId))) {
+            preparationWarnings.push('COMPANION_LOCAL_COPY_DELETED');
+          }
           await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
             keepLocalProject: deletion.keepLocalProject,
             retainedProjectDir,
@@ -400,12 +416,12 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await removeBotProfileFolder(
             ownerRootAtEntry,
             request.botId,
             deps.userDataDir(),
-            ...(assertCurrent ? [assertCurrent] as const : []),
+            assertOwnerUnchanged,
           );
         } catch (cause) {
           log.warn('remove bot profile folder failed', {
@@ -415,7 +431,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           if (retainedProjectDir) {
             const changedDirs = await registerRetainedBotProject({
               oldProjectDir: projectDir,
@@ -434,7 +450,7 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         }
 
         try {
-          assertCurrent?.();
+          assertOwnerUnchanged();
           await deps.removeWallpaper(request.botId);
         } catch (cause) {
           log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
@@ -443,7 +459,9 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
         const result = lifecycleResult(request.botId, 'delete', 'deleted', {
           sessions: sessionIds.length + unlinkedProjectSessionIds.length,
         }, [...preparationWarnings, ...closed.warnings]);
-        await notifyLifecycleChanged(request.botId, 'delete');
+        if (!isAppSessionBoundaryPending() && activeOwnerScopeKey() === ownerScopeAtEntry) {
+          await notifyLifecycleChanged(request.botId, 'delete');
+        }
         return result;
       };
       return deletion.keepLocalProject

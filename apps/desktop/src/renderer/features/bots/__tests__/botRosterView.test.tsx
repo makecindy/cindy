@@ -541,6 +541,39 @@ describe('creating on another computer', () => {
     expect(invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:remote-resources:get']);
     expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
   });
+  it.each([false, true])('distinguishes a model sync rejection from a missing earlier receipt (prior uncertainty: %s)', async uncertain => {
+    const invoke = vi.fn();
+    if (uncertain) invoke.mockResolvedValueOnce(getEditor('first')).mockRejectedValueOnce(new Error('Disconnected'));
+    invoke.mockResolvedValueOnce(getEditor('waiting')).mockRejectedValueOnce(new Error('[MODEL_VISIBILITY_NOT_READY] Model settings have not synced'))
+      .mockResolvedValueOnce(getEditor('synced')).mockResolvedValueOnce({
+        effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { ...ref, id: 'bot_writer' } } }],
+      });
+    Object.defineProperty(window.electronAPI, 'deviceLink', { configurable: true, value: { invoke, openLink: vi.fn().mockResolvedValue({}) } });
+    open();
+    const button = screen.getByRole('button', { name: 'bots.guided.generate' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    if (uncertain) {
+      fireEvent.click(button);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('remoteCreateUnconfirmed'));
+    }
+    fireEvent.click(button);
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(uncertain ? 4 : 2));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain(uncertain ? 'remoteCreateUnconfirmed' : 'remoteModelSyncRequired'));
+    expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(uncertain);
+    expect((screen.getByRole('combobox') as HTMLButtonElement).disabled).toBe(uncertain);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    if (!uncertain) fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Editor' } });
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk-b/bot_writer'));
+    const inputs = invoke.mock.calls.filter(([, channel]) => channel === 'maker:remote-resources:invoke').map(([, , [req]]) => req.input);
+    expect(inputs).toHaveLength(uncertain ? 3 : 2);
+    if (uncertain) expect(inputs).toEqual([inputs[0], inputs[0], inputs[0]]);
+    else {
+      expect(inputs[1].name).toBe('Editor');
+      expect(inputs[1].requestId).not.toBe(inputs[0].requestId);
+    }
+    expect(mocks.addBotProfileAndWait).not.toHaveBeenCalled();
+  });
   it('reopens the same buddy on B after an interrupted creation receipt', async () => {
     const invoke = vi.fn().mockResolvedValueOnce(getEditor('grant-1')).mockRejectedValueOnce(new Error('Disconnected'))
       .mockResolvedValueOnce(getEditor('grant-2', '[]')).mockResolvedValueOnce({

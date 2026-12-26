@@ -23,9 +23,10 @@ import { resolveHostRegion } from '../../profile-path.mjs';
 import { createHostServer } from '../../server.mjs';
 import { createHostSshPool } from '../../ssh/pool.js';
 import { admitHostProfile } from '../handover-admission.js';
-import { createSshCodexStatus } from './sshCodexStatus.js';
+import { createSshCodexStatus, SSH_CODEX_SYNC_CHANNEL } from './sshCodexStatus.js';
 
 const channel = 'maker:remote-ssh:check-codex-auth';
+type Restart = { ok: true; deferred?: true } | { ok: false; reason: 'pkill_failed' };
 const entry: HostIpcEntry = {
   channel, audience: ['local'], nativeOnly: true, documentScope: 'connection', access: 'read',
   contractVersion: 1, sender: 'trusted-app-renderer', params: [{ type: 'json' }], result: { type: 'json' },
@@ -35,7 +36,9 @@ const remote = { remoteExists: true, remoteMtime: '2023-11-14T22:13:20.000Z' };
 const inert = 'invalid fixture, not a credential';
 type Hook = () => void | Promise<void>;
 
-async function fixture(t: TestContext, legacy = false) {
+async function fixture(t: TestContext, legacy = false, restart?: (host: unknown) => Promise<Restart>) {
+  const name = restart ? SSH_CODEX_SYNC_CHANNEL : channel;
+  const routed: HostIpcEntry = restart ? { ...entry, channel: name, access: 'write' } : entry;
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codex-status-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
   const importSource = path.join(root, 'source');
@@ -57,6 +60,7 @@ async function fixture(t: TestContext, legacy = false) {
     before: undefined as Hook | undefined, input: undefined as Hook | undefined,
     after: undefined as Hook | undefined, onReply: undefined as Hook | undefined,
     stdout: 'EXISTS 1700000000', fail: false, exitCode: 0, cliAuthPath: system, homedir: root,
+    pushes: [] as string[],
   };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.active); },
@@ -97,11 +101,17 @@ async function fixture(t: TestContext, legacy = false) {
     t.mock.method(pool, method, dial);
   t.mock.method(host, 'connect', dial);
   t.mock.method(host, 'exec', async (command: string, opts: ExecOpts) => {
-    assert.equal(command, 'bash -l -s');
-    assert.equal(opts.label, 'check codex auth');
-    assert.equal(opts.timeoutMs, 10_000);
+    const push = opts.label === 'push codex auth';
+    if (push) {
+      assert.ok(command.startsWith('bash -c ') && !command.includes(inert));
+      assert.equal(opts.timeoutMs, 15_000);
+    } else {
+      assert.equal(command, 'bash -l -s');
+      assert.equal(opts.label, 'check codex auth');
+      assert.equal(opts.timeoutMs, 10_000);
+      assert.ok(typeof opts.input === 'string' && !opts.input.includes(inert));
+    }
     assert.equal(opts.maxOutputBytes, 4096);
-    assert.ok(typeof opts.input === 'string' && !opts.input.includes(inert));
     await state.before?.();
     opts.beforeDispatch?.();
     state.calls++;
@@ -110,26 +120,28 @@ async function fixture(t: TestContext, legacy = false) {
     state.inputs++;
     await state.after?.();
     if (state.fail) throw new Error(inert);
-    return { stdout: state.stdout, stderr: inert, exitCode: state.exitCode, signal: null };
+    if (push) state.pushes.push(opts.input as string);
+    return { stdout: push ? 'OK\n' : state.stdout, stderr: inert, exitCode: state.exitCode, signal: null };
   });
   const admission = legacy ? { profile, assertCurrent: lease.assertCurrent } : lease;
   const ports = {
     profileDir: profile, homeDir: root, accountInfo: () => ({ homedir: state.homedir, cliAuthPath: state.cliAuthPath }),
     pool: () => pool, holdGeneration: () => state.generation, admission: () => admission,
+    ...(restart ? { restart: () => restart } : {}),
   };
   const bind = createSshCodexStatus(ports);
   const controllers = createHostConfirmations({ current: () => !!getCurrentDbClientSnapshot() });
   const token = randomUUID();
   const instanceId = randomUUID();
   const route = createHostIpcRoute({
-    instanceId, entries: [entry], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
-    bindings: { async [channel](args, ctx) {
+    instanceId, entries: [routed], readOwnerStamp: getActiveDataOwnerPushStamp, assertWritable: lease.assertCurrent,
+    bindings: { async [name](args, ctx) {
       const document = controllers.captureDocument(ctx, getActiveDataOwnerPushStamp, { assertCurrent: lease.assertDeliveryCurrent });
       assert.ok(document);
       const scope = { ...document, assertBeforeCommit: lease.assertCurrent };
-      assert.throws(() => bind('maker:remote-ssh:sync-codex-auth', ctx, scope), /UNSUPPORTED_CAPABILITY/);
+      if (!restart) assert.throws(() => bind(SSH_CODEX_SYNC_CHANNEL, ctx, scope), /UNSUPPORTED_CAPABILITY/);
       assert.equal(bind('maker:remote-ssh:probe-agent', ctx, scope), null);
-      const action = bind(channel, ctx, scope)!;
+      const action = bind(name, ctx, scope)!;
       const result = await action(args[0]);
       await assert.rejects(action(args[0]));
       await state.onReply?.();
@@ -160,7 +172,7 @@ async function fixture(t: TestContext, legacy = false) {
     const headers = {
       authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': randomUUID(),
       'x-cindy-host-owner': 'A', 'x-cindy-host-owner-generation': String(owner.ownerGeneration),
-      'x-cindy-ipc-document': document, 'x-cindy-ipc-contract': hostIpcFingerprint(entry), 'content-type': 'application/json',
+      'x-cindy-ipc-document': document, 'x-cindy-ipc-contract': hostIpcFingerprint(routed), 'content-type': 'application/json',
     };
     const ready = Promise.withResolvers<void>();
     const stream = startHostEventStream({
@@ -181,11 +193,11 @@ async function fixture(t: TestContext, legacy = false) {
     const documentTicket = opened.result;
     return {
       headers,
-      call: (payload = { id: remoteHostId }, extra = {}) => post(channel, { documentTicket, args: [payload] }, extra),
+      call: (payload = { id: remoteHostId }, extra = {}) => post(name, { documentTicket, args: [payload] }, extra),
       retire: () => post(DOCUMENT_LIFETIME_CONTROL, { operation: 'retire', ticket: documentTicket }),
     };
   }
-  return { state, managed, system, client, pool, ports, window, controllers, config: configFiles.user, lease,
+  return { state, managed, system, client, pool, ports, window, controllers, config: configFiles.user, lease, host,
     hold() { state.generation++; state.held = true; } };
 }
 
@@ -321,4 +333,79 @@ test('old admission without a delivery guard keeps the strict hold check', async
   f.state.after = f.hold;
   assert.notEqual((await w.call()).status, 200);
   assert.equal(f.state.inputs, 1);
+});
+
+function restarts(outcome: Restart = { ok: true }) {
+  const hosts: unknown[] = [];
+  return { hosts, async restart(host: unknown) { hosts.push(host); return outcome; } };
+}
+
+for (const outcome of [{ ok: true }, { ok: true, deferred: true }, { ok: false, reason: 'pkill_failed' }] as const) {
+  test('Codex sync pushes the selected login over stdin and reports restart ' + JSON.stringify(outcome), async t => {
+    const daemon = restarts(outcome);
+    const f = await fixture(t, false, daemon.restart);
+    const w = await f.window();
+    fs.writeFileSync(f.system, inert);
+    const result = await w.call();
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.result, { ok: true, daemonRestart: outcome });
+    assert.ok(!JSON.stringify(result).includes(inert));
+    assert.deepEqual(f.state.pushes, [inert]);
+    assert.deepEqual(daemon.hosts, [f.host]);
+  });
+}
+
+test('Codex sync without a local login neither pushes nor restarts', async t => {
+  const daemon = restarts();
+  const f = await fixture(t, false, daemon.restart);
+  const w = await f.window();
+  assert.equal((await w.call()).error?.code, 'SSH_AGENT_NOT_INSTALLED');
+  assert.equal(f.state.calls, 0);
+  assert.deepEqual(daemon.hosts, []);
+});
+
+test('a hold before the push refuses it while a hold after dispatch keeps the committed reply', async t => {
+  const daemon = restarts();
+  const f = await fixture(t, false, daemon.restart);
+  const w = await f.window();
+  fs.writeFileSync(f.system, inert);
+  f.state.before = f.hold;
+  assert.notEqual((await w.call()).status, 200);
+  assert.equal(f.state.calls, 0);
+  assert.deepEqual(daemon.hosts, []);
+
+  const g = await fixture(t, false, daemon.restart);
+  const v = await g.window();
+  fs.writeFileSync(g.system, inert);
+  g.state.after = g.hold;
+  const committed = await v.call();
+  assert.equal(committed.status, 200);
+  assert.deepEqual(committed.result, { ok: true, daemonRestart: { ok: true } });
+  assert.deepEqual(g.state.pushes, [inert]);
+  assert.deepEqual(daemon.hosts, [g.host]);
+});
+
+test('a host key change after dispatch reports an unknown result and skips the restart', async t => {
+  const daemon = restarts();
+  const f = await fixture(t, false, daemon.restart);
+  const w = await f.window();
+  fs.writeFileSync(f.system, inert);
+  f.state.input = () => { f.state.hostKey++; };
+  const result = await w.call();
+  assert.notEqual(result.status, 200);
+  assert.equal(result.result, undefined);
+  assert.equal(f.state.calls, 1);
+  assert.deepEqual(f.state.pushes, []);
+  assert.deepEqual(daemon.hosts, []);
+});
+
+test('a replaced restart owner is refused before the push', async t => {
+  const daemon = restarts();
+  const f = await fixture(t, false, daemon.restart);
+  const w = await f.window();
+  fs.writeFileSync(f.system, inert);
+  f.state.before = () => { f.ports.restart = () => restarts().restart; };
+  assert.notEqual((await w.call()).status, 200);
+  assert.equal(f.state.calls, 0);
+  assert.deepEqual(daemon.hosts, []);
 });

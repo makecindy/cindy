@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
-import ssh2, { type BaseAgent } from 'ssh2';
+import type { BaseAgent } from 'ssh2';
 
-import { createFilteredAgentFromFingerprints } from './filteredAgent.js';
+import { loadSsh2 } from './loadSsh2.js';
 import {
   resolveAgentEndpoint,
   resolveIdentityFingerprints,
@@ -76,6 +76,8 @@ export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promi
 
     if (allowedFingerprints && allowedFingerprints.length > 0) {
       try {
+        await loadSsh2();
+        const { createFilteredAgentFromFingerprints } = await import('./filteredAgent.js');
         const filtered = createFilteredAgentFromFingerprints(allowedFingerprints, endpoint);
         return {
           agent: filtered,
@@ -115,6 +117,7 @@ export async function resolveAuth(host: HostConfig, readPassphrase?: () => Promi
     }
     let passphrase: string | undefined;
     if (readPassphrase) {
+      const { default: ssh2 } = await loadSsh2();
       const parsed = ssh2.utils.parseKey(privateKey);
       if (parsed instanceof Error && /encrypted.*passphrase/i.test(parsed.message)) {
         passphrase = await readPassphrase() ?? undefined;

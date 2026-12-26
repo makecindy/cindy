@@ -4,8 +4,10 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isPrHost } from '@cindy/maker-shared';
 
+export type GitlabAuthHeader = 'Authorization' | 'PRIVATE-TOKEN';
+
 export type GlabTokenResult =
-  | { ok: true; token: string }
+  | { ok: true; token: string; authHeader?: GitlabAuthHeader }
   | { ok: false; reason: 'glab-missing' | 'glab-not-logged-in' | 'no-token'; authExpired?: boolean };
 
 const GLAB_CONFIG_MAX_BYTES = 64 * 1024;

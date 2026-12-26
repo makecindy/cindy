@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { projectOrcaDispatchReceipt, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
 import {
@@ -14,7 +15,7 @@ import { formatDuration } from '@cindy/maker-shared/message-render';
 import { parseMcpAppHistory } from '@cindy/maker-shared/mcp-apps';
 import { collectPluginInvocations, type PluginInvocation } from './pluginInvocations';
 import type { MobileBotStartedTask } from './companionStartedTasks';
-import { extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
+import { extractTurnFiles, extractPayloadToolResultFiles, extractPayloadToolCardIds, extractPayloadTurnEndCardIds, type PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import { placeBotTaskCardsAfterIntroduction, readBotCollaborationMeta, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 import { readBotDirectMessageMeta, type BotDirectMessageMeta } from '@cindy/maker-shared/botDirectMessage';
 import type { MobileSystemCardData, RemoteMessage, RemoteMessageRole } from '@/session/types';
@@ -24,8 +25,11 @@ import { i18n } from '@/i18n';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import {
   buildMessageToolResultPairing,
+  isToolResultOfAnotherTool,
   messageNormalizeKey,
   parseMessageToolUse,
+  readExplicitToolResultIsError,
+  shouldHideToolResult,
   sortMessagesByCreatedAt,
   type MessageNormalizeToolUse,
   type MessageToolResultPairing,
@@ -78,7 +82,7 @@ import {
   buildOrcaDispatchCard,
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
-import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isMobileImPlatform, orcaAutoBridgeBatchCount } from '@/session/messageSourceLabels';
 import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
@@ -127,6 +131,7 @@ export interface NormalizedRemoteMessage {
   agentReferences?: AgentInputReference[];
   replyQuote?: ChatReplyQuote;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   voiceCall?: VoiceCallRecord;
   authorization?: Record<string, unknown>;
   systemCardData?: MobileSystemCardData;
@@ -150,6 +155,7 @@ export interface NormalizedRemoteMessage {
   turnTotalTokens?: number;
   errorReason?: string;
   errorProviderId?: string;
+  actionRequired?: AcpActionRequiredDetails;
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   orcaCard?: OrcaCollabCard;
   agentSender?: MessageSender;
@@ -194,7 +200,9 @@ export interface NormalizedAutomationOrigin {
 }
 
 export interface NormalizedHookSource {
-  im: MobileImPlatform;
+  im: string;
+  platformName?: string;
+  senderName?: string;
   channelName?: string;
   userText: string;
   userTextContent: boolean;
@@ -246,8 +254,20 @@ interface ToolUsePayload extends MessageNormalizeToolUse {
   diff?: NormalizedToolDiff;
 }
 
+interface SettledToolResultProjection {
+  secondaryBody: string | undefined;
+  toolName: string;
+  identityName: string;
+  media: NormalizedToolMedia[];
+  files: PayloadToolFile[];
+  cardIds: string[];
+  turnEndCardIds: string[];
+}
+
 const toolResultPreviewByContent = new WeakMap<object, { language: string; preview: string }>();
 const toolUsePayloadByMessage = new WeakMap<RemoteMessage, ToolUsePayload>();
+const toolResultProjectionByMessage = new WeakMap<RemoteMessage, SettledToolResultProjection>();
+const assistantInlineImageUrlsBySource = new WeakMap<RemoteMessage, { body: string; urls: readonly string[] }>();
 
 export function normalizeRemoteMessages(
   messages: readonly RemoteMessage[],
@@ -311,6 +331,7 @@ export function normalizeRemoteMessages(
     keepRawResults: true,
   });
 
+  const repeatedReceipts = repeatedToolReceipts(ordered, toolResultPairing.toolNameByUseId);
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
@@ -386,7 +407,10 @@ export function normalizeRemoteMessages(
         });
         continue;
       }
-      const secondaryBody = toolResultContentFor(message, tool, toolResultPairing);
+      const receipt = dispatchTool ? undefined : repeatedReceipts.get(message);
+      const secondaryBody = receipt ? receipt.body : toolResultContentFor(message, tool, toolResultPairing);
+      const toolResultIsError = receipt ? receipt.isError : toolResultPairing.resultIsErrorFor(message, tool);
+      const projection = projectToolResult(message, tool, secondaryBody, identity.mcpToolName ?? identity.toolName);
       result.push({
         key: messageNormalizeKey(message),
         source: message,
@@ -395,16 +419,17 @@ export function normalizeRemoteMessages(
         label: tool.toolName || 'tool_use',
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
-        media: toolStepMedia(tool.toolName, secondaryBody),
-        files: extractPayloadToolResultFiles(secondaryBody ?? ''),
-        cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
-        turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+        media: projection.media,
+        files: projection.files,
+        cardIds: projection.cardIds,
+        turnEndCardIds: projection.turnEndCardIds,
         diff: tool.diff,
         align: 'agent',
         createdAt: message.createdAt,
-        settledAt: toolResultPairing.resultCreatedAtFor(message, tool),
-        toolSettled: toolResultPairing.hasResultFor(message, tool),
+        settledAt: receipt ? receipt.at : toolResultPairing.resultCreatedAtFor(message, tool),
+        toolSettled: receipt ? receipt.settled : toolResultPairing.hasResultFor(message, tool),
         ...(toolInputProjection ? { toolInputProjection } : {}),
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
       });
@@ -437,15 +462,16 @@ export function normalizeRemoteMessages(
         readString(message.agentMeta?.errorProviderId)?.trim() ||
         undefined;
       const toolLoop = parseMobileToolLoopErrorDetails(c?.toolLoop);
+      const actionRequired = errorReason === ACP_ACTION_REQUIRED_REASON ? readAcpActionRequiredDetails(c?.actionRequired) : undefined;
       const guidance =
-        describeAgentAuthError(rawText) ??
+        (!actionRequired ? describeAgentAuthError(rawText) : null) ??
         localizeAgentError(
           c?.reason,
           toolLoop,
           rawText,
           c?.outputLimit,
           c?.reconnectHandoff,
-          errorProviderId ? { providerId: errorProviderId } : undefined,
+          { providerId: errorProviderId, actionRequired },
         );
       const errText = guidance ?? localizeUnclassifiedAgentError(rawText, options.sessionSource);
       result.push({
@@ -458,6 +484,7 @@ export function normalizeRemoteMessages(
         rawError: rawText,
         ...(errorReason ? { errorReason } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(actionRequired ? { actionRequired } : {}),
         ...(!guidance ? { errorSummaryKey: unclassifiedAgentErrorI18nKey(rawText, options.sessionSource) } : {}),
         align: 'agent',
         createdAt: message.createdAt,
@@ -754,13 +781,16 @@ function dedupeToolImagesAgainstAssistantMarkdown(
 ): void {
   const dedupeTurn = (lo: number, hi: number): void => {
     if (hi <= lo) return;
+    const turn = messages.slice(lo, hi);
     const inlineUrls = new Set<string>();
-    for (const message of messages.slice(lo, hi)) {
-      if (message.kind !== 'assistant') continue;
-      for (const image of collectMobileMarkdownImages(message.body)) inlineUrls.add(image.url);
+    if (turn.some((message) => message.kind === 'tool' && message.media?.some((item) => item.kind === 'image'))) {
+      for (const message of turn) {
+        if (message.kind !== 'assistant') continue;
+        for (const url of assistantInlineImageUrls(message.source, message.body)) inlineUrls.add(url);
+      }
     }
     const cards = new Set<string>();
-    for (const message of messages.slice(lo, hi)) {
+    for (const message of turn) {
       if (message.kind !== 'tool') continue;
       message.cardIds = message.cardIds?.filter((id) => {
         if (cards.has(id)) return false;
@@ -809,12 +839,124 @@ function uncachedToolResultContentToPreview(content: unknown): string {
   });
 }
 
+interface ReusedToolPresentation {
+  settled: boolean;
+  exact: boolean;
+  body?: string;
+  isError?: boolean;
+  at?: string;
+}
+
+function repeatedToolReceipts(
+  rows: readonly RemoteMessage[],
+  toolNameByUseId: ReadonlyMap<string, string>,
+): Map<RemoteMessage, ReusedToolPresentation> {
+  const uses = new Set<string>();
+  const orphanBoundary = new Map<string, number>();
+  const repeated = new Set<string>();
+  let boundary = 0;
+  const idFor = (row: RemoteMessage) => row.toolUseId || readString(readRecord(row.content)?.toolUseId);
+  const parent = (row: RemoteMessage) => readString(row.agentMeta?.parentUuid);
+
+  for (const row of rows) {
+    if (row.role === 'user' && row.agentMeta?.delivery !== 'steer' && !row.agentMeta?.synthetic) boundary++;
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = idFor(row);
+    if (!id) continue;
+    if (row.role === 'tool_use') {
+      const earlier = orphanBoundary.get(id);
+      if (uses.has(id) || (earlier !== undefined && earlier < boundary)) repeated.add(id);
+      uses.add(id);
+    } else if (!uses.has(id)) {
+      orphanBoundary.set(id, boundary);
+    }
+  }
+
+  const receipts = new Map<RemoteMessage, ReusedToolPresentation>();
+  if (!repeated.size) return receipts;
+  const active = new Map<string, { name: string; view: ReusedToolPresentation } | null>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = idFor(row);
+    if (!id || !repeated.has(id)) continue;
+    const key = JSON.stringify([row.sessionId, parent(row), id]);
+    const previous = active.get(key);
+    if (row.role === 'tool_use') {
+      const view: ReusedToolPresentation = { settled: false, exact: false };
+      receipts.set(row, view);
+      if (previous === null || (previous && !previous.view.settled)) {
+        active.set(key, null);
+        continue;
+      }
+      const name = parseMessageToolUse(row).toolName;
+      active.set(key, { name, view });
+      const next = rows[i + 1];
+      if (next?.role === 'tool_result' && next.sessionId === row.sessionId
+        && parent(next) === parent(row) && idFor(next) !== id) {
+        const text = toolResultContentToPreview(next.content);
+        if (isToolResultOfAnotherTool({ toolUseId: id, toolName: name }, { toolUseId: idFor(next), content: text }, toolNameByUseId)) continue;
+        view.settled = true;
+        if (!shouldHideToolResult(name, text)) {
+          view.body = text;
+          view.isError = readExplicitToolResultIsError(next.agentMeta);
+        }
+      }
+    } else if (previous) {
+      const view = previous.view;
+      if (!view.exact) {
+        delete view.body;
+        delete view.isError;
+      }
+      view.exact = true;
+      view.settled = true;
+      if (row.createdAt) view.at = row.createdAt;
+      const text = toolResultContentToPreview(row.content);
+      if (!shouldHideToolResult(previous.name, text)) {
+        view.body = text;
+        view.isError = readExplicitToolResultIsError(row.agentMeta);
+      }
+    }
+  }
+  return receipts;
+}
+
 function toolResultContentFor(
   message: RemoteMessage,
   tool: ToolUsePayload,
   pairing: MessageToolResultPairing<RemoteMessage>,
 ): string | undefined {
   return pairing.resultContentFor(message, tool);
+}
+
+function projectToolResult(
+  message: RemoteMessage,
+  tool: ToolUsePayload,
+  secondaryBody: string | undefined,
+  identityName: string,
+): SettledToolResultProjection {
+  const cached = toolResultProjectionByMessage.get(message);
+  if (cached && cached.secondaryBody === secondaryBody && cached.toolName === tool.toolName && cached.identityName === identityName) return cached;
+  const turnFiles = extractTurnFiles(identityName, secondaryBody ?? '');
+  const projection: SettledToolResultProjection = {
+    secondaryBody,
+    toolName: tool.toolName,
+    identityName,
+    media: toolStepMedia(tool.toolName, secondaryBody),
+    files: [...turnFiles, ...extractPayloadToolResultFiles(secondaryBody ?? '').filter(file => !turnFiles.some(item => item.url === file.url))],
+    cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
+    turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
+  };
+  toolResultProjectionByMessage.set(message, projection);
+  return projection;
+}
+
+export function assistantInlineImageUrls(source: RemoteMessage, body: string): readonly string[] {
+  const cached = assistantInlineImageUrlsBySource.get(source);
+  if (cached && cached.body === body) return cached.urls;
+  const urls = collectMobileMarkdownImages(body).map((image) => image.url);
+  assistantInlineImageUrlsBySource.set(source, { body, urls });
+  return urls;
 }
 
 function parseToolUse(message: RemoteMessage): ToolUsePayload {
@@ -1249,16 +1391,24 @@ function readPluginRelayHookSource(
   rawBody: string,
   pastedTextRanges: Array<{ start: number; end: number }> | undefined,
 ): { hookSource: NormalizedHookSource; body: string } | undefined {
-  const relay = readMessageSourcePlugin(message.agentMeta)?.relay;
-  if (!relay || !isMobileImPlatform(relay.platform)) return undefined;
+  const plugin = readMessageSourcePlugin(message.agentMeta);
+  const relay = plugin?.relay;
+  if (!relay) return undefined;
   const { text } = splitPluginMessage(rawBody, pastedTextRanges);
   return {
-    hookSource: { im: relay.platform, userText: text.slice(0, 20_000), userTextContent: true },
+    hookSource: {
+      im: relay.platform,
+      ...(plugin?.name ? { platformName: plugin.name } : {}),
+      ...(!relay.sender.isOwner ? { senderName: relay.sender.name } : {}),
+      ...(relay.chatName ? { channelName: relay.chatName } : {}),
+      userText: text.slice(0, 20_000),
+      userTextContent: true,
+    },
     body: text,
   };
 }
 
-function readMessageStreaming(message: RemoteMessage): boolean {
+export function readMessageStreaming(message: RemoteMessage): boolean {
   if (message.agentMeta?.isStreaming === true || message.agentMeta?.streaming === true) return true;
   const content = readRecord(message.content);
   return content?.isStreaming === true || content?.streaming === true;

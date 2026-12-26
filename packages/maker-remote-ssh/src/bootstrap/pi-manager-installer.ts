@@ -189,16 +189,18 @@ async function ensurePiManagerDaemonInner(
     `    PID=$(cat "$PID_FILE" 2>/dev/null || true)`,
     `    case "$PID" in`,
     `      *[!0-9]*|'') PID_OK=0 ;;`,
-    `      *) if kill -0 "$PID" 2>/dev/null && (ps -p "$PID" -o command= 2>/dev/null | grep -F -- "pi-manager.mjs" | grep -F -- "--socket $MGR_SOCK"); then PID_OK=1; else PID_OK=0; fi ;;`,
+    `      *) if kill -0 "$PID" 2>/dev/null && (ps -p "$PID" -o command= 2>/dev/null | grep -F -- "pi-manager.mjs" | grep -F -- "--socket $MGR_SOCK" >/dev/null); then PID_OK=1; else PID_OK=0; fi ;;`,
     `    esac`,
     `  else`,
     `    PID_OK=1`,
     `  fi`,
-    `  if [ "$PID_OK" = "1" ]; then`,
-    `    if "$NODE_BIN" -e 'require("net").createConnection(process.argv[1]).on("connect",()=>process.exit(0)).on("error",()=>process.exit(1)).setTimeout(3000,()=>process.exit(1))' "$MGR_SOCK" >/dev/null 2>&1; then`,
-    `      echo ALIVE; exit 0;`,
-    `    fi`,
-    `  fi`,
+    `  "$NODE_BIN" -e 'const s=require("net").createConnection(process.argv[1]);s.on("connect",()=>process.exit(0)).on("error",e=>process.exit(e.code==="ECONNREFUSED"||e.code==="ENOENT"?42:1)).setTimeout(3000,()=>process.exit(1))' "$MGR_SOCK" >/dev/null 2>&1`,
+    `  case "$?" in`,
+    `    0) if [ "$PID_OK" = 1 ]; then echo ALIVE; else echo UNVERIFIED_PID; fi ;;`,
+    `    42) echo DEAD ;;`,
+    `    *) echo UNKNOWN ;;`,
+    `  esac`,
+    `  exit 0`,
     `fi`,
     `echo DEAD`,
   ].join('\n');
@@ -206,20 +208,53 @@ async function ensurePiManagerDaemonInner(
     timeoutMs: 10_000,
     label: 'pi-manager-daemon-check',
   });
-  if (checkResult.exitCode === 0 && checkResult.stdout.trim().includes('ALIVE')) {
+  const state = checkResult.stdout.trim().split(/\r?\n/).at(-1);
+  const needsHello = state === 'UNVERIFIED_PID' && expectedProtocol !== undefined;
+  if (checkResult.exitCode !== 0 || (state !== 'ALIVE' && state !== 'DEAD' && !needsHello)) {
+    throw new Error('Cannot verify whether the Pi manager is running');
+  }
+  if (state === 'ALIVE' || needsHello) {
     if (expectedProtocol !== undefined) {
       const protoCheckScript = [
         `MGR_SOCK=${shellQuote(probe.piManagerSockPath)}`,
         `NODE_BIN=${shellQuote(probe.nodeBinaryPath)}`,
         `EXPECTED=${shellQuote(String(expectedProtocol))}`,
-        `"$NODE_BIN" -e 'const n=require("net"),s=n.createConnection(process.argv[1]),e=Number(process.argv[2]),nl=String.fromCharCode(10);let b="";const t=setTimeout(()=>{s.destroy();process.exit(1)},3000);s.on("error",()=>{clearTimeout(t);process.exit(1)});s.on("connect",()=>s.write(JSON.stringify({type:"request",id:1,method:"protocol/hello",params:{protocolVersion:e}})+nl));s.on("data",c=>{b+=c.toString();const i=b.indexOf(nl);if(i>=0){clearTimeout(t);try{const r=JSON.parse(b.slice(0,i));if(r.type==="response"&&r.result&&r.result.protocolVersion===e){s.destroy();process.exit(0)}}catch(_){}s.destroy();process.exit(1)}})' "$MGR_SOCK" "$EXPECTED" >/dev/null 2>&1`,
-        `if [ $? -eq 0 ]; then echo PROTOCOL_OK; else echo PROTOCOL_MISMATCH; fi`,
+        `"$NODE_BIN" -e '`,
+        `const n = require("net"), s = n.createConnection(process.argv[1]), expected = Number(process.argv[2]);`,
+        `const nl = String.fromCharCode(10);`,
+        `let buffer = "";`,
+        `setTimeout(() => process.exit(1), 3000);`,
+        `s.on("error", () => process.exit(1)).on("end", () => process.exit(1));`,
+        `s.on("connect", () => s.write(JSON.stringify({type:"request", id:1, method:"protocol/hello", params:{protocolVersion:expected}}) + nl));`,
+        `s.setEncoding("utf8");`,
+        `s.on("data", chunk => {`,
+        `  buffer += chunk;`,
+        `  if (buffer.length > 64 * 1024 * 1024) process.exit(1);`,
+        `  let end;`,
+        `  while ((end = buffer.indexOf(nl)) >= 0) {`,
+        `    const line = buffer.slice(0, end);`,
+        `    buffer = buffer.slice(end + 1);`,
+        `    const reply = JSON.parse(line);`,
+        `    if (reply.type === "notification" && typeof reply.method === "string") continue;`,
+        `    if (reply.type !== "response" || reply.id !== 1) process.exit(1);`,
+        `    if (reply.error?.code === "INVALID_PROTOCOL_VERSION" && reply.result === undefined) process.exit(42);`,
+        `    const version = reply.result?.protocolVersion;`,
+        `    if (reply.error !== undefined || !Number.isSafeInteger(version) || version < 1) process.exit(1);`,
+        `    process.exit(version === expected ? 0 : 42);`,
+        `  }`,
+        `});`,
+        `' "$MGR_SOCK" "$EXPECTED" >/dev/null 2>&1`,
+        `case "$?" in 0) echo PROTOCOL_OK ;; 42) echo PROTOCOL_MISMATCH ;; *) echo PROTOCOL_UNKNOWN ;; esac`,
       ].join('\n');
       const protoResult = await host.exec(`bash -c ${shellQuote(protoCheckScript)}`, {
         timeoutMs: 10_000,
         label: 'pi-manager-protocol-check',
       });
-      if (protoResult.exitCode === 0 && protoResult.stdout.trim().includes('PROTOCOL_OK')) return;
+      const protocol = protoResult.stdout.trim().split(/\r?\n/).at(-1);
+      if (protoResult.exitCode === 0 && protocol === 'PROTOCOL_OK') return;
+      if (needsHello || protoResult.exitCode !== 0 || protocol !== 'PROTOCOL_MISMATCH') {
+        throw new Error('Cannot verify the running Pi manager protocol');
+      }
     } else {
       return;
     }

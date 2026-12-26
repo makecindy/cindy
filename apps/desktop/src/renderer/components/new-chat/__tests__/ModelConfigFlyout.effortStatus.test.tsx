@@ -2,7 +2,7 @@
 import React from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import dictionary from '../../../i18n/locales/zh-CN/common.json';
 import { ModelConfigFlyout, type ModelConfigFlyoutProps } from '../ModelConfigFlyout';
 import { resolveUnifiedRowConfig } from '../unifiedModelSelection';
@@ -41,6 +41,7 @@ const EFFORT_LABELS: Record<string, string> = {
   low: '低',
   medium: '中',
   high: '高',
+  max: '最大',
 };
 
 function makeEntry(
@@ -127,6 +128,7 @@ describe('ModelConfigFlyout non-slider effort status', () => {
     expect(status).toBeTruthy();
     expect(screen.getByText('推理强度')).toBeTruthy();
     expect(screen.getByText('此连接未提供档位信息')).toBeTruthy();
+    expect(screen.getByText('可在该模型的「高级设置」中手动选择推理强度。')).toBeTruthy();
     expect(status?.textContent).not.toContain('不支持');
     expect(container.querySelector('[data-effort-quick-menu]')).toBeNull();
   });
@@ -235,4 +237,56 @@ describe('ModelConfigFlyout non-slider effort status', () => {
     expect(container.querySelector('[data-effort-quick-menu]')).toBeTruthy();
     expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('中');
   });
+
+  it.each(['current', 'id-only'] as const)(
+    'renders the Kimi K3.2 Flash effort slider with low/high/max and default high for %s connections',
+    (version) => {
+      const preset = BUNDLED_CATALOG.presets!.find((item) => item.id === 'moonshot-kimi-code')!;
+      const agents = ['claude-code', 'codex', 'pi'] as const;
+      const runtimes = Object.fromEntries(
+        agents.map((agent) => {
+          const runtime = preset.runtimes[agent]!;
+          const model =
+            version === 'id-only'
+              ? { id: 'k3.2-flash', name: 'Kimi K3.2 Flash' }
+              : { ...runtime.models.find((item) => item.id === 'k3.2-flash')! };
+          return [agent, { ...runtime, catalogPresetId: preset.id, models: [model] }];
+        }),
+      );
+      const provider = {
+        ...buildUserProvider(
+          { id: 'kimi-code-k32', name: preset.name, runtimes },
+          { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry },
+        ),
+        connected: true,
+      } as unknown as ProviderView;
+      const entry = unifiedModelEntries({ providers: [provider], isVisible: () => true })[0]!;
+      for (const engine of ['cc', 'codex', 'pi'] as const) {
+        const config = resolveUnifiedRowConfig({ entry, engineOverride: engine });
+        expect(config.efforts, engine).toEqual(['low', 'high', 'max']);
+        expect(config.effort, engine).toBe('high');
+        expect(config.capability?.effortsUnknown, engine).toBeUndefined();
+        const view = render(
+          <ModelConfigFlyout
+            entry={entry}
+            config={config}
+            state="recommended"
+            sourceLabel={preset.name}
+            price={null}
+            effortLabelOf={(_, effort) => EFFORT_LABELS[effort] ?? effort}
+            onEngineChange={vi.fn()}
+            onEffortChange={vi.fn()}
+            onFastChange={vi.fn()}
+            onResetToRecommended={vi.fn()}
+            onAddFavorite={vi.fn()}
+            onRemoveFavorite={vi.fn()}
+          />,
+        );
+        expect(view.container.querySelector('[data-effort-quick-menu]'), engine).toBeTruthy();
+        expect(view.container.querySelector('[data-effort-status]'), engine).toBeNull();
+        expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('高');
+        view.unmount();
+      }
+    },
+  );
 });

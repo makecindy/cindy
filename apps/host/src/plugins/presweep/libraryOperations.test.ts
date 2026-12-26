@@ -12,7 +12,7 @@ import { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/libra
 import { DEFAULT_LIBRARY_LIMITS, LibraryVault } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
 import { LibrarySqlService } from '../../../../desktop/src/main/cindy-brain/librarySqlService.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { createLibraryOperations, type LibraryOperationPorts } from './libraryOperations.js';
+import { captureLibraryOverview, createLibraryOperations, type LibraryOperationPorts } from './libraryOperations.js';
 import { libraryPaths } from './libraryRecovery.js';
 
 const id = '_ns__acme__hello';
@@ -127,6 +127,72 @@ test('cold overview neither creates an owner directory nor opens the slot', asyn
   });
   assert.equal(open.mock.callCount(), 0);
   assert.equal(fs.existsSync(f.paths.base), false);
+  assert.equal(f.state.dispatched, 0);
+});
+
+test('a disabled approved plugin keeps a read-only library overview without writing data', async t => {
+  const f = await fixture(t);
+  plant(f.root);
+  const ghost = { enabled: false, approval: { state: 'approved', revision: '1' },
+    manifest: { id: 'hello', library: true }, namespace: null, instanceKey: id };
+  const plugins = {
+    library: f.slot, manager: { isReadOnlyRosterTargetCurrent: (target: unknown, allowDisabled?: boolean) =>
+      target === ghost && (allowDisabled === true || ghost.enabled) }, dispatcher: {},
+    archiveServices: { bindingStore: f.store }, ownerId: f.state.owner, profileDir: f.profile,
+    getGhostReadOnly: () => ghost, assertCurrent() {},
+  } as unknown as Parameters<typeof captureLibraryOverview>[0];
+  const selection = captureLibraryOverview(plugins, id, () => {});
+  const before = fs.readFileSync(join(f.root, '.cindy-library/meta.json'));
+  const result = await selection.read();
+  assert.equal(result.usedBytes, 22);
+  assert.equal(ghost.enabled, false);
+  assert.deepEqual(fs.readFileSync(join(f.root, '.cindy-library/meta.json')), before);
+  assert.equal(f.state.dispatched, 0);
+});
+
+test('invalid legacy metadata hides only its candidate and keeps the current overview readable', async t => {
+  const f = await fixture(t);
+  plant(f.root);
+  const legacy = f.paths.defaultRoot('hello');
+  plant(legacy, 'hello');
+  fs.writeFileSync(join(legacy, '.cindy-library/meta.json'), '{');
+  const ghost = { enabled: true, approval: { state: 'approved', revision: '1' },
+    manifest: { id: 'hello', library: true }, namespace: null, instanceKey: id };
+  const plugins = {
+    library: f.slot, manager: { isReadOnlyRosterTargetCurrent: (target: unknown) => target === ghost }, dispatcher: {},
+    archiveServices: { bindingStore: f.store }, ownerId: f.state.owner, profileDir: f.profile,
+    getGhostReadOnly: () => ghost, assertCurrent() {},
+  } as unknown as Parameters<typeof captureLibraryOverview>[0];
+  const selection = captureLibraryOverview(plugins, id, () => {});
+  const result = await selection.read();
+  assert.equal(result.usedBytes, 22);
+  assert.equal(result.legacyLibrary, null);
+  assert.equal(fs.readFileSync(join(legacy, '.cindy-library/meta.json'), 'utf8'), '{');
+  verify(f.root);
+  verify(legacy, 'hello');
+  assert.equal(f.state.dispatched, 0);
+});
+
+test('legacy metadata access failures still reject the overview instead of being hidden', async t => {
+  const f = await fixture(t);
+  plant(f.root);
+  const legacy = f.paths.defaultRoot('hello');
+  plant(legacy, 'hello');
+  const meta = join(legacy, '.cindy-library/meta.json');
+  fs.unlinkSync(meta);
+  fs.symlinkSync(join(f.profile, 'missing-meta-target'), meta);
+  const ghost = { enabled: true, approval: { state: 'approved', revision: '1' },
+    manifest: { id: 'hello', library: true }, namespace: null, instanceKey: id };
+  const plugins = {
+    library: f.slot, manager: { isReadOnlyRosterTargetCurrent: (target: unknown) => target === ghost }, dispatcher: {},
+    archiveServices: { bindingStore: f.store }, ownerId: f.state.owner, profileDir: f.profile,
+    getGhostReadOnly: () => ghost, assertCurrent() {},
+  } as unknown as Parameters<typeof captureLibraryOverview>[0];
+  const selection = captureLibraryOverview(plugins, id, () => {});
+  await assert.rejects(selection.read());
+  assert.equal(fs.lstatSync(meta).isSymbolicLink(), true);
+  verify(f.root);
+  verify(legacy, 'hello');
   assert.equal(f.state.dispatched, 0);
 });
 

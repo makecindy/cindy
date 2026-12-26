@@ -37,14 +37,28 @@ export function preferenceFits(key: string, json: string) {
   return key.length <= PREFERENCE_KEY_MAX_LENGTH && Buffer.byteLength(json) <= PREFERENCE_VALUE_MAX_BYTES;
 }
 
+function assertPreferenceRows(rows: unknown): CompanionRow[] {
+  if (!Array.isArray(rows)) throw new Error('PREFERENCES_RESPONSE_INVALID');
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error('PREFERENCES_RESPONSE_INVALID');
+    }
+    const candidate = row as { key?: unknown; revision?: unknown };
+    if (typeof candidate.key !== 'string' || candidate.key.length === 0
+      || typeof candidate.revision !== 'number' || !Number.isSafeInteger(candidate.revision) || candidate.revision < 0) {
+      throw new Error('PREFERENCES_RESPONSE_INVALID');
+    }
+  }
+  return rows as CompanionRow[];
+}
+
 export async function readPreference(api: CompanionApi, actorId: string | undefined, key: string): Promise<CompanionRow | undefined> {
-  const rows = await api<CompanionRow[]>(`/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId);
-  return (Array.isArray(rows) ? rows : []).find(row => row.key === key);
+  const rows = assertPreferenceRows(await api<unknown>(`/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, actorId));
+  return rows.find(row => row.key === key);
 }
 
 export async function readPreferences(api: CompanionApi, actorId: string): Promise<CompanionRow[]> {
-  const rows = await api<CompanionRow[]>('/preferences', 'GET', undefined, actorId);
-  return Array.isArray(rows) ? rows : [];
+  return assertPreferenceRows(await api<unknown>('/preferences', 'GET', undefined, actorId));
 }
 
 export type CompanionStore = ReturnType<typeof createCompanionStore>;

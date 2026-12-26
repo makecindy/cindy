@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useRejoinGuidance, type RejoinGuidance } from '@/features/remote-connection-v2/useRejoinGuidance';
 import { showMemberConfirmation } from './memberConfirmationToast';
 import { useTranslation } from 'react-i18next';
 
@@ -33,6 +34,7 @@ export interface ActiveController {
 }
 
 export interface DeviceLinkSettings {
+  stateKnown: boolean;
   enabled: boolean;
   linkStatus: DeviceLinkLinkStatus;
   connectionIssue: DeviceLinkConnectionIssuePayload | null;
@@ -42,15 +44,18 @@ export interface DeviceLinkSettings {
   revokedControllers: string[];
   disabledControlDeviceIds: string[];
   listError: string | null;
+  listDenied: boolean;
   refreshing: boolean;
   refresh: (showSpinner?: boolean) => Promise<void>;
   setEnabled: (next: boolean) => Promise<void>;
   rename: (deviceId: string, name: string | null) => Promise<void>;
   remove: (deviceId: string) => Promise<boolean>;
+  disconnect: (deviceId: string) => Promise<void>;
   disconnectAll: () => Promise<void>;
   revoke: (deviceId: string) => Promise<void>;
   restore: (deviceId: string) => Promise<void>;
   setDeviceControlEnabled: (deviceId: string, enabled: boolean) => Promise<void>;
+  rejoinGuidance?: RejoinGuidance;
   rejoining: boolean;
   rejoin: () => Promise<void>;
 }
@@ -131,6 +136,10 @@ function readCachedSettings(api: object | null): HydratedDeviceLinkSettings | nu
   };
 }
 
+function knowsState(cached: HydratedDeviceLinkSettings | null): boolean {
+  return cached?.state !== undefined || cached?.seedEnabled !== undefined;
+}
+
 function writeCachedStateFull(
   api: object | null,
   owner: DataOwnerGeneration,
@@ -181,14 +190,16 @@ function writeCachedDevices(
   });
 }
 
-export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
+export function useDeviceLinkSettings(active = true, official = true): DeviceLinkSettings {
   const { t } = useTranslation();
   const ownerGeneration = useSyncExternalStore(
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
     getDataOwnerGeneration,
   );
+  const { guidance, record } = useRejoinGuidance(active && official, ownerGeneration);
   const initialCache = readCachedSettings(currentDeviceLinkApi());
+  const [stateKnown, setStateKnown] = useState(knowsState(initialCache));
   const [enabled, setEnabledState] = useState(
     initialCache?.state?.enabled ?? initialCache?.seedEnabled ?? false,
   );
@@ -210,6 +221,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     initialCache?.state?.disabledControlDeviceIds ?? initialCache?.seedDisabledControlDeviceIds ?? [];
   const [disabledControlDeviceIds, setDisabledControlDeviceIds] = useState<string[]>(initialDisabledIds);
   const [listError, setListError] = useState<string | null>(null);
+  const [listDenied, setListDenied] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [rejoining, setRejoining] = useState(false);
   const mounted = useRef(true);
@@ -221,6 +233,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const disabledControlDeviceIdsRef = useRef<string[]>(initialDisabledIds);
   const ownershipEventVersion = useRef(0);
   const enabledEventVersion = useRef(0);
+  const retryState = useRef<(() => void) | null>(null);
   const latestList = useRef<{ devices: DeviceLinkDeviceView[] | null; ok: boolean }>({
     devices: initialCache?.devices ?? null,
     ok: initialCache?.devices !== null && initialCache?.devices !== undefined,
@@ -236,6 +249,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     listBlockedByPermissionRef.current = false;
     latestList.current = { devices: null, ok: false };
     disabledControlDeviceIdsRef.current = [];
+    setStateKnown(false);
     setEnabledState(false);
     setLinkStatus('stopped');
     setConnectionIssue(null);
@@ -245,6 +259,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     setRevokedControllers([]);
     setDisabledControlDeviceIds([]);
     setListError(null);
+    setListDenied(false);
   }, [ownerGeneration]);
 
   const applyDisabledControlDeviceIds = useCallback((ids: string[]) => {
@@ -269,7 +284,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
   const refresh = useCallback(
     async (showSpinner = false) => {
       if (!active) return;
+      retryState.current?.();
       if (!showSpinner && (listBlockedByStoppedRef.current || listBlockedByPermissionRef.current)) return;
+      record();
       const generation = ++refreshGeneration.current;
       const statusVersionAtStart = statusEventVersionRef.current;
       const owner = getDataOwnerGeneration();
@@ -291,20 +308,27 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
           listBlockedByStoppedRef.current = false;
           listBlockedByPermissionRef.current = false;
         }
-        const { devices: list } = await window.electronAPI.deviceLink.listDevices();
+        const started = Date.now();
+        const mono = performance.now();
+        const directory = await window.electronAPI.deviceLink.listDevices();
+        const list = directory.devices;
         if (!isCurrentRefresh() || listBlockedByStoppedRef.current) return;
         listBlockedByPermissionRef.current = false;
         settledRefreshGeneration.current = generation;
+        record(directory, started, mono);
         latestList.current = { devices: list, ok: true };
         writeCachedDevices(api, owner, list, true);
         setDevices(list);
         setListError(null);
+        setListDenied(false);
       } catch (err) {
         log.warn('listDevices failed', err);
         if (!isCurrentRefresh()) return;
         settledRefreshGeneration.current = generation;
         if (isDeviceLinkPermissionDeniedError(err)) {
+          record('denied');
           listBlockedByPermissionRef.current = true;
+          setListDenied(true);
           latestList.current = { devices: null, ok: false };
           writeCachedDevices(api, owner, null, false);
           setDevices(null);
@@ -322,7 +346,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
         if (mounted.current && showSpinner) setRefreshing(false);
       }
     },
-    [active, t],
+    [active, record, t],
   );
 
   useEffect(() => {
@@ -336,6 +360,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     const owner = ownerGeneration;
     const warm = readCachedSettings(api);
     if (warm) {
+      if (knowsState(warm)) setStateKnown(true);
       if (warm.state) {
         setEnabledState(warm.state.enabled);
         setLinkStatus(warm.state.linkStatus);
@@ -396,6 +421,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       setControlledBy(nextControllers);
     });
     const loadState = () => {
+      retryState.current = null;
       const ownershipVersionAtGetState = ownershipEventVersion.current;
       const enabledVersionAtGetState = enabledEventVersion.current;
       const statusVersionAtGetState = statusEventVersionRef.current;
@@ -404,6 +430,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
         .getState()
         .then((s) => {
           if (disposed || !mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+          setStateKnown(true);
           const nextEnabled =
             enabledEventVersion.current === enabledVersionAtGetState ? s.remoteControlEnabled : latestEnabled;
           const statusIsFresh = statusEventVersionRef.current === statusVersionAtGetState;
@@ -420,6 +447,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
           if (statusIsFresh) {
             setLinkStatus(s.linkStatus);
             if (s.linkStatus === 'stopped') {
+              record();
               listBlockedByStoppedRef.current = true;
               refreshGeneration.current += 1;
               latestList.current = { devices: null, ok: false };
@@ -450,7 +478,10 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
           });
           applyDisabledControlDeviceIds(nextDisabled);
         })
-        .catch((err) => log.warn('getState failed', err));
+        .catch((err) => {
+          log.warn('getState failed', err);
+          if (!disposed) retryState.current = loadState;
+        });
     };
     loadState();
     if (!initiallyStopped) void refresh();
@@ -469,6 +500,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       if (p.dataPathChangedDeviceId && p.status === latestLinkStatus) return;
       statusEventVersionRef.current += 1;
+      record();
       latestLinkStatus = p.status;
       setLinkStatus(p.status);
       if (p.status === 'stopped') {
@@ -501,11 +533,10 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
       applyDisabledControlDeviceIds(p.disabledControlDeviceIds ?? []);
     });
-    const timer = setInterval(() => {
-      if (!listBlockedByStoppedRef.current && !listBlockedByPermissionRef.current) void refresh();
-    }, POLL_INTERVAL_MS);
+    const timer = setInterval(() => void refresh(), POLL_INTERVAL_MS);
     return () => {
       disposed = true;
+      refreshGeneration.current += 1;
       mounted.current = false;
       offPresence();
       offStatus();
@@ -515,8 +546,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       offControlled();
       offControlTarget();
       clearInterval(timer);
+      retryState.current = null;
     };
-  }, [active, applyDisabledControlDeviceIds, ownerGeneration, refresh]);
+  }, [active, applyDisabledControlDeviceIds, ownerGeneration, record, refresh]);
 
   const setEnabled = useCallback(
     async (next: boolean) => {
@@ -630,6 +662,15 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     [refresh, t],
   );
 
+  const disconnect = useCallback(async (deviceId: string) => {
+    try {
+      await window.electronAPI.deviceLink.disconnectController(deviceId);
+    } catch (err) {
+      log.warn('disconnect failed', err);
+      toast.error(t('settings.devices.toast.disconnectFailed'));
+    }
+  }, [t]);
+
   const disconnectAll = useCallback(async () => {
     try {
       await window.electronAPI.deviceLink.disconnectAll();
@@ -731,7 +772,7 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     try {
       const result = await window.electronAPI.deviceLink.rejoin();
       if (result.agentNet === 'requires-approval') {
-        toast.error(t('settings.remoteControl.v2.refusedRejoinRequiresRemoval'));
+        guidance.notify('error');
       } else {
         toast.success(
           t(result.agentNet === 'failed' ? 'settings.devices.rejoin.doneWithoutAgentNet' : 'settings.devices.rejoin.done'),
@@ -739,8 +780,9 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       }
       if (mounted.current) void refresh();
     } catch (err) {
-      log.warn('rejoin failed', err);
       const code = extractIpcError(err)?.code;
+      if (code === 'AGENT_NET_REJOIN_REQUIRES_APPROVAL') return guidance.notify('error');
+      log.warn('rejoin failed', err);
       toast.error(
         t(
           code === 'NOT_FOUND'
@@ -754,9 +796,10 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
       rejoinInFlight.current = false;
       if (mounted.current) setRejoining(false);
     }
-  }, [refresh, t]);
+  }, [guidance.notify, refresh, t]);
 
   return {
+    stateKnown,
     enabled,
     linkStatus,
     connectionIssue,
@@ -766,15 +809,18 @@ export function useDeviceLinkSettings(active = true): DeviceLinkSettings {
     revokedControllers,
     disabledControlDeviceIds,
     listError,
+    listDenied,
     refreshing,
     refresh,
     setEnabled,
     rename,
     remove,
+    disconnect,
     disconnectAll,
     revoke,
     restore,
     setDeviceControlEnabled,
+    rejoinGuidance: guidance,
     rejoining,
     rejoin,
   };

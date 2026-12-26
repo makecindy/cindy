@@ -11,7 +11,9 @@ import {
   runDeviceLinkInvokeContext,
 } from '../../device-link/invoke-context.js';
 import { registerSharedProviderTrustAction } from '../../remote-agent/controller/sharedProviderTrustActions.js';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import {
+  assertPluginInstallAlwaysAllowDecisionOrigin,
   assertResolveInteractionOrigin,
   completeSharedProviderTrustDecision,
 } from '../interactionResolveOrigin.js';
@@ -83,6 +85,12 @@ describe('resolve interaction source boundary', () => {
     expect(() => fromDeviceLink({ confirmed: true }, true)).toThrow(
       '[PERMISSION_DENIED] desktop-only confirmations must be completed on the controlled Desktop',
     );
+  });
+
+  it('keeps desktop-only permission approval available to the local owner', () => {
+    const decision = { kind: 'permission', behavior: 'allow' };
+    expect(() => fromDeviceLink(decision, true)).toThrow('PERMISSION_DENIED');
+    expect(() => assertResolveInteractionOrigin(decision, true)).not.toThrow();
   });
 
   it.each([
@@ -215,5 +223,75 @@ describe('resolve interaction source boundary', () => {
     } finally {
       registered.dispose();
     }
+  });
+
+  it('guards forge plugin always-allow decisions by caller origin and pending suggestion', () => {
+    const decision = {
+      kind: 'permission' as const,
+      behavior: 'allow' as const,
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    };
+    const pendingForge = {
+      sessionId: 'session-1',
+      request: {
+        kind: 'permission' as const,
+        requestId: 'req-forge-1',
+        toolName: 'cindy.plugin.install',
+        input: { origin: 'forge' },
+        metadata: { hostOwnedConfirmation: 'plugin_install' as const },
+        suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+      } as InteractionRequest,
+    };
+    const assertTrustedLocalRenderer = vi.fn();
+
+    expect(() => assertPluginInstallAlwaysAllowDecisionOrigin({
+      decision,
+      sharedTask: true,
+      assertTrustedLocalRenderer,
+      getPending: () => pendingForge,
+    })).toThrow('PERMISSION_DENIED');
+
+    runDeviceLinkInvokeContext(
+      { controllerDeviceId: providerShareGuestPeer('share-1', 'member-1', 'guest-1'), channel: 'maker:resolve-interaction' },
+      () => {
+        expect(() => assertPluginInstallAlwaysAllowDecisionOrigin({
+          decision,
+          sharedTask: false,
+          assertTrustedLocalRenderer,
+          getPending: () => pendingForge,
+        })).toThrow('PERMISSION_DENIED');
+      },
+    );
+
+    expect(() => assertPluginInstallAlwaysAllowDecisionOrigin({
+      decision,
+      sharedTask: false,
+      assertTrustedLocalRenderer,
+      getPending: () => ({
+        ...pendingForge,
+        request: { ...pendingForge.request, suggestions: [] } as InteractionRequest,
+      }),
+    })).toThrow('INVALID_PARAMS');
+    expect(assertTrustedLocalRenderer).toHaveBeenCalledTimes(1);
+
+    expect(() => assertPluginInstallAlwaysAllowDecisionOrigin({
+      decision,
+      sharedTask: false,
+      assertTrustedLocalRenderer,
+      getPending: () => pendingForge,
+    })).not.toThrow();
+    expect(assertTrustedLocalRenderer).toHaveBeenCalledTimes(2);
+
+    runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'own-phone-1', channel: 'maker:resolve-interaction' },
+      () => {
+        expect(() => assertPluginInstallAlwaysAllowDecisionOrigin({
+          decision,
+          sharedTask: false,
+          assertTrustedLocalRenderer,
+          getPending: () => pendingForge,
+        })).not.toThrow();
+      },
+    );
   });
 });

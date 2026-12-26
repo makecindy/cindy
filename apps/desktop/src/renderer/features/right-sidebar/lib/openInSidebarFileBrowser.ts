@@ -1,6 +1,7 @@
 import { addTab, ensureHydrated, getBucket, patchTabState, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
+import { requestRevealSessionTab } from '../globalTabs';
 
 export async function openDirInSidebarFileBrowser(
   sessionId: string,
@@ -40,10 +41,18 @@ export async function openDirInSidebarFileBrowser(
   requestRightSidebarVisibility('open', { sessionId });
 }
 
+function normalizeRelFilePath(path: string): string {
+  return path
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/\/+$/, '');
+}
+
 export async function openFileInSidebarFileBrowser(
   sessionId: string,
   relFilePath: string,
-): Promise<void> {
+): Promise<boolean> {
   const routeResult = await routeSidebarCommand({
     type: 'open-file-browser',
     sessionId,
@@ -51,13 +60,20 @@ export async function openFileInSidebarFileBrowser(
     targetKind: 'file',
   });
   if (routeResult !== 'attached') {
-    if (routeResult !== 'routed') return;
+    if (routeResult !== 'routed') return routeResult === 'queued';
     requestRightSidebarVisibility('open', { sessionId });
-    return;
+    return true;
   }
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
-  const existing = bucket.tabs.find((t) => t.kind === 'file-browser');
+  const targetPath = normalizeRelFilePath(relFilePath);
+  const existing = bucket.tabs.find((t) => {
+    if (t.kind !== 'file-browser') return false;
+    const state = t.state;
+    if (typeof state !== 'object' || state === null) return false;
+    const selected = (state as Record<string, unknown>).selectedFilePath;
+    return typeof selected === 'string' && normalizeRelFilePath(selected) === targetPath;
+  });
   if (existing) {
     if (bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
@@ -72,20 +88,23 @@ export async function openFileInSidebarFileBrowser(
         revealFileNonce: nonce + 1,
       };
     });
+    requestRevealSessionTab(sessionId, existing.id);
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const tab = await addTab(sessionId, 'file-browser', {
       selectedFilePath: relFilePath,
       revealFilePath: relFilePath,
       revealFileNonce: 1,
     });
+    requestRevealSessionTab(sessionId, tab.id);
   }
   requestRightSidebarVisibility('open', { sessionId });
+  return true;
 }
 
 export async function openExternalFileInSidebarFileBrowser(
   sessionId: string,
   absFilePath: string,
-): Promise<void> {
+): Promise<boolean> {
   const routeResult = await routeSidebarCommand({
     type: 'open-file-browser',
     sessionId,
@@ -93,9 +112,9 @@ export async function openExternalFileInSidebarFileBrowser(
     targetKind: 'external-file',
   });
   if (routeResult !== 'attached') {
-    if (routeResult !== 'routed') return;
+    if (routeResult !== 'routed') return routeResult === 'queued';
     requestRightSidebarVisibility('open', { sessionId });
-    return;
+    return true;
   }
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
@@ -115,11 +134,14 @@ export async function openExternalFileInSidebarFileBrowser(
       };
     });
   } else {
-    await addTab(sessionId, 'file-browser', {
+    const tab = await addTab(sessionId, 'file-browser', {
       selectedFilePath: null,
       externalFilePath: absFilePath,
       externalFileNonce: 1,
     });
+    requestRevealSessionTab(sessionId, tab.id);
   }
+  if (existing) requestRevealSessionTab(sessionId, existing.id);
   requestRightSidebarVisibility('open', { sessionId });
+  return true;
 }

@@ -28,9 +28,9 @@ export function findSessionPrCard(snapshot: GhostCardSnapshot, sessionId: string
 }
 
 export function projectPrCard(html: string, followingLabel: string) {
-  const container = document.createElement('div');
-  container.innerHTML = html;
-  const styles = [...container.querySelectorAll('style')].map((el) => el.outerHTML).join('');
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const container = doc.body;
+  const styles = [...doc.querySelectorAll('style')].map((el) => el.outerHTML).join('');
   const gear = container.querySelector<HTMLButtonElement>(
     'button[data-ghost-action="prui:settings"]',
   );
@@ -89,12 +89,12 @@ export function projectPrCard(html: string, followingLabel: string) {
         .filter((node) => node?.nodeType === Node.TEXT_NODE && node.textContent?.trim())
         .pop()
         ?.textContent?.trim();
-      const row = document.createElement('div');
+      const row = doc.createElement('div');
       row.className = 'pr-summary-actions';
       row.style.cssText =
         'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-height:32px';
       if (state) {
-        const label = document.createElement('div');
+        const label = doc.createElement('div');
         label.style.cssText = 'padding:0 4px;font-size:13px;color:var(--text-secondary)';
         label.textContent = state;
         row.append(label);

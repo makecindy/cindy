@@ -388,4 +388,119 @@ describe('VoiceInputSection transparent default and grouped custom ASR picker', 
     const listbox = await screen.findByRole('listbox');
     expect(within(listbox).getByText('GPT Realtime Whisper (Codex)')).toBeTruthy();
   });
+
+  it('supports configuring openai-http-batch with a reused model provider without saving a duplicate API key', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    const saveCustomAsr = vi.fn(async () => true);
+    serviceModel.current = {
+      ready: true,
+      asrProfiles: [{ id: 'custom-realtime-asr', mode: 'realtime-websocket', auth: 'api-key', model: 'Custom realtime ASR' }],
+      customAsrReusableProviders: [
+        {
+          id: 'openai-api',
+          name: 'OpenAI API',
+          baseUrl: 'https://api.openai.com/v1',
+          authMethod: 'apiKey',
+          credentialConfigured: true,
+          supported: true,
+        },
+      ],
+      selection: {
+        serviceMode: 'byok',
+        asrProvider: 'custom-realtime-asr',
+        customAsr: {
+          protocol: 'openai-http-batch',
+          websocketUrl: '',
+          model: 'whisper-1',
+          providerId: 'openai-api',
+        },
+      },
+      customAsrApiKeyConfigured: false,
+      saveCustomAsr,
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    await waitFor(() => {
+      expect(screen.queryByPlaceholderText('settings.voiceInput.serviceSource.customAsr.apiKey.placeholder')).toBeNull();
+    });
+    expect(screen.getByText('settings.voiceInput.serviceSource.customAsr.providerSource.activeEndpoint')).toBeTruthy();
+    const modelInput = screen.getByPlaceholderText('settings.voiceInput.serviceSource.customAsr.model.httpPlaceholder');
+    fireEvent.change(modelInput, { target: { value: 'gpt-4o-mini-transcribe' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.customAsr.save' }));
+    await waitFor(() => {
+      expect(saveCustomAsr).toHaveBeenCalledWith(
+        {
+          protocol: 'openai-http-batch',
+          websocketUrl: '',
+          model: 'gpt-4o-mini-transcribe',
+          providerId: 'openai-api',
+        },
+        undefined,
+      );
+    });
+  });
+
+  it('validates HTTP batch URLs inline', async () => {
+    serviceModel.current = {
+      ready: true,
+      asrProfiles: [{ id: 'custom-realtime-asr', mode: 'realtime-websocket', auth: 'api-key', model: 'Custom realtime ASR' }],
+      customAsrReusableProviders: [],
+      selection: {
+        serviceMode: 'byok',
+        asrProvider: 'custom-realtime-asr',
+        customAsr: {
+          protocol: 'openai-http-batch',
+          websocketUrl: 'https://asr.example.test/v1',
+          model: 'whisper-1',
+        },
+      },
+      customAsrApiKeyConfigured: true,
+      saveCustomAsr: vi.fn(async () => true),
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const urlInput = await screen.findByPlaceholderText('settings.voiceInput.serviceSource.customAsr.httpUrl.placeholder');
+    fireEvent.change(urlInput, { target: { value: 'http://remote.example.test/v1' } });
+    expect(screen.getByRole('alert').textContent).toBe('settings.voiceInput.serviceSource.customAsr.httpUrl.invalid');
+    fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:8000/v1' } });
+    expect(screen.queryByText('settings.voiceInput.serviceSource.customAsr.httpUrl.invalid')).toBeNull();
+  });
+
+  it('shows an error when a saved reused model provider is unavailable', async () => {
+    serviceModel.current = {
+      ready: true,
+      asrProfiles: [{ id: 'custom-realtime-asr', mode: 'realtime-websocket', auth: 'api-key', model: 'Custom realtime ASR' }],
+      customAsrReusableProviders: [],
+      selection: {
+        serviceMode: 'byok',
+        asrProvider: 'custom-realtime-asr',
+        customAsr: {
+          protocol: 'openai-http-batch',
+          websocketUrl: '',
+          model: 'whisper-1',
+          providerId: 'removed-provider',
+        },
+      },
+      customAsrApiKeyConfigured: false,
+      saveCustomAsr: vi.fn(async () => true),
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        'settings.voiceInput.serviceSource.customAsr.providerSource.unavailable',
+      );
+    });
+  });
 });

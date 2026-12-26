@@ -3,10 +3,11 @@ import { Editor, type JSONContent } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
 import {
+  statPastedPath,
   upgradePastedPathsToChips,
   type PathStatKind,
   type PendingPathRange,
@@ -167,5 +168,17 @@ describe('upgradePastedPathsToChips', () => {
     await flush();
     const chips = inlineOf(editor).filter((n) => n.type === 'mentionChip');
     expect(chips).toHaveLength(2);
+  });
+});
+
+describe('attached SSH paste', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('never asks for access on paste, including a saved project root', async () => {
+    const root = '/saved';
+    const statRemotePath = vi.fn().mockRejectedValue(new Error('no selection'));
+    vi.stubGlobal('electronAPI', { hostClientMode: true, remoteSsh: { statRemotePath } });
+    expect(await statPastedPath(root, { remoteHostId: 'audit' })).toBe('missing');
+    expect(statRemotePath.mock.calls).toEqual([['audit', root]]);
   });
 });

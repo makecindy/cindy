@@ -1,5 +1,5 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
@@ -27,6 +27,8 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { TimezoneSelect } from './TimezoneSelect';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAvailableAgents } from '@/hooks/useAvailableAgents';
 import { useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
@@ -78,6 +80,7 @@ import {
   buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
+  keepsUnconfirmedSchedulePluginModel,
   missingRequiredTemplateParamLabel,
   needsBoundSessionGenerationRouteResolution,
   parsePreRunHookTimeoutMs,
@@ -90,6 +93,7 @@ import type { RunMode, ScheduleFormState } from '../hooks/useScheduleForm';
 import { BoundSessionCard } from './BoundSessionCard';
 import {
   requestPluginEnginesRefresh,
+  revalidateRemotePluginEngines,
   useDevicesPluginEngines,
   usePluginEngines,
   useRemotePluginEngines,
@@ -181,6 +185,17 @@ interface Props {
 
 const FIELD_LABEL = 'w-[4.5rem] shrink-0 text-xs leading-[1.33] text-[var(--cmd-palette-item-meta)] dark:text-[var(--settings-section-desc)]';
 
+function FrozenWhileClosed({ open, children }: { open: boolean; children: ReactNode }) {
+  const openRef = useRef(open);
+  openRef.current = open;
+  const frozenRef = useRef<ReactNode>(null);
+  if (open) frozenRef.current = children;
+  useEffect(() => () => {
+    if (!openRef.current) frozenRef.current = null;
+  }, []);
+  return open ? children : frozenRef.current;
+}
+
 export function ScheduleFormDialog({
   open,
   onOpenChange,
@@ -242,6 +257,21 @@ export function ScheduleFormDialog({
     ? (pluginEventCandidates?.find((candidate) => isGitlabPluginId(candidate.plugin)) ?? null)
     : null;
   const { form, setField, selectModelConfiguration, selectPluginEngine, selectModelGroup, setDestination, setRunMode, selectBoundSession, applyTemplateAgentFields, reset, toInput, validate } = formApi;
+  const systemTimezone = resolveSystemTimezone();
+  const activeTimezone = form.timezone.trim() || systemTimezone;
+  const timezoneRow = (
+    <div className="flex flex-wrap items-center gap-2.5">
+      <span className={FIELD_LABEL}>
+        {t('scheduler.editor.fields.timezone')}
+      </span>
+      <TimezoneSelect
+        label={t('scheduler.editor.fields.timezone')}
+        value={activeTimezone}
+        systemTimezone={systemTimezone}
+        onValueChange={(value) => setField('timezone', value)}
+      />
+    </div>
+  );
   const runMode = deriveRunMode(form);
   const isBound = hasRealBinding(form);
   const boundSessionIds = useMemo(
@@ -475,6 +505,15 @@ export function ScheduleFormDialog({
       readRemotePluginCatalogues(activeRemotePluginCatalogueKey);
     }
   }, [open, activeRemotePluginCatalogueKey, readRemotePluginCatalogues]);
+  const shareCheck = useRef<symbol | null>(null);
+  const [checkingShare, setCheckingShare] = useState(false);
+  useLayoutEffect(() => () => {
+    if (shareCheck.current) {
+      shareCheck.current = null;
+      submittingRef.current = false;
+      setCheckingShare(false);
+    }
+  }, [open, initial?.id, activeTargetDeviceId, isTargetHostOffline, form]);
   const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     const remote = remotePluginEngineChoices(
@@ -506,7 +545,8 @@ export function ScheduleFormDialog({
   const pluginEngineUnavailable = !!pluginEngineChoice
     && !hostPluginCatalogueUnknown
     && !remotePluginCatalogueUnknown
-    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers);
+    && !resolveActivePluginEngine(pluginEngineChoices, pluginEngineChoice, undefined, providers)
+    && (isRemoteHost || !keepsUnconfirmedSchedulePluginModel(initial, pluginEngineChoice, pluginEngineChoices));
   const schedulePluginEngines = useMemo(
     () => pluginEnginesAllowed && (pluginEngineChoices.length > 0 || remotePluginCatalogueKeys.length > 0 || !!pluginEngineChoice)
       ? {
@@ -775,7 +815,7 @@ export function ScheduleFormDialog({
     if (template.name) setField('name', template.name);
     if (template.prompt !== undefined) setField('prompt', template.prompt);
     if (template.cronExpr) setField('cronExpr', template.cronExpr);
-    if (template.timezone) setField('timezone', template.timezone);
+    if (template.timezone?.trim()) setField('timezone', template.timezone.trim());
     if (template.recurring !== undefined) {
       setField('recurring', template.recurring);
       setField('manual', false);
@@ -1067,7 +1107,7 @@ export function ScheduleFormDialog({
   const submitBusy = submitting || stoppingPromptVoice;
 
   const handleSubmit = async () => {
-    if (submitBusy || submittingRef.current || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)) return;
+    if (submitBusy || submittingRef.current || checkingShare || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)) return;
     submittingRef.current = true;
     let promptOverride: Partial<ScheduleFormState> | undefined;
     let voiceChangedPrompt = false;
@@ -1109,14 +1149,37 @@ export function ScheduleFormDialog({
       toast.warning(t('scheduler.editor.validation.modelUnavailable', { model: effectiveForm.model }));
       return;
     }
-    if (pluginEngineUnavailable) {
-      submittingRef.current = false;
-      toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
-      return;
-    }
     if (isTargetHostOffline) {
       submittingRef.current = false;
       toast.info(t('scheduler.devicePicker.offlineActionHint'));
+      return;
+    }
+    let unavailable = pluginEngineUnavailable;
+    if (isRemoteHost && activeTargetDeviceId && pluginEngineChoice && activeRemotePluginDeviceId
+      && isProviderShareAgentDeviceId(activeRemotePluginDeviceId)) {
+      const key = modelCatalogKey(activeRemotePluginDeviceId, activeTargetDeviceId)!;
+      const check = Symbol();
+      shareCheck.current = check;
+      setCheckingShare(true);
+      const result = await revalidateRemotePluginEngines(key, () => shareCheck.current === check);
+      if (shareCheck.current !== check) return;
+      shareCheck.current = null;
+      setCheckingShare(false);
+      if (result.kind === 'superseded') {
+        submittingRef.current = false;
+        return;
+      }
+      if (result.engines !== null) {
+        const choices = remotePluginEngineChoices(
+          [{ deviceId: activeRemotePluginDeviceId, catalogueKey: key, name: null }],
+          new Map([[key, result.engines]]), deviceDisplayName,
+        );
+        unavailable = !resolveActivePluginEngine(choices, pluginEngineChoice, undefined, providers);
+      }
+    }
+    if (unavailable) {
+      submittingRef.current = false;
+      toast.warning(t('scheduler.editor.validation.pluginEngineUnavailable'));
       return;
     }
     if (isProjectAutomationMode && projectWorkingDir) {
@@ -1229,6 +1292,8 @@ export function ScheduleFormDialog({
           )}
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
         >
+          <FrozenWhileClosed open={open}>
+            <>
           <header
             inert={promptExpanded || undefined}
             className="flex min-h-[72px] shrink-0 items-center gap-4 pt-4 pr-4 pb-3.5 pl-6"
@@ -1689,7 +1754,7 @@ export function ScheduleFormDialog({
                       aria-label={t('scheduler.editor.trigger.label')}
                       className="flex shrink-0 flex-col gap-3 border-t border-[var(--border-default)] pt-4"
                     >
-                      <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex min-h-[34px] flex-wrap items-center gap-2.5">
                         <span className={FIELD_LABEL}>
                           {t('scheduler.editor.trigger.label')}
                         </span>
@@ -1800,6 +1865,7 @@ export function ScheduleFormDialog({
                           </Popover>
                         )}
                       </div>
+                      {!eventMode && !form.manual && timezoneRow}
                       {webhookSettingsVisible && webhookReceiverReady && form.webhookPreset !== 'github-app' && form.webhookPreset !== 'plugin'
                         && form.webhookPreset !== 'gitlab-plugin' && form.webhookPreset !== 'gitlab-mr-poll'
                         && (!itemScope || (gitlabItemScope && !gitlabMrItem && form.gitlabItemNumber !== undefined))
@@ -2003,6 +2069,7 @@ export function ScheduleFormDialog({
                             onChangeSchedule={value => { setField('cronExpr', value.cronExpr); setField('intervalMs', value.intervalMs); }} />}
                         </div>
                       )}
+                      {eventMode && !form.manual && timezoneRow}
                       {eventMode && form.prEnabled && form.prUrl && isGithubPrTriggerUrl(form.prUrl)
                         && (form.prChange ?? 'any') !== 'any' && buildPreRunHook(form) && (
                         <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
@@ -2597,7 +2664,7 @@ export function ScheduleFormDialog({
               <Button
                 variant="primary"
                 size="lg"
-                loading={submitBusy}
+                loading={submitBusy || checkingShare}
                 type="button"
                 aria-label={
                   isEdit
@@ -2605,7 +2672,7 @@ export function ScheduleFormDialog({
                     : t('scheduler.editor.promptDialog.createAria')
                 }
                 onClick={() => void handleSubmit()}
-                disabled={submitBusy || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
+                disabled={submitBusy || checkingShare || isTargetHostOffline || awaitingNewModelCatalog || (maybeTeammateSchedule && !teammateModelReady)}
                 className="min-w-[68px] shrink-0"
               >
                 {submitLabel}
@@ -2648,6 +2715,8 @@ export function ScheduleFormDialog({
               </div>
             </div>
           )}
+            </>
+          </FrozenWhileClosed>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

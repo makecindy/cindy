@@ -72,3 +72,16 @@ describe('project bulk archive action', () => {
     expect(result.skippedRunning).toBe(0);
   });
 });
+
+it('excludes remote Worker entities before counting skipped tasks', () => {
+  const remote = { leadSessionId: 'lead', releasedAt: 1 };
+  const rows = [
+    session('ordinary', 'active'),
+    { ...session('proxy', 'active'), orcaRole: 'worker' as const },
+    { ...session('entity', 'active'), orcaRole: null, orcaRemoteLead: remote },
+    { ...session('remote-pin', 'active', 'project-a', '2026-07-17'), orcaRole: null, orcaRemoteLead: remote },
+  ];
+  const result = selectProjectBulkArchiveCandidates(rows, 'archive', new Set(['entity']), () => true);
+  expect(result.candidates.map(row => row.id)).toEqual(['ordinary']);
+  expect([result.skippedPinned, result.skippedRunning]).toEqual([0, 0]);
+});

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "dingtalkBot:get-state",
+  "row": "| `dingtalkBot:get-state` | invoke | contract | — | 1 | `packages/lizi-im/src/dingtalk/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

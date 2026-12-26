@@ -155,6 +155,15 @@ function displayUrl(value: string): string | undefined {
   }
 }
 
+function originOnly(value: string): string | undefined {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -310,11 +319,19 @@ export class RsbWebviewArtifacts {
   private observeSession(session: SessionLike): void {
     if (this.sessionListeners.has(session)) return;
     const listener = (...args: unknown[]) => {
+      const event = args[0] as { preventDefault?: () => void } | undefined;
       const item = args[1] as DownloadItemLike | undefined;
       const wc = args[2] as WebContents | undefined;
-      if (!item || !wc) return;
-      const capture = this.captures.get(wc);
-      if (!capture?.accepting) return;
+      if (!item) return;
+      const capture = wc ? this.captures.get(wc) : undefined;
+      if (!capture?.accepting) {
+        event?.preventDefault?.();
+        this.logger.warn('browser download cancelled: no active action is capturing downloads', {
+          fileName: safeFileName(item.getFilename()),
+          url: originOnly(item.getURL()),
+        });
+        return;
+      }
       this.trackDownload(capture, item);
     };
     session.on('will-download', listener);

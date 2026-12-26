@@ -39,6 +39,8 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
     height: adaptive?.height ?? windowDimensions.height,
   };
   const windowOverlap = adaptive?.keyboardOverlap;
+  const windowOverlapRef = useRef(windowOverlap);
+  windowOverlapRef.current = windowOverlap;
   const viewportRef = useRef({ width: viewport.width, height: viewport.height, changedAt: 0 });
   if (viewportRef.current.width !== viewport.width || viewportRef.current.height !== viewport.height) {
     viewportRef.current = { width: viewport.width, height: viewport.height, changedAt: Date.now() };
@@ -114,6 +116,7 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
       Keyboard.addListener(
         Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
         (event) => {
+          if (isForeignKeyboardEvent(event)) return;
           hiding = Platform.OS === 'ios';
           shown = false;
           update(event);
@@ -128,7 +131,7 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
       subscriptions.push(
         Keyboard.addListener('keyboardDidShow', (event) => {
           if (isForeignKeyboardEvent(event) || hiding) return;
-          if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewportRef.current)) {
+          if (isOffscreenOrEmptyKeyboardFrame(event.endCoordinates, viewportRef.current, windowOverlapRef.current)) {
             shown = false;
             update({ ...event, duration: 0 });
             return;
@@ -137,6 +140,7 @@ export function useMobileKeyboardState(enabled = true): MobileKeyboardState {
           update({ ...event, duration: 0 });
         }),
         Keyboard.addListener('keyboardDidHide', (event) => {
+          if (isForeignKeyboardEvent(event)) return;
           hiding = false;
           shown = false;
           update({ ...event, duration: 0 });

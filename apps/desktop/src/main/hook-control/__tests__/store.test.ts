@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_FEISHU_GROUP_SETTINGS } from '../../../shared/feishuGroupSettings';
+import type { SlackHookView } from '../../../shared/hookControlIpc';
+import { listOfficialFeishuGroups, setOfficialFeishuGroupSettings, type OfficialSettingsManager } from '../officialSettingsCore';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc';
 import { createSlackHookStore, HookConnectionValidationError, validateWorkspaces } from '../store';
 
@@ -65,8 +68,10 @@ describe('默认态与持久化', () => {
       xEnabled: false,
       feishuEnabled: false,
       discordEnabled: false,
+      wecomEnabled: false,
+      dingtalkEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
@@ -77,12 +82,33 @@ describe('默认态与持久化', () => {
       xBindingCache: null,
       feishuBindingCache: null,
       discordBindingCache: null,
+      wecomBindingCache: null,
+      dingtalkBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
+      wecomDefaultWorkspace: null,
+      dingtalkDefaultWorkspace: null,
     });
     expect(store.effectiveUrl()).toBe(TEST_DEFAULT_URL);
+  });
+
+  it('persists Feishu group preferences per account, app and group without altering legacy defaults', () => {
+    let account = 'account-test';
+    const store = makeStore(undefined, () => account);
+    expect(store.get().feishuGroupSettings).toBeUndefined();
+    const appA = 'cli_a000000000000001';
+    const appB = 'cli_a000000000000002';
+    const a = { requireMention: true, alwaysUseThread: false, overrides: { oc_group: 'thread' as const } };
+    const b = { requireMention: false, alwaysUseThread: true, overrides: { oc_group: 'origin' as const } };
+    store.setFeishuGroupSettings!(appA, a);
+    store.setFeishuGroupSettings!(appB, b);
+    expect(makeStore().get().feishuGroupSettings).toEqual({ [appA]: a, [appB]: b });
+    account = 'account-other';
+    expect(store.get().feishuGroupSettings).toBeUndefined();
+    account = 'account-test';
+    expect(store.get().feishuGroupSettings).toEqual({ [appA]: a, [appB]: b });
   });
 
   it('setEnabled / setWorkspaces 落盘, 重建实例仍在', () => {
@@ -92,6 +118,126 @@ describe('默认态与持久化', () => {
     const reread = makeStore().get();
     expect(reread.enabled).toBe(true);
     expect(reread.workspaces).toEqual({ xdmaker: abs });
+  });
+
+  it('remembers mentioned ordinary groups on this account and removes groups converted to topics', () => {
+    let account = 'account-test';
+    const app = 'cli_a000000000000001';
+    const openId = 'ou_alice';
+    const key = app + ':' + openId;
+    const store = makeStore(undefined, () => account);
+    const group = { chatId: 'oc_team', mentioned: true, repliedToBot: false, inThread: false, chatMode: 'group' as const };
+    store.observeFeishuGroup!(app, openId, { ...group, mentioned: false }, 'Team');
+    store.observeFeishuGroup!(app, openId, { ...group, chatMode: 'topic' }, 'Topic');
+    expect(store.get().feishuMentionedGroups).toBeUndefined();
+    store.observeFeishuGroup!(app, openId, group, 'Team');
+    store.observeFeishuGroup!(app, 'ou_bob', group, 'Bob’s team');
+    expect(makeStore().get().feishuMentionedGroups?.[key]).toEqual([{ chatId: 'oc_team', name: 'Team' }]);
+    account = 'other';
+    expect(store.get().feishuMentionedGroups).toBeUndefined();
+    account = 'account-test';
+    store.observeFeishuGroup!(app, openId, { ...group, chatMode: 'topic', mentioned: false }, 'Team');
+    expect(store.get().feishuMentionedGroups?.[key]).toEqual([]);
+    expect(store.get().feishuMentionedGroups?.[app + ':ou_bob']).toEqual([{ chatId: 'oc_team', name: 'Bob’s team' }]);
+  });
+
+  it('prunes confirmed missing groups and their overrides while preserving other bots and uncertain groups', async () => {
+    const appId = 'cli_a000000000000001';
+    const otherApp = 'cli_a000000000000002';
+    const principalId = 'ou_alice';
+    const store = makeStore();
+    const context = { mentioned: true, repliedToBot: false, inThread: false, chatMode: 'group' as const };
+    store.observeFeishuGroup!(appId, principalId, { ...context, chatId: 'oc_gone' }, 'Old group');
+    store.observeFeishuGroup!(appId, principalId, { ...context, chatId: 'oc_kept' }, 'Current group');
+    const settings = { ...DEFAULT_FEISHU_GROUP_SETTINGS, overrides: { oc_gone: 'thread' as const, oc_kept: 'origin' as const } };
+    store.setFeishuGroupSettings!(appId, settings);
+    store.setFeishuGroupSettings!(otherApp, settings);
+    const validateFeishuGroups = vi.fn(async () => ['oc_gone']);
+    const syncFeishuGroupSettings = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const manager = {
+      snapshot: () => ({ feishu: {
+        feishuGroupSettingsAvailable: true,
+        binding: { bindingId: 'binding', state: 'confirmed', scopeId: appId, principalId },
+        feishuGroupSettings: store.get().feishuGroupSettings,
+      } } as SlackHookView),
+      validateFeishuGroups, syncFeishuGroupSettings,
+    } as unknown as OfficialSettingsManager;
+
+    const result = await listOfficialFeishuGroups(store, manager, { appId }, () => {});
+    expect(validateFeishuGroups).toHaveBeenCalledWith(appId, principalId, ['oc_kept', 'oc_gone']);
+    expect(result.groups).toEqual([{ chatId: 'oc_kept', name: 'Current group' }]);
+    expect(result.hook?.feishu.feishuGroupSettings?.[appId]?.overrides).toEqual({ oc_kept: 'origin' });
+    expect(makeStore().get().feishuGroupSettings?.[otherApp]).toEqual(settings);
+    expect(syncFeishuGroupSettings).toHaveBeenCalledOnce();
+
+    validateFeishuGroups.mockRejectedValueOnce(new Error('timeout'));
+    await expect(listOfficialFeishuGroups(store, manager, { appId }, () => {})).resolves.toEqual({ groups: result.groups });
+    expect(syncFeishuGroupSettings).toHaveBeenCalledOnce();
+  });
+
+  it('aggregates and validates groups across every confirmed binding for the same store app', async () => {
+    const appId = 'cli_a000000000000001';
+    const store = makeStore();
+    const context = { mentioned: true, repliedToBot: false, inThread: false, chatMode: 'group' as const };
+    store.observeFeishuGroup!(appId, 'ou_alice', { ...context, chatId: 'oc_shared' }, 'Shared');
+    store.observeFeishuGroup!(appId, 'ou_alice', { ...context, chatId: 'oc_alice_only' }, 'Alice group');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_shared' }, 'Shared');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_bob_only' }, 'Bob group');
+    store.observeFeishuGroup!(appId, 'ou_bob', { ...context, chatId: 'oc_bob_gone' }, 'Bob gone');
+    store.setFeishuGroupSettings!(appId, {
+      ...DEFAULT_FEISHU_GROUP_SETTINGS,
+      overrides: { oc_shared: 'thread', oc_bob_only: 'origin', oc_bob_gone: 'thread' },
+    });
+    const validateFeishuGroups = vi.fn(async (_app: string, principalId: string) =>
+      principalId === 'ou_alice' ? ['oc_shared'] : ['oc_bob_gone'],
+    );
+    const syncFeishuGroupSettings = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const aliceBinding = { bindingId: 'bind-alice', state: 'confirmed', scopeId: appId, principalId: 'ou_alice' };
+    const bobBinding = { bindingId: 'bind-bob', state: 'confirmed', scopeId: appId, principalId: 'ou_bob' };
+    const manager = {
+      snapshot: () => ({ feishu: {
+        feishuGroupSettingsAvailable: true,
+        binding: aliceBinding,
+        bindings: [aliceBinding, bobBinding],
+        feishuGroupSettings: store.get().feishuGroupSettings,
+      } } as SlackHookView),
+      validateFeishuGroups, syncFeishuGroupSettings,
+    } as unknown as OfficialSettingsManager;
+
+    const result = await listOfficialFeishuGroups(store, manager, { appId }, () => {});
+    expect(validateFeishuGroups).toHaveBeenCalledWith(appId, 'ou_alice', ['oc_alice_only', 'oc_shared']);
+    expect(validateFeishuGroups).toHaveBeenCalledWith(appId, 'ou_bob', ['oc_bob_gone', 'oc_bob_only', 'oc_shared']);
+    expect(result.groups).toEqual([
+      { chatId: 'oc_alice_only', name: 'Alice group' },
+      { chatId: 'oc_bob_only', name: 'Bob group' },
+      { chatId: 'oc_shared', name: 'Shared' },
+    ]);
+    expect(result.hook?.feishu.feishuGroupSettings?.[appId]?.overrides).toEqual({
+      oc_shared: 'thread',
+      oc_bob_only: 'origin',
+    });
+    expect(syncFeishuGroupSettings).toHaveBeenCalledOnce();
+  });
+
+  it('rolls back the persisted settings when syncing to the server fails', async () => {
+    const appId = 'cli_a000000000000001';
+    const store = makeStore();
+    const synced = vi.fn(() => store.get().feishuGroupSettings?.[appId]);
+    const manager = {
+      snapshot: () => ({ feishu: {
+        feishuGroupSettingsAvailable: true, binding: { state: 'confirmed', scopeId: appId },
+      } } as SlackHookView),
+      syncFeishuGroupSettings: async () => {
+        synced();
+        return { ok: false, error: { code: 'DELIVERY_UNKNOWN', message: 'offline' } };
+      },
+    } as unknown as OfficialSettingsManager;
+
+    await expect(setOfficialFeishuGroupSettings(store, manager, {
+      appId, settings: { ...DEFAULT_FEISHU_GROUP_SETTINGS, requireMention: true },
+    }, () => {})).rejects.toThrow('offline');
+    expect(makeStore().get().feishuGroupSettings?.[appId]).toEqual(DEFAULT_FEISHU_GROUP_SETTINGS);
+    expect(synced.mock.results.map(result => result.value?.requireMention)).toEqual([true, false]);
   });
 
   it('urlOverride(手工写入配置文件的隐藏覆写位)生效; 非法值忽略', () => {
@@ -201,8 +347,10 @@ describe('旧多连接文件迁移', () => {
       xEnabled: false,
       feishuEnabled: false,
       discordEnabled: false,
+      wecomEnabled: false,
+      dingtalkEnabled: false,
       xCompanionBotId: null,
-      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null },
+      companionBotIds: { slack: null, telegram: null, feishu: null, discord: null, x: null, wecom: null, dingtalk: null },
       urlOverride: null,
       workspaces: {},
       retiredWorkspaces: {},
@@ -213,10 +361,14 @@ describe('旧多连接文件迁移', () => {
       xBindingCache: null,
       feishuBindingCache: null,
       discordBindingCache: null,
+      wecomBindingCache: null,
+      dingtalkBindingCache: null,
       xDefaultWorkspace: null,
       telegramDefaultWorkspace: null,
       feishuDefaultWorkspace: null,
       discordDefaultWorkspace: null,
+      wecomDefaultWorkspace: null,
+      dingtalkDefaultWorkspace: null,
     });
   });
 });
@@ -423,17 +575,17 @@ describe('provider 与 Cindy 账号隔离', () => {
       store.setProviderDefaultWorkspace('telegram', 'cindy');
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'cindy', xDefaultWorkspace: 'cindy', feishuDefaultWorkspace: 'cindy',
-        discordDefaultWorkspace: 'cindy',
+        discordDefaultWorkspace: 'cindy', wecomDefaultWorkspace: 'cindy', dingtalkDefaultWorkspace: 'cindy',
       });
       store.setProviderDefaultWorkspace('x', 'other');
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: 'other', xDefaultWorkspace: 'other', feishuDefaultWorkspace: 'other',
-        discordDefaultWorkspace: 'other',
+        discordDefaultWorkspace: 'other', wecomDefaultWorkspace: 'other', dingtalkDefaultWorkspace: 'other',
       });
       store.setProviderDefaultWorkspace('feishu', null);
       expect(store.get()).toMatchObject({
         telegramDefaultWorkspace: null, xDefaultWorkspace: null, feishuDefaultWorkspace: null,
-        discordDefaultWorkspace: null,
+        discordDefaultWorkspace: null, wecomDefaultWorkspace: null, dingtalkDefaultWorkspace: null,
       });
     });
 
@@ -551,7 +703,7 @@ it('persists store Feishu identities by Cindy account and preserves the legacy f
   expect(store.get().feishuBindingsCache).toEqual([rows[1]]);
 });
 
-it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
+it.each(['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const)(
   'persists the %s companion per account without touching other channels',
   (provider) => {
     let owner = 'owner-one';
@@ -560,7 +712,7 @@ it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
     const reloaded = makeStore(undefined, () => owner).get();
     expect(reloaded.companionBotIds?.[provider]).toBe('bot-one');
     expect(reloaded.xCompanionBotId).toBeNull();
-    for (const other of ['slack', 'telegram', 'feishu', 'discord'] as const) {
+    for (const other of ['slack', 'telegram', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
       if (other !== provider) expect(reloaded.companionBotIds?.[other]).toBeNull();
     }
     owner = 'owner-two';
@@ -570,6 +722,54 @@ it.each(['slack', 'telegram', 'feishu', 'discord'] as const)(
     expect(makeStore(undefined, () => owner).get().companionBotIds?.[provider]).toBeNull();
   },
 );
+
+it('persists the official WeCom switch and binding per account without touching Discord', () => {
+  let owner = 'owner-one';
+  const store = makeStore(undefined, () => owner);
+  expect(store.anyProviderEnabled()).toBe(false);
+  store.setProviderEnabled('wecom', true);
+  const binding = {
+    bindingId: 'binding-w',
+    principalId: 'member-1',
+    principalName: 'Member One',
+    scopeId: 'aib-bot-1',
+    scopeName: 'Org Bot',
+  };
+  store.setProviderBindingCache('wecom', binding);
+  expect(store.anyProviderEnabled()).toBe(true);
+  expect(makeStore(undefined, () => owner).get()).toMatchObject({
+    wecomEnabled: true,
+    wecomBindingCache: binding,
+    discordEnabled: false,
+    discordBindingCache: null,
+  });
+  owner = 'owner-two';
+  expect(store.get()).toMatchObject({ wecomEnabled: false, wecomBindingCache: null });
+});
+
+it('persists the official DingTalk switch and binding per account without touching WeCom', () => {
+  let owner = 'owner-one';
+  const store = makeStore(undefined, () => owner);
+  expect(store.anyProviderEnabled()).toBe(false);
+  store.setProviderEnabled('dingtalk', true);
+  const binding = {
+    bindingId: 'binding-d',
+    principalId: 'staff-1',
+    principalName: 'Staff One',
+    scopeId: 'official:corp-1',
+    scopeName: 'Acme',
+  };
+  store.setProviderBindingCache('dingtalk', binding);
+  expect(store.anyProviderEnabled()).toBe(true);
+  expect(makeStore(undefined, () => owner).get()).toMatchObject({
+    dingtalkEnabled: true,
+    dingtalkBindingCache: binding,
+    wecomEnabled: false,
+    wecomBindingCache: null,
+  });
+  owner = 'owner-two';
+  expect(store.get()).toMatchObject({ dingtalkEnabled: false, dingtalkBindingCache: null });
+});
 
 it('keeps X assignments made through either setter in one place', () => {
   const store = makeStore(undefined, () => 'owner-one');

@@ -1,13 +1,103 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { useRemoteMobileFavorites } from './useRemoteMobileFavorites';
 import type { MobileModelPreferences, MobileModelFavorite } from './unifiedMobileModels';
 import type { AgentKind } from '@cindy/model-providers/types';
 const agents = new Set(['claude-code', 'codex', 'pi']);
 const EMPTY_PREFERENCES: MobileModelPreferences = { favorites: [], engines: {} };
+const KEY_PREFIX = 'cindy:mobileModelPicker:v1:';
+const MAX_MEMORY_ENTRIES = 64;
+const memoryCache = new Map<string, MobileModelPreferences>();
+let memoryRevision = 0;
+const memoryListeners = new Set<() => void>();
+function notifyMemory(): void {
+  memoryRevision += 1;
+  for (const listener of memoryListeners) listener();
+}
+function subscribeMemory(listener: () => void): () => void {
+  memoryListeners.add(listener);
+  return () => { memoryListeners.delete(listener); };
+}
+const getMemoryRevision = () => memoryRevision;
+export function clearMobileModelPreferencesMemory(): void {
+  if (memoryCache.size === 0) return;
+  memoryCache.clear();
+  notifyMemory();
+}
+subscribeMobileAuthOwner(clearMobileModelPreferencesMemory);
+subscribeSelfHostedRelayRoute(clearMobileModelPreferencesMemory);
+function putMemoryCache(memKey: string, value: MobileModelPreferences): void {
+  memoryCache.delete(memKey);
+  memoryCache.set(memKey, value);
+  while (memoryCache.size > MAX_MEMORY_ENTRIES) {
+    const oldest = memoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryCache.delete(oldest);
+  }
+}
+function memoryKeyFor(storageKey: string): string | null {
+  const owner = getMobileAuthOwner();
+  if (!owner.accountKey || owner.switching) return null;
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  return `${owner.accountKey}\u0000${owner.generation}\u0000${relayKey}\u0000${relayGen}\u0000${storageKey}`;
+}
+export async function hydrateMobileModelPreferences(accountKey: string): Promise<void> {
+  if (!accountKey || typeof AsyncStorage.getAllKeys !== 'function') return;
+  const owner = getMobileAuthOwner();
+  if (owner.accountKey !== accountKey || owner.switching) return;
+  const relayGen = getSelfHostedRelayRouteGeneration();
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  let keys: readonly string[];
+  try {
+    keys = await AsyncStorage.getAllKeys();
+  } catch {
+    return;
+  }
+  if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGen) return;
+  const prefix = `${KEY_PREFIX}${accountKey}:`;
+  const matching = keys.filter((k) => k.startsWith(prefix)).slice(0, MAX_MEMORY_ENTRIES);
+  if (matching.length === 0) return;
+  const results = await Promise.all(
+    matching.map(async (storageKey): Promise<[string, MobileModelPreferences] | null> => {
+      try {
+        const raw = await AsyncStorage.getItem(storageKey);
+        if (raw === null) return null;
+        return [storageKey, sanitizeModelPreferences(JSON.parse(raw))];
+      } catch {
+        return null;
+      }
+    }),
+  );
+  if (!isMobileAuthOwnerCurrent(owner) || getSelfHostedRelayRouteGeneration() !== relayGen) return;
+  let updated = false;
+  for (const item of results) {
+    if (!item) continue;
+    const [storageKey, value] = item;
+    const memKey = `${owner.accountKey}\u0000${owner.generation}\u0000${relayKey}\u0000${relayGen}\u0000${storageKey}`;
+    if (!memoryCache.has(memKey)) {
+      putMemoryCache(memKey, value);
+      updated = true;
+    }
+  }
+  if (updated) notifyMemory();
+}
 function getAccountKey(): string {
   return getMobileAuthOwner().accountKey;
+}
+function getAuthOwnerGeneration(): number {
+  return getMobileAuthOwner().generation;
 }
 function scopeMatchesAccount(scope: string, accountId: string): boolean {
   if (!accountId) return false;
@@ -67,6 +157,17 @@ export function sanitizeModelPreferences(value: unknown): MobileModelPreferences
 export function useMobileModelPreferences(scope: string, visible = true, transient = false) {
   const remote = useRemoteMobileFavorites(scope, visible);
   const accountKey = useSyncExternalStore(subscribeMobileAuthOwner, getAccountKey, getAccountKey);
+  const ownerGeneration = useSyncExternalStore(
+    subscribeMobileAuthOwner,
+    getAuthOwnerGeneration,
+    getAuthOwnerGeneration,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  useSyncExternalStore(subscribeMemory, getMemoryRevision, getMemoryRevision);
   const accountId = getMobileAuthOwner().accountId;
   const effectiveScope = accountKey ? `${accountKey}:${scope}` : scope;
   const scopeRef = useRef(effectiveScope);
@@ -78,20 +179,36 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
   } | null>(null);
   const [localError, setLocalError] = useState<unknown>(null);
   const [draft, setDraft] = useState<{ scope: string; value: MobileModelPreferences } | null>(null);
-  const key = `cindy:mobileModelPicker:v1:${effectiveScope}`;
-  const legacyKey = `cindy:mobileModelPicker:v1:${scope}`;
+  const key = `${KEY_PREFIX}${effectiveScope}`;
+  const legacyKey = `${KEY_PREFIX}${scope}`;
   const canMigrateLegacy = !!accountKey && scopeMatchesAccount(scope, accountId);
+  const memKey = !transient ? memoryKeyFor(key) : null;
+  const memHit = memKey ? memoryCache.get(memKey) : undefined;
   useEffect(() => {
     if (transient) {
       setLocalError(null);
       return;
     }
+    if (memHit !== undefined) {
+      setLocalError(null);
+      return;
+    }
     let disposed = false;
+    const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     setLocalError(null);
     void Promise.resolve()
       .then(() => loadScopedPreferences(key, legacyKey, canMigrateLegacy))
       .then(({ value, parseError }) => {
         if (!disposed) {
+          if (
+            parseError === null
+            && memKey
+            && isMobileAuthOwnerCurrent(owner)
+            && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+          ) {
+            putMemoryCache(memKey, value);
+          }
           setLocalError(parseError);
           setState({ scope: effectiveScope, value, hydratedFromDisk: true });
         }
@@ -103,9 +220,14 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
         }
       });
     return () => { disposed = true; };
-  }, [canMigrateLegacy, effectiveScope, key, legacyKey, transient]);
-  const ready = transient || state?.scope === effectiveScope;
-  const engines = state?.scope === effectiveScope ? state.value.engines : EMPTY_PREFERENCES.engines;
+  }, [canMigrateLegacy, effectiveScope, key, legacyKey, memHit, memKey, ownerGeneration, relayGeneration, transient]);
+  const effectiveState = state?.scope === effectiveScope
+    ? state
+    : memHit !== undefined
+      ? { scope: effectiveScope, value: memHit, hydratedFromDisk: true }
+      : null;
+  const ready = transient || effectiveState !== null;
+  const engines = effectiveState ? effectiveState.value.engines : EMPTY_PREFERENCES.engines;
   return {
     ready,
     favoritesReady: remote.ready,
@@ -119,9 +241,11 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
         if (scopeRef.current === effectiveScope) setDraft({ scope: effectiveScope, value });
         return;
       }
+      const owner = getMobileAuthOwner();
+      const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
       await remote.save(value.favorites);
       if (scopeRef.current !== effectiveScope) return;
-      const currentState = state?.scope === effectiveScope ? state : null;
+      const currentState = effectiveState;
       const prevEngines = currentState?.value.engines ?? EMPTY_PREFERENCES.engines;
       const explicitResetUnhydrated = !currentState?.hydratedFromDisk && !!options?.removeEngineKey;
       if (currentState && JSON.stringify(prevEngines) === JSON.stringify(value.engines) && !explicitResetUnhydrated) return;
@@ -148,7 +272,14 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
       }
       const stored: MobileModelPreferences = { favorites: preservedFavorites, engines: nextEngines };
       await AsyncStorage.setItem(key, JSON.stringify(stored));
-      if (scopeRef.current === effectiveScope) {
+      if (
+        scopeRef.current === effectiveScope
+        && isMobileAuthOwnerCurrent(owner)
+        && getSelfHostedRelayRouteGeneration() === capturedRelayGeneration
+      ) {
+        if (memKey) {
+          putMemoryCache(memKey, stored);
+        }
         setLocalError(null);
         setState({ scope: effectiveScope, value: stored, hydratedFromDisk: true });
       }

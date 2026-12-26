@@ -144,6 +144,17 @@ export default {
       await add.click();
       await page.getByRole('textbox', { name: await ui.t('projectSettings.name'), exact: true }).waitFor();
       await ui.capture('device-create');
+      await page.getByRole('radio', { name: await ui.t('projectSettings.source_repository'), exact: true }).click();
+      const storage = page.getByRole('button', {
+        name: `${await ui.t('settings.tabs.storage')} · ${await ui.t('settings.about.storage.projectsRootTitle')}`,
+        exact: true,
+      });
+      await storage.waitFor();
+      await ui.capture('device-import');
+      await storage.click();
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      if (await page.evaluate(() => window.projectSettingsRoute) !== '/settings?tab=storage')
+        throw new Error('Repository import did not open Storage settings');
       return;
     }
     if (ui.case === 'create-conflict') {

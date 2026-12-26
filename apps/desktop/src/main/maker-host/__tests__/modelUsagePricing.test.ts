@@ -1,6 +1,13 @@
 import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
-import { captureUsagePricing, clearUsagePricing, createUsagePricingObserver, registerUsagePricing } from '../model-usage-pricing.js';
+import {
+  captureClaudeRequestStartedAt,
+  captureUsagePricing,
+  clearUsagePricing,
+  createUsagePricingObserver,
+  registerClaudeRequestStartedAt,
+  registerUsagePricing,
+} from '../model-usage-pricing.js';
 
 afterEach(() => clearUsagePricing('session'));
 const usage = { inputTokens: 30, outputTokens: 5, cacheReadTokens: 10 };
@@ -139,4 +146,24 @@ it.each([
   corruptSink.onEnd?.();
   expect(resolve({ ...usage, threadId: 'thread-corrupt' })).toBeUndefined();
   clearUsagePricing('compressed');
+});
+
+it('retains explicit dispatch requestedAt on observed usage and Claude message ids', () => {
+  const resolve = registerUsagePricing('timed', true);
+  const resolveClaude = registerClaudeRequestStartedAt('timed');
+  const dispatchedAt = Date.parse('2026-12-22T11:59:59+08:00');
+  captureUsagePricing('timed', 'standard', 'thread-1', dispatchedAt)({
+    model: 'deepseek-v4-pro',
+    usage: { prompt_tokens: 30, completion_tokens: 5, prompt_cache_hit_tokens: 10 },
+  });
+  expect(resolve({ ...usage, threadId: 'thread-1' })).toEqual({
+    priceVariant: 'standard',
+    model: 'deepseek-v4-pro',
+    requestedAt: dispatchedAt,
+  });
+
+  captureClaudeRequestStartedAt('timed', 'msg_peak_1', dispatchedAt);
+  expect(resolveClaude('msg_peak_1')).toBe(dispatchedAt);
+  expect(resolveClaude('msg_peak_1')).toBeUndefined();
+  clearUsagePricing('timed');
 });

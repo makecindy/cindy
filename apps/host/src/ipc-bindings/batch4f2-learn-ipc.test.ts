@@ -130,7 +130,7 @@ async function fixture(context: TestContext, options: { replyChannel?: string; d
     isReady: () => ready, isEnabled: () => enabled, maker: () => maker,
     listProviders: async () => ({ providers: await ports.listProviders() }),
     readGateway: () => null, readOwnerScopeKey: () => owner.dataOwnerId, readDraft: () => null,
-    listPluginEngines: () => assert.fail('unexpected plugin engine'), readModelDisableOverrides: () => undefined,
+    admitPluginEngine: ports.admitPluginEngine,
     market: ports.market, pendingHandoff: ports.pendingHandoff, insertMessage: ports.insertMessage,
     recoverInstalls: ports.recoverInstalls, sessions: { emitSessionCreated() {}, notifyPluginSessionCreated() {} },
     inputQueue: {

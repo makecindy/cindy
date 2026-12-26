@@ -9,6 +9,7 @@ import { providerShareGuestPeer } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
+import { admitMobileBoundByokSelection } from '../mobileBoundByok';
 
 import {
   applyPendingAgentSwitchIfIdle,
@@ -385,6 +386,7 @@ describe('switching a task onto a plugin engine', () => {
     { name: 'a Telegram IM task', row: { source: 'telegram' } },
     { name: 'a Feishu IM task', row: { source: 'feishu' } },
     { name: 'a collaboration lead', row: { orcaRole: 'lead' as const } },
+    { name: 'a companion collaboration lead', row: { source: 'bot', orcaRole: 'lead' as const } },
     { name: 'a collaboration worker', row: { orcaRole: 'worker' as const } },
     { name: 'a scheduler task', row: { source: 'scheduler' } },
     { name: 'a learn task', row: { source: 'learn' } },
@@ -712,6 +714,27 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
       agentKind: 'acp', agentDeviceId: 'mini', model: 'default', effort: '',
     }));
+  });
+
+  it('rejects a phone switching a task from another computer to a bound BYOK engine here', async () => {
+    const row = makeRow({ agentDeviceId: 'mini' });
+    const { deps } = makeDeps(row);
+    const assertMobileBoundByokSelection = vi.fn();
+    await expect(runDeviceLinkInvokeContext({
+      controllerDeviceId: 'phone',
+      channel: 'maker:switch-session-agent',
+      assertMobileBoundByokSelection,
+      admitMobileBoundByokSelection,
+    }, () => performSessionAgentSwitch(deps, {
+      sessionId: row.id,
+      targetAgentKind: 'acp',
+      model: 'enterprise-model',
+      providerId: `${ENGINE}@byok-enterprise-fixture`,
+      agentDeviceId: null,
+      applyNow: true,
+    }))).rejects.toThrow('[MODEL_SELECTION_UNAVAILABLE]');
+    expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
   });
 
   it('runs the chosen host, remote and shared plugins on a companion chat', async () => {

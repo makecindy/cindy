@@ -29,7 +29,7 @@ import {
 import { ScrollView, View } from "react-native";
 import { useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { radius, spacing, useTheme } from "@/theme";
+import { iconSize, iconStroke, radius, spacing, useTheme } from "@/theme";
 import type {
   SessionDetailsAction,
   SessionDetailsNativeProps,
@@ -165,7 +165,7 @@ export function SessionDetailsNativeActions({
             {actions.map((action, index) => (
               <Group key={action.testID}>
                 {index > 0 ? (
-                  <Divider modifiers={[padding({ leading: spacing.lg })]} />
+                  <Divider modifiers={[padding({ leading: spacing.lg + (action.icon ? iconSize.lg + spacing.md : 0) })]} />
                 ) : null}
                 {action.trailingAction ? (
                   <HStack
@@ -225,22 +225,26 @@ export function SessionDetailsNativeActions({
                       disabled(!!action.disabled),
                     ]}
                   >
-                    <Text
-                      modifiers={[
-                        foregroundStyle(
-                          action.danger ? colors.destructive : colors.textPrimary,
-                        ),
-                        frame({ minHeight: 48 }),
-                        frame({
-                          width: Math.max(0, width - spacing.lg * 2),
-                          alignment: "leading",
-                        }),
-                        padding({ leading: spacing.lg, trailing: spacing.lg }),
-                        contentShape(shapes.rectangle()),
-                      ]}
-                    >
-                      {action.label}
-                    </Text>
+                    <HStack spacing={spacing.md} modifiers={[
+                      frame({ minHeight: 48 }),
+                      frame({ width: Math.max(0, width - spacing.lg * 2), alignment: "leading" }),
+                      padding({ leading: spacing.lg, trailing: spacing.lg }),
+                      contentShape(shapes.rectangle()),
+                    ]}>
+                      {action.icon ? (
+                        <VStack modifiers={[frame({ width: iconSize.lg, height: iconSize.lg })]}>
+                          <RNHostView>
+                            <View pointerEvents="none" accessibilityElementsHidden>
+                              <action.icon size={iconSize.lg} strokeWidth={iconStroke.regular}
+                                color={action.danger ? colors.destructive : colors.textPrimary} />
+                            </View>
+                          </RNHostView>
+                        </VStack>
+                      ) : null}
+                      <Text modifiers={[foregroundStyle(action.danger ? colors.destructive : colors.textPrimary)]}>
+                        {action.label}
+                      </Text>
+                    </HStack>
                   </Button>
                 )}
               </Group>

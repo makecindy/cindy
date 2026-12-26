@@ -83,8 +83,8 @@ test('companion memory and collaboration settings require the original writer an
   const idle = createWave4RuntimeOwners({ ...localDbAdmission, profileDir: profile, instanceId, admission: () => admission,
     heldReason: () => null, captureDocument: () => null, maker: () => null, orca: () => null });
   const assembly = testAssemblyContext({ profileDir: profile, admission, localDbAdmission,
-    ...wireWave4BotRecords({ admission, agentGraph: { maker }, inputQueue: { refreshCompanionResources() {} },
-      hostLog: createLogger('bot-settings-test'), captureWave4: idle.capture }) });
+    ...wireWave4BotRecords({ captureMaintenance: () => null, admission, agentGraph: { maker }, inputQueue: { refreshCompanionResources() {} },
+      hostLog: createLogger('bot-settings-test'), captureWave4: idle.capture, captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }) });
   const bindings = wave4BotRecordsFamily.bind(assembly);
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const route = createHostIpcRoute({ instanceId, entries, bindings, readOwnerStamp: localDbAdmission.readOwnerStamp,
@@ -290,7 +290,7 @@ async function records(context: TestContext) {
     local: () => ({ profileDir: profile, readEffectiveBotModelChain: async () => [], validateTaskModel: async () => true,
       listMcpServers: async () => [], projectIo: {}, memory: () => null, remoteControlEnabled: () => false }),
     coordination: { listDevices: async () => [], receiveVersion: () => 0, uploadAvatar: unused },
-    supportsProjectAutomation: () => false, changed() {}, accountPreferenceChanged() {}, accountChangesResumed() {},
+    supportsProjectAutomation: () => false, changed() {}, accountPreferenceChanged() {}, peerInboxChanged() {}, accountChangesResumed() {},
     media: () => ({}), log: { warn() {}, info() {} },
   } as unknown as Parameters<typeof createHostCompanionAssembly>[0]);
   t.after(() => companion.stop());
@@ -322,8 +322,8 @@ async function records(context: TestContext) {
   t.after(owners.retire);
   assert.ok(HOST_FAMILY_ASSEMBLY.includes(wave4BotRecordsFamily));
   const assembly = testAssemblyContext({ profileDir: profile, admission: lease, localDbAdmission: authority,
-    ...wireWave4BotRecords({ admission: lease, agentGraph: null, inputQueue: { refreshCompanionResources() {} },
-      hostLog: createLogger('bot-records-test'), captureWave4: owners.capture }) });
+    ...wireWave4BotRecords({ captureMaintenance: () => null, admission: lease, agentGraph: null, inputQueue: { refreshCompanionResources() {} },
+      hostLog: createLogger('bot-records-test'), captureWave4: owners.capture, captureOfficialIm: () => null, sessionControlAdmission: undefined, telegram: null }) });
   const entries = HOST_IPC_FAMILIES['wave4-bot-records']!;
   const mismatches: string[] = [];
   t.after(() => assert.deepEqual(mismatches, []));

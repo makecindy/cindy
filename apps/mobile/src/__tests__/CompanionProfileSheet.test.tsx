@@ -3,6 +3,7 @@ import { act, createElement, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DeviceLinkError } from '@cindy/device-link';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 const h = vi.hoisted(() => ({ account: 1, view: {} as any, create: {} as any, model: {} as any, primary: {} as any, picker: {} as any, importing: null as any, importMounts: 0, read: vi.fn(), openLink: vi.fn(), invoke: vi.fn(), close: vi.fn(), closed: vi.fn(), push: vi.fn(), created: vi.fn(), deleted: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, StyleSheet: { create: (v: unknown) => v }, View: 'div', Alert: { alert: h.alert }, Image: 'img', Pressable: 'button', ScrollView: 'div', Switch: 'input', ActivityIndicator: 'progress' }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useIsFocused: () => true }));
@@ -298,6 +299,25 @@ it('keeps a dirty skill draft when deletion confirmation is canceled', async () 
   await act(async () => h.view.onConfirm(remove));
   await act(async () => h.view.onConfirm(null));
   expect(h.view.values.body).toBe('Keep my draft'); expect(h.view.dirty).toBe(true); expect(h.invoke).not.toHaveBeenCalled();
+});
+
+it('does not let a late older refresh overwrite the newer profile in the cache', async () => {
+  setMobileAuthOwner('profile-cache-owner', 'global');
+  const profile = (revision: string) => ({ resource: { ...resource, revision }, panels: [panel] });
+  let resolveSlow: (value: unknown) => void = () => {};
+  h.read.mockImplementationOnce(() => new Promise(resolve => { resolveSlow = resolve; }));
+  await render();
+  h.read.mockResolvedValueOnce(profile('v2'));
+  await act(async () => h.view.onRetry());
+  expect(h.view.data.resource.revision).toBe('v2');
+  await act(async () => resolveSlow(profile('v1')));
+  expect(h.view.data.resource.revision).toBe('v2');
+  await act(async () => root!.unmount());
+  root = undefined;
+  h.read.mockImplementation(() => new Promise(() => undefined));
+  await render();
+  expect(h.view.data.resource.revision).toBe('v2');
+  setMobileAuthOwner(null);
 });
 
 it('reopens the host link on refresh and keeps the unsaved draft', async () => {

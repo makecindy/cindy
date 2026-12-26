@@ -239,6 +239,7 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
               status={statusOverride ?? groupTeammateStatus(group, bots, islandActivity, unread > 0)}
               groupUnread={unread}
               mentioned={unread > 0 && group.serverUnread?.mentioned === true}
+              notificationMode={group.notificationMode}
               inline
             />
           </span>
@@ -248,7 +249,8 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
         <span className="absolute right-2 bottom-2 z-10 flex items-center">
           <BotNestedExpandToggle
             expanded={nestedExpanded}
-            count={nestedTasks.sidebarTasks.length}
+            count={nestedTasks.awaitingCount}
+            hasNestedTasks
             onToggle={() => onToggleNested?.(group.id, nestedExpanded)}
           />
         </span>

@@ -1,4 +1,10 @@
 import { isProviderSharePeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+import {
+  ANTIGRAVITY_HARNESS_NAME,
+  GOOGLE_GEMINI_PROVIDER_NAME,
+  isAntigravityEngine,
+} from '@cindy/maker-shared/branding';
 import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-providers';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
@@ -34,7 +40,6 @@ import {
 } from './collect.js';
 import type { MenubarRemoteDevice, MenubarSubscriptionInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
 const DEVICE_FANOUT = 3;
 export const REMOTE_RETAIN_MS = 3 * 24 * 60 * 60_000;
 
@@ -42,14 +47,19 @@ type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: 
 
 export interface RemoteSubscriptionDeps {
   nowMs: number;
+  forceRefresh?: boolean;
   listDevices(): Promise<{ devices: DeviceLinkDeviceView[] }>;
   invoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResult>;
   onError?(scope: string, error: unknown): void;
 }
 
-function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
+export function isComputerPeer(device: DeviceLinkDeviceView): boolean {
   return !device.isSelf && !isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)
-    && device.remoteControlEnabled && device.controlEnabled && !MOBILE_PLATFORMS.has(device.platform ?? '');
+    && !isMobilePlatform(device.platform);
+}
+
+function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
+  return isComputerPeer(device) && device.remoteControlEnabled && device.controlEnabled;
 }
 
 export function isRemoteQuotaDevice(device: DeviceLinkDeviceView): boolean {
@@ -98,7 +108,11 @@ async function readAccount(
   failed: string[],
 ): Promise<MenubarSubscriptionInput[] | null> {
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
-    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
+    const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+      action: 'read',
+      providerId: provider.id,
+      ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+    }]);
     if (response.ok) {
       const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {
@@ -198,6 +212,25 @@ function offersZhipuQuota(provider: ProviderView): boolean {
   return 'zhipuCodingPlanUsage' in provider && provider.zhipuCodingPlanUsage === true;
 }
 
+function isDefaultAntigravityName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === GOOGLE_GEMINI_PROVIDER_NAME.toLowerCase()
+    || lower === ANTIGRAVITY_HARNESS_NAME.toLowerCase();
+}
+
+function remotePluginEngineQuotaView(engine: PluginEngineView): {
+  engine: PluginEngineView;
+  baseBrand?: string;
+} {
+  if (engine.declaredName || !isAntigravityEngine(engine)) return { engine };
+  const trimmed = engine.name.trim();
+  if (!trimmed || isDefaultAntigravityName(trimmed)) return { engine };
+  return {
+    engine: { ...engine, declaredName: GOOGLE_GEMINI_PROVIDER_NAME },
+    baseBrand: GOOGLE_GEMINI_PROVIDER_NAME,
+  };
+}
+
 async function readDevice(
   deps: RemoteSubscriptionDeps,
   view: DeviceLinkDeviceView,
@@ -237,21 +270,30 @@ async function readDevice(
         const key = `remote:${device.id}:${engine.providerId}`;
         try {
           if (engine.accounts?.methods.length) {
-            const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: engine.providerId }]);
+            const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
+              action: 'read',
+              providerId: engine.providerId,
+              ...(deps.forceRefresh ? { forceRefresh: true } : {}),
+            }]);
             if (!response.ok) {
               if (response.error.code === 'CHANNEL_NOT_ALLOWED' || response.error.code === 'PERMISSION_DENIED') return [];
               throw new Error(response.error.message);
             }
             const pool = parseRemoteSubscriptionPool(response.result, engine.providerId, deps.nowMs);
+            const { engine: named, baseBrand } = remotePluginEngineQuotaView(engine);
             pools.push({
               deviceId: device.id,
               providerId: engine.providerId,
-              accounts: pluginEnginePoolRoutingAccounts(engine, pool, deps.nowMs, device.id),
+              accounts: pluginEnginePoolRoutingAccounts(named, pool, deps.nowMs, device.id),
             });
-            return pluginEnginePoolSources(engine, pool, deps.nowMs, device.id)
+            return pluginEnginePoolSources(named, pool, deps.nowMs, device.id, undefined, baseBrand)
               .map(source => ({ ...source, id: `remote:${device.id}:${source.id}`, device, consuming: false }));
           }
-          const response = await deps.invoke(device.id, PLUGIN_ENGINES_INVOKE.USAGE, [engine.key]);
+          const response = await deps.invoke(
+            device.id,
+            PLUGIN_ENGINES_INVOKE.USAGE,
+            deps.forceRefresh ? [engine.key, { forceRefresh: true }] : [engine.key],
+          );
           if (!response.ok) {
             if (response.error.code === 'CHANNEL_NOT_ALLOWED') return [];
             throw Object.assign(new Error(response.error.message), { code: response.error.code });

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-publisher:resolve-confirm",
+  "row": "| `plugin-publisher:resolve-confirm` | invoke | contract | — | 0 | `plugin-publisher/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

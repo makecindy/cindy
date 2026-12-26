@@ -430,4 +430,50 @@ describe('materializeSshRemoteMedia — baseDir / maxBytes 约束', () => {
     const r = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/out/big.css'), deps);
     expect(r.ok).toBe(true);
   });
+
+  it('percent-encoded bare path falls back on 404 and workdir-with-spaces containment, while rejecting encoded traversal', async () => {
+    const fetchToCache = vi.fn(async () => {
+      const p = path.join(tmpDir, 'ssh-fallback.png');
+      await writeFile(p, 'PNG');
+      return p;
+    });
+    const request = vi.fn(async (_hostId: string, method: string, params: Record<string, unknown>) => {
+      if (method === 'stat' && params.relPath === 'My%20Folder/shot.png') {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      if (method === 'stat' && params.relPath === 'My Folder/shot.png') {
+        return { type: 'file', size: 3, mtimeMs: 1 };
+      }
+      if (method === 'stat' && params.workdir === '/home/u/My Project' && params.relPath === 'shot.png') {
+        return { type: 'file', size: 3, mtimeMs: 1 };
+      }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }) as unknown as SshMediaDeps['request'];
+    const deps: SshMediaDeps = {
+      request,
+      fetchToCache: fetchToCache as unknown as SshMediaDeps['fetchToCache'],
+    };
+
+    const hit = await materializeSshRemoteMedia(origin, urlFor('/home/u/proj/My%20Folder/shot.png'), deps);
+    expect(hit.ok).toBe(true);
+    expect(hit.ok && hit.relPath).toBe('My Folder/shot.png');
+
+    const spaceWorkdirHit = await materializeSshRemoteMedia(
+      { remoteHostId: 'host-1', workdir: '/home/u/My Project' },
+      urlFor('/home/u/My%20Project/shot.png'),
+      deps,
+      { allowOutsideWorkdir: false },
+    );
+    expect(spaceWorkdirHit.ok).toBe(true);
+    expect(spaceWorkdirHit.ok && spaceWorkdirHit.relPath).toBe('shot.png');
+
+    const traversal = await materializeSshRemoteMedia(
+      origin,
+      urlFor('/home/u/proj/%2e%2e/secret.png'),
+      deps,
+      { allowOutsideWorkdir: false },
+    );
+    expect(traversal.ok).toBe(false);
+    expect(traversal.ok === false && traversal.status).toBe(404);
+  });
 });

@@ -1,10 +1,14 @@
-import { Modal, StyleSheet, View } from 'react-native';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowActionGroup } from '@/components/MobilePrimitives';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
+
+type RenameEditor = { id: number };
 
 export function RenameSessionModal({
   draft,
@@ -19,7 +23,7 @@ export function RenameSessionModal({
   draft: string;
   onCancel(): void;
   onChangeDraft(value: string): void;
-  onConfirm(): void;
+  onConfirm(title?: string): void;
   onGenerate?(): void;
   generating?: boolean;
   saving: boolean;
@@ -28,15 +32,70 @@ export function RenameSessionModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const presentation = useNativeSheetPresentation({
+    kind: 'sheet-modal',
+    name: 'rename-session',
+    visible,
+    awaitDismiss: Platform.OS === 'ios',
+  });
+  const nextEditorId = useRef(0);
+  const activeEditor = useRef<RenameEditor | null>(null);
+  const [editor, setEditor] = useState<RenameEditor | null>(null);
+  const latestDraft = useRef(draft);
+  const latestState = useRef({ generating, saving, visible });
+  useLayoutEffect(() => {
+    latestDraft.current = draft;
+    latestState.current = { generating, saving, visible };
+  });
+  useLayoutEffect(() => {
+    if (!visible) {
+      activeEditor.current = null;
+      setEditor(current => current === null ? current : null);
+      return;
+    }
+    if (activeEditor.current === null) {
+      const next = { id: ++nextEditorId.current };
+      activeEditor.current = next;
+      setEditor(next);
+    }
+  });
+  useLayoutEffect(() => () => {
+    activeEditor.current = null;
+  }, []);
+  const changeDraft = useCallback((value: string) => {
+    if (!editor || activeEditor.current !== editor) return;
+    latestDraft.current = value;
+    onChangeDraft(value);
+  }, [editor, onChangeDraft]);
+  const submit = useCallback((nativeTitle?: string) => {
+    if (!editor || activeEditor.current !== editor || !latestState.current.visible) return;
+    const title = (nativeTitle ?? latestDraft.current).trim();
+    if (!title || latestState.current.saving || latestState.current.generating) return;
+    activeEditor.current = null;
+    setEditor(null);
+    onConfirm(title);
+  }, [editor, onConfirm]);
+  const cancel = useCallback(() => {
+    if (!editor || activeEditor.current !== editor) return;
+    activeEditor.current = null;
+    setEditor(null);
+    onCancel();
+  }, [editor, onCancel]);
+  const generate = useCallback(() => {
+    if (!editor || activeEditor.current !== editor) return;
+    onGenerate?.();
+  }, [editor, onGenerate]);
   const canSave = draft.trim().length > 0 && !saving && !generating;
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
+      onShow={presentation.markShown}
+      onDismiss={Platform.OS === 'ios' ? presentation.markDismissed : undefined}
       onRequestClose={() => {
-        if (!saving) onCancel();
+        if (!latestState.current.saving) cancel();
       }}>
       <View style={styles.backdrop} testID="home.renameSession.backdrop">
         <ModalContentArea>
-        <View style={styles.card} testID="home.renameSession.modal">
+        <View key={editor ? editor.id : 'closed'} style={styles.card} testID="home.renameSession.modal">
           <View style={styles.heading}>
             <Text style={styles.title}>{t('devices.list.renameSession.title')}</Text>
             {onGenerate && <MainWindowActionButton action={{
@@ -44,7 +103,7 @@ export function RenameSessionModal({
               accessibilityLabel: t('devices.list.renameSession.aiGenerate'),
               busy: generating,
               disabled: saving || generating,
-              onPress: onGenerate,
+              onPress: generate,
               testID: 'home.renameSession.generate',
             }} />}
           </View>
@@ -52,10 +111,8 @@ export function RenameSessionModal({
             autoFocus
             editable={!saving && !generating}
             maxLength={128}
-            onChangeText={onChangeDraft}
-            onSubmitEditing={() => {
-              if (canSave) onConfirm();
-            }}
+            onChangeText={changeDraft}
+            onSubmitEditing={({ nativeEvent }) => submit(nativeEvent.text)}
             placeholder={t('devices.list.renameSession.placeholder')}
             placeholderTextColor={colors.textPlaceholder}
             returnKeyType="done"
@@ -69,7 +126,7 @@ export function RenameSessionModal({
               accessibilityLabel: t('devices.list.a11y.cancelRename'),
               disabled: saving,
               label: t('devices.common.cancel'),
-              onPress: onCancel,
+              onPress: cancel,
               testID: 'home.renameSession.cancel',
             }}
             primaryActions={[{
@@ -77,7 +134,7 @@ export function RenameSessionModal({
               busy: saving,
               disabled: !canSave,
               label: t('devices.common.save'),
-              onPress: onConfirm,
+              onPress: () => submit(),
               testID: 'home.renameSession.save',
               tone: 'primary',
             }]}

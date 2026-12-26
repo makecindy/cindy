@@ -40,6 +40,19 @@ afterEach(() => {
 });
 
 describe('ErrorBanner — Cindy AI 余额不足导流', () => {
+  it('shows that the request exceeds the available budget without offering an immediate retry', () => {
+    render(createElement(ErrorBanner, {
+      error: 'This request exceeds the available budget.',
+      errorReason: 'request_budget_exceeded',
+      agentKind: 'codex',
+      providerId: 'custom-litellm',
+      onRetry: vi.fn(),
+      retryText: 'original input',
+    }));
+    expect(screen.getByText('chat.errorBanner.requestBudgetExceeded')).toBeTruthy();
+    expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
+  });
+
   it.each(['cc', 'codex', 'pi'] as const)('explains the reported LiteLLM balance error for %s without a Cindy billing action', agentKind => {
     const error = '402: {"message":"litellm.BadRequestError: OpenAIException - Insufficient Balance", "type":"insufficient_balance_error","code":"402"}';
     const onRetry = vi.fn();
@@ -78,6 +91,44 @@ describe('ErrorBanner — Cindy AI 余额不足导流', () => {
     render(createElement(ErrorBanner, { error: '{"type":"insufficient_balance_error"}',
       providerId: 'custom', errorSourceProviderId: 'custom', onRetry: vi.fn() }));
     expect(screen.getByText('providerError.QUOTA_EXCEEDED')).toBeTruthy();
+  });
+
+  it.each([
+    '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.',
+    '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.',
+    '[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached: the available accounts for this model have reached their usage limit',
+  ])('共享的远端用量上限不挂 Cindy AI 余额入口: %s', error => {
+    render(
+      createElement(ErrorBanner, {
+        error,
+        onRetry: vi.fn(),
+        retryText: 'original input',
+        agentKind: 'cc',
+        providerId: 'xd',
+        errorSourceProviderId: 'xd',
+        onViewBalance: vi.fn(),
+      }),
+    );
+
+    expect(screen.queryByText('chat.errorBanner.gatewayQuotaExhausted')).toBeNull();
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+  });
+
+  it('供应电脑的 30 天用量上限不给「查看余额」，也不给重试', () => {
+    render(
+      createElement(ErrorBanner, {
+        error: '[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.',
+        onRetry: vi.fn(),
+        retryText: 'original input',
+        agentKind: 'cc',
+        providerId: 'xd',
+        errorSourceProviderId: 'xd',
+        onViewBalance: vi.fn(),
+      }),
+    );
+
+    expect(screen.queryByTitle('chat.errorBanner.viewBalanceTitle')).toBeNull();
+    expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
   });
 
   it('余额不足不隐藏 Retry —— 充值后原样重试就该成功', () => {

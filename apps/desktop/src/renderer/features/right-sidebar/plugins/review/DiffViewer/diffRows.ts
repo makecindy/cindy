@@ -244,21 +244,6 @@ function buildSplitRowsForHunk(hunk: Hunk): SplitDiffRow[] {
   return rows;
 }
 
-export function buildPairedChangedLinesForHunk(hunk: Hunk): PairedChangedLines[] {
-  const pairs: PairedChangedLines[] = [];
-  let i = 0;
-  while (i < hunk.lines.length) {
-    if (hunk.lines[i].type === 'context') {
-      i += 1;
-      continue;
-    }
-    const changedRun = collectChangedRun(hunk, i);
-    pairs.push(...changedRun.pairs);
-    i = changedRun.nextIndex;
-  }
-  return pairs;
-}
-
 function collectChangedRun(
   hunk: Hunk,
   startIndex: number,

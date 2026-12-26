@@ -69,7 +69,20 @@ function assetTarget(id: unknown, kind: Kind): { id: OfficialWallpaper; key: str
 
 function hostWriter(profile: string, source: Extract<Source, { mode: 'host' }>): Writer {
   const cache = createBlobStore({ getUserDataDir: () => profile, pinnedMaintenance: true });
-  const settings = createWallpaperSettingsOwner(profile, source.appearance, cache.blobUrl);
+  const recycle = async (keepUrls: string[], check?: Check) => {
+    const keep = new Set(keepUrls.map(url => cache.parseClientWallpaperUrl(url)?.hash).filter(Boolean));
+    for (const ext of ['.webp', '.mp4'] as const) {
+      check?.();
+      for (const entry of (await cache.listBlobFiles('client-wallpaper')).entries) {
+        if (entry.ext === ext && !keep.has(entry.hash)) await cache.deleteBlobFile(entry.hash, entry.ext, 'client-wallpaper', check);
+      }
+    }
+    check?.();
+    await cache.cleanupTmpFiles(24 * 60 * 60 * 1000, 'client-wallpaper', check);
+  };
+  const settings = createWallpaperSettingsOwner(profile, source.appearance, cache.blobUrl, {
+    writeBlob: input => cache.writeBlob({ ...input, scope: 'client-wallpaper' }), recycle,
+  });
   const download = createDownloader();
   const lock = createProfileWallpaperLock(() => profile);
   const temp = realpathSync.native(source.temp);
@@ -297,7 +310,7 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
         check();
         const result = await writer.companion(action, key, raw, check, deliver);
         deliver();
-        return action === 'delete-entry' ? undefined : result;
+        return result;
       },
       async remove() {
         check();
@@ -305,6 +318,10 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
         deliver();
         return result;
       },
+      async importGlobal(payload: unknown) { check(); const r = await writer.importGlobal(payload, check, deliver); deliver(); return r; },
+      async importCompanion(key: unknown, payload: unknown) { check(); const r = await writer.importCompanion(key, payload, check, deliver); deliver(); return r; },
+      async resetFields(fields: unknown) { check(); const r = await writer.resetFields(fields, check, deliver); deliver(); return r; },
+      async selectTheme(payload: unknown) { check(); const r = await writer.selectTheme(payload, check, deliver); deliver(); return r; },
       references() {
         deliver();
         const result = writer.references();
@@ -323,6 +340,7 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
   function close() {
     if (closed) return;
     closed = true;
+    if (source.mode === 'host') source.appearance.setThemeProjection?.(undefined);
     writers.delete(physical);
   }
   return { capture, close };

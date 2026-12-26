@@ -91,6 +91,7 @@ export interface MetadataContinuityScope {
   joinPending?: boolean;
   freshForMs?: number;
   waitForRefresh?: true;
+  revision?: number;
 }
 
 export interface MetadataContinuityResult<T> {
@@ -100,8 +101,9 @@ export interface MetadataContinuityResult<T> {
 }
 
 interface Entry {
-  snapshot?: { json: string; wallUntil: number; monoUntil: number; storedWall: number; storedMono: number };
+  snapshot?: { json: string; wallUntil: number; monoUntil: number; storedWall: number; storedMono: number; revision?: number };
   flight?: Promise<MetadataContinuityResult<unknown>>;
+  flightRevision?: number;
 }
 
 const SNAPSHOT_CHARACTER_BUDGET = 8 * 1024 * 1024;
@@ -135,7 +137,7 @@ export class MetadataContinuityReader {
     requireCurrent();
     const key = this.id(scope, resource);
     let entry = this.entries.get(key);
-    if (entry?.flight && scope.joinPending === false) {
+    if (entry?.flight && (scope.joinPending === false || entry.flightRevision !== scope.revision)) {
       entry = { snapshot: entry.snapshot };
       this.entries.set(key, entry);
     }
@@ -172,7 +174,8 @@ export class MetadataContinuityReader {
     if (snapshot && !scope.signalingAvailable()) return snapshot;
     const freshForMs = scope.freshForMs ?? 0;
     const stored = currentEntry.snapshot;
-    if (snapshot && stored && freshForMs > 0) {
+    const unchecked = stored !== undefined && stored.revision !== scope.revision;
+    if (snapshot && stored && freshForMs > 0 && !unchecked) {
       const age = Math.max(this.wall() - stored.storedWall, this.mono() - stored.storedMono);
       if (age >= 0 && age < freshForMs) return { ...snapshot, stale: false };
     }
@@ -201,7 +204,7 @@ export class MetadataContinuityReader {
               if (!other.flight) this.entries.delete(otherKey);
             }
             currentEntry.snapshot = { json, wallUntil: wall + lifetime, monoUntil: mono + lifetime,
-              storedWall: wall, storedMono: mono };
+              storedWall: wall, storedMono: mono, revision: scope.revision };
           } else delete currentEntry.snapshot;
         }
         return { value, stale: false, remainingMs: Math.max(0, remainingMs) };
@@ -218,11 +221,12 @@ export class MetadataContinuityReader {
         if (currentEntry.flight === flight) delete currentEntry.flight;
       });
       currentEntry.flight = flight;
+      currentEntry.flightRevision = scope.revision;
       try { void Promise.resolve(request()).then(resolveRequest, rejectRequest); }
       catch (error) { rejectRequest(error); }
     }
     const flight = currentEntry.flight as Promise<MetadataContinuityResult<T>>;
-    if (!snapshot || scope.waitForRefresh) return flight;
+    if (!snapshot || scope.waitForRefresh || (freshForMs > 0 && unchecked)) return flight;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const fallback = new Promise<MetadataContinuityResult<T>>((resolve, reject) => {
       timer = setTimeout(() => {

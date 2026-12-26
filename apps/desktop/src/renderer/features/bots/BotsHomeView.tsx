@@ -7,6 +7,7 @@ import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { PARTNER_TASK_DONE_VISIT_PARAM } from './companionChatTarget';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -258,6 +259,7 @@ export function BotSettings({
   const botIdentityRef = useRef(bot.id);
   const reconciledBotRef = useRef(bot);
   const savingProfileRef = useRef(false);
+  const confirmedRemoteAvatarRef = useRef<Pick<BotProfile, 'avatar' | 'avatarColor'> | null>(null);
   const saveOwner = useRef(getDataOwnerGeneration()).current;
   const savedSettingsRef = useRef(
     normalizeBotSettingsPayload(
@@ -279,13 +281,17 @@ export function BotSettings({
       if (!isDataOwnerIdCurrent(saveOwner)) throw new Error('Settings owner changed');
       const operationOwner = getDataOwnerGeneration();
       savingProfileRef.current = true;
+      const avatarBeforeSave = confirmedRemoteAvatarRef.current;
       try {
         await target.profile.update(bot.id, {
           ...botSettingsChanges(savedSettingsRef.current, payload, true, modelSelection),
           ...(modelSelection ? { acceptModelSelection: true } : {}),
         });
         if (!isDataOwnerGenerationCurrent(operationOwner)) throw new Error('Settings owner changed');
-        savedSettingsRef.current = payload;
+        const confirmedAvatar = confirmedRemoteAvatarRef.current;
+        savedSettingsRef.current = confirmedAvatar && confirmedAvatar !== avatarBeforeSave
+          ? { ...payload, ...confirmedAvatar }
+          : payload;
       } finally {
         savingProfileRef.current = false;
       }
@@ -463,17 +469,23 @@ export function BotSettings({
   }
 
   const handleChooseAvatar = async (portrait: string) => {
-    if (avatarInFlight.current) return;
+    if (avatarInFlight.current || !isDataOwnerIdCurrent(saveOwner)) return;
+    const operationOwner = getDataOwnerGeneration();
     avatarInFlight.current = true;
     setAvatarBusy(true);
     setAvatarError(false);
     try {
       await autosave.flush();
-      if (autosave.isDirty()) return;
+      if (!isDataOwnerGenerationCurrent(operationOwner) || autosave.isDirty()) return;
       const next = isLiveBlackCatAvatar(portrait)
         ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
         : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
-      if (!next) return;
+      if (!next || !isDataOwnerGenerationCurrent(operationOwner)) return;
+      if (isRemote) {
+        const confirmedAvatar = { avatar: next.avatar, avatarColor: next.avatarColor };
+        confirmedRemoteAvatarRef.current = confirmedAvatar;
+        savedSettingsRef.current = { ...savedSettingsRef.current, ...confirmedAvatar };
+      }
       setAvatar(next.avatar);
       setAvatarColor(next.avatarColor);
     } catch {
@@ -487,6 +499,7 @@ export function BotSettings({
   const avatarPicker = (
     <BotPortraitPicker
       allowLiveAvatar
+      allowAnimatedUpload={!isRemote}
       value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}
@@ -917,6 +930,15 @@ export function BotsHomeView() {
   const location = useLocation();
   const locationStateRef = useRef(location.state);
   locationStateRef.current = location.state;
+  const locationSearchRef = useRef(location.search);
+  locationSearchRef.current = location.search;
+  const canonicalTarget = useCallback((id: string, canonicalId: string) => {
+    const route = `/bots/${id}/session/${canonicalId}`;
+    const value = new URLSearchParams(locationSearchRef.current).get(PARTNER_TASK_DONE_VISIT_PARAM);
+    if (value === null) return route;
+    const query = new URLSearchParams({ [PARTNER_TASK_DONE_VISIT_PARAM]: value });
+    return `${route}?${query}`;
+  }, []);
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
@@ -1115,7 +1137,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1125,7 +1147,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1135,7 +1157,7 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+            navigate(canonicalTarget(selectedBot.id, session.id), {
               replace: true,
               ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
             });
@@ -1149,7 +1171,7 @@ export function BotsHomeView() {
           );
           if (!cancelled) {
             setIsCreatingSession(false);
-            if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+            if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
           }
         });
       return () => {
@@ -1165,7 +1187,7 @@ export function BotsHomeView() {
     void createCanonicalSession(latestBot())
       .then((session) => {
         if (cancelled) return;
-        navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+        navigate(canonicalTarget(selectedBot.id, session.id), { replace: true });
       })
       .catch(() => {
         if (cancelled) return;
@@ -1185,6 +1207,7 @@ export function BotsHomeView() {
     };
   }, [
     addRequested,
+    canonicalTarget,
     createCanonicalSession,
     selectedBotId,
     selectedBotStatus,

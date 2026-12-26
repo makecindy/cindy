@@ -27,63 +27,24 @@ import { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } fr
 export { MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX, isMobileSourceRouteProviderId } from './pluginEngineIdentity';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
 
-export interface HostSourceRouteMember {
-  providerId: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  sameModelsOnly?: boolean;
-}
-
-export interface HostSourceRoute {
-  id: string;
-  name: string;
-  customName?: boolean;
-  hidden?: boolean;
-  sources: HostSourceRouteMember[];
-}
-
-export interface HostExpandedCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-}
-
-export interface HostUserRouteCandidate {
-  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
-  providerId: string;
-  model: string;
-  agentDeviceId?: string;
-  accountId?: string;
-  off?: boolean;
-  mergedRouteId?: string;
-  mergedModel?: string;
-}
-
-export interface HostUserRoute {
-  id: string;
-  name: string;
-  candidates: HostUserRouteCandidate[];
-}
-
-export interface HostExpandedRoute {
-  id: string;
-  name: string;
-  hidden?: boolean;
-  shown?: boolean;
-  parent: { id: string; name: string; model?: string };
-  candidates: HostExpandedCandidate[];
-}
-
-export interface HostModelGroupsPayload {
-  groups: CompanionModelGroup[];
-  sourceRoutes: HostSourceRoute[];
-  expandedRoutes: HostExpandedRoute[];
-  userRoutes?: HostUserRoute[];
-}
+import type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
+export type {
+  HostExpandedCandidate,
+  HostExpandedRoute,
+  HostModelGroupsPayload,
+  HostSourceRoute,
+  HostSourceRouteMember,
+  HostUserRoute,
+  HostUserRouteCandidate,
+} from './coldStartProjectionTypes';
 
 const rec = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;

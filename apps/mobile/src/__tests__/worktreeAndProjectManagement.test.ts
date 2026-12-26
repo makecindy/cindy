@@ -91,6 +91,8 @@ describe('worktreeRestoreBannerModel', () => {
     expect(worktreeRestoreFailureI18nKey('no-worktree')).toBe('session.worktreeRestore.failures.noWorktree');
     expect(worktreeRestoreFailureI18nKey('git-error')).toBe('session.worktreeRestore.failures.gitError');
     expect(worktreeRestoreFailureI18nKey('references-unverified')).toBe('session.worktreeRestore.failures.referencesUnverified');
+    expect(worktreeRestoreFailureI18nKey('in-use')).toBe('session.worktreeRestore.failures.inUse');
+    expect(worktreeRestoreFailureI18nKey('state-changed')).toBe('session.worktreeRestore.failures.stateChanged');
     expect(worktreeRestoreFailureI18nKey(undefined)).toBe('session.worktreeRestore.failures.unknown');
   });
 });

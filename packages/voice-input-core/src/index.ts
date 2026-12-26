@@ -1,5 +1,7 @@
 export * from './types';
 export * from './BufferedAsrProvider';
+export * from './HybridAsrProvider';
+export * from './spokenLocale';
 export * from './SpeakerGate';
 export * from './speakerEnrollment';
 export * from './speakerModels';

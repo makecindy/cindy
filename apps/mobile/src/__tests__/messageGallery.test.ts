@@ -314,6 +314,23 @@ describe('message gallery', () => {
     });
   });
 
+  it('includes percent-encoded workspace images in gallery while excluding traversal payloads', () => {
+    const workdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    const encoded = '/Users/demo/Library/Application%20Support/Cindy/workspace/out/preview.png';
+    const literal = `${workdir}/report%20final.png`;
+    const escape = '/Users/demo/Library/Application%20Support/Cindy/workspace/%2e%2e/secret.png';
+    const gallery = collectMobileMessageGalleryImages([
+      messageItem('m-pct', {
+        body: `![encoded](${encoded})\n\n![literal](<${literal}>)\n\n![escape](${escape})`,
+      }),
+    ], workdir);
+    expect(gallery).toHaveLength(2);
+    expect(new URL(gallery[0].url).searchParams.get('path')).toBe(encoded);
+    expect(new URL(gallery[0].url).searchParams.get('baseDir')).toBe(workdir);
+    expect(new URL(gallery[1].url).searchParams.get('path')).toBe(literal);
+    expect(new URL(gallery[1].url).searchParams.get('baseDir')).toBe(workdir);
+  });
+
   it('versions local markdown image urls by message so later references bypass stale media cache', () => {
     const gallery = collectMobileMessageGalleryImages([
       messageItem('m1', { body: '![构建图](artifacts/plot.png)' }),
@@ -699,4 +716,25 @@ describe('message attachment collection', () => {
     expect(result).toHaveLength(3);
     expect(result.map((payload) => payload.kind === 'file' ? payload.title : payload.kind === 'media' ? payload.media.url : payload.kind)).toEqual(['file:///photo.png', 'report.pdf', 'clip.mp4']);
   });
+});
+
+it('pages the media block actually tapped, including mixed tool results and files', () => {
+  const row = messageItem('tool', { media: [
+    { kind: 'image', url: 'xdt-image://A', previewable: false },
+    { kind: 'video', url: 'xdt-video://B', previewable: false },
+  ], files: [{ title: 'report.pdf', url: 'xdt-file://report' }] });
+  if (row.type !== 'message') throw new Error('missing fixture');
+  const tools = { type: 'tool_media' as const, key: 'outputs', tools: [row.message, row.message] };
+  expect(collectMobileMessageGalleryImages([tools]).map(item => item.url)).toEqual(['xdt-image://A', 'xdt-video://B']);
+  expect(collectMobileMessageAttachmentPayloads(tools).map(item => item.kind)).toEqual(['file', 'media', 'media']);
+});
+
+it('uses the visible media of a rich answer in order and excludes other messages and repeated URLs', () => {
+  const a = { kind: 'image' as const, url: 'https://example.invalid/a.png', previewable: true };
+  const b = { kind: 'video' as const, url: 'https://example.invalid/b.mp4', previewable: true };
+  const payload = { ...buildMediaPayload(b, 'clip'), galleryMedia: [a, b, a] };
+  const other = collectMobileMessageGalleryImages([messageItem('other', { media: [{ ...a, url: 'https://example.invalid/c.png' }] })]);
+  const pages = lightboxImagesForPayload(other, payload);
+  expect(pages.map(page => page.url)).toEqual([a.url, b.url]);
+  expect(galleryImageIndexForPayload(pages, payload)).toBe(1);
 });

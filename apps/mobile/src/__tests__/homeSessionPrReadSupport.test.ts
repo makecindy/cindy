@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
@@ -18,6 +19,7 @@ import {
   expireHomeSessionPr,
   guardPrReads,
   homeSessionPrCacheKey,
+  hydrateHomeSessionPr,
   loadHomeSessionPr,
   prReadLinkGeneration,
   readHomeSessionPr,
@@ -50,6 +52,48 @@ function refusal(channel: string): Error {
 
 afterEach(() => {
   __testing.reset();
+});
+
+it('updates loaded and hydrated PR rows in their scope without reparsing resident keys', async () => {
+  const scope = 'account:"first"';
+  const deviceId = 'device:near';
+  const otherScope = 'account:second';
+  const otherDevice = 'device:far';
+  const related = homeSessionPrCacheKey(scope, deviceId, 'hydrated', true);
+  const single = homeSessionPrCacheKey(scope, deviceId, 'visible');
+  const fallback = homeSessionPrCacheKey(scope, otherDevice, 'visible');
+  const strip = homeSessionPrCacheKey(scope, deviceId, 'visible') + ':strip';
+  const other = homeSessionPrCacheKey(otherScope, deviceId, 'visible');
+  const opaque = 'legacy-opaque-key';
+  const keys = new Set([single, fallback, other, opaque, related.slice(0, -':related'.length)]);
+  const before = { ref, status: null };
+  const readStorage = vi.spyOn(AsyncStorage, 'getItem').mockResolvedValueOnce(JSON.stringify({
+    version: 1,
+    rows: [{ deviceId, sessionId: 'hydrated', related: true, value: before }],
+  }));
+  try {
+    await hydrateHomeSessionPr(scope, 'the-user');
+    for (const key of [single, fallback, strip, other, opaque]) {
+      refreshHomeSessionPr(key, async () => before, { now: 1 });
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const status: PrStatusResult = { ...ref, ok: true, status: 'open', title: 'Reviewed',
+        htmlUrl: ref.url, branch: 'main', unresolvedCount: 2, observedAt: 50 };
+      expect(applyHomeSessionPrStatus(scope, deviceId, status, { source: 'card' })).toBe(true);
+      for (const key of [related, single, strip]) {
+        expect(readHomeSessionPr(key)?.status).toMatchObject({ title: 'Reviewed', observedAt: 50 });
+      }
+      for (const key of [other, fallback, opaque]) expect(readHomeSessionPr(key)?.status).toBeNull();
+      expect(parseSpy.mock.calls.filter(([raw]) => keys.has(raw))).toHaveLength(0);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  } finally {
+    readStorage.mockRestore();
+  }
 });
 
 describe('home row PR reads from a computer that does not offer them', () => {
@@ -752,5 +796,59 @@ describe('PR status synchronization, push updates and periodic refresh clock', (
     expect(acceptMobilePrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 2 }, 'u1')).toBe(true);
     resetMobilePrPushOwnerFence('mac');
     expect(acceptMobilePrPushOwnerStamp('mac', { dataOwnerId: 'u1', ownerGeneration: 1 }, 'u1')).toBe(true);
+  });
+
+  it('bounds truncated fallback reads, skips hidden rows and reuses only the size hint across relinks', async () => {
+    const batch = Array.from({ length: 2_000 }, () => ref);
+    let visible = true;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const remote = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === 'git-context:pr-refs:list-all') return batch;
+      await wait;
+      return [];
+    });
+    const invoke = guardPrReads(remote as never, () => 'gen-big');
+    const read = (session: string, generation: string) => loadHomeSessionPr(
+      invoke, 'large-pc', session, null, false, false, false,
+      { batchGenerationKey: generation, shouldContinue: () => visible },
+    );
+    const requests = Array.from({ length: 17 }, (_, i) => read('s' + i, 'gen-big'));
+    await vi.waitFor(() => expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2));
+    visible = false;
+    release();
+    await Promise.all(requests);
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(2);
+    expect(requests[16].isCancelled()).toBe(true);
+    visible = true;
+    await read('s16', 'gen-reconnected');
+    expect(remote.mock.calls.filter(([, c]) => c === REFS)).toHaveLength(3);
+    expect(remote.mock.calls.filter(([, c]) => c === 'git-context:pr-refs:list-all')).toHaveLength(1);
+  });
+
+  it('caches truncated list-all responses past 10s so large hosts do not re-download 2000 rows every 10s', async () => {
+    vi.useFakeTimers();
+    try {
+      const truncatedBatch = Array.from({ length: 2_000 }, (_, i) => ({
+        ...ref,
+        id: `other-${i}`,
+        sessionId: `other-${i}`,
+        prNumber: i + 100,
+        lastSeenAt: 1,
+      }));
+      const remote = vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'git-context:pr-refs:list-all') return truncatedBatch;
+        if (channel === REFS) return [];
+        return [];
+      });
+      const invoke = guardPrReads(remote as never, () => 'gen-trunc-ttl');
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-1', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      vi.advanceTimersByTime(60_000);
+      await loadHomeSessionPr(invoke, 'big-mac-ttl', 's-2', null, false, false, false, { batchGenerationKey: 'gen-trunc-ttl' });
+      expect(remote.mock.calls.filter(([, ch]) => ch === 'git-context:pr-refs:list-all')).toHaveLength(1);
+      expect(remote.mock.calls.filter(([, ch]) => ch === REFS)).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

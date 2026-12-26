@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentProps } from 'react';
 import { DEFAULT_AUTO_UPDATE_WINDOW_DURATION_HOURS } from '@cindy/device-link';
 import {
   Button,
@@ -54,6 +54,12 @@ export function DeviceInformationNativeList({
   subtitle,
   statusText,
   power,
+  remoteControl,
+  remoteControlFooter,
+  powerActions,
+  powerActionsTitle,
+  powerActionsFooter,
+  powerActionsPlacement = 'bottom',
   onOpenRemoteTerminal,
   onImportSessions,
   onOpenProviderShares,
@@ -169,6 +175,20 @@ export function DeviceInformationNativeList({
   ) : updateFootnotes.length > 0 ? (
     <Text testID="deviceInformation.peerUpdate.feedback">{updateFootnotes.join('\n')}</Text>
   ) : undefined;
+  const powerActionsSection = powerActions || powerActionsFooter ? (
+    <Section
+      footer={powerActionsFooter ? (
+        <Text testID="deviceInformation.power.feedback">{powerActionsFooter}</Text>
+      ) : undefined}
+      title={powerActionsTitle ?? t('devices.management.wol.powerSectionTitle')}
+    >
+      {powerActions ? (
+        <VStack modifiers={clearRow}>
+          <RNHostView matchContents={{ vertical: true }}>{powerActions}</RNHostView>
+        </VStack>
+      ) : null}
+    </Section>
+  ) : null;
 
   return (
     <Host style={{ flex: 1, backgroundColor: colors.surface }} colorScheme={mode}>
@@ -197,7 +217,7 @@ export function DeviceInformationNativeList({
                 {subtitle}
               </Text>
               <HStack spacing={spacing.sm} alignment="center">
-                <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
+                <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(2)]}>
                   {statusText}
                 </Text>
                 {power ? (
@@ -227,13 +247,13 @@ export function DeviceInformationNativeList({
                 {updateEntry?.kind !== 'updating' && !update.submitting ? (
                   showingChecking ? (
                     <ProgressView modifiers={[controlSize('small'), frame({ width: 44, height: 28 })]} />
-                  ) : (
+                  ) : update.onCheckAgain ? (
                     <Button
                       label={updateIssue ? t('devices.management.retry') : t('devices.management.liveStatus.refreshShort')}
                       systemImage="arrow.clockwise"
                       onPress={() => {
                         setPolicyFailed(false);
-                        update.onCheckAgain();
+                        update.onCheckAgain?.();
                       }}
                       modifiers={[
                         buttonStyle('borderless'),
@@ -245,7 +265,7 @@ export function DeviceInformationNativeList({
                       ]}
                       testID="deviceInformation.peerUpdate.checkAgain"
                     />
-                  )
+                  ) : null
                 ) : null}
               </HStack>
             )}
@@ -328,37 +348,24 @@ export function DeviceInformationNativeList({
           </Section>
         ) : null}
 
-        {liveStatus ? (
+        {remoteControl ? (
           <Section
-            header={(
-              <HStack alignment="center">
-                <Text>{t('devices.management.liveStatus.sectionTitle')}</Text>
-                <Spacer />
-                {liveStatus.canRefresh ? (
-                  liveStatus.refreshing ? (
-                    <ProgressView modifiers={[controlSize('small'), frame({ width: 44, height: 28 })]} />
-                  ) : (
-                    <Button
-                      label={t('devices.management.liveStatus.refreshShort')}
-                      systemImage="arrow.clockwise"
-                      onPress={liveStatus.onRefresh}
-                      modifiers={[
-                        buttonStyle('borderless'),
-                        controlSize('small'),
-                        tint(colors.textSecondary),
-                        font({ textStyle: 'footnote', weight: 'medium' }),
-                        frame({ minHeight: 28 }),
-                        accessibilityLabel(t('devices.management.liveStatus.refreshA11y')),
-                      ]}
-                      testID="deviceInformation.liveStatus.refresh"
-                    />
-                  )
-                ) : null}
-              </HStack>
-            )}
+            footer={remoteControlFooter ? (
+              <Text testID="deviceInformation.control.feedback">{remoteControlFooter}</Text>
+            ) : undefined}
           >
             <VStack modifiers={clearRow}>
-              <RNHostView matchContents={{ vertical: true }}>{liveStatus.content}</RNHostView>
+              <RNHostView matchContents={{ vertical: true }}>{remoteControl}</RNHostView>
+            </VStack>
+          </Section>
+        ) : null}
+
+        {powerActionsPlacement === 'top' ? powerActionsSection : null}
+
+        {liveStatus ? (
+          <Section title={t('devices.management.liveStatus.sectionTitle')}>
+            <VStack modifiers={clearRow}>
+              <RNHostView matchContents={{ vertical: true }}>{liveStatus}</RNHostView>
             </VStack>
           </Section>
         ) : null}
@@ -380,63 +387,152 @@ export function DeviceInformationNativeList({
           ))}
         </Section>
 
-        <Section title={t('devices.management.manageSection')}>
-          {onOpenRemoteTerminal ? (
-            <Button
-              label={t('remoteTerminal.title')}
-              onPress={onOpenRemoteTerminal}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.remoteTerminal"
-            />
-          ) : null}
-          {onImportSessions ? (
-            <Button
-              label={t('devices.sessionImport.entry')}
-              onPress={onImportSessions}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.sessionImport"
-            />
-          ) : null}
-          {onOpenProviderShares ? (
-            <Button
-              label={t('providerShare.manage.list.title')}
-              onPress={onOpenProviderShares}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.providerShares"
-            />
-          ) : null}
-          {onOpenMcpServers ? (
-            <Button
-              label={t('settings.mcp.title')}
-              onPress={onOpenMcpServers}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
-              testID="deviceInformation.mcpServers"
-            />
-          ) : null}
+        {(onOpenRemoteTerminal || onImportSessions || onOpenProviderShares || onOpenMcpServers) ? (
+          <Section title={t('devices.management.manageSection')}>
+            {onOpenRemoteTerminal ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('remoteTerminal.title')}
+                onPress={onOpenRemoteTerminal}
+                systemImage="terminal"
+                testID="deviceInformation.remoteTerminal"
+              />
+            ) : null}
+            {onImportSessions ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('devices.sessionImport.entry')}
+                onPress={onImportSessions}
+                systemImage="square.and.arrow.down"
+                testID="deviceInformation.sessionImport"
+              />
+            ) : null}
+            {onOpenProviderShares ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('providerShare.manage.list.title')}
+                onPress={onOpenProviderShares}
+                systemImage="person.2"
+                testID="deviceInformation.providerShares"
+              />
+            ) : null}
+            {onOpenMcpServers ? (
+              <ManageRow
+                colors={colors}
+                disabled={busy}
+                label={t('settings.mcp.title')}
+                onPress={onOpenMcpServers}
+                systemImage="puzzlepiece.extension"
+                testID="deviceInformation.mcpServers"
+              />
+            ) : null}
+          </Section>
+        ) : null}
+
+        {powerActionsPlacement !== 'top' ? powerActionsSection : null}
+
+        <Section>
           {onEditIcon ? (
-            <Button
+            <ManageRow
+              colors={colors}
+              disabled={busy}
               label={t('devices.management.iconEditor.edit')}
               onPress={onEditIcon}
-              modifiers={[disabled(busy), tint(colors.textPrimary)]}
+              systemImage="paintbrush"
               testID="deviceInformation.editIcon"
             />
           ) : null}
-          <Button
+          <ManageRow
+            colors={colors}
+            disabled={busy}
             label={t('devices.list.menu.renameDevice')}
             onPress={onRename}
-            modifiers={[disabled(busy), tint(colors.textPrimary)]}
+            systemImage="pencil"
             testID="deviceInformation.rename"
           />
-          <Button
+        </Section>
+
+        <Section>
+          <ManageRow
+            chevron={false}
+            colors={colors}
+            destructive
+            disabled={busy}
             label={t('devices.management.deleteDevice')}
-            role="destructive"
             onPress={onDelete}
-            modifiers={[disabled(busy)]}
+            systemImage="trash"
             testID="deviceInformation.delete"
           />
         </Section>
       </List>
     </Host>
+  );
+}
+
+function ManageRow({
+  label,
+  systemImage,
+  chevron = true,
+  destructive = false,
+  disabled: isDisabled,
+  onPress,
+  testID,
+  colors,
+}: {
+  label: string;
+  systemImage: NonNullable<ComponentProps<typeof Image>['systemName']>;
+  chevron?: boolean;
+  destructive?: boolean;
+  disabled: boolean;
+  onPress(): void;
+  testID: string;
+  colors: {
+    textPrimary: string;
+    textSecondary: string;
+    textTertiary: string;
+    destructive: string;
+  };
+}) {
+  return (
+    <Button
+      onPress={onPress}
+      role={destructive ? 'destructive' : undefined}
+      modifiers={[disabled(isDisabled), accessibilityLabel(label)]}
+      testID={testID}
+    >
+      <HStack
+        alignment="center"
+        spacing={spacing.md}
+        modifiers={[frame({ maxWidth: Infinity, alignment: 'leading' }), contentShape(shapes.rectangle())]}
+      >
+        <Image
+          systemName={systemImage}
+          size={iconSize.md}
+          color={destructive ? colors.destructive : colors.textSecondary}
+          modifiers={[frame({ width: 22 })]}
+        />
+        <Text
+          modifiers={[
+            font({ textStyle: 'body' }),
+            foregroundStyle(destructive ? colors.destructive : colors.textPrimary),
+            lineLimit(1),
+          ]}
+        >
+          {label}
+        </Text>
+        <Spacer />
+        {chevron ? (
+          <Image
+            systemName="chevron.right"
+            size={iconSize.xs}
+            color={colors.textTertiary}
+          />
+        ) : null}
+      </HStack>
+    </Button>
   );
 }
 
@@ -525,7 +621,6 @@ function AppVersionRow({
   value,
   eligible,
   entry,
-  onCheckAgain,
   onRequestUpdate,
 }: DeviceInformationNativeListProps['appVersion']) {
   const { t } = useTranslation();
@@ -534,23 +629,16 @@ function AppVersionRow({
   const label = t('devices.management.fields.appVersion');
   const live = eligible && entry && entry.kind !== 'unsupported' ? entry : null;
 
-  const trailing = !live ? (
-    <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-  ) : live.kind === 'checking' ? (
+  const trailing = !live || live.kind === 'unavailable' || live.kind === 'checking' ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
   ) : live.kind === 'updating' || live.kind === 'up-to-date' ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{live.currentVersion}</Text>
-  ) : live.kind === 'available' ? (
+  ) : (
     <HStack spacing={spacing.xs} alignment="center">
       <Image systemName="arrow.up.circle.fill" size={iconSize.sm} color={colors.textSecondary} />
       <Text modifiers={[foregroundStyle(colors.textPrimary), monospacedDigit(), lineLimit(1)]}>
         {`${live.currentVersion} → ${live.targetVersion}`}
       </Text>
-    </HStack>
-  ) : (
-    <HStack spacing={spacing.xs} alignment="center" testID="deviceInformation.peerUpdate.unavailable">
-      <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-      <Image systemName="arrow.clockwise" size={iconSize.sm} color={colors.textSecondary} />
     </HStack>
   );
 
@@ -560,25 +648,16 @@ function AppVersionRow({
     </LabeledContent>
   );
 
-  const onPress = live?.kind === 'available'
-    ? onRequestUpdate
-    : live?.kind === 'up-to-date' || live?.kind === 'unavailable'
-      ? onCheckAgain
-      : null;
-  if (!onPress) {
+  if (live?.kind !== 'available') {
     return <VStack testID="deviceInformation.field.appVersion">{row}</VStack>;
   }
   return (
     <Button
-      onPress={onPress}
+      onPress={onRequestUpdate}
       modifiers={[
         buttonStyle('plain'),
         contentShape(shapes.rectangle()),
-        accessibilityLabel(
-          live?.kind === 'available'
-            ? t('devices.management.peerUpdate.actionA11y', { version: live.targetVersion })
-            : t('devices.management.peerUpdate.recheckA11y'),
-        ),
+        accessibilityLabel(t('devices.management.peerUpdate.actionA11y', { version: live.targetVersion })),
       ]}
       testID="deviceInformation.field.appVersion"
     >

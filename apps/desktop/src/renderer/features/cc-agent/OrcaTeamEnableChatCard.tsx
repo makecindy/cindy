@@ -1,5 +1,5 @@
-import { createContext, useContext, useSyncExternalStore } from 'react';
-import { Bot, Check, Clock3, SquareTerminal, TriangleAlert } from 'lucide-react';
+import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { Bot, Check, SquareTerminal, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { workerDeviceName } from './workerArchive';
 
@@ -8,13 +8,15 @@ import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
-import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
+import { orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { WorkerModelSourceMark } from './WorkerModelSourceMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { createdTeamWorkerIds, getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useLeadTeamEditor } from './orcaLeadTeamEditor';
 import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
-export const OrcaTeamProgressViewContext = createContext<string | null>(null);
+export const OrcaTeamCardActionsContext = createContext<{ viewId: string | null } | null>(null);
 
 function MemberStatus({ member, progress, assignmentReceipt }: {
   member: TeamEnableMember;
@@ -71,7 +73,8 @@ function retryableFailures(run: TeamEnableRun) {
 
 function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const { t } = useTranslation();
-  const viewId = useContext(OrcaTeamProgressViewContext);
+  const actions = useContext(OrcaTeamCardActionsContext);
+  const viewId = actions?.viewId ?? null;
   const { queue } = run;
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const { workers } = useWorkerProjection(snapshot.leadSessionId ?? undefined);
@@ -85,30 +88,63 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const allReady = ready === total;
   const status = running ? 'creating' : allReady ? 'finished' : ready > 0 ? 'partial' : 'incomplete';
   const title = t(run.appendTeam || run.single ? `orca.teamChatCard.append.${status}` : `orca.teamChatCard.${status}`);
-  const canRetry = viewId !== null && retryableFailures(run).length > 0;
+  const canRetry = actions !== null && retryableFailures(run).length > 0;
   const leadComputer = run.canvas?.lead.computer;
   const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
   const leadRunsHere = leadComputer?.isCurrent ?? !run.leadDeviceId;
   const defaultDevice = workerDeviceName(t, leadRunsHere ? undefined : { deviceName: leadComputerName }, 'orca.teamChatCard.taskComputer');
+  const editTeam = useLeadTeamEditor(viewId !== null ? snapshot.leadSessionId : undefined, run.leadDeviceId ?? null);
+  const opensTeamEditor = editTeam !== undefined && orcaTeamEnableRuns.isCleanlyFinished(run);
+  const openingTeam = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const viewTeam = () => {
+    if (viewId === null || openingTeam.current) return;
+    if (!opensTeamEditor || !editTeam) {
+      orcaTeamEnableRuns.view(run, viewId);
+      return;
+    }
+    openingTeam.current = true;
+    orcaTeamEnableRuns.background(viewId);
+    void editTeam('team', undefined, run.appendTeam?.id, createdTeamWorkerIds(run)).then(opened => {
+      if (!opened && mounted.current) orcaTeamEnableRuns.view(run, viewId);
+    }).catch(() => undefined).finally(() => { openingTeam.current = false; });
+  };
 
   return (
-    <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 pb-3 pt-3.5" aria-label={title}>
-      <header className="mb-1.5 flex items-center justify-between gap-3" aria-live="polite">
-        <h3 className="flex min-w-0 items-center gap-2 text-14 font-semibold">
-          {running ? <Spinner size={15} className="shrink-0" /> : allReady
-            ? <Check size={15} className="shrink-0 text-[var(--status-success)]" aria-hidden />
-            : <TriangleAlert size={15} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
-          {title}
-        </h3>
-        <span className="shrink-0 text-12 tabular-nums text-[var(--text-secondary)]">
-          {t('orca.teamChatCard.count', { ready, total })}
-        </span>
+    <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3" aria-label={title}>
+      <header className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2" aria-live="polite">
+          <h3 className="flex min-w-0 items-center gap-2 text-14 font-semibold [overflow-wrap:anywhere]">
+            {running ? <Spinner size={15} className="shrink-0" /> : allReady
+              ? <Check size={15} className="shrink-0 text-[var(--status-success)]" aria-hidden />
+              : <TriangleAlert size={15} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+            <span className="min-w-0">{title}</span>
+          </h3>
+          <span className="shrink-0 whitespace-nowrap text-12 tabular-nums text-[var(--text-secondary)]">
+            {t('orca.teamChatCard.count', { ready, total })}
+          </span>
+        </div>
+        {(viewId !== null || canRetry) && <div className="ml-auto flex max-w-full shrink-0 gap-2 overflow-x-auto">
+          {viewId !== null && <Button size="sm" variant="secondary" compact className="focus-visible:ring-inset" onClick={viewTeam}>
+            {t('orca.teamChatCard.viewTeam')}
+          </Button>}
+          {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact className="focus-visible:ring-inset" onClick={() => {
+            const ids = retryableFailures(run);
+            if (ids.length) void queue.retry(ids);
+          }}>
+            {t('orca.teamChatCard.retryFailed')}
+          </Button>}
+        </div>}
       </header>
-      <ul className="divide-y divide-[var(--border-default)] border-b border-[var(--border-default)]">
+      <ul className="divide-y divide-[var(--border-default)]">
         {snapshot.members.map(({ id, progress }, index) => {
           const member = run.members[index];
           const { form, pluginEngineName } = member;
-          const { name, model } = display.members[index];
+          const { name, model, effort } = display.members[index];
           const assignmentReceipt = index === 0 ? firstAssignmentReceipt
             : progress.status === 'created' ? assignmentReceipts.get(progress.workerSessionId) : undefined;
           const device = form.executionDeviceId
@@ -130,8 +166,13 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                     <span aria-hidden>·</span>
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
-                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? member.modelLabel : pluginEngineName} />
-                        {model && <span>{model}</span>}
+                        <WorkerModelSourceMark
+                          label={orcaTeamEngineName(customConnection ? 'acp' : form.agent, t('newChat.pluginEngines.genericName'),
+                            customConnection ? member.modelLabel : pluginEngineName)}
+                          agent={customConnection ? 'acp' : form.agent} providerId={form.providerId} modelId={form.model}
+                          agentDeviceId={form.agentDeviceId} taskDeviceId={form.executionDeviceId ?? run.leadDeviceId}
+                          routed={!!form.modelGroup} remote={!!form.agentDeviceId || !!form.executionDeviceId} />
+                        {model && <span>{model}{effort && ` · ${t(`effortLevels.${effort}`, { defaultValue: effort })}`}</span>}
                       </>
                     )}
                   </span>
@@ -144,20 +185,6 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           );
         })}
       </ul>
-      <footer className="flex flex-wrap items-center justify-end gap-2 pt-3">
-        {ready > 0 && <span className="mr-auto inline-flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          <Clock3 size={13} className="shrink-0" aria-hidden />{t('orca.teamChatCard.leadMemberUpdates')}
-        </span>}
-        {viewId !== null && <Button size="sm" variant="secondary" compact onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
-          {t('orca.teamChatCard.viewProgress')}
-        </Button>}
-        {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact onClick={() => {
-          const ids = retryableFailures(run);
-          if (ids.length) void queue.retry(ids);
-        }}>
-          {t('orca.teamChatCard.retryFailed')}
-        </Button>}
-      </footer>
     </section>
   );
 }

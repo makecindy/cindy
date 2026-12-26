@@ -5,15 +5,14 @@ import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/loca
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, activeOwnerScopeKey } from '../../../../../desktop/src/main/appSessionState.js';
-import { validateLibraryCandidateLocation } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
+import { validateLibraryCandidateLocation, type LocationValidationFailure } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { statfsFreeBytes } from '../../../../../desktop/src/main/cindy-brain/libraryVault.js';
 import { createPluginInstanceRegistryStore, pluginInstanceRegistryPath } from '../../../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.js';
-import type { LibraryGrantWriter } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
 import { installedGhostStoragePart, isPluginInstanceKey } from '../../../../../desktop/src/shared/pluginIdentity.js';
 import { isValidGhostId } from '../../../../../desktop/src/shared/ghost.js';
 import { assemblePluginInteractions } from '../../../assembly/plugin-interactions-stage5.js';
 import type { HostIpcHandlerContext } from '../../../ipc-bindings/index.js';
-import { createLibraryOperations, type LibraryOperationPorts } from '../../../plugins/presweep/libraryOperations.js';
+import { createLibraryOperations, type LibraryOperationPorts, type LibraryRefreshWriter } from '../../../plugins/presweep/libraryOperations.js';
 import { libraryPaths, physicalId, pinDirectory, requireLibrary, type LegacyOffer } from '../../../plugins/presweep/libraryRecovery.js';
 import type { createHostPluginRuntime } from '../../../plugins/runtime.js';
 import type { SessionRequestPorts, SessionRequestScope } from '../helpAskRuntime.js';
@@ -26,14 +25,20 @@ type Runtime = NonNullable<ReturnType<LibraryOperationPorts['runtime']>> & Pick<
   };
 type Registration = SessionRequestScope['registration'];
 type Check = () => void;
-type Origin = { registration: Registration; id: string; signal: AbortSignal; check: Check };
+type Origin = { registration: Registration; id: string; signal: AbortSignal; check: Check; refreshFrom?: string };
 type Selection = { root: string; legacy?: LegacyOffer };
 export interface PluginLibraryPorts extends SessionRequestPorts {
   plugins(): Runtime | null;
-  pick(origin: Origin): Promise<{ registration: Registration; candidate: string; assertCurrent: Check } | null>;
-  confirm(origin: Origin, selection: Selection): Promise<{ registration: Registration; accepted: boolean }>;
-  grant(origin: Origin): LibraryGrantWriter;
+  pick(origin: Origin, request?: HostIpcHandlerContext, ticket?: string): Promise<{
+    registration: Registration;
+    candidate: string;
+    managedRoots?: readonly string[];
+    assertCurrent: Check;
+  } | null>;
+  confirm(origin: Origin, selection: Selection, request: HostIpcHandlerContext): Promise<{ registration: Registration; accepted: boolean }>;
+  grant(origin: Origin): LibraryRefreshWriter;
   reconcile(original: Runtime, id: string, error: unknown): void;
+  formatValidationError?(failure: LocationValidationFailure, locale?: HostIpcHandlerContext['uiLocale']): string;
 }
 
 const commands = ['ghosts:library-delete', 'ghosts:library-reattach-legacy', 'ghosts:library-relocate',
@@ -56,7 +61,7 @@ function bareOffer(base: string, id: string, namespace: string | null) {
 }
 
 export function createPluginLibrary(ports: PluginLibraryPorts) {
-  const choices = new WeakMap<Registration, { id: string; candidate: string; verify: Check }>();
+  const choices = new WeakMap<Registration, { id: string; candidate: string; managedRoots: readonly string[]; verify: Check }>();
   const picking = new WeakMap<Registration, symbol>();
 
   function capture(ctx: HostIpcHandlerContext, scope: SessionRequestScope, id: string) {
@@ -118,31 +123,42 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
     return { origin, request: { deliver, signal, db }, runtime, lease, paths, owner, ghost, target, verify, write };
   }
 
-  async function pick(ctx: HostIpcHandlerContext, scope: SessionRequestScope, id: string) {
+  async function pick(ctx: HostIpcHandlerContext, scope: SessionRequestScope, id: string, pickTicket?: string) {
     const { origin, paths, lease, write, verify, request } = capture(ctx, scope, id);
     const { registration } = origin;
     const ticket = Symbol();
     picking.set(registration, ticket);
     choices.delete(registration);
-    const selected = await ports.pick(origin);
+    const selected = await ports.pick(origin, ctx, pickTicket);
     write();
     if (!selected) return { ok: false, cancelled: true };
     const { candidate } = selected;
     requireLibrary(selected.registration === registration && typeof candidate === 'string' && path.isAbsolute(candidate)
-      && physicalId(candidate));
+      && physicalId(candidate) && realpathSync.native(candidate) === candidate);
+    const extraRoots = selected.managedRoots ?? [];
+    for (const managed of extraRoots) {
+      requireLibrary(typeof managed === 'string' && path.isAbsolute(managed) && physicalId(managed)
+        && realpathSync.native(managed) === managed);
+    }
+    const managedRoots = [...new Set([lease.profile, ...extraRoots])];
     const pin = pinDirectory(candidate);
     const checkDir = () => { selected.assertCurrent(); pin(); };
     const result = await validateLibraryCandidateLocation({
       candidate, ghostId: id, getDiskFreeBytes: statfsFreeBytes,
       deps: { assertCurrent() { write(); checkDir(); }, getFile: () => paths.bindingFile,
-        getManagedRoots: () => [lease.profile], getDefaultRoot: paths.defaultRoot },
+        getManagedRoots: () => managedRoots, getDefaultRoot: paths.defaultRoot },
     });
     write();
     checkDir();
     requireLibrary(picking.get(registration) === ticket);
-    if (!result.ok) return { ok: false, cancelled: false, message: result.message };
+    if (!result.ok) {
+      return {
+        ok: false, cancelled: false,
+        message: ports.formatValidationError?.(result, ctx.uiLocale) ?? result.message,
+      };
+    }
     const generation = ports.holdGeneration(), db = request.db;
-    choices.set(registration, { id, candidate, verify() {
+    choices.set(registration, { id, candidate, managedRoots, verify() {
       verify();
       checkDir();
       requireLibrary(picking.get(registration) === ticket && ports.holdGeneration() === generation && getCurrentDbClientSnapshot() === db);
@@ -156,7 +172,8 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
     const { origin, request, runtime, lease, owner, paths, ghost, target, verify, write } = capture(ctx, scope, id);
     const { registration } = origin;
     const { manager, builtinChanges } = runtime;
-    const grant = ports.grant(origin);
+    const attach = command === 'ghosts:library-reattach-legacy';
+    const grant = ports.grant(attach ? { ...origin, refreshFrom: paths.defaultRoot(id) } : origin);
     requireLibrary(typeof grant === 'function');
     const choice = choices.get(registration);
     if (command === 'ghosts:library-relocate') {
@@ -182,20 +199,22 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
         requireLibrary(source === ctx && command === key && instance === id);
         return {
           signal: request.signal, assertCurrent: request.deliver,
+          extraManagedRoots: choice?.managedRoots,
           assertDestination(dir) {
             requireLibrary(choice && dir === choice.candidate);
             choice.verify();
           },
           async confirm(selection) {
             write();
-            const reply = await ports.confirm(origin, selection);
+            const reply = await ports.confirm(origin, selection, ctx);
             write();
             requireLibrary(reply.registration === registration);
             return reply.accepted === true;
           },
-          async grant(root, check) {
+          async grant(root, check, previous, revocationId) {
             check();
-            const result = await grant(root, check);
+            if (attach && !resumed) return grant(null, check, previous, revocationId);
+            const result = await grant(root, check, previous, revocationId);
             if (result !== 'granted') warn(result);
             return result;
           },
@@ -213,7 +232,12 @@ export function createPluginLibrary(ports: PluginLibraryPorts) {
                 try {
                   verify();
                   requireLibrary(!lstatSync(paths.reattachFile, { bigint: true, throwIfNoEntry: false }));
-                  builtinChanges.resume(ghost);
+                  requireLibrary(builtinChanges.resume(ghost));
+                  verify();
+                  const restored = runtime.getGhostReadOnly(id);
+                  requireLibrary(restored?.enabled && restored.manifest.library && restored.dir === ghost.dir &&
+                    installedGhostStoragePart(restored) === id && restored.approval.state === 'approved' &&
+                    restored.approval.revision === target.revision);
                   resumed = true;
                 } catch (error) { warn(error); }
                 finally { release(); }

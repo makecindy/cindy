@@ -9,7 +9,7 @@ type SettlementClient = NonNullable<ReturnType<typeof getCurrentDbClientSnapshot
 export function createBotPermissionSync(ports: {
   getMakerIfReady: () => Pick<Maker, 'getSession' | 'closeSession'> | null;
   broadcastSessionPatched: (sessionId: string, patch: Record<string, unknown>) => void;
-}, admission?: { guard(): void; reconcile(client: SettlementClient, sessionId: string, check: () => void): Settlement }) {
+}, admission?: { guard(): void; reconcile?(client: SettlementClient, sessionId: string, check: () => void): Settlement }) {
   const { getMakerIfReady, broadcastSessionPatched } = ports;
   async function syncBotLanePermission(sessionId: string, announce = false, clearGrants = false): Promise<void> {
     const owner = getCurrentDbClientSnapshot();
@@ -25,8 +25,8 @@ export function createBotPermissionSync(ports: {
         if (clearGrants) forgetCredentialGrants(sessionId);
         let saved: Settlement;
         try {
-          saved = admission ? admission.reconcile(owner.client, sessionId, assertCurrent)
-            : await owner.client.tx('bots.reconcileLanePermission', { sessionId });
+          saved = admission?.reconcile ? admission.reconcile(owner.client, sessionId, assertCurrent)
+            : await owner.client.tx('bots.reconcileLanePermission', { sessionId }, undefined, admission && assertCurrent);
         } catch (error) {
           assertCurrent();
           const maker = getMakerIfReady();

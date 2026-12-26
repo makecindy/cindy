@@ -1,3 +1,4 @@
+import { desktopSubscriptionMutation } from '../subscription-accounts/quotaWriterCore.js';
 import { withAvailabilityPolicyMutation } from '../device-link/providerShareAvailabilityPolicy.js';
 import { createProviderGroupStore } from './storeCore.js';
 import { createProviderGroupStoreView } from './storeViewCore.js';
@@ -6,8 +7,10 @@ export type { ProviderGroupBindingCleanup } from './storeCore.js';
 const store = createProviderGroupStore({
   withAvailabilityPolicyMutation: (providerId, work) => withAvailabilityPolicyMutation(providerId, work),
 });
-export const { onProviderGroupChanged, listProviderGroupBindingCleanups, completeProviderGroupBindingCleanup,
-  updateProviderGroup, listProviderGroupReshareCleanups, completeProviderGroupReshareCleanup, __testing } = store;
+export const { onProviderGroupChanged, listProviderGroupBindingCleanups, listProviderGroupReshareCleanups, __testing } = store;
+export const completeProviderGroupBindingCleanup = desktopSubscriptionMutation(store.completeProviderGroupBindingCleanup);
+export const completeProviderGroupReshareCleanup = desktopSubscriptionMutation(store.completeProviderGroupReshareCleanup);
+export const updateProviderGroup = desktopSubscriptionMutation(store.updateProviderGroup);
 export const readStoredProviderGroup = store.readProviderGroup;
 const view = createProviderGroupStoreView(store);
 
@@ -19,6 +22,4 @@ export function listProviderGroups(): Record<string, ProviderGroupConfig> {
   return view.listProviderGroups();
 }
 
-export function writeProviderGroup(providerId: string, config: unknown, expectedConfig?: ProviderGroupConfig | null, assertCaller?: () => void) {
-  return view.writeProviderGroup(providerId, config, expectedConfig, assertCaller);
-}
+export const writeProviderGroup = desktopSubscriptionMutation(view.writeProviderGroup);

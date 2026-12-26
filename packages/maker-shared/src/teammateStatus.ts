@@ -68,6 +68,29 @@ export function aggregateTeammateStatus(states: readonly TeammateStatus[]): Team
   return TEAMMATE_STATUS_ORDER.find(state => states.includes(state)) ?? 'idle';
 }
 
+export interface MergeTeammateTaskStatusOptions {
+  taskDoneAck?: PartnerTaskDoneAck;
+}
+
+export interface PartnerTaskDoneAck {
+  partnerKey: string;
+  acknowledgements: Readonly<Record<string, number>>;
+}
+
+export function partnerTaskDoneAckKey(partnerKey: string, completionKey: string): string {
+  return JSON.stringify([partnerKey, completionKey]);
+}
+
+export function hasUnacknowledgedPartnerTaskDone(
+  summary: { unreadDoneCount: number; unreadDoneKeys?: readonly string[] } | null | undefined,
+  taskDoneAck?: PartnerTaskDoneAck,
+): boolean {
+  if (!summary || summary.unreadDoneCount <= 0) return false;
+  if (!taskDoneAck || !summary.unreadDoneKeys?.length) return true;
+  return summary.unreadDoneKeys.some(key =>
+    !taskDoneAck.acknowledgements[partnerTaskDoneAckKey(taskDoneAck.partnerKey, key)]);
+}
+
 export function mergeTeammateTaskStatus(
   base: TeammateStatus,
   summary?: {
@@ -76,15 +99,20 @@ export function mergeTeammateTaskStatus(
     awaitingCount: number;
     workingCount: number;
     unreadDoneCount: number;
+    unreadDoneKeys?: readonly string[];
   },
   kind: 'bot' | 'group' = 'bot',
+  options?: MergeTeammateTaskStatusOptions,
 ): TeammateStatus {
   if (!summary?.sidebarTasks.length) return base;
+  if (kind === 'group') return base;
   const statuses: TeammateStatus[] = [base];
-  if (kind === 'bot' && summary.errorCount > 0) statuses.push('error');
+  if (summary.errorCount > 0) statuses.push('error');
   if (summary.awaitingCount > 0) statuses.push('awaiting');
-  if (kind === 'bot' && summary.workingCount > 0) statuses.push('running');
-  if (kind === 'bot' && summary.unreadDoneCount > 0) statuses.push('done');
+  if (summary.workingCount > 0) statuses.push('running');
+  if (hasUnacknowledgedPartnerTaskDone(summary, options?.taskDoneAck)) {
+    statuses.push('done');
+  }
   return aggregateTeammateStatus(statuses);
 }
 

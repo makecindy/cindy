@@ -6,12 +6,14 @@ import path from 'node:path';
 const state = vi.hoisted(() => ({ root: '', userData: '' }));
 const notify = vi.hoisted(() => vi.fn());
 const readIdentity = vi.hoisted(() => vi.fn());
+const isAbsent = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ app: { getPath: (name: string) => name === 'appData' ? path.join(state.root, 'app-data') : (state.userData || state.root) } }));
 vi.mock('../userDataPath', () => ({ getUserDataDir: () => state.userData || state.root, getAppDataDir: () => path.join(state.root, 'app-data') }));
 vi.mock('../worktree/recycleEvents', () => ({ notifyWorktreeRecycleOpportunity: notify }));
 vi.mock('../desktopProcessIdentity', async (importOriginal) => ({
   ...await importOriginal<typeof import('../desktopProcessIdentity')>(),
   readDesktopProcessIdentity: readIdentity,
+  isDesktopProcessAbsent: isAbsent,
 }));
 vi.mock('../worktree/gitExec', () => ({
   isGitProcessTreeAlive: vi.fn(async (pid: number) => pid === process.pid),
@@ -49,6 +51,7 @@ describe('worktree runtime evidence and physical locks', () => {
     await fs.mkdir(path.join(state.root, '.dev-instances'));
     notify.mockClear();
     readIdentity.mockReset().mockResolvedValue(null);
+    isAbsent.mockReset().mockReturnValue(false);
   });
   afterEach(async () => {
     Object.defineProperty(process, 'platform', platformDescriptor);
@@ -456,6 +459,23 @@ describe('worktree runtime evidence and physical locks', () => {
       expect(await readWorktreeRuntimePaths()).toEqual(new Set());
     });
 
+    it('releases a registered lease from before this boot only when the system lists no such process', async () => {
+      const uptime = vi.spyOn(os, 'uptime').mockReturnValue(60);
+      const lease = (await acquireWorktreeRuntimeLease('one', worktree))!;
+      vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); });
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
+        JSON.stringify({ pid: 4242, worktreeLeaseProtocol: 1, startedAtMs: Date.now() - 2 * hourMs }));
+      const protectedPath = new Set([await physicalWorktreeKey(worktree)]);
+      await ownedBy(lease, 4242, hourMs);
+      expect(await readWorktreeRuntimePaths()).toEqual(protectedPath);
+
+      isAbsent.mockReturnValue(true);
+      uptime.mockReturnValue(30 * 24 * 60 * 60);
+      expect(await readWorktreeRuntimePaths()).toEqual(protectedPath);
+      uptime.mockReturnValue(60);
+      expect(await readWorktreeRuntimePaths()).toEqual(new Set());
+    });
+
     it('recognises its live owner by recorded identity even when the clock was corrected after it started', async () => {
       vi.spyOn(os, 'uptime').mockReturnValue(30 * 24 * 60 * 60);
       const lease = (await acquireWorktreeRuntimeLease('one', worktree))!;
@@ -533,7 +553,23 @@ describe('worktree runtime evidence and physical locks', () => {
       await expect(fs.stat(blocked.file)).resolves.toBeDefined();
     });
 
-    it('falls back to the boot time for an unsupported instance only when its identity is unavailable', async () => {
+    it('ignores a registration with a reused Cindy Renderer PID only if it predates this boot', async () => {
+      Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'darwin' });
+      const uptime = vi.spyOn(os, 'uptime').mockReturnValue(60);
+      vi.spyOn(process, 'kill').mockReturnValue(true);
+      const now = Date.now();
+      await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
+        JSON.stringify({ pid: 4242, startedAtMs: now - hourMs }));
+      readIdentity.mockResolvedValue({
+        startedAtMs: now - 10_000,
+        executablePath: '/Applications/Cindy.app/Contents/Frameworks/Cindy Helper (Renderer).app/Contents/MacOS/Cindy Helper (Renderer)',
+      });
+      expect(await readWorktreeRuntimePaths()).toEqual(new Set());
+      uptime.mockReturnValue(2 * hourMs / 1000);
+      expect(await readWorktreeRuntimePaths()).toBeNull();
+    });
+
+    it('keeps a pre-boot registration protective when the process identity contradicts the boot time', async () => {
       vi.spyOn(os, 'uptime').mockReturnValue(60);
       await fs.writeFile(path.join(state.root, '.dev-instances', '4242.json'),
         JSON.stringify({ pid: 4242, startedAtMs: Date.now() - hourMs, state: 'failed' }));

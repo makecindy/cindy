@@ -73,6 +73,11 @@ function textPart(text: string): { type: 'text'; text: string } {
   return { type: 'text', text };
 }
 
+function contentParts(value: unknown): unknown[] | null {
+  if (Array.isArray(value)) return value;
+  return isObject(value) && typeof value.type === 'string' ? [value] : null;
+}
+
 function isMeaningfulText(value: string): boolean {
   return value.trim().length > 0;
 }
@@ -104,11 +109,12 @@ function agentMessageText(item: JsonObject, itemIndex: number): string {
   const author = normalizedAuthor || 'agent';
   let body = '';
   let omittedEncryptedContent = false;
+  const rawParts = contentParts(item.content);
   if (typeof item.content === 'string') {
     body = item.content;
-  } else if (Array.isArray(item.content)) {
+  } else if (rawParts) {
     const parts: string[] = [];
-    for (const part of item.content) {
+    for (const part of rawParts) {
       if (!isObject(part) || typeof part.type !== 'string') {
         throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
       }
@@ -442,6 +448,17 @@ function collectToolSearchTools(value: unknown): unknown[] {
   return output;
 }
 
+function currentTurnInlineTools(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return [];
+  for (let index = value.length - 1; index >= 0; index -= 1) {
+    const item = value[index];
+    if (isObject(item) && item.type === 'additional_tools' && Array.isArray(item.tools)) {
+      return item.tools;
+    }
+  }
+  return [];
+}
+
 function containsTopLevelItemType(value: unknown, expected: string): boolean {
   return Array.isArray(value)
     && value.some((item) => isObject(item) && item.type === expected);
@@ -726,9 +743,10 @@ function inputContentToAnthropic(
   role: 'user' | 'assistant',
 ): JsonObject[] {
   if (typeof content === 'string') return isMeaningfulText(content) ? [textPart(content)] : [];
-  if (!Array.isArray(content)) throw new UnsupportedResponsesFeatureError('message.content');
+  const rawParts = contentParts(content);
+  if (!rawParts) throw new UnsupportedResponsesFeatureError('message.content');
   const blocks: JsonObject[] = [];
-  for (const raw of content) {
+  for (const raw of rawParts) {
     if (!isObject(raw)) throw new UnsupportedResponsesFeatureError('message.content');
     const type = stringValue(raw.type);
     if (type === 'input_text' || type === 'output_text' || type === 'text') {
@@ -914,7 +932,7 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
     case 'low': return 'low';
     case 'medium': return 'medium';
     case 'high': return 'high';
-    case 'xhigh': return isOpus55(model) ? 'xhigh' : 'max';
+    case 'xhigh': return supportsXhighEffort(model) ? 'xhigh' : 'max';
     case 'max':
     case 'ultra':
     case 'persistent': return 'max';
@@ -922,8 +940,12 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
   }
 }
 
+function normalizeClaudeModelId(model: string): string {
+  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/[._]/g, '-');
+}
+
 function supportsAdaptiveThinkingByModel(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle))
     || /claude-opus-4-(?:7|8)(?:-|$)/.test(normalized)
@@ -931,19 +953,28 @@ function supportsAdaptiveThinkingByModel(model: string): boolean {
 }
 
 function adaptiveThinkingByDefault(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return thinkingCannotBeDisabled(model) || ['fable-5', 'mythos-5', 'mythos-preview', 'sonnet-5']
     .some((needle) => normalized.includes(needle));
 }
 
 function thinkingCannotBeDisabled(model: string): boolean {
-  const normalized = model.trim().toLowerCase().replace(/[._]/g, '-');
+  const normalized = normalizeClaudeModelId(model);
   return normalized.includes('fable-5') || normalized.includes('mythos-5')
-    || isOpus55(model);
+    || isOpus55(model)
+    || isClaude56(model);
+}
+
+function supportsXhighEffort(model: string): boolean {
+  return isOpus55(model) || isClaude56(model);
 }
 
 function isOpus55(model: string): boolean {
-  return /claude-opus-5-5(?:-|$)/.test(model.trim().toLowerCase().replace(/[._]/g, '-'));
+  return /claude-opus-5-5(?:-|$)/.test(normalizeClaudeModelId(model));
+}
+
+function isClaude56(model: string): boolean {
+  return /claude-(?:opus|sonnet)-5-6(?:-|$)/.test(normalizeClaudeModelId(model));
 }
 
 function mapToolChoice(value: unknown, context: ToolContext, oauth: boolean): unknown {
@@ -1125,6 +1156,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
   if (['id', 'status', 'phase'].some((fieldName) => (
     item[fieldName] !== undefined && typeof item[fieldName] !== 'string'
   ))) return false;
+  if (item.end_turn !== undefined && typeof item.end_turn !== 'boolean') return false;
   return Object.keys(item).every((fieldName) => (
     fieldName === 'type'
     || fieldName === 'id'
@@ -1132,6 +1164,7 @@ function isEmptyAssistantMessageWithSupportedMetadata(item: JsonObject): boolean
     || fieldName === 'content'
     || fieldName === 'status'
     || fieldName === 'phase'
+    || fieldName === 'end_turn'
   ));
 }
 
@@ -1151,11 +1184,13 @@ export function translateResponsesRequest(
   if (oauth) systemParts.unshift(CLAUDE_CODE_SYSTEM_INSTRUCTION);
   const messages: Array<{ role: 'user' | 'assistant'; content: JsonObject[] }> = [];
   const dynamicTools = collectToolSearchTools(raw.input);
+  const inlineTools = currentTurnInlineTools(raw.input);
   const needsToolSearch = containsTopLevelItemType(raw.input, 'tool_search_call')
     || (isObject(raw.tool_choice) && raw.tool_choice.type === 'tool_search');
-  const declaredTools = raw.tools?.length || dynamicTools.length || needsToolSearch
+  const declaredTools = raw.tools?.length || inlineTools.length || dynamicTools.length || needsToolSearch
     ? [
         ...(raw.tools ?? []),
+        ...inlineTools,
         ...dynamicTools,
         ...(needsToolSearch ? [{ type: 'tool_search', name: 'tool_search' }] : []),
       ]
@@ -1168,8 +1203,11 @@ export function translateResponsesRequest(
     : Array.isArray(input) ? input : [];
   let assistant: { role: 'assistant'; content: JsonObject[] } | null = null;
   const incompleteCallIds = new Set<string>();
+  const isThinkingBlock = (block: JsonObject): boolean => (
+    block.type === 'thinking' || block.type === 'redacted_thinking'
+  );
   const flushAssistant = (): void => {
-    if (!assistant || assistant.content.length === 0) {
+    if (!assistant || !assistant.content.some((block) => !isThinkingBlock(block))) {
       assistant = null;
       return;
     }
@@ -1181,6 +1219,12 @@ export function translateResponsesRequest(
     const rawItem = items[itemIndex];
     if (!isObject(rawItem)) throw new UnsupportedResponsesFeatureError('input item');
     const type = stringValue(rawItem.type);
+    if (type === 'additional_tools') {
+      if (!Array.isArray(rawItem.tools)) {
+        throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].tools`);
+      }
+      continue;
+    }
     if (type === 'reasoning') {
       const block = reasoningBlock(rawItem);
       if (block) {

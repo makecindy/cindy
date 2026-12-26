@@ -3,7 +3,14 @@ import { isProviderShareAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from
 import type { ProviderManagementRequest, ProviderManagementResult } from './providerManagement';
 import type { OpenAiGroupAccount, OpenAiGroupAccountDetail, OpenAiGroupApiAgent, OpenAiGroupMergeResult, OpenAiGroupProbeResult } from './openAiAccountGroup.js';
 import type { SubscriptionAccountView } from './subscriptionAccounts.js';
-import { readProviderMetadataContinuity, type ProviderMetadataContinuity, type PROVIDER_GROUP_CHANGED_CHANNEL } from '@cindy/device-link';
+import {
+  parseRemoteAgentGroupCooling,
+  readProviderMetadataContinuity,
+  type ProviderMetadataContinuity,
+  type PROVIDER_GROUP_CHANGED_CHANNEL,
+  type RemoteAgentGroupCooling,
+} from '@cindy/device-link';
+import { providerGroupCoolingModel } from '@cindy/maker-shared/error-redaction';
 import { legacyPoolStrategy, routeStrategyOf, type LegacyPoolStrategy, type RouteStrategy } from './routeStrategy.js';
 
 export const PROVIDER_GROUP_IPC = {
@@ -564,11 +571,25 @@ export interface ProviderGroupUsageLimit {
   resetAtMs: number | null;
 }
 
+export type ProviderGroupCoolingInfo = RemoteAgentGroupCooling;
+
+export function readProviderGroupCoolingInfo(value: unknown): ProviderGroupCoolingInfo | undefined {
+  const cooling = parseRemoteAgentGroupCooling(value);
+  return cooling && providerGroupCoolingModel(cooling.model) ? cooling : undefined;
+}
+
+export const PROVIDER_GROUP_COOLING_REASON = 'provider group members for this model are cooling down';
+
+export function providerGroupCoolingMessage(cooling: ProviderGroupCoolingInfo): string {
+  return '[REMOTE_AGENT_GROUP_COOLING] ' + PROVIDER_GROUP_COOLING_REASON
+    + '\nmodel=' + cooling.model + '\nresetAtMs=' + cooling.resetAtMs;
+}
+
 export type ProviderGroupRemotePick =
   | { kind: 'none' }
   | { kind: 'member'; member: Pick<ProviderGroupMember, 'key' | 'kind' | 'agentDeviceId' | 'providerId'>; label: string;
       continuity?: { id: string; remainingMs: number; config: ProviderGroupConfig } }
-  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; full?: true };
+  | { kind: 'unavailable'; usageLimit?: ProviderGroupUsageLimit; cooling?: ProviderGroupCoolingInfo; full?: true };
 
 export const PROVIDER_GROUP_REMOTE_MAX_LEASES = 512;
 const REMOTE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -753,7 +774,9 @@ export function parseProviderGroupRemotePick(raw: unknown, groupProviderId: stri
     const reset = limit?.resetAtMs;
     const valid = limit && (reset === null || (typeof reset === 'number' && Number.isSafeInteger(reset) && reset > 0));
     if (value.full === true) return { kind: 'unavailable', full: true };
-    return { kind: 'unavailable', ...(valid ? { usageLimit: { resetAtMs: reset } as ProviderGroupUsageLimit } : {}) };
+    if (valid) return { kind: 'unavailable', usageLimit: { resetAtMs: reset } as ProviderGroupUsageLimit };
+    const cooling = readProviderGroupCoolingInfo(value.cooling);
+    return cooling ? { kind: 'unavailable', cooling } : { kind: 'unavailable' };
   }
   if (value.kind !== 'member') return { kind: 'none' };
   const member = normalizeMember(value.member, groupProviderId);

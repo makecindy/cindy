@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WorkerProjectProbe } from '../git-context/sessionDirResolver.js';
 import { createLogger } from '../logger.js';
-import { gitExec } from '../worktree/gitExec.js';
+import { GitExecError, gitExec } from '../worktree/gitExec.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import * as WorktreeManager from '../worktree/WorktreeManager.js';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES, qualifyLocalWorkerBranch, qualifyWorkerRemoteSource, type WorkerOwnedWorktree, type WorkerWorktreeSourceSelection } from '../../shared/orca-worker-project.js';
@@ -103,6 +103,12 @@ function validateWorktreeSource(sourceBranch: string | undefined): void {
   }
 }
 
+export class WorkerWorktreeSourceMissing extends Error {
+  constructor() {
+    super(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
+  }
+}
+
 export async function resolveWorkerWorktreeSourceSelection(
   directory: string,
   sourceBranch?: string,
@@ -169,7 +175,10 @@ export async function resolveWorkerWorktreeSourceSelection(
         directory,
         { timeoutMs: 5000 },
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted) {
+        throw new WorkerWorktreeSourceMissing();
+      }
       throw new Error(ORCA_WORKER_PROJECT_REJECTION_MESSAGES.sourceBranchMissing);
     }
   }

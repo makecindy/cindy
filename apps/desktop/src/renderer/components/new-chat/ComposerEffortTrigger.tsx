@@ -165,7 +165,7 @@ export function ComposerEffortTrigger({
             consumeSuppressedClick(event);
           }}
           className={cn(
-            'flex h-full shrink-0 touch-none select-none items-center gap-1 rounded-full pr-2.5 pl-1',
+            'flex h-full shrink-0 touch-pan-y select-none items-center gap-1 rounded-full pr-2.5 pl-1',
             'text-[var(--text-primary)] hover:bg-[var(--surface-hover-soft)] data-[state=open]:bg-[var(--surface-hover-soft)]',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)] disabled:opacity-50',
             isScrubbing && 'cursor-ew-resize bg-[var(--surface-hover-soft)]',

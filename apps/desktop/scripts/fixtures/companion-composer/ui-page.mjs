@@ -29,6 +29,9 @@ export default {
     'src/renderer/voice-input/useVoiceInput': `import { useState, useRef } from 'react'; export function useVoiceInput(editor) { const [state, setState] = useState('idle'); const current = useRef(state); const update = value => { current.current = value; setState(value); }; return { state, getState: () => current.current, isListening: state === 'listening', isBusy: state !== 'idle', speakerFiltered: state === 'listening' && window.__uiPage.ctx.case === 'voice-speaker-filtered', draftText: '', start: () => { update('listening'); return true; }, stop: async () => { update('idle'); editor?.commands.setContent('<p>Dictated message</p>'); }, cancel: async () => update('idle') }; }`,
   },
   cases: {
+    'pending-image': {
+      about: 'An image can be removed while its cache write is pending, typing stays live and send waits for the original',
+    },
     'late-attachment': {
       about: 'A cache result from the unmounted composer restores its image without replacing fresh text inside the 120ms save window',
     },
@@ -69,6 +72,10 @@ export default {
       data: { followUp: 'queue' },
       viewport: { width: 360, height: 420 },
     },
+    'wide-prefix-paste': {
+      about: 'Pasted quote and list prefixes leave room for the body in a narrow composer',
+      viewport: { width: 360, height: 480 },
+    },
     'quote-comment': {
       about:
         'A `> ` quote stays put and left-aligned with the comment typed under it during IME composition; Tab nests a list item',
@@ -86,6 +93,35 @@ export default {
     await page.locator('[contenteditable="true"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'pending-image') {
+      const editor = page.locator('.ProseMirror');
+      const send = page.getByRole('button', { name: await ui.t('newChat.sendButton.send'), exact: true });
+      const add = async () => {
+        await page.locator('input[type="file"]').setInputFiles({
+          name: 'pending.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
+        });
+        await page.locator('[data-pending-image]').waitFor();
+      };
+      await add();
+      await editor.click();
+      await page.keyboard.type('Typing during import');
+      assert.equal(await editor.textContent(), 'Typing during import');
+      assert.equal(await send.isDisabled(), true);
+      await ui.capture('typing-during-import');
+      await page.locator('[data-pending-image]').hover();
+      await page.getByRole('button', { name: 'Remove pending.png' }).click();
+      await page.evaluate(() => window.__composerImageCache.finish());
+      await page.locator('[data-pending-image]').waitFor({ state: 'detached' });
+      assert.equal(await page.locator('img[alt="pending.png"]').count(), 0);
+      assert.equal(await send.isEnabled(), true);
+      await add();
+      await page.evaluate(() => window.__composerImageCache.finish());
+      await page.locator('img[alt="pending.png"]').waitFor();
+      assert.equal(await send.isEnabled(), true);
+      assert.equal(await editor.textContent(), 'Typing during import');
+      await ui.capture('ready-with-original');
+      return;
+    }
     if (ui.case === 'late-attachment') {
       await page.locator('input[type="file"]').setInputFiles({
         name: 'late.png', mimeType: 'image/png', buffer: Buffer.from('fixture-image-bytes'),
@@ -97,17 +133,20 @@ export default {
       await toggle.click();
       const editor = page.locator('.ProseMirror');
       await editor.waitFor();
-      const savedBefore = await page.evaluate(() => {
+      const { initial, savedBefore } = await page.evaluate(() => {
+        const readText = () => JSON.stringify(window.__composerImageCache.getDraft()?.text ?? null);
+        const initial = readText();
         document.querySelector('.ProseMirror').editor.commands.insertContent('Keep unsaved text');
-        const saved = window.__composerImageCache.getDraft()?.text;
+        const savedBefore = readText();
         window.__composerImageCache.finish();
-        return saved;
+        return { initial, savedBefore };
       });
-      assert.ok(!JSON.stringify(savedBefore).includes('Keep unsaved text'));
+      assert.equal(savedBefore, initial);
+      assert.ok(!savedBefore.includes('Keep unsaved text'));
       await page.locator('img[alt="late.png"]').waitFor();
       assert.equal(await editor.textContent(), 'Keep unsaved text');
       await ui.capture('late-image-preserves-text');
-      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text).includes('Keep unsaved text'));
+      await page.waitForFunction(() => JSON.stringify(window.__composerImageCache.getDraft()?.text ?? null).includes('Keep unsaved text'));
       return;
     }
     if (ui.case === 'follow-up-voice') {
@@ -254,6 +293,65 @@ export default {
       await send.click();
       await call.waitFor();
       assert.equal(await page.getByTestId('sent').textContent(), ui.data.recommendation);
+      return;
+    }
+    if (ui.case === 'wide-prefix-paste') {
+      const editor = page.locator('.ProseMirror');
+      const prefix = '>' + ' '.repeat(110);
+      for (const [name, text, body] of [
+        ['quote', prefix + 'Visible sentence', 'Visible sentence'],
+        ['rtl', prefix + 'مرحبا بالعالم', 'مرحبا بالعالم'],
+        ['token', prefix + 'abcdefghijklmno'.repeat(4), 'abcdefghijklmno'],
+        ['tabs', '>' + '\t'.repeat(8) + 'Visible text\nnext', 'Visible text'],
+        ['mixed', prefix + 'Visible words\n1、中文，标点\nplain', 'Visible words'],
+      ]) {
+        await editor.focus();
+        await editor.evaluate((root, text) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          if (text.includes('\n')) data.setData('text/html', '<p>Formatted source</p>');
+          root.dispatchEvent(new ClipboardEvent('paste', {
+            bubbles: true, cancelable: true, clipboardData: data,
+          }));
+        }, text);
+        const bounds = await editor.evaluate((root, body) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            const start = node.data.indexOf(body);
+            if (start < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + body.length);
+            const box = root.getBoundingClientRect();
+            const rect = range.getBoundingClientRect();
+            return {
+              overflow: root.scrollWidth - root.clientWidth,
+              left: rect.left - box.left,
+              right: box.left + root.clientWidth - rect.right,
+              lines: range.getClientRects().length,
+            };
+          }
+          throw new Error('Missing pasted body');
+        }, body);
+        assert.ok(
+          bounds.overflow <= 1 && bounds.left >= -1 && bounds.right >= -1 && bounds.lines > 0 && bounds.lines <= 2,
+          `${name}: ${JSON.stringify(bounds)}`,
+        );
+        await ui.capture(name);
+        await editor.press('ControlOrMeta+A');
+        const copied = await editor.evaluate(root => {
+          const data = new DataTransfer();
+          root.dispatchEvent(new ClipboardEvent('copy', {
+            bubbles: true, cancelable: true, clipboardData: data,
+          }));
+          return data.getData('text/plain');
+        });
+        assert.equal(copied, text);
+        await editor.press('ArrowRight');
+        await editor.press('Enter');
+        await page.waitForFunction(expected => document.querySelector('[data-testid="sent"]').textContent === expected, text);
+      }
       return;
     }
     if (ui.case === 'quote-comment') {

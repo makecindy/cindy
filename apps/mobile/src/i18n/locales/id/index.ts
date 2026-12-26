@@ -25,6 +25,7 @@ import settings from './settings.json';
 import shared from './shared.json';
 import startup from './startup.json';
 import update from './update.json';
+import onboarding from './onboarding.json';
 
 export const common = {
   mcpApps,
@@ -53,6 +54,7 @@ export const common = {
   shared,
   startup,
   update,
+  onboarding,
 } as const;
 
 export default common;

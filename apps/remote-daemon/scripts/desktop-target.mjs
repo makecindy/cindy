@@ -15,6 +15,7 @@ export function desktopDaemonTarget(root, platform, arch, bundleId) {
   };
 }
 
+/** @param {(file: string, args: string[], options: { encoding: 'utf8', timeout: number }) => string} [run] */
 export function macDaemonNode(arch, env = process.env, run = execFileSync) {
   if (arch === process.arch) return process.execPath;
   const key = `CINDY_REMOTE_DAEMON_${arch.toUpperCase()}_NODE`;

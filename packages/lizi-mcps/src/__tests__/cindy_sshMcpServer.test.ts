@@ -303,6 +303,36 @@ describe('ssh_exec', () => {
     expect(execCalls[0].cmd).toBe(`cd '/srv/it'\\''s dir' && (pwd # print working directory\n)`);
   });
 
+  it.each([
+    ['with cwd', { cwd: '/srv/app' }],
+    ['without cwd', {}],
+  ])('normalizes CRLF in multiline commands while passing stdin through unchanged (%s)', async (_label, extra) => {
+    const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool);
+    const command = [
+      '{',
+      '  printf \'%s\\n\' ok',
+      '}',
+      'find . \\( -name \'*.log\' -o -name \'*.txt\' \\)',
+      '',
+    ].join('\r\n');
+    const input = 'line1\r\nline2\r\n';
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command,
+      input,
+      ...extra,
+    });
+
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ ok: true, exitCode: 0 });
+    const normalized = command.replace(/\r\n/g, '\n');
+    expect(execCalls[0].cmd).toBe(
+      'cwd' in extra ? `cd '/srv/app' && (${normalized}\n)` : normalized,
+    );
+    expect(execCalls[0].opts?.input).toBe(input);
+  });
+
   it('truncates oversized stdout head+tail and sets stdoutTruncated', async () => {
     const big = 'a'.repeat(OUTPUT_CAP_CHARS + 10_000);
     const { pool } = makeFakePool([snapshot({ id: 'web-1' })], async () => ({
@@ -394,6 +424,28 @@ describe('ssh_exec', () => {
   });
 
   it.each([
+    ['SSH_CONNECT_TIMEOUT', 'SSH connection to 203.0.113.10:2222 timed out before the TCP connection was established', '防火墙'],
+    ['SSH_HANDSHAKE_TIMEOUT', 'SSH handshake with 203.0.113.10:2222 timed out after the TCP connection opened', 'sshd'],
+    ['SSH_AUTH_TIMEOUT', 'SSH authentication with 203.0.113.10:2222 timed out after the handshake completed', 'ssh-agent'],
+  ])('ensureReady %s keeps the dial stage and target in the hint', async (code, detail, marker) => {
+    const { pool } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error(`[${code}] ${detail}`);
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command: 'true',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe(code);
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('203.0.113.10:2222');
+    expect(hint).toContain(marker);
+  });
+
+  it.each([
     ['SSH_CONFIG_AUTH_UNSUPPORTED', 'IdentityAgent none'],
     ['SSH_AGENT_UNAVAILABLE', '$SSH_AUTH_SOCK is not set'],
   ])('ensureReady %s remains a deterministic actionable error', async (code, detail) => {
@@ -413,6 +465,35 @@ describe('ssh_exec', () => {
     if (code === 'SSH_CONFIG_AUTH_UNSUPPORTED') {
       expect(String((payload.data as Record<string, unknown>).hint)).toContain('条件 Include');
     }
+  });
+
+  it('includes explicit # xdt-maker:auth=key opt-in recovery guidance for SSH_AGENT_UNAVAILABLE', async () => {
+    const { pool } = makeFakePool([snapshot({ id: 'st' })]);
+    const { deps } = makeDeps(pool, {
+      ensureReady: async () => {
+        throw new Error('[SSH_AGENT_UNAVAILABLE] OpenSSH agent named pipe not available');
+      },
+    });
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'st',
+      command: 'echo NO_AGENT_OK',
+    });
+    expect(isError).toBe(true);
+    expect(payload.errorCode).toBe('SSH_AGENT_UNAVAILABLE');
+    const hint = String((payload.data as Record<string, unknown>).hint);
+    expect(hint).toContain('ssh-agent');
+    expect(hint).toContain('ssh-add');
+    expect(hint).toContain('~/.ssh/config');
+    expect(hint).toContain('~/.ssh/cindy.conf');
+    expect(hint).toContain('Include');
+    expect(hint).toContain('不要在 Include 后追加同名 Host 块');
+    expect(hint).toContain('# xdt-maker:auth=agent');
+    expect(hint).toContain('# xdt-maker:auth=key');
+    expect(hint).toContain('替换');
+    expect(hint).toContain('IdentityFile');
+    expect(hint).toContain('重新读取 ~/.ssh/config');
+    expect(hint).toContain('进程内存');
+    expect(hint).toContain('未加密');
   });
 
   it('redacts local credential paths from ensureReady errors', async () => {

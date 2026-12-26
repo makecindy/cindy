@@ -398,6 +398,8 @@ export interface BotGroupRemoteResourcePorts {
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
   executionAvailable?: boolean;
   hostExecutionReady?(): boolean;
+  topicLockManagement?: boolean;
+  topicRenameManagement?: boolean;
 }
 
 type ExecutionMethods = Pick<BotGroupChatService,
@@ -458,6 +460,10 @@ export function createBotGroupRemoteResourceProvider(
     client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && ports.hostExecutionReady?.() === true;
   const readOnlyUnsupported = (client: { primitives: readonly string[] }) =>
     ports.executionAvailable === false && !client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE) && !executionNegotiated(client);
+  const topicLockManaged = (group: BotGroupDetail) =>
+    ports.topicLockManagement === true && group.serverBacked === true && group.supportsTopicLock === true;
+  const topicRenameManaged = (group: BotGroupDetail) =>
+    ports.topicRenameManagement === true && group.serverBacked === true && group.supportsTopicRename === true;
 
   const readVisibleGroup = async (groupId: string, execution = false): Promise<BotGroupDetail> => {
     const owner = requireService();
@@ -494,7 +500,9 @@ export function createBotGroupRemoteResourceProvider(
       const items = matched.slice(0, request.limit ?? 200).map(group => botGroupRemoteItem(group, ports.readPosition));
       return {
         collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
-        revision: items.map((item) => item.revision).join('|'),
+        revision: items.length === 0
+          ? ''
+          : createHash('sha256').update(items.map((item) => item.revision).join('|')).digest('hex').slice(0, 32),
         items,
       };
     },
@@ -518,6 +526,8 @@ export function createBotGroupRemoteResourceProvider(
                 : executionAvailable ? BOT_GROUP_CHAT_PRIMITIVE : BOT_GROUP_READ_ONLY_PRIMITIVE,
               fallbackMarkdown: fallbackMarkdown(detail),
               data: { ...botGroupRemoteChatData(detail, executionAvailable),
+                ...(topicLockManaged(detail) ? { supportsTopicLockManagement: true } : {}),
+                ...(topicRenameManaged(detail) ? { supportsTopicRenameManagement: true } : {}),
                 ...(hostExecution ? {
                 supportsGroupExecution: true, supportsPersonalMask: false, supportsAttachments: false,
               } : {}) },
@@ -542,7 +552,7 @@ export function createBotGroupRemoteResourceProvider(
       const actionId = request.actionId as BotGroupRemoteActionId;
       const readOnlyAction = [
         'create', 'update', 'set-members', 'add-member', 'remove-member', 'delete', 'dissolve', 'leave',
-        'read', 'readers', 'notifications',
+        'read', 'readers', 'notifications', 'lockTopic',
       ].includes(actionId);
       const assertExecution = () => {
         if (!readOnlyAction && ports.executionAvailable === false && !executionNegotiated(request.client))
@@ -672,6 +682,26 @@ export function createBotGroupRemoteResourceProvider(
           if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
           return { effects: [] };
         }
+        case 'lockTopic': {
+          if (!topicLockManaged(visibleGroup) || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+          if (typeof input.messageId !== 'string' || typeof input.locked !== 'boolean')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'lockTopic', messageId: input.messageId, locked: input.locked } });
+          if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
+          result = { ok: true };
+          break;
+        }
+        case 'renameTopic': {
+          if (!topicRenameManaged(visibleGroup) || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
+          if (typeof input.messageId !== 'string' || typeof input.title !== 'string')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const receipt = await current.chatServer.manage({ groupId, action: { type: 'renameTopic', messageId: input.messageId, title: input.title } });
+          if (!receipt.ok) refuse(chatGroupFailure(new Error(receipt.errorCode)));
+          result = { ok: true };
+          break;
+        }
         case 'readers': {
           if (!visibleGroup.serverBacked || !current.chatServer?.readers || typeof input.messageId !== 'string')
             throw new RemoteResourceRegistryError('INVALID_PARAMS', 'UNSUPPORTED_OPERATION');
@@ -711,11 +741,50 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'botReplyInThread', 'chatMode', 'topicPostPermission', 'slowmodeSeconds', 'topicPostSlowmodeSeconds', 'joinScope', 'joinVerification', 'memberInvitePermission', 'botInvitePermission', 'disablePublicAddress'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;
           result = await current.updateGroup(patch);
+          break;
+        }
+        case 'list-join-requests': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const listed = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'listJoinRequests',
+              ...(typeof input.before === 'string' && input.before ? { before: input.before } : {}),
+              ...(typeof input.limit === 'number' && Number.isInteger(input.limit) ? { limit: input.limit } : {}),
+            },
+          });
+          if (!listed.ok) refuse(chatGroupFailure(new Error(listed.errorCode)));
+          return { result: listed.joinRequests ?? { requests: [], hasMore: false, nextBefore: null }, effects: [] };
+        }
+        case 'decide-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer || typeof input.requestId !== 'string'
+            || (input.decision !== 'approve' && input.decision !== 'reject' && input.decision !== 'reject_and_ban'))
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');
+          const decided = await current.chatServer.manage({
+            groupId,
+            action: {
+              type: 'decideJoinRequest',
+              requestId: input.requestId,
+              decision: input.decision,
+              ...(typeof input.reason === 'string' ? { reason: input.reason } : {}),
+            },
+          });
+          if (!decided.ok) refuse(chatGroupFailure(new Error(decided.errorCode)));
+          result = { ok: true };
+          break;
+        }
+        case 'withdraw-join-request': {
+          if (!visibleGroup.serverBacked || !current.chatServer)
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'CHAT_UNAVAILABLE');
+          const withdrawn = await current.chatServer.manage({ groupId, action: { type: 'withdrawJoinRequest' } });
+          if (!withdrawn.ok) refuse(chatGroupFailure(new Error(withdrawn.errorCode)));
+          result = { ok: true };
           break;
         }
         case 'remove-member': {

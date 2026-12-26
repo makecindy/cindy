@@ -27,6 +27,7 @@ import {
 } from '@/lib/remoteFileOpen';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
+import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
 import { isBrowserOpenablePath } from '../../../shared/browserOpenableExts';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { useFileChipContextMenu } from './useFileChipContextMenu';
@@ -233,6 +234,7 @@ function GeneratedFileChip({
   const ctxMenu = useFileChipContextMenu({
     fileName: file.path,
     getAbsPath: () => file.path,
+    location: { absPath: file.path },
     canOpenInBrowser: isBrowserOpenablePath(file.path),
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
@@ -288,7 +290,7 @@ function GeneratedFileChip({
   const artifact = file.artifact;
   const format = artifact?.format;
   const formatLabel = format ? t(`chat.generatedFiles.formats.${format}`) : null;
-  const artifactTitle = artifact?.title || file.name;
+  const artifactTitle = file.displayTitle || artifact?.title || file.name;
   const fileExtension = generatedFileExtension(file).toUpperCase();
   const localKind = classifyMarkdownHref(file.path);
   const botImage = presentation === 'bot-primary' && localKind === 'image-local';
@@ -301,8 +303,11 @@ function GeneratedFileChip({
         toRemoteMediaOrigin(fileCtx.origin, fileCtx.workingDir),
       )
     : null;
-  const botThumbnail =
+  const reachableBotThumbnail =
     remoteOrigin && rewrittenBotThumbnail === localBotThumbnail ? null : rewrittenBotThumbnail;
+  const botThumbnail = reachableBotThumbnail && /\.svg$/i.test(file.path)
+    ? svgPreviewUrl(reachableBotThumbnail)
+    : reachableBotThumbnail;
   const summaryLabel = artifact?.summary
     ? t(`chat.generatedFiles.summary.${artifact.summary.kind}`, {
         count: formatArtifactSummaryValue(artifact.summary),
@@ -357,7 +362,7 @@ function GeneratedFileChip({
                     </>
                   )}
                   <span aria-hidden="true">·</span>
-                  <span className="truncate">{file.name}</span>
+                  <span className="truncate">{file.displayTitle || file.name}</span>
                 </span>
               </span>
               <span className="shrink-0 text-[var(--text-tertiary)] transition-colors group-hover:text-[var(--text-secondary)]">
@@ -386,7 +391,7 @@ function GeneratedFileChip({
             )}
             <span className="flex min-w-0 items-center gap-2 px-3 py-2.5">
               <span className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--text-primary)]">
-                {file.name}
+                {file.displayTitle || file.name}
               </span>
               <span className="shrink-0 text-11 text-[var(--text-tertiary)]">{fileExtension}</span>
             </span>
@@ -399,7 +404,7 @@ function GeneratedFileChip({
             </span>
             <span className="flex min-w-0 items-center gap-2 px-3 py-2.5">
               <span className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--text-primary)]">
-                {file.name}
+                {file.displayTitle || file.name}
               </span>
               <span className="shrink-0 text-11 text-[var(--text-tertiary)]">HTML</span>
             </span>
@@ -411,7 +416,7 @@ function GeneratedFileChip({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-13 font-medium text-[var(--text-primary)]">
-                {file.name}
+                {file.displayTitle || file.name}
               </span>
               {fileExtension ? (
                 <span className="mt-0.5 block text-11 text-[var(--text-tertiary)]">
@@ -423,7 +428,7 @@ function GeneratedFileChip({
         ) : (
           <>
             <FileTypeIcon name={file.name} size={14} className="shrink-0 opacity-70" />
-            <span className="truncate">{file.name}</span>
+            <span className="truncate">{file.displayTitle || file.name}</span>
           </>
         )}
       </button>
@@ -491,6 +496,7 @@ export function isLocalGeneratedFileInTurn(
   turnStartMs: number | null,
   turnEndMs: number | null,
 ): boolean {
+  if (file.delivered) return stat.kind === 'file';
   if (stat.kind !== 'file' || turnStartMs === null) return false;
   const birthtimeMs =
     typeof stat.birthtimeMs === 'number' && stat.birthtimeMs > 0 ? stat.birthtimeMs : null;
@@ -523,6 +529,7 @@ export function generatedFileVisibleSignature(file: GeneratedFileRef): string {
   return [
     file.path,
     file.source,
+    file.delivered ? file.displayTitle : '',
     file.artifactConfirmed ? '1' : '0',
     artifactVisibleSignature(file.artifact),
     file.packageToolUseId ?? '',
@@ -986,7 +993,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       ))}
       {!hasOnlyArtifacts && (
         <span className="text-12 font-medium text-[var(--text-secondary)]">
-          {t('chat.generatedFiles.title')}
+          {t(existing.some(file => file.delivered) ? 'chat.generatedFiles.botTitle' : 'chat.generatedFiles.title')}
         </span>
       )}
       <div className={cn('flex flex-wrap gap-2', hasArtifacts && 'flex-col')}>

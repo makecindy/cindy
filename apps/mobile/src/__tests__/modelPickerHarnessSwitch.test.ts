@@ -80,7 +80,8 @@ function harness(
     currentSession:{effort:'low',fastMode:false,agentKind:'codex',model:'current-model',providerId:null,agentDeviceId:null,...session},controlBusy:false,
     composerDeviceProviders:{providers:[]}, resolveAgentCapability,
     lastKnownCatalogProvidersRef: { current: { deviceId: 'device', byCatalogKey: new Map() } },
-    normalizeMobileAgentCapabilities:(x:unknown)=>x, maker:{getCapabilities,setEffort:vi.fn(),setFastMode:vi.fn()},
+    normalizeMobileAgentCapabilities:(x:unknown)=>x,
+    maker:{getCapabilities,setEffort:vi.fn(),setFastMode:vi.fn()},
     deviceId:'device',deviceIdRef:{current:'device'},sessionAgentKind:'codex',sessionAgentSwitchSupported:true,
     writeSessionAgentSwitchIntent,
     setModelSheetAgentKind, setComposerModel,sessionId:'session',
@@ -117,6 +118,26 @@ it('does not change the browsed Harness when intent registration fails', async (
 
 const studio = { deviceId: 'device-studio-mac' };
 const studioConfig = { ...config, agent: 'codex', providerId: 'studio-account' };
+it('uses the picker capabilities for the selected computer and preserves the model window guard', async () => {
+  const h = harness(true, { agentDeviceId: studio.deviceId });
+  const read = vi.fn(async () => ({ hasFastMode: true, supportsModelWindowSwitchGuard: true }));
+  expect(await h.render()(studioConfig, studio, read)).toBe(true);
+  expect(read).toHaveBeenCalledExactlyOnceWith('codex', studio.deviceId);
+  expect(h.getRemoteCapabilities).not.toHaveBeenCalled();
+  expect(h.getCapabilities).not.toHaveBeenCalled();
+  expect(h.setComposerModel).toHaveBeenCalledWith(expect.objectContaining({
+    hostGuardSupported: true, selection: { effort: 'high', fastMode: false },
+  }));
+});
+it('does not apply a cancelled picker selection or enable Fast without support', async () => {
+  const h = harness(true, { agentDeviceId: studio.deviceId });
+  const select = h.render();
+  expect(await select(studioConfig, studio, async () => null)).toBe(false);
+  expect(await select({ ...studioConfig, fast: true }, studio, async () => ({ hasFastMode: false }))).toBe(false);
+  expect(h.getRemoteCapabilities).not.toHaveBeenCalled();
+  expect(h.setComposerModel).not.toHaveBeenCalled();
+  expect(h.writeSessionAgentSwitchIntent).not.toHaveBeenCalled();
+});
 it('switches directly between models of the same computer', async () => {
   const h = harness(true, { agentDeviceId: 'device-studio-mac' });
   expect(await h.render()(studioConfig, studio)).toBe(true);
@@ -436,6 +457,7 @@ it('requests post-settle reseed when a newer model push is masked during immedia
     safetySwitchInFlightCountRef: { current: 0 },
     setSafetySwitchSettledSeq: vi.fn(),
     currentPluginEngineIsRemote: false,
+    isBoundByokRoute: () => false,
     pluginEngineTask: false,
     isSamePluginEngineChoice,
     runControlAction: vi.fn(),

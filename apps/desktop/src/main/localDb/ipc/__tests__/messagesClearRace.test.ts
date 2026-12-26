@@ -2,6 +2,8 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { fakeApi, fakeLocal } from '../../../companion-cloud/__tests__/fakes';
+import { importCloudHistoryDetailed } from '../../../companion-cloud/materialize';
 import { messages, sessions } from '../../schema';
 import { tx as runInprocTx } from '../../worker/opHandlers/tx';
 
@@ -10,7 +12,7 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   client: null as any,
   broadcast: vi.fn(),
-  raceOnInsert: false,
+  clearBoundariesOnInsert: [] as number[],
   userOnInsert: false,
 }));
 
@@ -88,8 +90,9 @@ function createDb(): Database.Database {
   h.client = {
     drizzle: db,
     tx: vi.fn(async (name: string, args: unknown) => {
-      if (h.raceOnInsert && name === 'message.insert') {
-        sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(200, 's1');
+      if (name === 'message.insert') {
+        const boundary = h.clearBoundariesOnInsert.shift();
+        if (boundary !== undefined) sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(boundary, 's1');
       }
       if (h.userOnInsert && name === 'message.insert') {
         sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('user-row', 'user-first', 's1', 'user', 'hello', 100)").run();
@@ -111,7 +114,7 @@ describe('message persistence clear boundary', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    h.raceOnInsert = false;
+    h.clearBoundariesOnInsert = [];
     h.userOnInsert = false;
     sqlite = createDb();
   });
@@ -125,7 +128,7 @@ describe('message persistence clear boundary', () => {
       ),
     ).resolves.toMatchObject({ clientId: 'client-ok', content: 'hello' });
 
-    h.raceOnInsert = true;
+    h.clearBoundariesOnInsert = [200];
     await expect(
       createMessage(
         's1',
@@ -139,6 +142,43 @@ describe('message persistence clear boundary', () => {
         .prepare('SELECT 1 FROM messages WHERE session_id = ? AND client_id = ?')
         .get('s1', 'client-raced'),
     ).toBeUndefined();
+  });
+
+  it.each([
+    { clears: [200], timestamps: [201, 202], kept: [201, 202] },
+    { clears: [200, 201], timestamps: [199, 201, 202, 203], kept: [202, 203] },
+    { clears: [200, 201], timestamps: [202, 203], kept: [202, 203] },
+  ])('imports all post-clear history in the same pass with commit boundaries $clears and messages $timestamps', async ({ clears, timestamps, kept }) => {
+    h.clearBoundariesOnInsert = [...clears];
+    const room = timestamps.map((createdAt, index) => ({
+      id: `m${createdAt}`, seq: String(index + 1), authorId: 'human', origin: 'chat',
+      deleted: false, threadRootId: null, createdAt: new Date(createdAt).toISOString(),
+      content: [{ type: 'text', text: `Message ${createdAt}` }],
+    })).reverse();
+    const { api } = fakeApi(() => room);
+    const readBoundary = sqlite.prepare<[string], number | null>('SELECT cleared_at FROM sessions WHERE id = ?').pluck();
+    const readRows = sqlite.prepare<[string, number], { clientId: string; createdAt: number; role: string }>(
+      'SELECT client_id AS clientId, created_at AS createdAt, role FROM messages WHERE session_id = ? AND created_at >= ? ORDER BY created_at',
+    );
+    const { host } = fakeLocal({
+      sessionClearedAt: async sessionId => readBoundary.get(sessionId) ?? null,
+      localMessageTimes: async (sessionId, from) => readRows.all(sessionId, from),
+      insertHistory: async (sessionId, { clientId, role, text, createdAt, expectedClearBoundaryMs }, fence) => {
+        await createMessage(sessionId, { clientId, role, content: text, createdAt }, {
+          expectedClearBoundaryMs, assertCommit: fence.assertCurrent,
+        });
+      },
+    });
+    const run = () => importCloudHistoryDetailed({
+      api, host, sessionId: 's1', botActorId: 'actor', roomId: 'room', mode: 'full',
+    });
+
+    await expect(run()).resolves.toEqual({ inserted: kept.length, hasMoreOlder: false, maxInsertedCreatedAt: kept.at(-1) });
+    expect(readBoundary.get('s1')).toBe(clears.at(-1));
+    const expected = kept.map(createdAt => ({ clientId: `cloud-history:m${createdAt}`, createdAt, role: 'user' }));
+    expect(readRows.all('s1', 0)).toEqual(expected);
+    await expect(run()).resolves.toEqual({ inserted: 0, hasMoreOlder: false, maxInsertedCreatedAt: null });
+    expect(readRows.all('s1', 0)).toEqual(expected);
   });
 
   it('omits an opening when a user message wins the insert race, without broadcasting it', async () => {

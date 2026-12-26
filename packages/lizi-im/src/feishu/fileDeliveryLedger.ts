@@ -25,8 +25,9 @@ export class UnknownTopicReceipts {
     } else entries[index] = entry;
     this.storage.write(JSON.stringify({ version: 1, entries }));
   }
-  remove(key: string): void {
-    this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.key !== key) }));
+  remove(...keys: string[]): void {
+    const removed = new Set(keys);
+    this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => !removed.has(entry.key)) }));
   }
   removeVerifiedMessage(messageId: string): void {
     this.storage.write(JSON.stringify({ version: 1, entries: this.read().filter(entry => entry.messageId !== messageId) }));

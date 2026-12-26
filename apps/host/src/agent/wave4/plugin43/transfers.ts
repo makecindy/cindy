@@ -4,7 +4,7 @@ import type { ActiveAppSession } from '../../../../../desktop/src/main/appSessio
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import { checkedTransferStatus, type TransferStatusMethod } from '../../../../../desktop/src/shared/pluginTransferStatusCore.js';
-import type { DocumentRegistration } from '../../../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../../../assembly/request-document.js';
 import type { createHostConfirmations } from '../../../host-confirmations.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../../provisional-session-commit.js';
 import type { HostPluginContribRuntime } from '../pluginContribRuntime.js';
@@ -29,6 +29,7 @@ interface TransferPorts {
   ownerScopeKey(): string | null;
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
   send(registration: DocumentRegistration, method: Method, status: unknown, current: () => boolean): boolean;
+  methods?: readonly Method[];
 }
 
 function unavailable(): never {
@@ -55,9 +56,16 @@ function originatingExecutor(runtime: HostPluginContribRuntime, session: ActiveA
   };
 }
 
+interface ContributionGuard {
+  current(): void;
+  status(): unknown;
+  cancel(): void;
+}
+
 interface Route {
   method: Method;
   registration: DocumentRegistration;
+  ownedContribution: boolean;
   retire(): void;
   delivery(): void;
   admit(): void;
@@ -65,8 +73,66 @@ interface Route {
   cancel(assertCurrent: () => void): CancelResult | Promise<CancelResult>;
 }
 
+type CaptureDocument = TransferPorts['captureDocument'];
+
+export interface PluginTransferReader {
+  owns(method: Method): boolean;
+  readTransfer(method: Method, id: string, ctx: HostIpcHandlerContext): Promise<{ result: unknown; isAvailable: () => boolean }>;
+}
+
+export function createRequestScopedDocumentCapture(
+  base: (ctx: HostIpcHandlerContext, lease: { assertCurrent(): void }) => RequestDocumentScope | null,
+) {
+  const requestScopes = new WeakMap<HostIpcHandlerContext, RequestDocumentScope>();
+  const captureDocument: CaptureDocument = (ctx, readOwner, check) => {
+    const existing = requestScopes.get(ctx);
+    if (existing) {
+      if (!check || !ctx.registerReplyCheck) return null;
+      const { dataOwnerId, ownerGeneration } = existing.registration.owner;
+      const assertCurrent = () => {
+        const owner = readOwner();
+        if (!dataOwnerId || owner?.dataOwnerId !== dataOwnerId || owner.ownerGeneration !== ownerGeneration ||
+            ctx.owner.dataOwnerId !== dataOwnerId || ctx.owner.ownerGeneration !== ownerGeneration) {
+          throwIpcError('PRECONDITION_FAILED', 'Request document retired');
+        }
+        existing.assertCurrent();
+        check.assertCurrent();
+      };
+      try { assertCurrent(); } catch { return null; }
+      ctx.registerReplyCheck(() => valid(assertCurrent));
+      return { registration: existing.registration, signal: existing.signal, assertCurrent };
+    }
+    if (!check) return null;
+    const captured = base(ctx, {
+      assertCurrent() {
+        const owner = readOwner();
+        if (!owner || owner.dataOwnerId !== ctx.owner.dataOwnerId || owner.ownerGeneration !== ctx.owner.ownerGeneration) {
+          throwIpcError('PRECONDITION_FAILED', 'Request document retired');
+        }
+        check.assertCurrent();
+      },
+    });
+    if (!captured) return null;
+    const owner = readOwner();
+    if (!owner || captured.registration.owner.dataOwnerId !== owner.dataOwnerId ||
+        captured.registration.owner.ownerGeneration !== owner.ownerGeneration) return null;
+    return captured;
+  };
+  return {
+    captureDocument,
+    withRequestScope<T>(req: HostIpcHandlerContext, scope: RequestDocumentScope, action: () => Promise<T>): Promise<T> {
+      requestScopes.set(req, scope);
+      return Promise.resolve().then(action).finally(() => {
+        if (requestScopes.get(req) === scope) requestScopes.delete(req);
+      });
+    },
+  };
+}
+
 export function createPluginTransferRoutes(ports: TransferPorts) {
   const routes = new Map<string, Route | null>();
+  const owned = new Set<Method>(ports.methods ?? ['plugin.publisherStatus', 'plugin.contributionStatus']);
+  const owns = (method: Method) => owned.has(method);
   let disposed = false;
 
   function request(ctx: HostIpcHandlerContext) {
@@ -107,20 +173,21 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
     admit();
     register(() => valid(delivery));
 
-    function bind(method: Method, id: string, desktop?: DesktopTransfer) {
+    function bind(method: Method, id: string, desktop?: DesktopTransfer, guard?: ContributionGuard) {
       scope.assertCurrent();
       admit();
-      if (!id || routes.has(id) || (desktop && (desktop.method !== method || desktop.id !== id))) unavailable();
+      if (!owns(method) || !id || routes.has(id) || (desktop && (desktop.method !== method || desktop.id !== id))) unavailable();
       const executor = desktop ?? originatingExecutor(runtime, session, method, id);
       const check = () => {
         delivery();
+        guard?.current();
         if (routes.get(id) !== route || (desktop && !desktop.isAvailable())) unavailable();
       };
       const route: Route = {
-        method, registration, delivery: check, retire,
+        method, registration, delivery: check, retire, ownedContribution: !!guard,
         admit() { check(); admit(); },
-        status: (signal, before) => executor.status(signal, before),
-        cancel: before => executor.cancel(before),
+        status: (signal, before) => guard ? guard.status() : executor.status(signal, before),
+        cancel: before => { guard?.cancel(); return executor.cancel(before); },
       };
       if (desktop && !desktop.isAvailable()) unavailable();
       scope.assertCurrent();
@@ -143,7 +210,8 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
       };
     }
     return {
-      scope,
+      scope, runtime, admit, delivery,
+      contribution: (id: string, guard: ContributionGuard) => bind('plugin.contributionStatus', id, undefined, guard),
       host: (method: Method, id: string) => bind(method, id),
       desktop: (method: Method, id: string, executor: DesktopTransfer) => bind(method, id, executor),
     };
@@ -160,7 +228,17 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
     return { route, admit, delivery, isAvailable };
   }
 
+  async function cancel(method: Method, id: string, ctx: HostIpcHandlerContext, owned = false) {
+    const { route, admit, delivery } = select(method, id, ctx);
+    if (owned && !route.ownedContribution) unavailable();
+    admit();
+    const result = await route.cancel(admit);
+    delivery();
+    return result;
+  }
+
   return {
+    owns,
     capture,
     async readTransfer(method: Method, id: string, ctx: HostIpcHandlerContext) {
       const { route, admit, delivery, isAvailable } = select(method, id, ctx);
@@ -169,13 +247,8 @@ export function createPluginTransferRoutes(ports: TransferPorts) {
       delivery();
       return { result: checkedTransferStatus(method, id, result), isAvailable };
     },
-    async cancel(method: Method, id: string, ctx: HostIpcHandlerContext) {
-      const { route, admit, delivery } = select(method, id, ctx);
-      admit();
-      const result = await route.cancel(admit);
-      delivery();
-      return result;
-    },
+    cancel,
+    cancelOwnedContribution: (id: string, ctx: HostIpcHandlerContext) => cancel('plugin.contributionStatus', id, ctx, true),
     dispose() {
       disposed = true;
       for (const route of routes.values()) route?.retire();

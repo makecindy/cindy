@@ -18,6 +18,11 @@ export default {
     'src/renderer/layout/layoutDevTools': 'export const installLayoutDevTools = () => {};',
   },
   cases: {
+    ...Object.fromEntries([false, true].map(streaming => [streaming ? 'companion-word-streaming' : 'companion-word-complete', {
+      about: 'Unbroken reply text stays inside the companion bubble and the message viewport',
+      viewport: { width: streaming ? 720 : 1280, height: 900 },
+      data: { companion: true, streaming, textOnly: true, longWord: 'W'.repeat(128) },
+    }])),
     ...Object.fromEntries([280, 320, 360, 400].map(width => [`width-split-${width}`, {
       about: 'Real task splitter at a narrow pane width within the supported800px window',
       viewport: { width: 800, height: 900 }, storage: widePreference(100),
@@ -81,6 +86,7 @@ export default {
       })) : undefined;
       const lineHeight = parseFloat(getComputedStyle(paragraph).lineHeight);
       return { pane: pane.width, column: column.width, composer: composer.width, prose: prose.width,
+        proseOverflow: paragraph.scrollWidth - paragraph.clientWidth, streamOverflow: stream.scrollWidth - stream.clientWidth,
         proseLines: Math.round(prose.height / lineHeight),
         table: table?.getBoundingClientRect().width, tableViewport: tableViewport?.clientWidth, headerLines,
         bubble: bubble?.getBoundingClientRect().width, bubbleRow: bubble?.parentElement.clientWidth,
@@ -107,8 +113,12 @@ export default {
       assert.ok(m.withinPane && m.overflow <= 1 && Math.abs(m.centerDelta) <= 1, JSON.stringify(m));
       assert.ok(Math.abs(m.composer - m.column - 20) <= 1, JSON.stringify(m));
       if (ui.data.companion) {
-        const expectedBubble = Math.min(m.bubbleRow * 0.86, m.bubbleRow - 120);
+        const expectedBubble = m.bubbleRow <= 480 ? m.bubbleRow : Math.min(m.bubbleRow * 0.86, m.bubbleRow - 120);
         assert.ok(Math.abs(m.bubble - expectedBubble) <= 1 && m.prose < m.bubble, JSON.stringify(m));
+        if (ui.data.longWord) {
+          assert.equal(await page.locator('[data-message-client-id="answer"] .msg-markdown > p').textContent(), ui.data.longWord);
+          assert.ok(m.proseLines > 1 && m.proseOverflow <= 1 && m.streamOverflow <= 1, JSON.stringify(m));
+        }
       } else {
         assert.ok(Math.abs(m.prose - m.column) <= 1, `Prose stays in the content column: ${JSON.stringify(m)}`);
       }

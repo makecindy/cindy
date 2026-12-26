@@ -52,7 +52,7 @@ describe('runtime source build capture', () => {
   it('re-captures a cached module on rebuild and touches only the runtime identity module', () => {
     const capture = vi.fn(() => ({ commit, dirty: false }));
     const plugin = cindyRuntimeSourcePlugin(root, true, capture);
-    const transform = plugin.transform as (
+    const transform = (typeof plugin.transform === 'object' && plugin.transform.handler) as (
       source: string,
       id: string,
     ) => { code: string } | undefined;
@@ -63,9 +63,14 @@ describe('runtime source build capture', () => {
     const source = 'const build = import.meta.env.CINDY_RUNTIME_SOURCE ?? {};';
     expect(cached({ id: moduleId })).toBe(true);
     expect(cached({ id: moduleId.replaceAll(path.sep, '\\') })).toBe(true);
-    expect(transform(source, moduleId)?.code).toContain(commit);
+    const render = (typeof plugin.renderChunk === 'object' && plugin.renderChunk.handler) as (
+      code: string,
+    ) => { code: string } | undefined;
+    const cachedCode = transform(source, moduleId)!.code;
+    expect(render(cachedCode)?.code).toContain(commit);
     capture.mockReturnValue({ commit: 'b'.repeat(40), dirty: true });
-    expect(transform(source, moduleId)?.code).toContain('b'.repeat(40));
+    expect(render(cachedCode)?.code).toContain('b'.repeat(40));
+    expect(render('unrelated')).toBeUndefined();
     expect(transform(source, 'unrelated.ts')).toBeUndefined();
     expect(cached({ id: 'unrelated.ts' })).toBeUndefined();
     expect(capture).toHaveBeenCalledTimes(2);

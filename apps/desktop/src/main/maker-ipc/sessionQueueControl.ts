@@ -1,6 +1,9 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('maker-ipc:session-queue-control');
 
 export type SessionQueueControlFailureCode =
   | 'QUEUED_MESSAGE_NOT_FOUND'
@@ -54,7 +57,7 @@ export interface SessionQueueControlDeps {
   steerQueuedMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
   moveQueuedMessage(sessionId: string, clientId: string, position: number): number | null | 'locked';
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
-  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
 }
 
 export type SessionQueueHoldGate = { assertAuthorized?: () => void | Promise<void> };
@@ -160,7 +163,7 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
         return {
           ok: false,
           errorCode: 'MESSAGE_HELD',
-          message: `queued message ${params.queuedMessageId} is the queue stop point; resume it before steering`,
+          message: `queued message ${params.queuedMessageId} is paused; resume it before steering`,
         };
       }
       await params.beforeMutation?.();
@@ -183,34 +186,6 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
       const resolved = await resolve(params);
       if (!resolved.ok) return resolved;
       await params.beforeMutation?.();
-      if (resolved.item.held !== true) {
-        const snapshot = await deps.getSnapshot(params.sessionId);
-        if ('errorCode' in snapshot) return snapshot;
-        const queue = snapshot.pendingQueue;
-        const stopIndex = queue.findIndex((candidate) => candidate.held === true);
-        const movingIndex = queue.findIndex(
-          (candidate) => candidate.clientId === params.queuedMessageId,
-        );
-        if (stopIndex >= 0 && movingIndex >= 0) {
-          const others = queue.filter((candidate) => candidate.clientId !== params.queuedMessageId);
-          const insertAt = Math.max(0, Math.min(params.position, others.length));
-          const simulated = [
-            ...others.slice(0, insertAt),
-            resolved.item,
-            ...others.slice(insertAt),
-          ];
-          const finalStopIndex = simulated.findIndex((candidate) => candidate.held === true);
-          const startsBeforeStop = movingIndex < stopIndex;
-          const endsBeforeStop = insertAt < finalStopIndex;
-          if (startsBeforeStop !== endsBeforeStop) {
-            return {
-              ok: false,
-              errorCode: 'QUEUE_HELD_BOUNDARY',
-              message: `queued message ${params.queuedMessageId} cannot move across the queue stop point`,
-            };
-          }
-        }
-      }
       const position = deps.moveQueuedMessage(
         params.sessionId,
         params.queuedMessageId,
@@ -253,12 +228,22 @@ export function createSessionQueueControlService(deps: SessionQueueControlDeps) 
 
     async releaseHold(params: {
       sessionId: string;
+      queuedMessageId?: string;
       beforeMutation?: () => Promise<void>;
     }): Promise<SessionQueueHoldReleaseResult> {
       const snapshot = await deps.getSnapshot(params.sessionId);
       if ('errorCode' in snapshot) return snapshot;
+      const queuedMessageId = params.queuedMessageId;
+      if (queuedMessageId !== undefined
+        && !snapshot.pendingQueue.some((candidate) => candidate.clientId === queuedMessageId)) {
+        return snapshot.consumingClientIds.includes(queuedMessageId)
+          ? consumingFailure(queuedMessageId)
+          : missingFailure(queuedMessageId);
+      }
       await params.beforeMutation?.();
-      await deps.releaseQueueHold(params.sessionId, { assertAuthorized: params.beforeMutation });
+      const gate = { assertAuthorized: params.beforeMutation };
+      if (queuedMessageId === undefined) await deps.releaseQueueHold(params.sessionId, gate);
+      else await deps.releaseQueueHold(params.sessionId, gate, queuedMessageId);
       return { ok: true, released: true };
     },
   };
@@ -288,6 +273,7 @@ export interface QueueReorderCoordinator {
     target: { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number },
   ): Promise<ControlSteerOutcome>;
+  retryStaleQueueBoundary(sessionId: string, clientId: string): void;
   isQueuePaused(sessionId: string): boolean;
   getQueueControlSnapshot(sessionId: string): { pendingQueue: readonly AgentInputQueuedMessage[] };
   getProjection(sessionId: string): {
@@ -307,7 +293,7 @@ export function createQueueReorderAdapter(deps: {
       }
     | null
     | undefined;
-  hasSendToSessionLock(sessionId: string): boolean;
+  hasSendToSessionLock(sessionId: string): false | Promise<unknown>;
   getCoordinator(): QueueReorderCoordinator;
 }): {
   steerStoredControlMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -321,7 +307,28 @@ export function createQueueReorderAdapter(deps: {
   return {
     async steerStoredControlMessage(sessionId, clientId) {
       const live = deps.getLiveSession(sessionId);
-      if (!live?.isTurnRunning()) return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      if (!live?.isTurnRunning()) {
+        const lock = deps.hasSendToSessionLock(sessionId);
+        if (!lock) {
+          deps.getCoordinator().retryStaleQueueBoundary(sessionId, clientId);
+        } else if (live) {
+          const coordinator = deps.getCoordinator();
+          const generation = live.getTurnGeneration();
+          const target = coordinator.getQueueControlSnapshot(sessionId).pendingQueue.find(item => item.clientId === clientId);
+          const retryAfterUnlock = async (item: AgentInputQueuedMessage) => {
+            let current: Promise<unknown> | false = lock;
+            while (current) {
+              await current;
+              current = deps.hasSendToSessionLock(sessionId);
+            }
+            if (deps.getLiveSession(sessionId) !== live || live.getTurnGeneration() !== generation || live.isTurnRunning()) return;
+            if (!coordinator.getQueueControlSnapshot(sessionId).pendingQueue.includes(item)) return;
+            coordinator.retryStaleQueueBoundary(sessionId, clientId);
+          };
+          if (target) void retryAfterUnlock(target).catch(() => log.warn('queue wake after send lock failed', { sessionId }));
+        }
+        return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      }
       if (!live.capabilities.sameTurnSteer.supported || live.remoteHostId) {
         return { kind: 'queued', reason: 'STEER_UNSUPPORTED' };
       }

@@ -295,6 +295,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
     expected: ContributionInstallationBinding | undefined,
     requester: PublisherRequester,
     scope?: PublisherRuntimeScope,
+    progress?: (progress: PluginPublisherProgress) => void,
   ) {
     scope?.assertCurrent();
     const captured = captureInstalledPublisher({
@@ -318,7 +319,7 @@ export function createPluginPublisherRuntime(ports: PluginPublisherRuntimePorts)
         entry.pinned = true;
         return entry.filePath;
       },
-      start: (file, binding) => startPluginPublish(file, requester, { ...binding, network: installedPublishNetwork(assertCurrent, publisher, {
+      start: (file, binding) => startPluginPublish(file, requester, { ...binding, ...(progress ? { onProgress: progress } : {}), network: installedPublishNetwork(assertCurrent, publisher, {
         fetch: ports.installed.fetch, pluginBaseUrl: ports.installed.pluginBaseUrl, authBaseUrl: ports.installed.authBaseUrl,
         clientVersion: () => ports.clientVersion(), ownerKey: () => ports.installed.organizationLease(),
         audience: publisherAudience(orgSlug), publisher: deps => ports.createApi(deps),

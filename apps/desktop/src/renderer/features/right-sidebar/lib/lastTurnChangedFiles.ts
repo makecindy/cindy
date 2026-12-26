@@ -1,5 +1,9 @@
+import { isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { normalizeResolvedPathSegments, resolveToolFilePath } from '@/lib/localPathResolver';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import { stripWindowsLongPathPrefix } from '../../../../shared/workingDir';
 
 const EDIT_TOOL_NAMES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write']);
 
@@ -16,15 +20,14 @@ function defaultPlatform(): string {
   return typeof window === 'undefined' ? '' : (window.electronAPI?.platform ?? '');
 }
 
-function isAbsoluteLikePath(filePath: string): boolean {
-  return (
-    filePath.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith('\\\\')
-  );
-}
+function normalizeAbsoluteChangePath(value: string): string {
+  const path = stripWindowsLongPathPrefix(value).replace(/\\/g, '/');
+  const shareRoot = /^\/\/([^/]+)\/+([^/]+)(?=\/|$)/.exec(path);
+  if (!shareRoot) return slashPath(normalizeResolvedPathSegments(path));
 
-function normalizeWorkdirRelativePath(filePath: string): string | null {
-  const rel = slashPath(filePath).replace(/^\.\//, '');
-  return rel && rel !== '.' ? rel : null;
+  const [prefix, server, share] = shareRoot;
+  const relativeToShare = slashPath(normalizeResolvedPathSegments(path.slice(prefix.length)));
+  return `//${server}/${share}${relativeToShare}`;
 }
 
 export function absoluteToWorkdirRelative(
@@ -33,11 +36,15 @@ export function absoluteToWorkdirRelative(
   platform = defaultPlatform(),
 ): string | null {
   if (!filePath || !workdir) return null;
-  const file = normalizeForCompare(filePath, platform);
-  const root = normalizeForCompare(workdir, platform).replace(/\/$/, '');
+  const normalizedFile = normalizeAbsoluteChangePath(filePath);
+  const normalizedRoot = normalizeAbsoluteChangePath(workdir).replace(/\/$/, '');
+  if (normalizedFile.startsWith('//') !== normalizedRoot.startsWith('//')) return null;
+  if (normalizedFile.split('/').includes('..')) return null;
+  const file = platform === 'win32' ? normalizedFile.toLowerCase() : normalizedFile;
+  const root = platform === 'win32' ? normalizedRoot.toLowerCase() : normalizedRoot;
   if (file === root) return '';
   if (!file.startsWith(`${root}/`)) return null;
-  return slashPath(filePath).slice(slashPath(workdir).replace(/\/$/, '').length + 1);
+  return normalizedFile.slice(normalizedRoot.length + 1);
 }
 
 function addPathLike(paths: string[], value: unknown): void {
@@ -83,15 +90,23 @@ function extractToolFilePaths(msg: ChatMessage): string[] {
   return typeof filePath === 'string' && filePath ? [filePath] : [];
 }
 
-function toolPathToWorkdirRelative(
-  filePath: string,
-  workdir: string,
-  platform: string,
-): string | null {
-  if (isAbsoluteLikePath(filePath)) {
-    return absoluteToWorkdirRelative(filePath, workdir, platform);
+function turnAnchor(message: ChatMessage): string {
+  return message.queuedBatchHeadClientId || message.clientId;
+}
+
+function lastTurnStart(messages: readonly ChatMessage[]): number {
+  let start = 0;
+  let anchor: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'user' || isSteerUserRow(message) || isContinuationMessage(message)) continue;
+    const id = turnAnchor(message);
+    if (anchor !== undefined && id !== anchor) break;
+    start = i;
+    if (message.clientId === id) break;
+    anchor = id;
   }
-  return normalizeWorkdirRelativePath(filePath);
+  return start;
 }
 
 export function collectLastTurnPaths(
@@ -99,19 +114,23 @@ export function collectLastTurnPaths(
   workdir: string | null,
   platform = defaultPlatform(),
 ): Set<string> {
+  return collectLastTurnEvidence(messages, workdir, platform).paths;
+}
+
+export function collectLastTurnEvidence(
+  messages: readonly ChatMessage[],
+  workdir: string | null,
+  platform = defaultPlatform(),
+) {
   const paths = new Set<string>();
-  if (!workdir) return paths;
-  let start = 0;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === 'user') {
-      start = i;
-      break;
-    }
+  const anchors = new Set<string>();
+  if (!workdir) return { paths, anchors };
+  for (let i = lastTurnStart(messages); i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message.role === 'user') anchors.add(turnAnchor(message));
+    for (const rel of editedPathsOfToolCall(message, workdir, platform)) paths.add(rel);
   }
-  for (let i = start; i < messages.length; i += 1) {
-    for (const rel of editedPathsOfToolCall(messages[i], workdir, platform)) paths.add(rel);
-  }
-  return paths;
+  return { paths, anchors };
 }
 
 export function editedPathsOfToolCall(
@@ -122,7 +141,7 @@ export function editedPathsOfToolCall(
   if (!workdir) return [];
   const paths: string[] = [];
   for (const filePath of extractToolFilePaths(message)) {
-    const rel = toolPathToWorkdirRelative(filePath, workdir, platform);
+    const rel = absoluteToWorkdirRelative(resolveToolFilePath(filePath, workdir), workdir, platform);
     if (rel) paths.push(rel);
   }
   return paths;

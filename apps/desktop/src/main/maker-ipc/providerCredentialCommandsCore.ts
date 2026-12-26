@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { ProviderAccountUsageRequest, ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { QIANFAN_PERSONAL_DASHBOARD } from '../../shared/qianfanPersonalUsage.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -27,7 +28,7 @@ export function createProviderOAuthOwners(ops: {
   const providerOAuthOwners = new Map<string, ProviderOAuthOwner>();
   const providerOAuthSenderOwners = new Map<
     ProviderOAuthRendererSender,
-    { ownerIds: Set<string>; onDestroyed: () => void }
+    { ownerIds: Set<string>; dispose: () => void }
   >();
   const removeProviderOAuthOwner = (
     ownerId: string,
@@ -46,7 +47,7 @@ export function createProviderOAuthOwners(ops: {
     const subscription = providerOAuthSenderOwners.get(owner.sender);
     subscription?.ownerIds.delete(ownerId);
     if (subscription && subscription.ownerIds.size === 0) {
-      owner.sender.removeListener?.('destroyed', subscription.onDestroyed);
+      subscription.dispose();
       providerOAuthSenderOwners.delete(owner.sender);
     }
     return owner;
@@ -85,9 +86,8 @@ export function createProviderOAuthOwners(ops: {
     let subscription = providerOAuthSenderOwners.get(sender);
     if (!subscription) {
       const onDestroyed = (): void => handleProviderOAuthRendererDestroyed(sender);
-      subscription = { ownerIds: new Set(), onDestroyed };
+      subscription = { ownerIds: new Set(), dispose: onceWebContentsEvent(sender, 'destroyed', onDestroyed) };
       providerOAuthSenderOwners.set(sender, subscription);
-      sender.once?.('destroyed', onDestroyed);
     }
     const owner = { providerId, generation, sender, ownerCurrent };
     subscription.ownerIds.add(ownerId);

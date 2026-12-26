@@ -24,6 +24,7 @@ export interface ImRegionalStartupInput {
   current(): boolean;
   captureDocument: ImRegionalRuntimePorts['captureDocument'];
   sendToDocument: ImRegionalRuntimePorts['sendToDocument'];
+  canSendToDocument?: ImRegionalRuntimePorts['canSendToDocument'];
   offer?: ImRegionalAssemblyOffer;
 }
 
@@ -60,25 +61,47 @@ export function createImRegionalAssembly(ports: ImRegionalAssemblyPorts) {
           assertWritable: ports.assertWritable,
           captureDocument: input.captureDocument,
           sendToDocument: input.sendToDocument,
+          canSendToDocument: input.canSendToDocument,
           register: ports.register,
         }, offer);
         if (!center) {
           closeOffer();
           return;
         }
+        let inFlightClose: Promise<void> | undefined;
         let runtimeRef: NonNullable<ImRegionalRuntime> | undefined;
         runtimeRef = {
           ...center,
-          async close() {
-            let offerError: unknown;
-            try {
-              closeOffer();
-            } catch (error) {
-              offerError = error;
-            }
-            await center.close();
-            if (active === runtimeRef) active = undefined;
-            if (offerError !== undefined) throw offerError;
+          close() {
+            if (inFlightClose) return inFlightClose;
+            let settled = false;
+            const closing = (async () => {
+              try {
+                let hasOfferError = false;
+                let offerError: unknown;
+                try {
+                  closeOffer();
+                } catch (error) {
+                  hasOfferError = true;
+                  offerError = error;
+                }
+                try {
+                  await center.close();
+                } catch (centerError) {
+                  if (hasOfferError) {
+                    throw new AggregateError([offerError, centerError], 'Regional IM close failed');
+                  }
+                  throw centerError;
+                }
+                if (active === runtimeRef) active = undefined;
+                if (hasOfferError) throw offerError;
+              } finally {
+                settled = true;
+                inFlightClose = undefined;
+              }
+            })();
+            if (!settled) inFlightClose = closing;
+            return closing;
           },
         };
         active = runtimeRef;

@@ -88,7 +88,7 @@ pub fn read(_portable: bool) -> Result<String, SelectionError> {
     }
 }
 
-fn require_normal_desktop() -> windows::core::Result<()> {
+pub(super) fn require_normal_desktop() -> windows::core::Result<()> {
     unsafe {
         use windows_sys::Win32::System::StationsAndDesktops::*;
         let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);

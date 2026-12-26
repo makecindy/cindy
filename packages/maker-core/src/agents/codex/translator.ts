@@ -15,6 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
+import { unwrapProgressiveCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -42,6 +43,7 @@ import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
 } from '../shared/stream-interrupt-error.js';
+import { isUpstreamAccountModelDenial } from '../shared/upstream-account-model-denial.js';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
 import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
@@ -701,6 +703,8 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+export const CODEX_MODEL_ACCESS_DENIED_MESSAGE =
+  '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.';
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 
@@ -751,6 +755,7 @@ export function isCodexAccessRejectedError(
 
 function hasModelRejection(text: string, status: number | undefined): boolean {
   if (status === 403 && /\buser not allowed to access model\b/i.test(text)) return true;
+  if ((status === 400 || status === 403) && isUpstreamAccountModelDenial(text)) return true;
   if (status !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/i.test(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -796,16 +801,60 @@ export function isCodexModelUnavailableError(
   return hasModelRejection(message, status) || hasModelRejection(details, status);
 }
 
+export function codexErrorHttpStatus(info: CodexErrorInput['codexErrorInfo']): unknown {
+  const tag = codexErrorInfoTag(info);
+  const httpInfo = info && typeof info === 'object' &&
+    (tag === 'httpConnectionFailed' || tag === 'responseStreamConnectionFailed' ||
+      tag === 'responseStreamDisconnected' || tag === 'responseTooManyFailedAttempts')
+    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
+  return httpInfo?.httpStatusCode;
+}
+
+function codexModelUnavailableHttpStatus(
+  error: CodexErrorInput | null | undefined,
+): number | undefined {
+  const structured = codexErrorHttpStatus(error?.codexErrorInfo);
+  if (typeof structured === 'number') return structured;
+  const textStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/i;
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
+  const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
+  const match = textStatus.exec(message) ?? textStatus.exec(details);
+  return match ? Number(match[1]) : undefined;
+}
+
+function hasExplicitModelAccessDenial(text: string): boolean {
+  if (/\buser not allowed to access model\b/i.test(text) || isUpstreamAccountModelDenial(text)) return true;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < start) return false;
+  try {
+    const body = JSON.parse(text.slice(start, end + 1)) as {
+      code?: unknown; type?: unknown; error?: { code?: unknown; type?: unknown };
+    } | null;
+    const error = body?.error ?? body;
+    return error?.code === 'user_model_access_denied' || error?.type === 'user_model_access_denied';
+  } catch {
+    return false;
+  }
+}
+
+function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefined): boolean {
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
+  const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
+  return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
+}
+
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
   observedUpstreamServerError = false,
   observedRequestBudgetExceeded = false,
+  terminal = false,
 ): ClassifiedCodexError {
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
     const reason = REQUEST_BUDGET_EXCEEDED_REASON;
-    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, willRetry: false } };
+    return { message, reason, usageLimit: false, isCapacityError: false, data: { message, reason, errorStatus: 429, willRetry: false } };
   }
   const errorInfoTag = codexErrorInfoTag(error?.codexErrorInfo);
   if (observedUpstreamServerError && (!errorInfoTag || errorInfoTag === 'other')
@@ -825,11 +874,16 @@ export function classifyCodexError(
   }
   if (isCodexModelUnavailableError(error, previousCompactionModelRejection)) {
     const reason = previousCompactionModelRejection ? CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON : CODEX_MODEL_UNAVAILABLE_REASON;
+    const errorStatus = previousCompactionModelRejection
+      ? undefined : codexModelUnavailableHttpStatus(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : CODEX_MODEL_UNAVAILABLE_MESSAGE;
+      : isExplicitCodexModelAccessDenied(error)
+        ? CODEX_MODEL_ACCESS_DENIED_MESSAGE
+        : CODEX_MODEL_UNAVAILABLE_MESSAGE;
     return {
       message,
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
       ...(errorInfoTag !== undefined ? { errorInfoTag } : {}),
       usageLimit: false,
       isCapacityError: false,
@@ -837,9 +891,18 @@ export function classifyCodexError(
       data: {
         message,
         reason,
+        ...(errorStatus !== undefined ? { errorStatus } : {}),
         ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       },
     };
+  }
+  if (terminal === true && error?.codexErrorInfo === 'other'
+    && (error.additionalDetails == null || error.additionalDetails === '')
+    && error.message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.') {
+    const reason = 'codex-unrecoverable-tool-call';
+    const message = error.message;
+    return { message, errorInfoTag: 'other', usageLimit: false, isCapacityError: false, reason,
+      data: { message, codexErrorInfo: 'other', reason } };
   }
   const rawMessage = error?.message ?? 'codex error';
   const hasMissingBearer = /\bMissing bearer\b/i.test(rawMessage);
@@ -847,13 +910,8 @@ export function classifyCodexError(
     /\bauthentication_(?:error|failed)\b|\binvalid[\s_-]*api[\s_-]*key\b|\bapi key not valid\b/i.test(
       rawMessage,
     );
-  const info = error?.codexErrorInfo;
-  const httpInfo = info && typeof info === 'object' &&
-    (errorInfoTag === 'httpConnectionFailed' || errorInfoTag === 'responseStreamConnectionFailed' ||
-      errorInfoTag === 'responseStreamDisconnected' || errorInfoTag === 'responseTooManyFailedAttempts')
-    ? Object.values(info)[0] as { httpStatusCode?: unknown } | undefined : undefined;
-  const gatewayStatus = httpInfo?.httpStatusCode;
-  const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
+  const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
+  const upstreamStatus = gatewayStatus === 402 || gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)
@@ -922,7 +980,7 @@ export function translateErrorNotification(
   ctx: CodexTranslateContext,
 ): void {
   const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError,
-    !params.willRetry && ctx.observedRequestBudgetExceeded);
+    !params.willRetry && ctx.observedRequestBudgetExceeded, params.willRetry === false);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;
@@ -1826,7 +1884,9 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const toolName = `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {
     if (ctx.rt.emittedToolUse.has(item.id)) return;
@@ -1836,7 +1896,7 @@ function handleMcpToolCall(
       data: {
         toolUseId: item.id,
         toolName,
-        input: (item.arguments as Record<string, unknown>) ?? {},
+        input,
       },
       source: 'codex',
     });
@@ -1848,7 +1908,7 @@ function handleMcpToolCall(
       ctx.rt.emittedToolUse.add(item.id);
       queue.push({
         type: 'tool_use',
-        data: { toolUseId: item.id, toolName, input: (item.arguments as Record<string, unknown>) ?? {} },
+        data: { toolUseId: item.id, toolName, input },
         source: 'codex',
       });
     }

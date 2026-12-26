@@ -421,13 +421,20 @@ export class DeviceLinkEdge {
     return [...this.presenceSnapshots.values()];
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
     const nextSet = new Set(nextCapabilities);
     const activeDesktopPeer = this.daemon.remoteDesktop.getActiveSummary()?.peer ?? null;
+    const resetNonDesktop = options?.resetNonDesktopInboundLinks === true;
     for (const [peer, entry] of [...this.inboundLinks.entries()]) {
-      if (entry.negotiatedUpstreamCapabilities.length === 0) continue;
-      const stillSupported = entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
-      if (stillSupported || peer === activeDesktopPeer) continue;
+      if (peer === activeDesktopPeer) continue;
+      const stillSupported =
+        entry.negotiatedUpstreamCapabilities.length === 0
+          ? nextSet.size === 0
+          : entry.negotiatedUpstreamCapabilities.every((cap) => nextSet.has(cap));
+      if (!resetNonDesktop && stillSupported) continue;
       this.inboundLinks.delete(peer);
       this.daemon.emitInboundLinkClosed(peer, entry.connectionEpoch, entry.linkGeneration, 'upstream-capabilities-changed');
       try {
@@ -463,6 +470,14 @@ export class DeviceLinkEdge {
   getPeerPath(deviceId: string): string | null {
     if (!this.activeAgentNetSocket) return null;
     return this.activeAgentNetSocket.pathTo(deviceId) ?? null;
+  }
+
+  hasDirectDesktopFilePath(deviceId: string): boolean {
+    if (this.inboundLinks.get(deviceId)?.carrier !== 'primary' ||
+        (this.routedClient && this.routedClient.connectionFor(deviceId) !== this.routedClient) ||
+        this.getPeerPath(deviceId) !== 'direct') return false;
+    const route = this.activeAgentNetSocket?.peerSnapshot?.(deviceId);
+    return route?.pathPreference !== 'relay' && !route?.usesSharedRelay;
   }
 
   notifyNetworkChanged(): void {
@@ -542,7 +557,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'push') {
       const p = env.payload as PushPayload | undefined;
       if (p && typeof p.channel === 'string') {
-        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp);
+        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp, env.id);
       }
       return;
     }

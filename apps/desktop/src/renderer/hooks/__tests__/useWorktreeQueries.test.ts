@@ -333,6 +333,19 @@ describe('useBranches stale-while-revalidate', () => {
     expect(result.current.branches).toEqual(['main', 'feature/a', 'feature/b']);
   });
 
+  it.each([
+    { current: 'main', branches: ['main'] },
+    { current: 'HEAD', branches: [], remoteDefaultBranch: 'refs/remotes/origin/main' },
+  ])('keeps available choices on a failed refresh with $current checked out', async (choices) => {
+    const worktreeListBranches = vi.fn().mockResolvedValueOnce(choices).mockRejectedValueOnce(new Error('offline'));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { worktreeListBranches } });
+    const { result } = renderHook(() => useBranches('/repo-a'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => result.current.refetch());
+    expect(worktreeListBranches).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ ...choices, failed: false, loading: false });
+  });
+
   it('still enters loading state when retrying after an initial failure', async () => {
     let resolveRetry!: (value: {
       current: string;

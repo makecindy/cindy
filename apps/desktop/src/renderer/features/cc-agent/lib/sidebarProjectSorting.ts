@@ -4,7 +4,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { FilterProjectOrder, FilterSortBy } from '../hooks/helpers/sidebarFilterCore';
 import type { AutomationScheduleSessionInfo } from './automationSidebarGrouping';
 import {
-  compareSessionGroupsByPriority,
+  createGroupPriorityComparator,
   sessionRecencyMs,
   sortProjectSessionsForMainList,
   sortSessionsForMainList,
@@ -114,8 +114,8 @@ export function sortProjectsForSidebar(
   }
 
   if (sortBy === 'priority' && priorityContext) {
-    return withSortedSessions.sort((a, b) =>
-      compareSessionGroupsByPriority(a.sessions, b.sessions, priorityContext),
+    return withSortedSessions.sort(
+      createGroupPriorityComparator((project) => project.sessions, priorityContext),
     );
   }
 

@@ -282,8 +282,14 @@ describe('auth login-flow reset', () => {
     expect(writeBody).not.toContain('AUTH_ACCOUNT_VAULT_VERSION');
     expect(readBody).toContain('persistedVersion !== AUTH_ACCOUNT_VAULT_VERSION');
     expect(writeBody).toContain('removeAtomicSafeOrThrow(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)');
-    expect(writeBody).toContain('writeAuthAccountLogoutTombstones(vault)');
-    expect(writeBody.indexOf('writeAuthAccountLogoutTombstones(vault)')).toBeLessThan(
+    expect(writeBody).toContain(
+      'writeAuthAccountLogoutTombstones(vault, options.preserveExistingLogoutBackup)',
+    );
+    expect(
+      writeBody.indexOf(
+        'writeAuthAccountLogoutTombstones(vault, options.preserveExistingLogoutBackup)',
+      ),
+    ).toBeLessThan(
       writeBody.search(/writeAtomicSafe\(\s*AUTH_ACCOUNT_VAULT_KEY/),
     );
 
@@ -737,6 +743,27 @@ describe('auth login-flow reset', () => {
     expect(reconcileBody.indexOf('writePersistedAuthSessionOrThrow(')).toBeGreaterThan(
       tombstoneGuard,
     );
+    expect(reconcileBody).toContain('readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, true)');
+    expect(reconcileBody).toContain(
+      'readAtomicSafeDetailed(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, true)',
+    );
+    expect(reconcileBody).toContain('readAtomicSafeDetailed(AUTH_SESSION_KEY, true)');
+    expect(reconcileBody).toContain(
+      'readAtomicSafeDetailed(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, true)',
+    );
+    expect(reconcileBody).toContain('evaluateColdStartCredentialReadFailure(');
+    expect(reconcileBody).toContain('probeCredentialEncryptionBackend');
+    expect(reconcileBody).toContain('throw new UndecryptableCredentialError()');
+    expect(reconcileBody).toContain('writeAtomicSafe(key, read.value, true)');
+
+    const initializeStart = source.indexOf('export async function initialize(');
+    const initializeEnd = source.indexOf('\n}\n\nasync function runColdStartRefreshFlow(', initializeStart);
+    const initializeAndReconcileBody = source.slice(initializeStart, initializeEnd);
+    expect(initializeAndReconcileBody.match(/isUndecryptableCredentialError\(error\)/g)).toHaveLength(2);
+    expect(initializeAndReconcileBody).toContain(
+      "finishColdStartSignedOut('cold-start-credential-undecryptable', false)",
+    );
+    expect(initializeAndReconcileBody).toContain('loginFlowEpoch !== initializeStartLoginFlowEpoch');
 
     const refreshCommitStart = source.indexOf('async function commitDesktopRefreshCredentials(');
     const refreshCommitEnd = source.indexOf(

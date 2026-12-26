@@ -183,9 +183,10 @@
     "lowlight": "^3.3.0",
     "lucide-react": "^0.468.0",
     "marked": "^16.4.2",
+    "mediabunny": "1.66.8",
     "mermaid": "^11.16.1",
     "node-machine-id": "^1.1.12",
-    "node-pty": "^1.0.0",
+    "node-pty": "1.2.0-beta.15",
     "pdfjs-dist": "^6.2.108",
     "picomatch": "^4.0.5",
     "postcss": "8.5.28",
@@ -210,6 +211,7 @@
     "sortablejs": "^1.15.6",
     "tailwind-merge": "^2.6.0",
     "tar": "^7.5.24",
+    "three": "0.183.2",
     "tldts": "6.1.86",
     "undici": "^8.14.1",
     "unist-util-visit": "^5.1.0",
@@ -237,6 +239,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/sortablejs": "^1.15.8",
+    "@types/three": "0.183.1",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.4",
     "ali-oss": "^6.21.0",
@@ -258,6 +261,7 @@
     "typescript-eslint": "^8.0.0",
     "unified": "11.0.5",
     "vite": "^6.4.4",
+    "vite-main-dev": "npm:vite@8.4.2",
     "vitest": "^3.2.4"
   }
 }

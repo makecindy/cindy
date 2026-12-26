@@ -86,6 +86,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     retirePlanning: (room, sourceId) => send.retirePlanning(room, sourceId),
   });
   const send = createChatGroupSend({
+    preloadJournalRooms: false,
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
     isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
     resolveGroup: async id => chatId.parse(id), resumeSend: async (id, direct) => {
@@ -199,6 +200,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   return {
     current, refreshOwnership: executor.refreshOwnership,
     cleanupDetachedRoom,
+    checkRoomLeases: executor.core.checkRoomLeases,
     collectLocalCloudRoomIds, reconcileRooms,
     threadMentions: { namesNobody: send.namesNobody, withReplyRecipient: send.withReplyRecipient,
       resolveMentions: send.resolveMentions, namedBroadcastMentions: send.namedBroadcastMentions },

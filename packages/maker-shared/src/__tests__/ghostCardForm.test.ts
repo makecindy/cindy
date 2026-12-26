@@ -149,6 +149,31 @@ describe("declarative card forms", () => {
     expect(mailTextParagraphs(html, { preserveMultilineWhitespace: true }).map(paragraph => paragraph.text))
       .toEqual(['first\nlast', 'Next\nline']);
   });
+  it('folds whitespace-only source newlines between words without changing inline source runs', () => {
+    const html = '<p><span>hello</span>\n<span>world</span></p>';
+    expect(mailTextParagraphs(html).map(paragraph => paragraph.text)).toEqual(['hello world']);
+    expect(mailInlineRuns(html)).toEqual([
+      { start: 9, end: 14, text: 'hello' },
+      { start: 28, end: 33, text: 'world' },
+    ]);
+    expect(applyMailInlineEdits(html, { 0: 'hi' })).toEqual({
+      html: '<p><span>hi</span>\n<span>world</span></p>',
+      text: 'hi world',
+    });
+  });
+  it('keeps paragraph edges, existing spaces, indentation, nested inline text and code whitespace intact', () => {
+    expect(mailTextParagraphs('<p>\n<span> hello </span>\n  <em><b>world</b></em>\n</p>').map(p => p.text))
+      .toEqual([' hello world']);
+    expect(mailTextParagraphs('<p><span>one </span>\n  <span> two</span></p>').map(p => p.text))
+      .toEqual(['one  two']);
+    expect(mailTextParagraphs('<pre><code>one\n  two</code></pre>').map(p => p.text))
+      .toEqual(['one\n  two']);
+    expect(mailTextParagraphs('<p>one</p><p>two</p>').map(p => p.text)).toEqual(['one', 'two']);
+    expect(mailTextParagraphs('<p>one<br>two</p>').map(p => p.text)).toEqual(['one\ntwo']);
+    expect(mailTextParagraphs('<p>\n  </p>').map(p => p.text)).toEqual(['']);
+    expect(mailTextParagraphs('<p><span>one</span><span>two</span></p>').map(p => p.text))
+      .toEqual(['onetwo']);
+  });
   it('treats typed markup as text and allows adding words to an image-only draft', () => {
     const html = '<html><head><title>Not body text</title></head><body><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['']);
@@ -222,6 +247,41 @@ describe("declarative card forms", () => {
     trackGhostCardFormDelivery("task", "card", Promise.resolve(true));
     expect(await pendingGhostCardFormDelivery("task")).toBe(true);
     expect(pendingGhostCardFormDelivery("task")).toBeUndefined();
+  });
+  it('waits for a retired delivery without counting its failure against later callers', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    trackGhostCardFormDelivery('retired', 'old', new Promise(resolve => { finish = resolve; }), () => retired);
+    const earlier = pendingGhostCardFormDelivery('retired')!;
+    retired = true;
+    const later = pendingGhostCardFormDelivery('retired')!;
+    let settled = false;
+    void later.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish(false);
+    expect(await earlier).toBe(false);
+    expect(await later).toBe(true);
+    expect(pendingGhostCardFormDelivery('retired')).toBeUndefined();
+  });
+  it('keeps counting failures of live deliveries beside retired ones', async () => {
+    trackGhostCardFormDelivery('mixed', 'old', Promise.resolve(false), () => true);
+    trackGhostCardFormDelivery('mixed', 'live', Promise.resolve(false), () => false);
+    expect(await pendingGhostCardFormDelivery('mixed', 'live')).toBe(true);
+    expect(pendingGhostCardFormDelivery('mixed', 'live')).toBeUndefined();
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+  });
+  it('fails an earlier caller on a queued delivery that retires while it waits', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    const first = new Promise<boolean>(resolve => { finish = resolve; });
+    trackGhostCardFormDelivery('queued', 'card', first, () => retired);
+    const earlier = pendingGhostCardFormDelivery('queued')!;
+    trackGhostCardFormDelivery('queued', 'card', first.then(() => false), () => retired);
+    retired = true;
+    finish(true);
+    expect(await earlier).toBe(false);
   });
   it("round-trips text, quotes, newlines and markup as inert data", () => {
     const fields = [

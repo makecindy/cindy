@@ -452,13 +452,19 @@ describe('Unified row-level effort long-press drag scrubbing', () => {
     const step = effortScrubStepPx(EFFORTS.length);
 
     fireEvent(button, createPointerEvent('pointerdown', { clientX: 200, clientY: 100 }));
-    fireEvent(document, createPointerEvent('pointermove', { clientX: 200, clientY: 100 + EFFORT_DRAG_START_PX + 4 }));
+    const verticalMove = createPointerEvent('pointermove', { clientX: 200, clientY: 124 });
+    fireEvent(document, verticalMove);
+    expect(verticalMove.defaultPrevented).toBe(false);
     act(() => {
       vi.advanceTimersByTime(EFFORT_LONG_PRESS_MS + 50);
     });
     expect(button.getAttribute('data-scrubbing')).toBeNull();
     expect(document.querySelector('[data-effort-quick-menu]')).toBeNull();
-    fireEvent(document, createPointerEvent('pointerup', { clientX: 200, clientY: 120 }));
+    fireEvent(row, createPointerEvent('pointerup', { clientX: 200, clientY: 124 }));
+    fireEvent.click(row, { detail: 1 });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onPicked).not.toHaveBeenCalled();
+    expect(onSelectEffort).not.toHaveBeenCalled();
 
     fireEvent(button, createPointerEvent('pointerdown', { clientX: 200, clientY: 100 }));
     act(() => {

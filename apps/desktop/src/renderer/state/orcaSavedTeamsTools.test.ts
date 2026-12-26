@@ -11,6 +11,7 @@ import { createOrcaMcpServer, createWorkerBatchStore, type OrcaMcpDeps } from '@
 import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isOrcaTeamModeEnabled } from '../../shared/orcaTeamMode';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../main/dataOwnerPath';
 import { listBranches } from '../../main/worktree/WorktreeManager';
 import { formatToolInput } from '../components/new-chat/PermissionPrompt';
@@ -25,7 +26,7 @@ import { createTaskActionConfirmation } from '../../main/maker-ipc/taskActionCon
 import type { SessionRowSnapshot } from '../../main/localDb/sessionDispatchSnapshot';
 import type { OrcaWorkerRecord } from '../../main/localDb/orcaTeamStore';
 import { createOrcaSavedTeamsIpc } from '../../main/maker-ipc/orcaSavedTeamsIpcCore';
-import { createOrcaWorkerCreationService } from '../../main/maker-ipc/orcaWorkerCreationService';
+import { createOrcaWorkerCreationService, type OrcaWorkerCreationDeps } from '../../main/maker-ipc/orcaWorkerCreationService';
 import { createOrcaSavedTeamsJsonService } from '../../main/maker-ipc/orcaSavedTeamsJsonCore';
 import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../main/maker-ipc/orcaSavedTeamsTools';
 import { listOrcaTeamFavorites, saveOrcaTeamFavorite, subscribeOrcaTeamFavorites } from './orcaTeamFavorites';
@@ -43,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 async function withFixture(run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>, supported = true, timeoutMs?: number) {
@@ -108,7 +110,7 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
     readSession: async id => sessions.get(id) ?? null,
     dialogueRoots: () => [path.join(profileDir, 'dialogues')],
   });
-  const readTask = vi.fn(async () => ({
+  const readTask = vi.fn<() => Promise<SessionRowSnapshot | null>>(async () => ({
     status: 'active', orcaRole: caller.role, title: null, userSendAt: null,
     workingDir: null, workspaceKind: null, providerId: null,
   }));
@@ -190,7 +192,7 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
   };
   return {
     client, server, clientTransport, serverTransport, call, authorizeCall, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
-    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
+    caller, worker, service, readTask, confirmDelete, readWorkers, readWorkerPlacement, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
     broadcast, confirm, readConfirmation, approve, endTeam, permissions,
   };
 }
@@ -286,13 +288,231 @@ it('rejects unbound, stored Worker and guest calls before touching the saved-tea
     await expect(fs.stat(profileFile)).rejects.toMatchObject({ code: 'ENOENT' });
   }));
 
-it('does not advertise the management tools when the host capability is off', () =>
-  withFixture(async ({ client, service }) => {
+it('allows an active SSH Lead to list, start, and append from saved teams', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker, authorizeCall }) => {
+    const sshLeadRow = {
+      status: 'active', orcaRole: 'lead' as const, orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    };
+    readTask.mockResolvedValue(sshLeadRow);
+    lifecycle.startTeam.mockImplementation(async ({ savedTeam }) => {
+      savedTeam?.assertCurrent();
+      team.active = worker.teamId;
+      return { ok: true, teamId: team.active, workerPermissionMode: 'auto' };
+    });
+    lifecycle.createWorker.mockImplementation(async ({ label, savedTeam, leadSessionId, role, agent, model }) => {
+      savedTeam?.assertCurrent();
+      expect(team.active).toBe(worker.teamId);
+      expect(savedTeam?.teamId).toBe(worker.teamId);
+      expect({ leadSessionId, role, agent, model }).toEqual({ leadSessionId: 'lead', role: 'reviewer', agent: 'codex', model: 'review-model' });
+      return { ok: true, workerId: label, workerSessionId: label };
+    });
+
+    expect(await call('list_saved_teams')).toMatchObject({ ok: true, saved_teams: [] });
+    const saved = await call('save_team', { name: 'SSH review', members: [toolMember] });
+    const id = saved.saved_team.saved_team_id;
+    expect(await call('list_saved_teams')).toMatchObject({
+      ok: true, saved_teams: [{ saved_team_id: id, revision: saved.saved_team.revision, members: [toolMember] }],
+    });
+    expect(await call('start_team', { saved_team_id: id, expected_revision: saved.saved_team.revision })).toMatchObject({
+      ok: true, team_id: worker.teamId, success_count: 1,
+      results: [{ status: 'created', role: 'reviewer', initial_task_state: 'none' }],
+    });
+    expect(lifecycle.startTeam).toHaveBeenCalledOnce();
+    expect(lifecycle.startTeam.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'lead', savedTeam: expect.objectContaining({ confirmedUpgrade: false }) });
+    expect(await call('create_workers', { saved_team_id: id })).toMatchObject({
+      ok: true, request_count: 1, success_count: 1, failure_count: 0,
+      results: [{ status: 'created', role: 'reviewer' }],
+    });
+    expect(lifecycle.createWorker).toHaveBeenCalledTimes(2);
+    expect(lifecycle.createWorker.mock.calls.every(([params]) => !('executionDeviceId' in params) && !('worktree' in params))).toBe(true);
+    expect(authorizeCall.mock.calls.map(([request]) => request.tool)).toEqual(
+      expect.arrayContaining(['list_saved_teams', 'save_team', 'start_team', 'create_workers']),
+    );
+  }));
+
+it('still rejects remote Leads, Workers and guests from saved teams', () =>
+  withFixture(async ({ call, caller, readTask, service, profileFile }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: 'parent-lead', remoteHostId: null,
+      title: null, userSendAt: null, workingDir: null, workspaceKind: null, providerId: null,
+    });
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(await call('save_team', { name: 'Review', use_current_team: true })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    caller.accountInput = false;
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    caller.accountInput = true;
+    caller.role = 'worker';
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'worker', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    expect(await call('list_saved_teams')).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    expect(service).not.toHaveBeenCalled();
+    await expect(fs.stat(profileFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  }));
+
+it('reports each SSH-incompatible saved member failure separately while creating compatible members', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    team.active = worker.teamId;
+    lifecycle.createWorker.mockImplementation(async params => {
+      const incompatible = params.executionDeviceId ? 'a Lead on an SSH host cannot place Workers on other devices'
+        : params.worktree ? 'Worker worktree requires a local project'
+        : params.savedTeam?.workerDialogue ? 'Worker dialogue requires local execution without project or worktree options'
+        : params.agent === 'acp' ? 'plugin engines are not supported for SSH Lead Workers'
+        : params.model?.startsWith('chatgpt/') ? 'subscription-direct models require the local proxy path'
+        : undefined;
+      return incompatible
+        ? { ok: false as const, errorCode: 'INVALID_PARAMS' as const, message: incompatible }
+        : { ok: true as const, workerId: params.label, workerSessionId: params.label };
+    });
+    const members = [
+      { ...toolMember, role: 'local-ok' },
+      { ...toolMember, role: 'remote-device', execution_device_id: 'other-pc' },
+      { ...toolMember, role: 'with-worktree', worktree: { source_branch: 'release' } },
+      { ...toolMember, role: 'with-dialogue', worker_dialogue: true },
+      { ...toolMember, role: 'with-plugin', agent: 'acp', model: 'dsh-pro', provider_id: 'acp-plugin:dsh-acp:dsh', effort: 'high' },
+      { ...toolMember, role: 'with-subscription', model: 'chatgpt/gpt-5.5', provider_id: 'chatgpt' },
+    ];
+    const saved = await call('save_team', { name: 'SSH mixed', members });
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, request_count: 6, success_count: 1, failure_count: 5,
+      results: [
+        { role: 'local-ok', status: 'created' },
+        { role: 'remote-device', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('SSH host') },
+        { role: 'with-worktree', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('local project') },
+        { role: 'with-dialogue', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('local execution') },
+        { role: 'with-plugin', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('plugin engines') },
+        { role: 'with-subscription', status: 'failed', error_code: 'INVALID_PARAMS', hint: expect.stringContaining('subscription-direct') },
+      ],
+    });
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => params.role))
+      .toEqual(['local-ok', 'remote-device', 'with-worktree', 'with-dialogue', 'with-plugin', 'with-subscription']);
+  }));
+
+it('rejects valid local companion and model-group members from an SSH saved team through the real creation service', () =>
+  withFixture(async ({ call, readTask, lifecycle, team, worker, sessions, workerRow }) => {
+    readTask.mockResolvedValue({
+      status: 'active', orcaRole: 'lead', orcaRemoteLead: null, remoteHostId: 'ssh-host-1',
+      title: null, userSendAt: null, workingDir: '/srv/repo', workspaceKind: 'project', providerId: null,
+    });
+    team.active = worker.teamId;
+    const prepare = vi.fn(async () => ({
+      token: 'ssh-group',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    }));
+    const linkBot = vi.fn(async () => true);
+    const bootstrap = vi.fn<OrcaWorkerCreationDeps['bootstrapSession']>(async opts => {
+      const id = opts.id ?? 'worker-session';
+      sessions.set(id, { ...workerRow, workingDir: '/srv/repo' });
+      return { session: { id, agentKind: opts.agentKind ?? 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+    });
+    const creation = createOrcaWorkerCreationService({
+      getActiveTeamByLead: async () => ({ id: team.active!, leadSessionId: 'lead' }),
+      listWorkersByLead: async () => [],
+      isActiveWorkerStatus: () => true,
+      readCollaborationSettings: () => ({ workerSoftLimit: 3, workerHardLimit: 5 }),
+      getLeadSessionRow: async () => ({
+        id: 'lead', agentKind: 'codex', workspaceKind: 'project', workingDir: '/srv/repo',
+        model: 'review-model', effort: 'medium', permissionMode: 'auto', fastMode: false, providerId: 'xd', remoteHostId: 'ssh-host-1',
+      }),
+      getWorkerDefaults: () => ({}), getWorkerPermissionMode: () => 'auto',
+      resolveWorkerWorkingDir: async directory => directory,
+      modelGroupStart: { prepare },
+      resolveBotWorkerSpec: async botId => ({ ok: true, botId, displayName: 'Buddy', agent: 'codex' }),
+      linkBotToCollabSession: linkBot,
+      getAvailableModels: agent => [{
+        id: agent === 'claude-code' ? 'claude-sonnet-4-6' : 'review-model',
+        efforts: ['medium'], defaultEffort: 'medium', supportsFastMode: false,
+      }],
+      getProviderRoutingContext: async () => ({
+        availability: {
+          codex: [{ id: 'xd', name: 'XD', models: ['review-model'] }],
+          'claude-code': [{ id: 'xd', name: 'XD', models: ['claude-sonnet-4-6'] }], pi: [],
+        },
+        resolveDefaultProviderIdForModel: () => 'xd',
+      }),
+      readClaudeApiKey: () => null,
+      reserveWorkerCreation: async () => ({ ok: true, occupiedSlotsBefore: 0 }),
+      renewWorkerCreationReservation: async () => true,
+      releaseWorkerCreationReservation: async () => {},
+      createId: () => 'worker-1',
+      createSessionId: () => 'worker-session',
+      buildCreateOptsWithStderr: opts => opts,
+      bootstrapSession: bootstrap,
+      addOrUpdateWorker: async () => {}, markOrcaRoleIfNeeded: async () => {},
+      closeWorkerSession: async () => {}, archiveWorkerSession: async () => {},
+      forgetWorkerSession: () => {}, removeWorker: async () => {},
+      dispatchWorkerTask: async () => { throw new Error('no initial task to dispatch'); },
+      broadcastSessionCreated: () => {}, broadcastOrcaWorkerChanged: () => {},
+    });
+    lifecycle.createWorker.mockImplementation(async ({ savedTeam, ...params }) => {
+      const result = await creation.createWorker({
+        ...params, ...(savedTeam ? {
+          workerDialogue: savedTeam.workerDialogue,
+          workerPermissionMode: savedTeam.permissionMode, useCreationPrefs: false,
+        } : { useCreationPrefs: true }),
+      }, savedTeam ? async () => { savedTeam.assertCurrent(); } : undefined);
+      return result as Awaited<ReturnType<OrcaMcpDeps['createWorker']>>;
+    });
+    const members = [
+      { ...toolMember, role: 'compatible' },
+      { ...toolMember, role: 'companion', bot_id: 'buddy' },
+      { ...toolMember, role: 'route', model_group: 'coding' },
+    ];
+    const saved = await call('save_team', { name: 'SSH service mix', members });
+    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+      ok: true, request_count: 3, success_count: 1, failure_count: 2,
+      results: [
+        { role: 'compatible', status: 'created' },
+        { role: 'companion', status: 'failed', error_code: 'INVALID_PARAMS',
+          hint: expect.stringContaining('Companion Workers are not supported for SSH Lead Workers') },
+        { role: 'route', status: 'failed', error_code: 'INVALID_PARAMS',
+          hint: expect.stringContaining('Model groups are not supported for SSH Lead Workers') },
+      ],
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(linkBot).not.toHaveBeenCalled();
+    expect(bootstrap).toHaveBeenCalledOnce();
+  }));
+
+it('reads a saved SSH project path with POSIX rules on the remote host', () =>
+  withFixture(async ({ readWorkerPlacement, worker, sessions, readWorkers }) => {
+    sessions.set(worker.sessionId, {
+      status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
+      workingDir: '/srv/project/sub', remoteHostId: 'ssh-host-1',
+    });
+    vi.mocked(readWorkers).mockResolvedValue([worker]);
+    expect(await readWorkerPlacement(worker)).toEqual({ workingDir: '/srv/project/sub' });
+    sessions.set(worker.sessionId, {
+      status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null,
+      workingDir: 'C:\\local\\path', remoteHostId: 'ssh-host-1',
+    });
+    expect(await readWorkerPlacement(worker)).toBeUndefined();
+  }));
+
+it.each([
+  { flag: undefined, enabled: true },
+  { flag: '0', enabled: false },
+])('advertises list_saved_teams, save_team and delete_saved_team only when enabled in production (flag=$flag)', ({ flag, enabled }) => {
+  vi.stubEnv('DEV', false);
+  vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', flag);
+  return withFixture(async ({ client, service }) => {
     const { tools } = await client.listTools();
     expect(tools.map(tool => tool.name)).toContain('start_team');
-    for (const name of toolNames) expect(tools.some(tool => tool.name === name)).toBe(false);
+    expect(tools.map(tool => tool.name).filter(name => toolNames.includes(name)).sort())
+      .toEqual(enabled ? [...toolNames].sort() : []);
     expect(service).not.toHaveBeenCalled();
-  }, false));
+  }, isOrcaTeamModeEnabled());
+});
 
 it('blocks group guests from all three tools before opening the account store', () =>
   withFixture(async ({ call, caller, groups, service, readWorkers, confirmDelete, profileFile }) => {

@@ -77,6 +77,9 @@ const deviceInvokes = [
   ['maker:orca:remote-worker:caps',
     '设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。',
     'apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
+  ['maker:orca:remote-worker:worktree:v1',
+    '仅同账号设备互联。桌面执行端处理自有 worktree，Node Host 明确拒绝且不声明该能力。',
+    'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts、apps/host/src/device-link.ts'],
   ['maker:orca:remote-worker:release',
     '结束运行时向成员设备释放；Host receiver 处理 release。',
     'apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
@@ -92,6 +95,9 @@ const deviceInvokes = [
   ['local-db:history:messages',
     '手机和远端窗口读历史走设备互联；Host 先核同账号历史访问，再用共享历史处理器读取。',
     'packages/device-link/src/allowlist.ts:63、apps/host/src/device-link.ts:597'],
+  ['local-db:history:query',
+    '仅接受同账号非共享设备经设备互联查询，本机窗口不按此名称调用；Host 在设备路由核对当前对端后交给原始账号的记录执行器。',
+    'apps/desktop/src/main/localDb/ipc/historyQuery.ts:15、apps/mobile/src/session/readTeammateTasks.ts:54、apps/desktop/src/preload/remoteReadBridge.ts:9、apps/host/src/device-link.ts:2524、apps/host/src/agent/wave4/productionOwnerPorts.ts:98'],
   ['local-db:messages:view-intent',
     '本机历史视图不调此名称（makerChatStore 本机分支不发请求），只有远端会话视图经设备互联上报展开组；Host 写入当前调用的 historyView 状态。',
     'apps/desktop/src/renderer/lib/makerChatStore.ts:11762、apps/mobile/src/device-link/historyViewCapability.ts:6、apps/host/src/device-link.ts:1979'],
@@ -216,6 +222,10 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(noteRoute?.thenStatement, 'deps.modelGroups.routeNote'));
   const status = 'local-db:sessions:delete-status:v1';
   add(status, call(registered(device, 'registry.register', status), 'readRemoteSessionDeletionStatus'));
+  const historyQuery = 'local-db:history:query';
+  add(historyQuery, call(registered(device, 'registry.register', historyQuery), 'historyQuery.query')
+    && call(device, 'createDeviceHistoryQuery', args => args[2]?.getText() === 'deps.dispatchHistoryQuery')
+    && property(options, 'dispatchHistoryQuery')?.initializer?.getText() === 'productionOwner?.dispatchHistoryQuery');
 
   const orcaPort = property(options, 'getOrca')?.initializer;
   const hasOrca = orcaPort?.body?.getText() === 'orca';
@@ -231,6 +241,9 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(methodBody('bindRemoteWorkerBridge'), 'createOrcaRemoteWorkerBridge')
     && call(methodBody('handleRemoteWorkerBridge'), 'remoteWorkerBridge.handle')
     && call(registered(device, 'registry.register', bridge), 'orca.handleRemoteWorkerBridge'));
+  add('maker:orca:remote-worker:worktree:v1',
+    call(registered(device, 'registry.register', 'maker:orca:remote-worker:worktree:v1'), 'throwIpcError',
+      ([code]) => code?.text === 'UNSUPPORTED_CAPABILITY'));
   const injectedWorker = property(options, 'remoteWorker')?.initializer;
   const handoff = first(device, n => ts.isIfStatement(n) && n.expression.getText() === 'handoff')?.thenStatement;
   const worker = first(handoff, n => ts.isIfStatement(n) && n.expression.getText() === 'bindWorker')?.thenStatement;
@@ -243,7 +256,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(injectedWorker, 'createHostRemoteWorker') && variable(device, 'bindWorker')?.getText() === 'deps.remoteWorker'
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     const workerHost = fn(file('apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts'), 'createOrcaRemoteWorkerHost');
-    const returned = first(workerHost?.body, n => ts.isReturnStatement(n))?.expression;
+    const returned = workerHost?.body?.statements.find(ts.isReturnStatement)?.expression;
     const hostReceiver = first(fn(file('apps/host/src/agent/orca-remote-worker.ts'), 'createHostRemoteWorker')?.body,
       n => ts.isReturnStatement(n) && n.expression && ts.isCallExpression(n.expression)
         && n.expression.expression.getText() === 'createOrcaRemoteWorkerHost');

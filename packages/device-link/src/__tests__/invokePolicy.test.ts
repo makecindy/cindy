@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
+  CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
   DL_REMOTE_TERMINAL_CHANNEL,
   DL_SESSION_HANDOFF_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
@@ -12,6 +13,7 @@ import {
   isBestEffortTeardownInvoke,
   isInteractiveInvoke,
   isPeerResetRetryableInvoke,
+  isRemoteAgentBulkInvoke,
   PROVIDER_GROUP_REMOTE_CHANNEL,
   PROVIDER_SHARE_GROUP_STATUS_REQUEST,
   REMOTE_AGENT_CHANNEL,
@@ -20,6 +22,7 @@ import {
   SSH_TUNNEL_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
+  isRetirableReadChannel,
   isCompletedInvokeRetryableReadChannel,
   normalizeRemoteListingArgsKey,
   resolveRemoteInvokeTimeoutMs,
@@ -124,10 +127,49 @@ describe('remote invoke policy boundaries', () => {
     },
   );
 
-  it('preserves schedule index coalescing without enabling peer-reset retries', () => {
+  it.each([
+    'maker:remote-resources:list', 'maker:remote-resources:manifest', 'maker:schedule:list',
+    'maker:schedule:list-sidebar-index-runs', 'sidebar-settings:get-project-aliases',
+    'local-db:project-aliases:list', 'local-db:sessions:interrupted-pending', 'maker:session-in-turn',
+    'maker:get-capabilities', 'maker:list-available-agents', 'maker:session-background-tasks:list',
+    'maker:background-task:output-tail', 'maker:get-workflow-progress',
+  ])('retries and retires the %s snapshot after a peer reset', channel => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
+    expect(isPeerResetRetryableInvoke(channel, [])).toBe(true);
+    expect(isRetirableReadChannel(channel)).toBe(true);
+  });
+
+  it('reissues history snapshots without attaching a shrinking deadline to direct-to-relay retransmissions', () => {
+    const channel = 'local-db:history:query';
+    expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
+    expect(isPeerResetRetryableInvoke(channel, [])).toBe(true);
+    expect(isRetirableReadChannel(channel)).toBe(false);
+  });
+
+  it('preserves schedule index coalescing and allows a new read after a reset', () => {
     const channel = 'maker:schedule:list-sidebar-index-runs';
     expect(canCoalesceRemoteListing({ channel, args: [] })).toBe(true);
-    expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
+    expect(isPeerResetRetryableReadChannel(channel)).toBe(true);
+    expect(isCompletedInvokeRetryableReadChannel(channel)).toBe(false);
+  });
+
+  it.each([
+    'device-link:subscribe', 'device-link:unsubscribe', 'device-link:wol:wake:v1', 'maker:send',
+    'maker:remote-resources:get', 'maker:remote-resources:invoke', 'maker:subscription-accounts',
+    'maker:usage:account', 'maker:schedule:run-now', 'maker:schedule:mark-run-read', 'maker:refresh-plugin-engines',
+  ])('keeps %s out of unordered reads and result retirement', channel => {
+    expect(isPeerResetRetryableInvoke(channel, [{ topics: ['sessions'], action: 'login', op: 'wake' }])).toBe(false);
+    expect(isRetirableReadChannel(channel)).toBe(false);
+  });
+
+  it('limits catalog retries to snapshots without live probes or model discovery', () => {
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [])).toBe(true);
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [{ liveShareCatalog: true }])).toBe(false);
+    expect(isPeerResetRetryableInvoke('maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }])).toBe(false);
+    expect(isPeerResetRetryableInvoke('maker:list-plugin-engines', [])).toBe(true);
+    expect(isPeerResetRetryableInvoke('maker:list-plugin-engines', [{ includeIcons: false }])).toBe(false);
+    expect(isRetirableReadChannel('maker:list-plugin-engines')).toBe(false);
+    expect(isRetirableReadChannel('maker:provider:list')).toBe(false);
   });
 
   it('keeps remote resource listings, model catalog reads and project icon reads at background priority so foreground task reads are not starved', () => {
@@ -205,10 +247,18 @@ describe('remote invoke policy boundaries', () => {
     }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true }], 'desktop')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: true, videoCompat: 'mp4' }], 'desktop')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.webm', prepareOnly: false }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png', skipCache: true }], 'desktop')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-image://s/a.png' }], 'mobile')).toBe(120_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{ url: 'xdt-file://open?path=/a.mp4', fileExport: { action: 'status', transferId: 't1' } }], 'mobile')).toBe(30_000);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'desktop')).toBeUndefined();
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', [{}], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs(FILE_PEER_CHANNEL, [{ action: 'open', connection: 'a', url: 'xdt-file://open?path=/a.webm', videoCompat: 'mp4' }], 'mobile')).toBe(120_000);
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
@@ -356,8 +406,15 @@ describe('remote invoke policy boundaries', () => {
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
 
-    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]))
-      .toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    const commandBase = normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]);
+    expect(commandBase).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: false }])).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: true }])).toEqual({
+      key: normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined])!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: false }] })).toBe(true);
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();
@@ -560,6 +617,36 @@ describe('properties from fix history', () => {
     }
   });
 
+  it('classifies only remote-agent uploads and non-interactive replies as bulk invokes', () => {
+    for (const args of [
+      [{ op: 'upload', uploadId: 'u1', index: 0, data: 'AA==' }],
+      [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'http', status: 200, headers: [] } } }],
+      [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { uploadId: 'u1', chunks: 2, bytes: 1024 } }],
+    ]) {
+      expect(isRemoteAgentBulkInvoke(REMOTE_AGENT_CHANNEL, args), JSON.stringify(args)).toBe(true);
+    }
+    for (const [channel, args] of [
+      [REMOTE_AGENT_CHANNEL, [{ op: 'push', runId: 'r1', seq: 1, frames: [] }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'poll', runs: [{ runId: 'r1', cursor: 0 }] }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'open', runId: 'r1' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'allocate', agentKind: 'codex' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'close', runId: 'r1' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'call', runId: 'r1', method: 'send' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'call', runId: 'r1', method: 'setModel' }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'interaction', result: {} } } }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'callback', value: null } } }]],
+      [REMOTE_AGENT_CHANNEL, [{ op: 'reply', runId: 'r1', requestId: 'q1', payload: { json: { type: 'error', error: { code: 'E', message: 'm' } } } }]],
+      [REMOTE_AGENT_CHANNEL, undefined],
+      [REMOTE_AGENT_CHANNEL, []],
+      [REMOTE_AGENT_CHANNEL, [null]],
+      [REMOTE_AGENT_CHANNEL, [['reply']]],
+      ['maker:send', [{ op: 'upload' }]],
+    ] as const) {
+      expect(isRemoteAgentBulkInvoke(channel, args), `${channel}:${JSON.stringify(args)}`).toBe(false);
+    }
+  });
+
   it('property: default spellings of the same session read share a key and arbitrary args never throw', () => {
     fc.assert(
       fc.property(
@@ -585,5 +672,43 @@ describe('properties from fix history', () => {
       ),
       { seed: 0x6c04, numRuns: 600 },
     );
+  });
+
+  it('classifies subscription-accounts read as background and normalizes session-switch coalescible reads safely', () => {
+    expect(isBackgroundInvoke('maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }])).toBe(true);
+    expect(isBackgroundInvoke('maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }])).toBe(false);
+    expect(isBackgroundInvoke('maker:subscription-accounts', [])).toBe(false);
+
+    expect(isControllerCoalescibleListingChannel('maker:subscription-accounts')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:composer-draft:get')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:get-pending-interactions')).toBe(true);
+
+    const opts = { allowedChannels: CONTROLLER_COALESCIBLE_LISTING_CHANNELS };
+    expect(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ providerId: 'openai', action: 'read' }], opts),
+    ).toEqual(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }], opts),
+    );
+    expect(
+      normalizeRemoteListingArgsKey('maker:subscription-accounts', [{ action: 'remove', providerId: 'openai' }], opts),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:composer-draft:get', ['session-1'], opts),
+    ).toEqual({ key: 'maker:composer-draft:get\u0000["session-1"]', fresh: false });
+    expect(normalizeRemoteListingArgsKey('maker:composer-draft:get', [''], opts)).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:composer-draft:get', [], opts)).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:get-pending-interactions', ['session-1'], opts),
+    ).toEqual({ key: 'maker:get-pending-interactions\u0000["session-1"]', fresh: false });
+    expect(normalizeRemoteListingArgsKey('maker:get-pending-interactions', [123], opts)).toBeNull();
+  });
+
+  it('classifies remote desktop sessions probe as background while keeping forceStop and lockScreen foreground', () => {
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'sessions' }])).toBe(true);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'forceStop' }])).toBe(false);
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, [{ op: 'lockScreen' }])).toBe(false);
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'sessions' }])).toBe('background');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'forceStop' }])).toBe('foreground');
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, [{ op: 'lockScreen' }])).toBe('foreground');
   });
 });

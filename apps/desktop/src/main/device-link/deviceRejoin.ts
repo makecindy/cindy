@@ -2,6 +2,12 @@ import { ServerApiError } from '../serverApiClient.js';
 
 export type AgentNetRejoinOutcome = 'rejoined' | 'skipped' | 'failed' | 'requires-approval';
 
+export class AgentNetRejoinError extends Error {
+  constructor(readonly outcome: 'failed' | 'requires-approval') {
+    super('AGENT_NET_REJOIN_FAILED');
+  }
+}
+
 export interface DeviceRejoinPorts {
   selfHostedRelaySelected(): boolean;
   officialFetch(path: string, opts: { method: 'POST'; body: Record<string, never>; timeoutMs: number }): Promise<unknown>;
@@ -37,7 +43,7 @@ export async function rejoinRemovedDevice(ports: DeviceRejoinPorts): Promise<{ a
   ports.assertCurrent();
   ports.restartConnection();
   if ((agentNet === 'failed' || agentNet === 'requires-approval') && ports.agentNetRequired()) {
-    throw new Error('AGENT_NET_REJOIN_FAILED');
+    throw new AgentNetRejoinError(agentNet);
   }
   return { agentNet };
 }

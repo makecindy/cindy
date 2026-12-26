@@ -8,6 +8,7 @@ import { beginLibraryRecovery, discoverLibraryRecovery } from '../../../../deskt
 import { relocateOrAdoptLibraryMeta, startLegacyLibraryReattach, type GuardedReattachDeps } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
 import { relocateLibraryStagingOwner } from '../../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { readLibraryUsageSnapshot } from '../../../../desktop/src/main/cindy-brain/libraryVault.js';
+import { libraryGrantRevocationsPath } from '../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
 import { libraryDirectoryStamp } from '../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
 
 type Guard = () => void;
@@ -18,6 +19,7 @@ export function libraryPaths(profile: string, ownerId: string) {
   return {
     base, bindingFile: path.join(base, 'libraries-binding.json'),
     reattachFile: path.join(base, 'library-reattach.json'),
+    revocationsFile: libraryGrantRevocationsPath(base),
     defaultRoot: (id: string) => path.join(base, 'libraries', id),
     stagingRoot: (id: string) => path.join(base, 'library-staging', id),
     trashRoot: path.join(base, 'libraries-trash'),
@@ -84,6 +86,18 @@ export interface LegacyOffer {
   usedBytes: number;
 }
 
+export class LegacyLibraryMetadataError extends Error {
+  constructor(cause: unknown) {
+    super('Legacy library metadata cannot be verified', { cause });
+  }
+}
+
+function isLegacyLibraryMetadataError(error: unknown): boolean {
+  return error instanceof SyntaxError || (error instanceof Error && [
+    'library meta is invalid', 'library meta is unavailable', 'library meta belongs to a different plugin',
+  ].includes(error.message));
+}
+
 async function countFiles(dir: string) {
   const stack = [dir];
   let fileCount = 0, usedBytes = 0;
@@ -115,7 +129,12 @@ export async function legacyOffer(store: LibraryBindingStore, target: OriginalLi
     const counts = await countFiles(root);
     return counts.fileCount ? { ...common, ...counts, provenance: 'unknown' } : null;
   }
-  await assertLibraryMetaOwner(root, fromId);
+  try {
+    await assertLibraryMetaOwner(root, fromId);
+  } catch (error) {
+    if (isLegacyLibraryMetadataError(error)) throw new LegacyLibraryMetadataError(error);
+    throw error;
+  }
   const usage = await readLibraryUsageSnapshot(root);
   return { ...common, fileCount: usage?.files ?? 0, usedBytes: usage?.bytes ?? 0, provenance: 'uninstalled' };
 }

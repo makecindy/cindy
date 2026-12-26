@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { projectSkillList } from './customizationScanHost';
 import { inspectSkillListGrants } from './customizationScanHost';
 import { createRemoteSkillsHost } from './remoteManagementHost';
@@ -10,6 +11,7 @@ import { t } from '../i18n.desktop.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isCindyLearnSkillEnabledForListing, setCindySkillEnabled } from './activationPreferences';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { isLocalSkillTargetCurrent, isPluginManagedSkillPath, type LocalSkillTarget } from './localSkillTarget';
 import { tryAcquireSkillInstallLock } from './installLock';
 import { randomUUID } from 'node:crypto';
@@ -115,6 +117,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     physicalIdentity: string;
   }>>();
   const broadcastLocalChange = () => {
+    invalidateAgentSkillListCache();
     if (options.remoteIsRelayOnline && !isAppSessionBoundaryPending()) tapWindowBroadcast(REMOTE_RESOURCE_CHANGED_CHANNEL, { collectionId: 'skills' }, getSafeDataOwnerPushStamp());
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
@@ -167,11 +170,11 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
       localSkillsBySender.delete(event.sender.id);
       scanGenerationBySender.set(event.sender.id, (scanGenerationBySender.get(event.sender.id) ?? 0) + 1);
     };
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       revokeWindowGrants();
       scanGenerationBySender.delete(event.sender.id);
     });
-    event.sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    onWebContentsEvent(event.sender, 'did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) revokeWindowGrants();
     });
   };
@@ -543,7 +546,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     async (event, params: { skills?: unknown; slugs?: string[] } | undefined) => {
       const controller = new AbortController();
       const cancel = () => controller.abort();
-      event.sender.once('destroyed', cancel);
+      const offDestroyed = onceWebContentsEvent(event.sender, 'destroyed', cancel);
       try {
         return await marketService.sync(params, { signal: controller.signal });
       } catch (err) {
@@ -551,7 +554,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
         log.error('[skillhub:sync] failed:', err);
         return { success: false, error: message };
       } finally {
-        event.sender.removeListener('destroyed', cancel);
+        offDestroyed();
       }
     },
   );

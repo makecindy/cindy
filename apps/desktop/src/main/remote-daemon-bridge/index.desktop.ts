@@ -35,9 +35,11 @@ import {
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
+  migrateWindowsDaemonTask,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
@@ -396,6 +398,7 @@ async function connectDesktopBridge(
 export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBridgeOptions & {
   autoStart?: boolean;
   registerService?: boolean;
+  macStandby?: InstallServiceOptions['macStandby'];
   nodeExecutable?: string;
 }): Promise<boolean> {
   if (!options.rootDir && !isIndependentRemoteDaemonOptIn()) {
@@ -409,9 +412,16 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       : await resolveBundledRemoteDaemonRelease();
 
   const bridgeOptions = { ...options, rootDir, bundledRelease: bundled };
-  if (await attachToIndependentRemoteDaemon(bridgeOptions)) {
+  const attachExisting = async () => {
+    if (!await attachToIndependentRemoteDaemon(bridgeOptions)) return false;
+    if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
+      await migrateWindowsDaemonTask({
+        daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
+      }).catch(() => log.warn('could not update the Windows remote desktop task action'));
+    }
     return true;
-  }
+  };
+  if (await attachExisting()) return true;
 
   if (options.autoStart === false || !bundled) {
     return false;
@@ -429,10 +439,11 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
       { label: 'remote-daemon desktop bootstrap', waitMs: 0 },
       async (status) => {
         if (!status.held) return status.reason === 'busy' ? attachAfterStart() : false;
-        if (await attachToIndependentRemoteDaemon(bridgeOptions)) return true;
+        if (await attachExisting()) return true;
 
         if (options.authorized && !options.authorized()) return false;
-        await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options.registerService, options.serviceName);
+        const ready = await bootstrapIndependentRemoteDaemon(store, bundled, nodeExecutable, options);
+        if (!ready) return false;
         return attachAfterStart();
       },
     );
@@ -448,11 +459,10 @@ async function bootstrapIndependentRemoteDaemon(
   store: VersionedDaemonStore,
   bundled: BundledRemoteDaemonRelease,
   nodeExecutable: string | undefined,
-  registerService?: boolean,
-  brandSlug?: string,
-): Promise<void> {
-  if (registerService) {
-    await installPlatformService({
+  options: { registerService?: boolean; serviceName?: string; macStandby?: InstallServiceOptions['macStandby'] },
+): Promise<boolean> {
+  if (options.registerService) {
+    const result = await installPlatformService({
       daemonRoot: store.paths.root,
       nodeExecutable,
       release: {
@@ -461,12 +471,13 @@ async function bootstrapIndependentRemoteDaemon(
         sha256: bundled.sha256,
       },
       registerWithOs: true,
-      brandSlug,
+      brandSlug: options.serviceName,
+      macStandby: options.macStandby,
       ...(process.platform === 'darwin' ? {
         appBundleExecutable: path.join(store.paths.currentLink, 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon'),
       } : {}),
     });
-    return;
+    return !result.deferred;
   }
 
   await store.ensureLayout();
@@ -481,6 +492,7 @@ async function bootstrapIndependentRemoteDaemon(
   }
   await installDaemonSupervisor(store);
   spawnDetachedCurrentDaemon({ daemonRoot: store.paths.root, nodeExecutable: nodeExecutable ?? await installSupervisorRuntime(store) });
+  return true;
 }
 
 export function syncSettingsToRemoteDaemon(): void {

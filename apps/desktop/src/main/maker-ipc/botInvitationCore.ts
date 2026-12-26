@@ -279,10 +279,12 @@ export function queueBotInvitation(
         if (draft)
           for (const skill of draft.skills) {
             assertOwner();
-            await seedBotSkillIfMissing(userDataDir, botId, skill);
+            await seedBotSkillIfMissing(userDataDir, botId, skill, assertOwner);
           }
         assertOwner();
-        if (!callbacks.prepareProfile || draft) await writeBotProfileFolder(userDataDir, botId, { identitySource: identity });
+        if (!callbacks.prepareProfile || draft) {
+          await writeBotProfileFolder(userDataDir, botId, { identitySource: identity }, assertOwner);
+        }
         assertOwner();
         await save({ stage: 'avatar' }, identity);
       }
