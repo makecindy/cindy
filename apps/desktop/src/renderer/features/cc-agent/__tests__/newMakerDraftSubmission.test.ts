@@ -2786,7 +2786,10 @@ describe('homepage submission to Main admission and first-message handoff', () =
       skills: [{ kind: 'agent-skill', source: 'skill', name: 'cindy-plugin-creator', builtIn: true, runtimeCommandName: 'skill:cindy-plugin-creator' }],
     });
     expect(result.errors).toEqual([]);
-    expect(result.listAgentSkills).toHaveBeenCalledWith('pi', { forceReload: true });
+    expect(result.listAgentSkills).toHaveBeenCalledExactlyOnceWith('pi', {
+      forceReload: true,
+      paletteRefreshId: expect.any(String),
+    });
     expect(result.ipcCreate.mock.calls[0][0].agentDeviceId).toBe('provider-computer');
     expect(result.setPending).toHaveBeenCalledWith('created', expect.objectContaining({
       text: '/skill:cindy-plugin-creator Make a plugin',

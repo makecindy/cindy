@@ -167,12 +167,12 @@ export function createDbSlimmingStartupHandoverGate(options: DbSlimmingStartupHa
       if (args.leaseKind === 'writer' && request === null) settleOrphans(profileDir, args.ownerId, undefined);
       return UNHANDLED;
     }
+    const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
     const journal = readDbSlimmingReceipt(profileDir, request.id);
-    if (journal.state === 'absent') {
+    if (journal.state === 'absent' && fresh) {
       if (discard) discardUnclaimedRequest(options, args, request);
       return UNHANDLED;
     }
-    const fresh = classifyHostDbSlimmingStartupStage(args.dbFilePath, request) === 'fresh';
     if (args.leaseKind !== 'writer') {
       if (fresh) return UNHANDLED;
       throw new Error('DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE');

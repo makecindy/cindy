@@ -1144,6 +1144,20 @@ export function PeerFileTransport() {
               mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
               return cached;
             }
+            if (metadata?.mimeType.startsWith('video/') && !metadata.skipCache && !normalizedPreview && !videoCompat) {
+              const resumed = await cache?.resumeVideo(device, cacheUrl, metadata, () => active() && !signal?.aborted,
+                async range => {
+                  const part = await transfer(device, url, signal, readTrace, undefined, range);
+                  const uri = part && peerMediaUri(part);
+                  if (!uri) return null;
+                  try {
+                    check();
+                    return await new File(uri).bytes();
+                  } finally { releasePeerMedia(uri); }
+                }, onProgress).catch(() => null);
+              check(resumed);
+              if (resumed) return resumed;
+            }
             if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
             let interrupted = false;

@@ -426,6 +426,7 @@
     "targetModelWindowUnverified": "Não é possível verificar agora a janela de contexto do modelo de destino, pelo que o modelo não foi mudado. Escolha um modelo disponível na lista de modelos e retome o envio da fila.",
     "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado. O proprietário da tarefa pode experimentar escolher outro modelo junto ao campo de mensagem e tentar novamente. Se não houver modelos disponíveis, verifique a ligação do motor.",
     "workdirMissing": "O diretório de trabalho desta tarefa já não existe, pelo que a tua mensagem não foi enviada. Restaura o diretório e tenta novamente, ou inicia uma nova tarefa.",
+    "workdirMissingStatus": "Não enviada, pasta de trabalho em falta",
     "credentialSwitchWait": "À espera que outra tarefa Codex termine; será enviado automaticamente quando terminar",
     "aborting": "A parar; as mensagens em fila permanecerão aqui",
     "paused": "Fila em pausa; as mensagens em fila não serão enviadas automaticamente",

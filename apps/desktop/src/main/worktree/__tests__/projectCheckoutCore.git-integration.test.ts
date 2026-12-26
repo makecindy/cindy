@@ -1029,11 +1029,11 @@ it('keeps the ordinary branch if another worktree takes it over during rollback'
   expect(git(other, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
 }, 30_000);
 
-it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
+it('Desktop worktree:create runs post-checkout once with branch-checkout arguments', async () => {
   const source = await reserve();
   const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
   const trace = path.join(source.repo, '.git', 'ordinary-create.trace');
-  await fs.writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await fs.writeFile(hook, '#!/bin/sh\nprintf "%s %s %s\\n" "$1" "$2" "$3" >> post-checkout.args\n', { mode: 0o755 });
   const { registerWorktreeIpc } = await import('../index');
   const ipc = { handle: vi.fn(), removeHandler: vi.fn() };
   registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
@@ -1049,8 +1049,10 @@ it('Desktop worktree:create runs post-checkout through Git checkout', async () =
     await ensureBackgroundCheckoutReady('desktop-ordinary-hook');
     const commands = await fs.readFile(trace, 'utf8');
     expect(commands).toMatch(/built-in: git checkout /);
-    expect(commands).toMatch(/run_command: .*post-checkout/);
-    expect(commands).not.toMatch(/--list-cmds=builtins|built-in: git hook run/);
+    expect(commands.match(/run_command: .*post-checkout/g)).toHaveLength(1);
+    expect(commands).toMatch(/built-in: git hook run/);
+    expect(await fs.readFile(path.join(source.repo, '.cindy-worktrees', 'desktop-hook', 'post-checkout.args'), 'utf8'))
+      .toBe(`${source.head} ${source.head} 1\n`);
   } finally {
     if (previousTrace === undefined) delete process.env.GIT_TRACE;
     else process.env.GIT_TRACE = previousTrace;
@@ -1091,6 +1093,7 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       await fs.mkdir(projectDir, { recursive: true });
       db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
       expect(await measure(id, 'subproject')).toEqual(borrowed);
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, borrower);
       expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
       const finishBoundary = beginAppSessionBoundary();
       try {

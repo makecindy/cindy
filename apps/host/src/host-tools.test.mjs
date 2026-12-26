@@ -19,6 +19,7 @@ import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { writeAgentResourceSetting } from '../../desktop/src/main/maker-host/agent-resource-settings-store.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -850,6 +851,24 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(blockedDepth.data.current, 4);
   assert.equal(blockedDepth.data.limit, 4);
   assert.equal(calls, 2);
+
+  writeAgentResourceSetting('maxDelegationDepth', 5);
+  const raisedDepth = body(await helperDeep.call('send_to_session', { message: 'create with raised depth' }));
+  assert.equal(raisedDepth.ok, true);
+  assert.equal(calls, 3);
+
+  writeAgentResourceSetting('maxDelegationDepth', 0);
+  running = 64;
+  const concurrencyStillEnforced = body(await helperDeep.call('send_to_session', { message: 'create while busy without depth limit' }));
+  assert.equal(concurrencyStillEnforced.ok, false);
+  assert.equal(concurrencyStillEnforced.errorCode, 'RATE_LIMITED');
+  assert.equal(concurrencyStillEnforced.data.breaker_reason, 'concurrency_limit');
+  assert.equal(calls, 3);
+
+  running = 0;
+  const unlimitedDepth = body(await helperDeep.call('send_to_session', { message: 'create without depth limit' }));
+  assert.equal(unlimitedDepth.ok, true);
+  assert.equal(calls, 4);
 });
 
 test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
@@ -935,7 +954,10 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
   assert.deepEqual(body(await agent.call('read_host_logs', { device: 'host-dev-1', lines: 5 })),
     { ok: true, entries: [], options: { lines: 5 }, scope: 'local' });
   assert.equal(body(await agent.call('get_plugin_runtime_status', { plugin_id: 'demo' })).pluginId, 'demo');
-  assert.deepEqual(body(await schedules.call('schedule_list', {})), { ok: true, data: [], scope: 'local' });
+  const { page, ...localSchedules } = body(await schedules.call('schedule_list', {}));
+  assert.deepEqual(localSchedules, { ok: true, data: [], scope: 'local' });
+  assert.deepEqual(page, { total: 0, offset: 0, limit: 10, hasMore: false, nextOffset: null, compact: true, detail: page.detail });
+  assert.match(page.detail, /schedule_get/);
 
   const describeTools = async (provider, names) => {
     const server = provider.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: profile, sessionId: 's0' }).instance;
