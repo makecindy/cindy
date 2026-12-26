@@ -224,7 +224,11 @@ function setupManagedDaemonDir(profile: string, name: 'remote-daemon' | 'remote-
 
 test('managed remote-daemon and remote-desktop-service current/previous symlinks allow first handover including 0-byte ledger', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'writer-admission-remote-daemon-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let witness: ReturnType<typeof openRebootWitness> | undefined;
+  t.after(() => {
+    witness?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const daemon = setupManagedDaemonDir(root, 'remote-daemon', ['0.1.200', '0.1.192']);
   setupManagedDaemonDir(root, 'remote-desktop-service', ['0.1.200', '0.1.192']);
   writeFileSync(join(root, WRITER_ADMISSION_LEDGER_FILE), '');
@@ -246,8 +250,7 @@ test('managed remote-daemon and remote-desktop-service current/previous symlinks
   unlinkSync(join(daemon.dir, 'current'));
   symlinkSync(join(daemon.versionsDir, '0.1.200'), join(daemon.dir, 'current'), directoryLinkType);
 
-  const witness = openRebootWitness(root);
-  t.after(() => witness.close());
+  witness = openRebootWitness(root);
   const cutover = await prepareRetirementCutover({
     target: root, witness, readBoot: async () => ({ machine: 'same-device', boot: 'boot-1' }),
     barrier: {
