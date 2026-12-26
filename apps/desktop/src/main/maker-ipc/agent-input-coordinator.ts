@@ -1463,9 +1463,12 @@ export class AgentInputCoordinator {
 
   private isDirectAcpLeadRecoveryCurrent(sessionId: string, recovery: object): boolean {
     const direct = this.directAcpLeadRecoveries.get(recovery);
-    return !direct || (!direct.receipt.signal.aborted && !this.isExecutionPaused(sessionId) &&
-      this.deps.getTurnSessionIdentity?.(sessionId) === direct.runtime &&
-      this.deps.getTurnGeneration?.(sessionId) === direct.receipt.generation);
+    if (!direct) return true;
+    if (this.isExecutionPaused(sessionId)) return false;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const generation = this.deps.getTurnGeneration?.(sessionId);
+    if (runtime !== direct.runtime) return !runtime || generation == null || generation === 0;
+    return !direct.receipt.signal.aborted && generation === direct.receipt.generation;
   }
 
   isDirectAcpLeadUsageLimitRecovery(sessionId: string, token: number): boolean {
@@ -10975,10 +10978,13 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
+  cancelUsageLimitWaitIfPresent(sessionId: string, token?: number): void {
+    const state = this.states.get(sessionId);
+    if (state && cancelSessionUsageWait(state, token)) this.emit(sessionId);
+  }
+
   cancelUsageLimitWait(sessionId: string, token?: number): AgentInputProjection {
-    const state = this.getState(sessionId);
-    const changed = cancelSessionUsageWait(state, token);
-    if (changed) this.emit(sessionId);
+    this.cancelUsageLimitWaitIfPresent(sessionId, token);
     return this.getProjection(sessionId);
   }
 

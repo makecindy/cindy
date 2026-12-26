@@ -30521,6 +30521,19 @@ describe('AgentInputCoordinator manual queue merge', () => {
     h.coordinator.clearSession(sid);
   });
 
+  it('cancels terminal usage waits without retaining absent or idle closed sessions', () => {
+    const { coordinator } = createHarness();
+    const states = (coordinator as unknown as { states: Map<string, unknown> }).states;
+    coordinator.cancelUsageLimitWait('absent');
+    coordinator.onSessionClosed('closed');
+    coordinator.cancelUsageLimitWait('closed');
+    for (let i = 0; i < 256; i += 1) {
+      coordinator.onSessionClosed(`idle-${i}`);
+    }
+    expect(states.has('absent')).toBe(false);
+    expect(states.has('closed')).toBe(false);
+  });
+
   it('does not retain states on read-only probes and evicts idle closed sessions past the LRU cap', () => {
     const h = createHarness();
     const internalStates = (h.coordinator as unknown as { states: Map<string, unknown> }).states;
