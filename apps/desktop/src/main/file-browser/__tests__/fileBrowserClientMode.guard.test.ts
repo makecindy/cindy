@@ -202,7 +202,7 @@ afterEach(async () => {
 });
 
 describe('file browser in host client mode', () => {
-  it('logs a failed ACL helper once and still warns for unlogged ACL errors', async () => {
+  it('logs ACL command and output failures once per cause across repeated saves', async () => {
     runClientBranch();
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
     const exec = vi.spyOn(childProcess, 'execFile');
@@ -210,7 +210,7 @@ describe('file browser in host client mode', () => {
       Object.defineProperty(process, 'platform', { value: 'linux' });
       exec.mockImplementationOnce(((_bin: string, _args: string[], done: (err: Error) => void) => {
         done(Object.assign(new Error('denied'), { code: 'EACCES' }));
-      }) as never).mockImplementationOnce(((_bin: string, _args: string[], done: (err: null, stdout: string) => void) => {
+      }) as never).mockImplementation(((_bin: string, _args: string[], done: (err: null, stdout: string) => void) => {
         done(null, 'invalid');
       }) as never);
       const save = () => invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir, relPath: 'a.txt', content: 'edit' });
@@ -218,8 +218,9 @@ describe('file browser in host client mode', () => {
       await expect(save()).resolves.toMatchObject(failure);
       expect(spies.warn.mock.calls).toEqual([['ACL helper failed', { command: 'getfacl', code: 'EACCES' }]]);
       await expect(save()).resolves.toMatchObject(failure);
+      await expect(save()).resolves.toMatchObject(failure);
       expect(spies.warn).toHaveBeenCalledTimes(2);
-      expect(spies.warn).toHaveBeenLastCalledWith('write-file failed', expect.anything());
+      expect(spies.warn).toHaveBeenLastCalledWith('ACL helper failed', { command: 'getfacl', code: 'INVALID_OUTPUT' });
     } finally {
       exec.mockRestore();
       Object.defineProperty(process, 'platform', platform);
