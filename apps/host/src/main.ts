@@ -199,7 +199,7 @@ import { clearModelVisibilityMirror, getModelVisibilityMirrorSnapshot, getModelV
 import { clearClaudeSessionRoutes, onClaudeSessionRouteChange } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { createMediaTransfer, DirectMediaRouteState, type MediaTransferPorts } from '../../desktop/src/main/device-link/mediaTransfer.js';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.js';
-import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts } from './agent/composer-drafts.js';
+import { getHostComposerDraft, configureHostComposerDraftAttachmentDownloader, configureHostComposerDraftWrites, drainHostComposerDrafts, publishHostComposerDraftChanges } from './agent/composer-drafts.js';
 import { createRemoteProviderAccessStore } from '../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.js';
 import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
 import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -2787,6 +2787,7 @@ const { maintenance, lifecycle: maintenanceLifecycle, supervision: maintenanceSu
 });
 
 const eventHub = createEventHub();
+const stopComposerDraftPush = publishHostComposerDraftChanges(event => eventHub.publish(event));
 const projectSearch = assembleProjectSearch({
   currentOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   held: () => inputQueue.isHeldForDesktop(),
@@ -6975,6 +6976,7 @@ const runStop = (owner: HostStopOwner) => {
       maintenanceLifecycle.dispose();
       hostRegionalIm.disposeListeners();
       sessionControlAdmission?.dispose();
+      stopComposerDraftPush();
       releaseOwnerBoundary();
       hostModelGroups.dispose();
       hostBotGroupOutbox.dispose();
