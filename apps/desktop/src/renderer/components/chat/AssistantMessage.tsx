@@ -354,6 +354,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
       onCopy={handleAssistantCopy}
     >
+      {buddyReplyCapsule ? buddyReplyPill : null}
       <ChatBubble
         data-plugin-appearance-region
         data-plugin-appearance-speaker="assistant"
@@ -361,7 +362,6 @@ export const AssistantMessage = memo(function AssistantMessage({
         {...(botBubble ? { 'data-bot-reply-bubble': '' } : {})}
         className={botBubble ? cn(CHAT_BUBBLE_COLUMN_CLASS, (hasRichAnswer(content) || hasDraftFrame(content)) ? 'w-full' : 'w-fit') : undefined}
       >
-        {buddyReplyCapsule ? buddyReplyPill : null}
         {botBubble && botQuote && messageClientId ? (
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}

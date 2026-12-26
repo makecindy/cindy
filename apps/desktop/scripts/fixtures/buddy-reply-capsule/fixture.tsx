@@ -47,7 +47,7 @@ void mountPage({
             messageClientId="reply-letter"
             agentKind="cc"
             simplifiedBotConversation
-            content={replyContent}
+            content={ctx.case === 'short' ? 'OK' : replyContent}
             buddyLetterReplyTarget={{ senderSessionId: 'buddy-task', senderTitle: title }}
           />
         </div>

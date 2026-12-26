@@ -4,6 +4,7 @@ import { groupWorkRuns, type MessageRenderItem, type ToolSegmentRenderItem, type
 import { readBotGroupProcessMessages, projectBotGroupProcess, type BotGroupProcessMessage } from '@cindy/maker-shared/botGroupChat';
 import { buddyLetterReplyTargets, botProcessItems, botTimeGroupRows, botTurnContinuations, botUnreadBoundaryItemKey, isBuddyTaskLetterMessage, latestBotAvatarItemKey, latestSettledAssistantMs, simplifyBotRenderItems, tailReplyClientIds } from '../botConversationPresentation';
 import { collectBotMessageTimeGroups, findFirstUnreadBotReplyClientId } from '../botConversationTimeline';
+import { projectRemoteUsers } from '../../../lib/remoteUserHandoff';
 
 const message = (id: string, role: ChatMessage['role'], content = id,
   extra: Partial<ChatMessage> = {}): MessageRenderItem => ({
@@ -1010,6 +1011,31 @@ describe('buddy letter reply capsule targets', () => {
     expect([...targets.keys()]).toEqual(['reply-1', 'reply-2']);
     expect(targets.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
     expect(targets.has('reply-owner')).toBe(false);
+  });
+
+  it('keeps an older tail letter before the snapshot so it cannot replace the turn opener', () => {
+    const tail = [
+      letter('old-letter', { createdAt: '2026-12-25T10:00:01.000Z' }),
+      raw('prompt', 'user', { createdAt: '2026-12-25T10:00:02.000Z' }),
+      letter('steered-letter', { delivery: 'steer', createdAt: '2026-12-25T10:00:03.000Z' }),
+      reply('answer', 'steered-letter', { createdAt: '2026-12-25T10:00:04.000Z' }),
+    ];
+    const history = [tail[1]!];
+    const displayed = projectRemoteUsers(tail, new Set(history.map((message) => message.clientId)));
+    expect(buddyLetterReplyTargets(tail, history).size).toBe(0);
+    expect(buddyLetterReplyTargets(displayed, history).size).toBe(0);
+  });
+
+  it('merges chronological tail and snapshot rows without timestamps before classifying replies', () => {
+    const tail = [
+      letter('old-letter'),
+      raw('prompt', 'user'),
+      letter('steered-letter', { delivery: 'steer' }),
+      reply('answer', 'steered-letter'),
+    ];
+    expect(buddyLetterReplyTargets(tail, [tail[1]!]).size).toBe(0);
+    const collapsed = [letter('letter-1'), reply('reply-1', 'letter-1')];
+    expect(buddyLetterReplyTargets(collapsed, [collapsed[0]!]).has('reply-1')).toBe(true);
   });
 
   it('does not mark replies that still need reply access from the owner', () => {

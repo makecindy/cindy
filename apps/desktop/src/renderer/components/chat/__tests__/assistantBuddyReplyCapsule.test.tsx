@@ -71,6 +71,16 @@ describe('buddy letter reply capsule', () => {
     expect(container.textContent).toContain('第二行完整内容');
   });
 
+  it('keeps the expanded pill row outside the shrink-wrapped reply bubble', () => {
+    const { container } = renderAssistant({ content: 'OK' });
+    const pill = screen.getByRole('button');
+    fireEvent.click(pill);
+    const bubble = container.querySelector('[data-bot-reply-bubble]');
+    expect(bubble?.textContent).toContain('OK');
+    expect(bubble?.contains(pill)).toBe(false);
+    expect(container.textContent).toContain('OK');
+  });
+
   it('keeps a reply to the owner fully visible', () => {
     const { container } = renderAssistant({ content: '给负责人的答复第一行\n第二行', withTarget: false });
     expect(container.textContent).toContain('给负责人的答复第一行');

@@ -28,6 +28,7 @@ export const usePrActions = () => ({ statusSource: { subscribe: () => () => {}, 
     default: { about: 'A buddy letter reply collapses into a capsule with the sender title and preview, then expands on click' },
     'pr-link': { about: 'The letter capsule and the buddy reply capsule both show the sender task PR link' },
     narrow: { about: 'A long sender title and preview stay inside a 320px column and the title truncates', viewport: { width: 320, height: 560 } },
+    short: { about: 'A short OK reply expands the header pill outside the shrink-wrapped bubble without overflow' },
   },
   async check(page, ui) {
     const title = ui.case === 'narrow' ? longSenderTitle : senderTitle;
@@ -35,8 +36,13 @@ export const usePrActions = () => ({ statusSource: { subscribe: () => () => {}, 
     await pill.waitFor();
     assert.equal(await pill.getAttribute('aria-expanded'), 'false');
     const expandedBody = page.getByText('第二段内容只在展开后显示。');
-    assert.equal(await expandedBody.count(), 0);
-    assert.ok((await pill.innerText()).includes(longPreview.slice(0, 16)));
+    const replyBubble = page.locator('[data-bot-reply-bubble]');
+    if (ui.case === 'short') {
+      assert.equal(await replyBubble.count(), 0);
+    } else {
+      assert.equal(await expandedBody.count(), 0);
+    }
+    assert.ok((await pill.innerText()).includes(ui.case === 'short' ? 'OK' : longPreview.slice(0, 16)));
     if (ui.case === 'pr-link') {
       const links = page.locator(`a[href="${prUrl}"]`);
       await links.first().waitFor();
@@ -59,10 +65,43 @@ export const usePrActions = () => ({ statusSource: { subscribe: () => () => {}, 
     await ui.capture('collapsed');
     await pill.click();
     assert.equal(await pill.getAttribute('aria-expanded'), 'true');
-    await expandedBody.waitFor();
+    if (ui.case === 'short') {
+      await replyBubble.waitFor();
+      const layout = await page.evaluate(() => {
+        const button = document.querySelector('button[aria-expanded="true"]');
+        const bubble = document.querySelector('[data-bot-reply-bubble]');
+        const titleEl = button?.querySelector('span.font-medium');
+        if (!button || !bubble || !titleEl) return null;
+        const buttonBox = button.getBoundingClientRect();
+        const bubbleBox = bubble.getBoundingClientRect();
+        const titleBox = titleEl.getBoundingClientRect();
+        const headerOverflow = [...button.children].some((child) => {
+          const box = child.getBoundingClientRect();
+          return box.width > 0 && (box.left < buttonBox.left - 0.5 || box.right > buttonBox.right + 0.5);
+        });
+        return {
+          headerOverflow,
+          titleWidth: Math.round(titleBox.width),
+          buttonBottom: buttonBox.bottom,
+          bubbleTop: bubbleBox.top,
+          buttonWidth: Math.round(buttonBox.width),
+          bubbleWidth: Math.round(bubbleBox.width),
+        };
+      });
+      assert.ok(layout, 'short reply renders the expanded pill and bubble');
+      assert.equal(layout.headerOverflow, false, `expanded header fits inside the pill: ${JSON.stringify(layout)}`);
+      assert.ok(layout.titleWidth >= 24, `sender title keeps a usable width: ${JSON.stringify(layout)}`);
+      assert.ok(layout.buttonBottom <= layout.bubbleTop + 0.5, `expanded pill stays outside the reply bubble: ${JSON.stringify(layout)}`);
+    } else {
+      await expandedBody.waitFor();
+    }
     await ui.capture('expanded');
     await pill.click();
     assert.equal(await pill.getAttribute('aria-expanded'), 'false');
-    assert.equal(await expandedBody.count(), 0);
+    if (ui.case === 'short') {
+      assert.equal(await replyBubble.count(), 0);
+    } else {
+      assert.equal(await expandedBody.count(), 0);
+    }
   },
 };

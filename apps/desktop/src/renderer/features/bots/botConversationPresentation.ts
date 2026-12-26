@@ -347,14 +347,83 @@ export function isBuddyTaskLetterMessage(
     && !message.automationOrigin.groupThread;
 }
 
+function timelineOrderedMessages(
+  messages: readonly ChatMessage[],
+  historyMessages: readonly ChatMessage[],
+): ChatMessage[] {
+  const combined: ChatMessage[] = [];
+  const seen = new Set<string>();
+  for (const message of [...historyMessages, ...messages]) {
+    if (seen.has(message.clientId)) continue;
+    seen.add(message.clientId);
+    combined.push(message);
+  }
+  const stamps = combined.map((message) => {
+    const stamp = Date.parse(message.createdAt ?? '');
+    return Number.isFinite(stamp) ? stamp : null;
+  });
+  if (stamps.every((stamp): stamp is number => stamp !== null)) {
+    const tailIndex = new Map<string, number>();
+    messages.forEach((message, index) => {
+      if (!tailIndex.has(message.clientId)) tailIndex.set(message.clientId, index);
+    });
+    return combined
+      .map((message, index) => ({ message, index, stamp: stamps[index]!, tail: tailIndex.get(message.clientId) }))
+      .sort((a, b) => a.stamp - b.stamp
+        || (a.tail !== undefined && b.tail !== undefined ? a.tail - b.tail : 0)
+        || a.index - b.index)
+      .map((entry) => entry.message);
+  }
+  const historyIds = new Set(historyMessages.map((message) => message.clientId));
+  const historyIndex = new Map<string, number>();
+  historyMessages.forEach((message, index) => {
+    if (!historyIndex.has(message.clientId)) historyIndex.set(message.clientId, index);
+  });
+  const anchors: Array<{ message: ChatMessage; history: number; tail: number }> = [];
+  let previousHistory = -1;
+  messages.forEach((message, tail) => {
+    const history = historyIndex.get(message.clientId);
+    if (history !== undefined && history > previousHistory) {
+      anchors.push({ message: historyMessages[history]!, history, tail });
+      previousHistory = history;
+    }
+  });
+  if (anchors.length === 0) return combined;
+  const ordered: ChatMessage[] = [];
+  const emitted = new Set<string>();
+  const emit = (message: ChatMessage) => {
+    if (emitted.has(message.clientId)) return;
+    emitted.add(message.clientId);
+    ordered.push(message);
+  };
+  let historyCursor = 0;
+  let tailCursor = 0;
+  for (const anchor of anchors) {
+    for (; historyCursor < anchor.history; historyCursor++) emit(historyMessages[historyCursor]!);
+    for (; tailCursor < anchor.tail; tailCursor++) {
+      const message = messages[tailCursor]!;
+      if (!historyIds.has(message.clientId)) emit(message);
+    }
+    emit(anchor.message);
+    historyCursor = anchor.history + 1;
+    tailCursor = anchor.tail + 1;
+  }
+  for (; historyCursor < historyMessages.length; historyCursor++) emit(historyMessages[historyCursor]!);
+  for (; tailCursor < messages.length; tailCursor++) {
+    const message = messages[tailCursor]!;
+    if (!historyIds.has(message.clientId)) emit(message);
+  }
+  for (const message of combined) emit(message);
+  return ordered;
+}
+
 export function buddyLetterReplyTargets(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[] = [],
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
-  const historyIds = new Set(historyMessages.map((message) => message.clientId));
   const ordered = historyMessages.length === 0
     ? messages
-    : [...historyMessages, ...messages.filter((message) => !historyIds.has(message.clientId))];
+    : timelineOrderedMessages(messages, historyMessages);
   const byClientId = new Map(ordered.map((message) => [message.clientId, message]));
   const targets = new Map<string, BuddyLetterReplyTarget>();
   let turnOpener: ChatMessage | null = null;
