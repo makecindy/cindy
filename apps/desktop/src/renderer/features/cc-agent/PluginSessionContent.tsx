@@ -51,7 +51,7 @@ export function PluginSessionContent({ session, ownsRoute, visible }: {
     const read = () => {
       if (!foreground() || !isDataOwnerGenerationCurrent(owner)) return;
       if (!deviceId) {
-        clearSystemSessionAttention(id);
+        clearSystemSessionAttention(id, 'passive', undefined, { dismissReadCompletions: true });
         return;
       }
       if (syncing || getStickySessionDeviceId(id) !== deviceId) return;
