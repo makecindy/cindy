@@ -103,6 +103,23 @@ describe('plugin media gateway dispatch', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('drops the plugin model field when the Guide does not place a model in the body', async () => {
+    const { context, dispatch, getGuide, send } = setup();
+    const resolved = await getGuide();
+    const [image, video] = resolved.guide.operations;
+    const request = { ...video!.request, bodyModelPath: undefined };
+    getGuide.mockResolvedValue({ ...resolved, guide: { ...resolved.guide, operations: [image!, { ...video!, request }] } });
+    send.mockImplementation(async () => Response.json({ task: { id: 'task-42' } }));
+    const body = { prompt: 'wave', settings: { model: 'nested-value' } };
+    for (const candidate of [{ ...body, model }, body]) {
+      expect(await dispatch({ operation: 'video.generate', model, body: candidate }, context)).toMatchObject({ ok: true, jobRef: expect.any(String) });
+    }
+    expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([body, body]);
+    expect(await dispatch({ operation: 'video.generate', model, body: { ...body, model: 'different' } }, context))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('polls a video on the original trusted route only for the submitting account and plugin', async () => {
     const { context, dispatch, getGuide, send, prepareBilling, recordBilling } = setup();
     send.mockResolvedValueOnce(Response.json({ task: { id: 'task-42' } }, { status: 202 }));
