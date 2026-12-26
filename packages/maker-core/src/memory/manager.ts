@@ -159,7 +159,7 @@ async function resetLegacyRootFiles(
   if (!digestsOnly) files.push('meta.json');
   for (const name of files) {
     const file = path.join(root, name);
-    if (!(await fsSync.promises.lstat(file)).isFile()) throw unknownMemoryScope(root);
+    if (!(await fsSync.promises.lstat(file, { bigint: true })).isFile()) throw unknownMemoryScope(root);
     admit();
     await fsSync.promises.unlink(file);
   }
@@ -853,7 +853,10 @@ export class MakerMemoryManager {
       if (count > 0) scopes.push({ scopeKey: absPath, kind: 'project', count });
     }
     this.assertScopeUnchanged(scopeAtEntry);
-    return scopes;
+    return scopes.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'user' ? -1 : 1;
+      return a.scopeKey < b.scopeKey ? -1 : a.scopeKey > b.scopeKey ? 1 : 0;
+    });
   }
 
   private async findLegacySubScopeSources(

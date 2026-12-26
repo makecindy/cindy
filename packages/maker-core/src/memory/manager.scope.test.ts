@@ -918,9 +918,11 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     await manager.write(a, record('project', 'another'));
     expect(existsSync(path.join(old, 'project_another.md'))).toBe(true);
     expect(existsSync(path.join(root, memoryScopeDirName(a)))).toBe(false);
-    expect(await manager.listScopes()).toEqual(expect.arrayContaining([
-      { scopeKey: a, kind: 'project', count: 2 }, { scopeKey: b, kind: 'project', count: 1 },
-    ]));
+    expect(await manager.listScopes()).toEqual([
+      { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 0 },
+      { scopeKey: a, kind: 'project', count: 2 },
+      { scopeKey: b, kind: 'project', count: 1 },
+    ]);
   });
 
   it.each([null, '{broken', JSON.stringify({ absPath: WORKDIR })])(
