@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,12 +10,16 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { sessions, schedules } from '../../../../desktop/src/main/localDb/schema.js';
-import { executePreRunHook } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
+import { configurePreRunNodeScriptSpawner, executePreRunHook } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { createScheduleHookAuthority, matchesScheduleWorkingDir } from './scheduleHookAuthority.js';
 
 const command = 'cindy-node-script "hook.cjs"';
 const id = 'local-session';
+
+configurePreRunNodeScriptSpawner((script, cwd, env) => spawn(process.execPath, [script], {
+  cwd, stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true, detached: process.platform !== 'win32',
+}));
 
 function setup(t: TestContext) {
   const profileDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm10-hook-')));

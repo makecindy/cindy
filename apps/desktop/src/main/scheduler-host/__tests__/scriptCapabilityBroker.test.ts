@@ -19,11 +19,34 @@ import { SchedulerScriptCapabilityBroker as SharedBroker } from '../script-capab
 import { desktopScriptGhostResolverRuntime } from '../script-capability-ghosts.desktop';
 import { resolveScriptCapabilityStatuses } from '../script-capability-status';
 import { ScriptScheduleRunner } from '../script-runner';
+import { posixScopeLauncher } from './posix-launcher-fixture';
 
 const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock('node:child_process', async importOriginal => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: (...args: unknown[]) => spawnMock(...args),
+}));
+vi.mock('../posix-scoped-process.js', () => ({
+  spawnPosixScopedProcess: (options: { file: string; args: string[]; launcher: string }) => {
+    expect(options.file).toBe('/bin/sh');
+    expect(options.args).toEqual(['-c', 'read']);
+    expect(options.launcher).toBe(posixScopeLauncher);
+    const child = spawnMock();
+    let empty = false;
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => {
+      empty = true;
+      settled(true);
+    } };
+  },
+}));
+vi.mock('../windows-background-process.js', () => ({
+  spawnWindowsJobProcess: (options: { shellCommand: string }) => {
+    expect(options.shellCommand).toBe('read');
+    const child = spawnMock();
+    let empty = false;
+    child.once('exit', () => { empty = true; });
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => settled(empty) };
+  },
 }));
 const readReceipts = vi.hoisted(() => vi.fn());
 vi.mock('../../localDb/agentInputQueueSnapshots.js', () => ({ readInputDeliveryReceipts: readReceipts }));
@@ -318,15 +341,16 @@ describe('SchedulerScriptCapabilityBroker', () => {
         id: 'read', method, params })}\n`));
       return child;
     });
-    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {} }, {
+    const runner = new ScriptScheduleRunner({ broker: new SchedulerScriptCapabilityBroker(), logger: {}, posixScopeLauncher }, {
       isManagedScheduledTarget: () => false, restoreScheduledTarget: vi.fn(),
     });
     const result = runner.fire(schedule({ scriptConfig: { command: 'read', capabilities: ['settings.read', 'usage.read'] } }), {
       runId: 'read-errors', firedAt: 1, signal: new AbortController().signal,
     });
-    const frame = await response;
+    const frame = await Promise.race([response, result.then(() => { throw new Error('script ended before response'); })]);
     child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'complete', resultText: 'handled' })}\n`);
-    child.emit('close', 0);
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
     await result;
     expect(frame).toMatchObject({ type: 'call_result', id: 'read', ok: false, error: { code } });
     expect(JSON.stringify(frame)).not.toContain('private');
@@ -1372,6 +1396,50 @@ describe('SchedulerScriptCapabilityBroker', () => {
     } finally {
       for (const release of gates) release();
       await Promise.all([pA, pB]);
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('同一 runId 下旧调用收尾不误删新登记:取消后 B 仍可被回收(复查 P1)', async () => {
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'broker-bucket-'));
+    const { cardService, fsSlot } = wireRealChannel(tmp);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+    let releaseB!: () => void;
+    const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+    callGhostToolMock
+      .mockImplementationOnce(async () => { await gateA; return { ok: true, result: {} }; })
+      .mockImplementationOnce(async () => { await gateB; return { ok: true, result: {} }; });
+    const broker = new SchedulerScriptCapabilityBroker();
+    const granted = new Set(['jira.read'] as const);
+    const runId = 'resident:sched-1:g1';
+    const pA = broker.call(
+      { method: 'jira.get', params: { issue_key: 'DING-1', out_file: 'a.json' } },
+      granted,
+      { schedule: schedule({ workingDir: tmp }), runId },
+    );
+    const callIdA = registerCallMock.mock.calls[0][0] as string;
+    try {
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdA)).toBeNull();
+      const pB = broker.call(
+        { method: 'jira.get', params: { issue_key: 'DING-2', out_file: 'b.json' } },
+        granted,
+        { schedule: schedule({ workingDir: tmp }), runId },
+      );
+      const callIdB = registerCallMock.mock.calls[1][0] as string;
+      releaseA();
+      await pA;
+      broker.finalizeActiveCalls(runId);
+      expect(cardService.inFlightCallInfoOf(callIdB)).toBeNull();
+      expect(await fsSlot.handleFsRequest('xd-atlassian', {
+        op: 'write', root: 'workdir', callId: callIdB, path: 'b-late.json', content: 'x',
+      })).toMatchObject({ ok: false });
+      releaseB();
+      await pB;
+    } finally {
+      releaseA?.();
+      releaseB?.();
       await fs.promises.rm(tmp, { recursive: true, force: true });
     }
   });

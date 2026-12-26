@@ -5196,6 +5196,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  await hostScheduler.stop();
   stopBotCanonicalRotation?.();
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();
@@ -5234,7 +5235,6 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     receiverPorts = null;
     await attempt(wiredMaintenance.retire);
     await attempt(() => hostRegionalIm.closeOwner());
-    await attempt(() => hostScheduler.stop());
     await attempt(() => hostLearn.retire());
     const drainingOrca = orca?.close();
     orca = null;

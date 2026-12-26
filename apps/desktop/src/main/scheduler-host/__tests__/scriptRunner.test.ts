@@ -10,6 +10,7 @@ import { workingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecove
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 const spawnMock = vi.fn();
+const posixTerminate = vi.fn();
 const executePreRunHookMock = vi.hoisted(() => vi.fn());
 const restoreArchivedSessionForSend = vi.hoisted(() => vi.fn());
 const getSessionRowSnapshotStrict = vi.hoisted(() => vi.fn());
@@ -41,6 +42,38 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+vi.mock('../posix-scoped-process.js', () => ({
+  spawnPosixScopedProcess: (options: { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; launcher: string }) => {
+    expect(options.file).toBe('/bin/sh');
+    expect(options.args[0]).toBe('-c');
+    expect(options.launcher).toBe(posixScopeLauncher);
+    const child = spawnMock(options.args[1], { shell: true, cwd: options.cwd, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], env: options.env, detached: true });
+    let empty = false;
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    return { child, scopeEmpty: () => empty, terminate: (settled: (confirmed: boolean) => void) => {
+      posixTerminate();
+      if (!exited) child.kill('SIGKILL');
+      empty = true;
+      settled(true);
+    } };
+  },
+}));
+
+vi.mock('../windows-background-process.js', () => ({
+  spawnWindowsJobProcess: (options: { shellCommand: string; cwd: string; env: NodeJS.ProcessEnv }) => {
+    const child = spawnMock(options.shellCommand, { shell: true, cwd: options.cwd, windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'], env: options.env, detached: false });
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    return { child, scopeEmpty: () => exited, terminate: (settled: (confirmed: boolean) => void) => {
+      if (!exited) child.kill('SIGKILL');
+      settled(exited);
+    } };
+  },
+}));
+
 vi.mock('../pre-run-hook', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../pre-run-hook')>()),
   executePreRunHook: executePreRunHookMock,
@@ -65,35 +98,23 @@ vi.mock('../../localDb/schema', () => ({
 }));
 
 
-const killProcessTreeMock = vi.hoisted(() =>
-  vi.fn(
-    (
-      _pid: number | undefined,
-      child: { kill: (signal: string) => void },
-      onSettled?: () => void,
-    ) => {
-      child.kill('SIGKILL');
-      onSettled?.();
-    },
-  ),
-);
-vi.mock('../proc-util', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../proc-util')>();
-  return { ...actual, killProcessTree: killProcessTreeMock };
-});
+import { ScriptScheduleRunner as DesktopScriptScheduleRunner, buildScriptEnv, type ScriptScheduleRunnerDeps } from '../script-runner.desktop';
+import { posixScopeLauncher } from './posix-launcher-fixture';
 
-import { ScriptScheduleRunner, buildScriptEnv } from '../script-runner.desktop';
+class ScriptScheduleRunner extends DesktopScriptScheduleRunner {
+  constructor(deps: ScriptScheduleRunnerDeps) {
+    super({ ...deps, posixScopeLauncher });
+  }
+}
 import { ScheduleNotifier } from '../notifier';
 
 function childProcess() {
   const child = new EventEmitter() as EventEmitter & {
-    pid: number;
     stdin: PassThrough;
     stdout: PassThrough;
     stderr: PassThrough;
     kill: ReturnType<typeof vi.fn>;
   };
-  child.pid = 123;
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
@@ -131,7 +152,9 @@ function schedule() {
 
 describe('ScriptScheduleRunner', () => {
   beforeEach(() => {
+    configureUserDataDir(path.join(os.tmpdir(), 'cindy-script-runner-test'));
     spawnMock.mockReset();
+    posixTerminate.mockReset();
     executePreRunHookMock.mockReset();
     restoreArchivedSessionForSend.mockReset();
     getSessionRowSnapshotStrict.mockReset();
@@ -139,7 +162,6 @@ describe('ScriptScheduleRunner', () => {
     getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
     ensureAttachedWorktreeReadyForSession.mockReset();
     ensureAttachedWorktreeReadyForSession.mockResolvedValue({ status: 'ready' });
-    killProcessTreeMock.mockClear();
   });
 
   it.each([
@@ -335,6 +357,29 @@ describe('ScriptScheduleRunner', () => {
     });
     expect(spawnMock).not.toHaveBeenCalled();
     expect(executePreRunHookMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 'aborted', decision: 'block', aborted: true },
+    { status: 'aborted', decision: 'skip', aborted: false },
+    { status: 'skipped', decision: 'skip', aborted: true },
+  ])('hook cancellation takes precedence over decision: %j', async (outcome) => {
+    executePreRunHookMock.mockResolvedValue({
+      ...outcome,
+      exitCode: null,
+      timedOut: false,
+      durationMs: 5,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+    await expect(runner.fire(
+      { ...schedule(), preRunHook: { command: 'node check.mjs' } },
+      { runId: 'run-aborted-hook', firedAt: 1, signal: new AbortController().signal },
+    )).rejects.toThrow('fire aborted during pre-run hook');
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it('services host calls and returns the terminal summary without an agent session', async () => {
@@ -741,13 +786,15 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
+    child.emit('exit', 0, null);
     child.emit('close', 0);
     await Promise.resolve();
     await Promise.resolve();
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
 
     resolveCall({ ok: true });
   });
@@ -779,10 +826,12 @@ describe('ScriptScheduleRunner', () => {
       type: 'complete',
       resultText: 'done',
     })}\n`);
+    child.emit('exit', 0, null);
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
 
     resolveCall({ ok: true });
   });
@@ -820,6 +869,34 @@ describe('ScriptScheduleRunner', () => {
 
     resolveCall({ ok: true });
     await assertion;
+  });
+
+  it.each([0, 1])('bounds output drain without a script timeout after physical exit code %i', async (code) => {
+    vi.useFakeTimers();
+    try {
+      const child = childProcess();
+      spawnMock.mockReturnValue(child);
+      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const result = runner.fire(schedule(), {
+        runId: 'run-drain', firedAt: 1, signal: new AbortController().signal,
+      });
+      const assertion = code === 0
+        ? expect(result).resolves.toEqual({ sessionId: '', resultText: 'done' })
+        : expect(result).rejects.toThrow('script exited with code 1: final diagnostic');
+      child.emit('exit', code, null);
+      await vi.advanceTimersByTimeAsync(500);
+      child.stdout.write(`${JSON.stringify({ protocol: 'xdt-maker-script/1', type: 'complete', resultText: 'done' })}\n`);
+      child.stderr.write('final diagnostic');
+      expect(child.stdout.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await assertion;
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+      expect(child.kill).not.toHaveBeenCalled();
+      if (process.platform !== 'win32') expect(posixTerminate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caps the post-exit in-flight-call wait at a host deadline even without a configured timeoutMs (Greptile 五轮发现)', async () => {
@@ -902,7 +979,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('call frame received after complete');
     expect(broker.call).not.toHaveBeenCalled();
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that plain stdout must be JSONL protocol frames and logs belong on stderr', async () => {
@@ -920,7 +997,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('script stdout must contain JSONL protocol frames only');
     await expect(resultPromise).rejects.toThrow('logs belong on stderr');
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('rejects protocol JSON with an unknown or missing frame type', async () => {
@@ -939,7 +1016,7 @@ describe('ScriptScheduleRunner', () => {
     await expect(resultPromise).rejects.toThrow(
       'invalid or missing type; expected "call" or "complete"',
     );
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that a successful exit still requires a complete protocol frame', async () => {
@@ -979,12 +1056,17 @@ describe('ScriptScheduleRunner', () => {
       spawnMock.mockReturnValue(child);
       const controller = new AbortController();
       controller.abort();
-      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const broker = { call: vi.fn() };
+      const runner = new ScriptScheduleRunner({ broker, logger: {} });
       const resultPromise = runner.fire(schedule(), { runId: 'run-1', firedAt: 1, signal: controller.signal });
       const assertion = expect(resultPromise).rejects.toThrow('script execution aborted');
 
       await vi.advanceTimersByTimeAsync(1_500);
       await assertion;
+      child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'call', id: 'late', method: 'jira.get' })}\n`);
+      expect(broker.call).not.toHaveBeenCalled();
+      child.emit('close', null);
+      expect(child.kill).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
