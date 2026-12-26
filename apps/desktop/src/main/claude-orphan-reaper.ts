@@ -748,11 +748,17 @@ function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan
   if (result.status === 'not-found') return false;
 
   log.debug('retrying registered child cleanup', { pid, status: result.status });
+  const scannedImage = original.executable.endsWith('\\claude.exe');
   try {
-    const native = readWin32ProcessIdentityNative(pid);
-    const scannedImage = original.executable.endsWith('\\claude.exe');
+    let native: ReturnType<typeof readWin32ProcessIdentityNative>;
+    try {
+      native = readWin32ProcessIdentityNative(pid);
+    } catch (err) {
+      log.debug('failed to verify registered child', { pid, error: describeSafeWin32Error(err) });
+      native = { status: 'fallback' };
+    }
     if (native.status === 'fallback') {
-      return scannedImage && result.status === 'fallback' && killProcessTree(pid, scan.childrenByParent);
+      return scannedImage && result.status !== 'identity-mismatch' && killProcessTree(pid, scan.childrenByParent);
     }
     const current = readInitialTaskHostIdentity(pid, { readWindowsNative: () => native });
     if (current?.start !== original.start || current.commandHash !== original.commandHash) return false;

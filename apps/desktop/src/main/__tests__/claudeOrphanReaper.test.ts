@@ -175,6 +175,66 @@ describe('reapClaudeOrphansSync', () => {
     );
   });
 
+  it.each([
+    ['failed', 'fallback', true],
+    ['timeout', 'fallback', true],
+    ['fallback', 'throw', true],
+    ['failed', 'throw', true],
+    ['timeout', 'throw', true],
+    ['identity-mismatch', 'fallback', false],
+    ['identity-mismatch', 'throw', false],
+  ] as const)(
+    '原生清理返回 %s 且身份重读为 %s 时按是否排除身份不匹配决定 taskkill',
+    async (status, readMode, shouldKill) => {
+      const execFileSync = vi.fn();
+      const { reapClaudeOrphansSync } = await importReaper({
+        platform: 'win32', execFileSync,
+        nativePinnedKill: () => (
+          status === 'identity-mismatch'
+            ? { status }
+            : { status, reason: 'descendant-open-failed' }
+        ),
+        nativeScanner: () => [501, 502].map(pid => ({ pid, ppid: process.pid, cmdLine: 'claude.exe' })),
+      });
+      const probe = await import('../utils/win32NativeProbe.js');
+      const read = vi.spyOn(probe, 'readWin32ProcessIdentityNative').mockImplementation(pid => ({
+        status: 'ok' as const,
+        creationTimeTicks: '123',
+        executablePath: pid === 502 ? 'D:\\Tools\\claude-local.exe' : 'D:\\Tools\\claude.exe',
+        commandLine: 'claude.exe --print',
+      }));
+      vi.spyOn(await import('../userDataPath.js'), 'userDataPath').mockImplementation(() => {
+        throw Object.assign(new Error(), { code: 'EACCES' });
+      });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { registerAgentProcess } = await import('../process-monitor/codex-process-registry.js');
+      registerAgentProcess(501, 'claude', 'task-host');
+      registerAgentProcess(502, 'claude', 'task-host');
+      read.mockImplementation(() => {
+        if (readMode === 'throw') throw new Error('probe unavailable');
+        return { status: 'fallback' };
+      });
+      expect(reapClaudeOrphansSync()).toMatchObject({
+        scannedTotal: 2,
+        killedSelfSpawned: shouldKill ? 1 : 0,
+      });
+      if (shouldKill) {
+        expect(execFileSync).toHaveBeenCalledTimes(1);
+        expect(execFileSync).toHaveBeenCalledWith(
+          'taskkill', ['/T', '/F', '/PID', '501'], expect.objectContaining({ timeout: 1000 }),
+        );
+      } else {
+        expect(execFileSync).not.toHaveBeenCalled();
+      }
+      if (readMode === 'throw') {
+        expect(logger.debug).toHaveBeenCalledWith(
+          'failed to verify registered child',
+          expect.objectContaining({ pid: 501, error: expect.stringContaining('probe unavailable') }),
+        );
+      }
+    },
+  );
+
   it('按错误码节流并隐藏未知的扫描错误', async () => {
     await importReaper({ platform: 'win32' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
