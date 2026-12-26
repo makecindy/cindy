@@ -4508,6 +4508,11 @@ export function ChatInput({
       }
       const remoteDeviceId =
         deviceLinkDeviceId ?? (sessionId ? getSessionDeviceId(sessionId) : undefined);
+      if (isSharedTaskPeer(remoteDeviceId)) {
+        atScanSeqRef.current += 1;
+        setAtState({ kind: 'ready', items: [], truncated: false });
+        return;
+      }
       const normalizedQuery = query?.trim() ?? '';
       if (remoteDeviceId && !workingDir?.trim() && !normalizedQuery) {
         atScanSeqRef.current += 1;
