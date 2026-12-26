@@ -1,5 +1,6 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../../desktop/src/main/maker-ipc/attachmentReplay.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
+import { describeSafeWin32Error } from '../../desktop/src/main/utils/win32NativeProbe.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -93,7 +94,7 @@ export function createHostAttachments(deps: {
       operation.check();
       await (ready ??= normalizer.cleanupOrphanedTempAttachments({ currentOwner: processOwner }).catch(error => {
         log.warn('failed to clean orphaned temporary attachments', {
-          error: error instanceof Error ? error.message : String(error),
+          error: describeSafeWin32Error(error),
         });
       }));
       operation.check();
