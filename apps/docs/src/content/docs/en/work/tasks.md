@@ -68,6 +68,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -171,6 +172,14 @@ If Claude Code says the current sign-in can’t resume the session, switch back 
 ## Compact a plugin engine’s context
 
 For an idle plugin-engine (ACP) task that uses a shared model or an engine running on another computer, click the context ring or type `/compact` on desktop. The engine compacts the original session when it supports the command. Leave out any extra instructions.
+
+## Find changes that are not merged yet
+
+On desktop, the task list shows **Unmerged** next to the time when a local task with its own worktree has no linked pull request and still has uncommitted changes, or commits that are not in the target main branch. The label stays after you archive the task. Hover over the task to see which of the two applies.
+
+Cindy only compares Git records already on this computer and never goes online for this check. After your changes are merged on a site such as GitHub, fetch the latest code in the project and the label goes away shortly after. Squash merges are recognized. When Cindy cannot tell, it shows no label.
+
+The label is on by default. To hide it, open **Sidebar settings** and clear **Unmerged** under **Session info**. Cindy then stops checking these changes for the task list.
 
 ## Merge task commits locally
 

@@ -5379,6 +5379,7 @@ interface ElectronAPI {
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
   worktreeCandidateSize?: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
   worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
+  worktreeUnmergedStatus?: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest) => Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;

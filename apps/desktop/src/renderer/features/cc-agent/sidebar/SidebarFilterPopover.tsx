@@ -179,6 +179,7 @@ const TASK_IDENTITY_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
 ];
 
 const TASK_META_OPTIONS: ReadonlyArray<Option<TaskInfoField>> = [
+  { value: 'unmerged', labelKey: 'ccAgent.sidebar.unmergedChanges.label', Icon: GitBranch },
   { value: 'time', labelKey: 'ccAgent.sidebar.taskInfo.time', Icon: Clock },
   { value: 'pr', labelKey: 'ccAgent.sidebar.taskInfo.pr', Icon: GitPullRequest },
   { value: 'worktree', labelKey: 'ccAgent.sidebar.taskInfo.worktree', Icon: Folders },

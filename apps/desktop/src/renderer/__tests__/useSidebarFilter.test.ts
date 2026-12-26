@@ -421,9 +421,9 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  it('defaults to time only (project icon is opt-in) when storage is empty', () => {
-    expect(loadTaskInfoFields()).toEqual(['time']);
-    expect(loadTaskInfoFields('inbox')).toEqual(['time']);
+  it('defaults to unmerged changes and time when storage is empty', () => {
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
+    expect(loadTaskInfoFields('inbox')).toEqual(['unmerged', 'time']);
   });
 
   it('空数组是合法状态（用户显式全不选），不回落默认', () => {
@@ -455,13 +455,13 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
       'remote',
     ]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'bogus', 'time', 42, 'cost']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'cost']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'cost']);
   });
 
-  it('用户在新版本显式选回「时间 + 项目图标」会按 v4 保存，重载后不被当成旧默认迁走', () => {
+  it('用户在新版本显式选回「时间 + 项目图标」会按 v5 保存，重载后不被当成旧默认迁走', () => {
     persistTaskInfoFields(['time', 'project']);
     expect(JSON.parse(localStorage.getItem(TASK_INFO_KEY) ?? 'null')).toEqual({
-      version: 4,
+      version: 5,
       fields: ['time', 'project'],
     });
     expect(loadTaskInfoFields()).toEqual(['time', 'project']);
@@ -473,17 +473,17 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
     for (const mode of ['tasks', 'inbox'] as const) {
       const key = mode === 'tasks' ? TASK_INFO_KEY : `${TASK_INFO_KEY}.inbox`;
       localStorage.setItem(key, JSON.stringify({ version: 3, fields: ['time', 'project'] }));
-      expect(loadTaskInfoFields(mode)).toEqual(['time']);
+      expect(loadTaskInfoFields(mode)).toEqual(['unmerged', 'time']);
       localStorage.setItem(key, JSON.stringify({ version: 3, fields: ['project', 'time'] }));
-      expect(loadTaskInfoFields(mode)).toEqual(['time']);
+      expect(loadTaskInfoFields(mode)).toEqual(['unmerged', 'time']);
     }
 
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['project'] }));
-    expect(loadTaskInfoFields()).toEqual(['project']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['time', 'project', 'pr'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'project', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'project', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: ['time', 'pr'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 3, fields: [] }));
     expect(loadTaskInfoFields()).toEqual([]);
   });
@@ -493,20 +493,20 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['time', 'harness', 'project', 'teammate'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['teammate', 'project', 'time', 'harness'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
 
     localStorage.setItem(
       TASK_INFO_KEY,
       JSON.stringify({ version: 2, fields: ['pr', 'harness', 'project', 'teammate'] }),
     );
-    expect(loadTaskInfoFields()).toEqual(['pr', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'pr', 'harness', 'project', 'teammate']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: ['time', 'project'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time', 'project']);
 
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
     expect(loadTaskInfoFields()).toEqual([]);
@@ -514,24 +514,36 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
 
   it('legacy / v1 存量不再强行补项目图标；标签不再是任务信息项，旧 tags 静默丢弃', () => {
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['cost', 'time', 'pr']));
-    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr']);
+    expect(loadTaskInfoFields()).toEqual(['cost', 'unmerged', 'time', 'pr']);
     localStorage.setItem(TASK_INFO_KEY, '[]');
     expect(loadTaskInfoFields()).toEqual([]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'tags']));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags', 'time'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags'] }));
     expect(loadTaskInfoFields()).toEqual([]);
   });
 
+  it('升级时为已有选择补上「未合入」，之后关闭会保留，全不选不受影响', () => {
+    for (const mode of ['tasks', 'inbox'] as const) {
+      const key = mode === 'tasks' ? TASK_INFO_KEY : `${TASK_INFO_KEY}.inbox`;
+      localStorage.setItem(key, JSON.stringify({ version: 4, fields: ['pr', 'time', 'cost'] }));
+      expect(loadTaskInfoFields(mode)).toEqual(['pr', 'unmerged', 'time', 'cost']);
+      persistTaskInfoFields(nextTaskInfoAfterToggle(loadTaskInfoFields(mode), 'unmerged'), mode);
+      expect(loadTaskInfoFields(mode)).toEqual(['pr', 'time', 'cost']);
+      localStorage.setItem(key, JSON.stringify({ version: 4, fields: [] }));
+      expect(loadTaskInfoFields(mode)).toEqual([]);
+    }
+  });
+
   it('falls back to default on broken JSON, unknown version or shape mismatch', () => {
     localStorage.setItem(TASK_INFO_KEY, '{not-json');
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
-    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 5, fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time']);
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 6, fields: ['cost'] }));
+    expect(loadTaskInfoFields()).toEqual(['unmerged', 'time']);
   });
 
   it('nextTaskInfoAfterToggle toggles membership and allows empty', () => {
