@@ -16,6 +16,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import {
   formatLocalAgentConnectionCode,
+  isLocalAgentConfirmationApproved,
   type LocalAgentDeveloperConnection,
   type LocalAgentInstanceInfo,
 } from '../../shared/localAgent.js';
@@ -258,7 +259,9 @@ export const {
 } = createInstalledLocalAgentSettings({
   installation: () => installation, revision: () => boundaryRevision,
   current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
-  boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
+  boundaryPending: isAppSessionBoundaryPending,
+  confirm: copy => confirmLocalAgent(copy).then(isLocalAgentConfirmationApproved),
+  operation: settingsOperation, t,
 });
 
 export function disposeLocalAgentHost(): Promise<void> {

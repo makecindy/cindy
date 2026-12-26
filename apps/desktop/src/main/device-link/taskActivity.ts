@@ -7,6 +7,7 @@ import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
@@ -42,6 +43,7 @@ export interface StartupInterruptedActivity {
   unresolved: string[] | null;
   exhausted?: boolean;
   tasks: StartupInterruptedTask[];
+  awaitingAnswer?: StartupInterruptedTask[];
 }
 
 export function createStartupInterruptedActivityReader(
@@ -80,7 +82,11 @@ export function createStartupInterruptedActivityReader(
 
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
-  options: { includeCompanion?: boolean; interrupted?: readonly StartupInterruptedTask[] } = {},
+  options: {
+    includeCompanion?: boolean;
+    interrupted?: readonly StartupInterruptedTask[];
+    awaitingAnswer?: readonly StartupInterruptedTask[];
+  } = {},
 ): HostTaskActivity {
   const candidates = snapshots.filter(
     (row) =>
@@ -89,7 +95,7 @@ export function projectHostTaskActivity(
   );
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
-  const interrupted = options.interrupted ?? [];
+  const interrupted = [...options.interrupted ?? [], ...options.awaitingAnswer ?? []];
   const waiting = candidates.filter(row => row.phase === 'needs-interaction');
   const interruptedIds = new Set(interrupted.map(task => task.sessionId));
   for (const row of waiting) interruptedIds.delete(row.sessionId);
@@ -198,7 +204,10 @@ export function createTaskActivityPublisher(
     active = online;
     if (online && !disposed) {
       schedule();
-      heartbeat = setInterval(schedule, 60_000);
+      heartbeat = setInterval(() => {
+        markMainLoopOperation('timer:task-activity');
+        schedule();
+      }, 60_000);
       heartbeat.unref?.();
     }
   };

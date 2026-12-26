@@ -298,6 +298,16 @@ describe('PublishDialog non-string frontmatter handling', () => {
   });
 
   it.each([
+    { version: 1.1, expected: '1.1.0', warns: true },
+    { version: '1.10', expected: '1.10.0', warns: false },
+    { version: 1.2, expected: '1.2.0', warns: true },
+  ])('warns about lost precision only for numeric version $version', ({ version, expected, warns }) => {
+    render(<PublishDialog open onOpenChange={vi.fn()} isFirstPublish skill={{ ...skillFixture, frontmatter: { version } }} />);
+    expect((screen.getByPlaceholderText('1.0.0') as HTMLInputElement).value).toBe(expected);
+    expect(Boolean(screen.queryByText('skillhub.publishDialog.numericVersionHint'))).toBe(warns);
+  });
+
+  it.each([
     { label: 'integer major 2', version: 2, expected: '2.0.0' },
     { label: 'decimal minor 1.2', version: 1.2, expected: '1.2.0' },
     { label: 'boolean true', version: true, expected: '1.0.0' },
