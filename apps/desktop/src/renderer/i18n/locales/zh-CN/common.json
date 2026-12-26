@@ -4534,7 +4534,13 @@
         "downloadError": {
           "incomplete": "模型仓库中的分片不完整，请选择其他版本或模型。",
           "checksum": "下载的模型文件校验未通过，请重试。若仍失败，请选择其他版本。",
-          "unavailable": "暂时无法获取这个模型的文件信息，请稍后重试，或选择其他模型。"
+          "unavailable": "暂时无法获取这个模型的文件信息，请稍后重试，或选择其他模型。",
+          "network": "无法连接 Hugging Face，请检查网络或 Proxy 设置后重试。",
+          "timeout": "连接 Hugging Face 超时，请检查网络或 Proxy 设置后重试。",
+          "forbidden": "这个模型需要 Hugging Face 授权或已被限制下载，请选择其他模型。",
+          "notFound": "模型文件不存在或已被移除，请选择其他模型。",
+          "blocked": "下载地址被安全策略拦截，请检查网络或 Proxy 设置后重试。",
+          "size": "模型文件大小与目录信息不一致，请选择其他模型或稍后重试。"
         },
         "progress": {
           "install": "正在安装 llama.cpp…",
@@ -5984,6 +5990,10 @@
         "reset": "恢复默认",
         "unavailable": "已选目录当前不可访问；新对话将暂时使用 Cindy 管理的专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端回复到微信",
+        "hint": "开启后，绑定的个人微信对话中由电脑端发起的轮次，助手终稿也会发送给对应的微信联系人；不同步中间进度、工具调用或错误。"
+      },
       "unbind": {
         "title": "解绑个人微信？",
         "description": "解绑会停止收发、删除本机微信凭证并清理未完成的执行。已创建的 Cindy 任务、历史消息和已保存附件会保留。",
@@ -5997,7 +6007,8 @@
         "unbindFailed": "解绑失败，请稍后重试",
         "workingDirSaved": "微信新对话工作目录已更新",
         "workingDirReset": "微信新对话已恢复使用默认目录",
-        "workingDirFailed": "更新工作目录失败，请重新选择"
+        "workingDirFailed": "更新工作目录失败，请重新选择",
+        "syncDesktopRepliesFailed": "更新电脑端回复同步开关失败，请重试"
       },
       "companion": {
         "assigned": "由绑定的伙伴回复",
@@ -6935,6 +6946,19 @@
       "toggleAria": "切换下一条消息的输入建议"
     },
     "collaboration": {
+      "rotation": {
+        "title": "伙伴主聊轮换",
+        "hint": "空闲达标后更新模型上下文，保留历史。强制上限免等待。Token 留空即关闭。",
+        "softMessages": "普通消息数",
+        "hardMessages": "强制消息数",
+        "softBytes": "普通字节数",
+        "hardBytes": "强制字节数",
+        "idleMinutes": "空闲时间（分钟）",
+        "intervalMinutes": "检查间隔（分钟）",
+        "contextTokens": "当前上下文 Token",
+        "invalid": "请输入正整数，强制上限不得低于普通上限，检查间隔最多 35791 分钟。",
+        "reset": "重置主聊轮换"
+      },
       "loading": "正在加载协同设置…",
       "title": "协同",
       "remoteWorkerModel": "远程 Worker 默认模型",
@@ -7221,7 +7245,7 @@
         "description": "让 Agent 通过 ADB 检查并操作已连接的 Android 设备",
         "toggleAria": "切换 Android 自动化",
         "refresh": "重新检查",
-        "toggleHint": "影响这台电脑，仅对新建的 Agent 会话生效",
+        "toggleHint": "适用于这台电脑上的所有项目。新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改。",
         "status": {
           "checking": "正在检查 ADB 状态…",
           "disabled": "Android 自动化未启用。启用后将检测 ADB 与设备。",
@@ -7359,7 +7383,7 @@
           "windowsHint": "Windows 不需要额外系统授权。使用时请保持目标应用在当前活动桌面中可见，Agent 会接管前台操作。",
           "linuxHint": "Linux 不需要 macOS 的 TCC 授权；请确保当前桌面会话允许窗口读取和输入自动化。"
         },
-        "toggleHint": "这个开关只对之后新建的 Agent 会话生效；已在运行的 Agent 会话不受影响。",
+        "toggleHint": "新建 Agent 会话使用当前设置，支持热同步的运行中会话会在空闲或下一轮时自动同步更改；不支持自动更新的会话需要新建会话。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关直接电脑控制。",
         "update": {
           "available": "发现新版本 v{{version}}，更新后如系统权限失效需重新授权。",
@@ -10695,7 +10719,6 @@
         "debugTitle": "确认使用 Cindy 调试身份",
         "debugDescription": "安装后，这个开发副本向下列域名发送请求时，会附带用你当前个人身份签发的调试令牌。请确认这是你刚刚构建的插件；不确认也会照常安装，只是不使用调试身份。",
         "debugHostsLabel": "接收调试令牌的域名",
-        "typedIdLabel": "输入插件 id <strong>{{id}}</strong> 以确认",
         "confirm": "安装并允许自测",
         "cancel": "取消",
         "debugConfirm": "安装并使用调试身份",
@@ -12435,21 +12458,7 @@
       "view": "查看设备"
     },
     "statusModal": {
-      "title": "状态",
       "description": "查看在线与离线设备、连接拓扑、最近活动并管理访问权限。",
-      "nav": {
-        "devices": "设备",
-        "topology": "拓扑",
-        "topologyLive": "实时",
-        "activity": "活动",
-        "thisDevice": "本机",
-        "thisDeviceOn": "已开启",
-        "thisDeviceOff": "已关闭"
-      },
-      "e2eeBadge": "Agent-Net 端到端加密",
-      "selfBadge": "本机 · {{name}}",
-      "advancedSettings": "高级网络与 SSH 设置",
-      "connectNewDevice": "连接新设备",
       "noOnlinePeers": "暂无其他在线设备。",
       "offlineGroup": "离线",
       "collapseOffline": "收起离线设备",
@@ -12471,14 +12480,6 @@
         "permissions": "访问权限",
         "viewingThisMac": "正在查看本机任务",
         "executingThisMac": "正在本机执行任务"
-      },
-      "thisDeviceTitle": "本机设置",
-      "thisDeviceDisabledHint": "开启上方「允许同账号设备控制本机」后，可继续配置本机的远程桌面与 SSH 访问。",
-      "selfStrip": {
-        "allowControlShort": "允许被控",
-        "configure": "详细设置",
-        "openAria": "查看和配置本机详细设置（远程桌面、SSH 与连接线路）",
-        "controlOff": "未开启被控"
       }
     },
     "iconEditor": {
@@ -12534,6 +12535,578 @@
         "handheld": "掌机"
       },
       "defaultDetectedHint": "默认 · 自动识别为 {{label}}"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": "，",
+    "nameLabel": "设备名称",
+    "action": {
+      "goEnable": "去打开",
+      "goLook": "去看看",
+      "goUpdate": "去更新",
+      "openConsole": "打开管理页",
+      "openTerminal": "打开终端",
+      "tryAgain": "再试一次",
+      "turnOn": "重新打开"
+    },
+    "add": {
+      "label": "添加设备",
+      "device": "手机或电脑",
+      "deviceNote": "登录同一个账号就会出现",
+      "cloud": "云主机",
+      "cloudNote": "开通后自动出现在列表里"
+    },
+    "group": {
+      "attention": "需要处理",
+      "active": "正在使用",
+      "online": "在线",
+      "offline": "离线"
+    },
+    "list": {
+      "back": "全部设备",
+      "search": "搜索设备",
+      "loading": "正在加载设备",
+      "signIn": "登录",
+      "signedOut": "登录后才能看到你的其他设备",
+      "failed": "没取到设备列表",
+      "stale": "列表可能不是最新的",
+      "notFound": "没有叫「{{query}}」的设备"
+    },
+    "start": {
+      "phone": {
+        "title": "用手机控制这台电脑",
+        "body": "手机扫码装好 Cindy，登录同一个账号",
+        "action": "显示二维码"
+      },
+      "computer": {
+        "title": "再连一台电脑",
+        "body": "在那台电脑上装好 Cindy，登录同一个账号，它会自动出现在列表里",
+        "action": "复制下载链接"
+      },
+      "cloud": {
+        "title": "开一台云主机",
+        "body": "关上电脑，任务也能继续跑",
+        "action": "去开通"
+      }
+    },
+    "device": {
+      "tasks_other": "{{count}} 个任务",
+      "tasksRunning_other": "{{count}} 个任务在运行",
+      "action": {
+        "wake": "唤醒"
+      },
+      "section": {
+        "now": "现在",
+        "cost": "费用",
+        "access": "权限",
+        "link": "连接",
+        "about": "关于"
+      },
+      "status": {
+        "offline": "离线",
+        "offlineSince": "离线，上次在线 {{time}}",
+        "waking": "正在发送唤醒信号",
+        "waiting": "信号已发出，等它上线",
+        "reconnecting": "正在重新连接",
+        "relaunching": "正在重启 Cindy，马上回来",
+        "updating": "正在更新，通常 1–2 分钟",
+        "identity": "连接已拦截",
+        "unresponsive": "没有响应"
+      },
+      "line": {
+        "reconnecting": "正在重新连接…",
+        "identity": "身份没有通过验证",
+        "unresponsive": "没有响应，正在重试"
+      },
+      "here": {
+        "using": "正在使用这台电脑",
+        "viewing": "正在查看这台电脑",
+        "executing": "正在这台电脑上执行任务"
+      },
+      "session": {
+        "youControl": "你正在控制",
+        "youView": "你正在查看",
+        "peerControls": "{{name}} 正在控制",
+        "peerViews": "{{name}} 正在查看",
+        "youAndOthers_other": "你和另外 {{count}} 台设备在用",
+        "several_other": "{{count}} 台设备在用"
+      },
+      "hint": {
+        "updating": "更新中…",
+        "updateFailed": "没更新成功",
+        "peerRevoked": "对方已收回权限",
+        "peerOff": "未允许控制",
+        "controlOff": "已关闭控制",
+        "connecting": "连接中…",
+        "slow": "延迟较高",
+        "wakeFailed": "没有唤醒成功"
+      },
+      "now": {
+        "oldVersion": "更新那台电脑上的 Cindy 后，这里会显示任务数"
+      },
+      "access": {
+        "out": "这台电脑可以控制它",
+        "in": "它可以控制这台电脑",
+        "wake": "它可以唤醒这台电脑",
+        "wakeHint": "这台电脑休眠后，由它在同一网络里代发唤醒信号",
+        "desktopOff": "那台电脑关闭了远程桌面",
+        "selfOff": "这台电脑还没有允许其他设备控制"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "需要在网页上处理",
+          "body": "去看看原因，处理完会自动恢复。"
+        },
+        "cloud-lost": {
+          "title": "云主机开着，但 Cindy 连不上它",
+          "body": "可能是登录失效了。任务和文件都还在，重新连接通常要 1–5 分钟。"
+        },
+        "cloud-failed": {
+          "title": "上次开关机没有成功"
+        },
+        "identity": {
+          "title": "身份没有通过验证",
+          "body": "到那台电脑的「状态与设备」里点「重新加入」。还是不行的话，先退出那台的 Cindy，等它离线后在这里删除，再让它重新加入。"
+        },
+        "unresponsive": {
+          "title": "正在自动重试，不用一直等着",
+          "body": "总是连不上的话，去那台电脑上看看 Cindy 是不是卡住了。"
+        },
+        "update-lost": {
+          "title": "更新后没有连回来",
+          "body": "可能只是重启得慢，也可能要在那台电脑上确认系统权限。"
+        },
+        "wake-failed": {
+          "title": "等了 1 分钟，它还没有上线",
+          "body": "它可能已经关机，没有开启网络唤醒，或者 Cindy 没有随系统启动。"
+        },
+        "wake-outdated": {
+          "title": "先更新「{{name}}」，才能唤醒它",
+          "body": "唤醒信号要由同一网络里的电脑代发，那台的 Cindy 版本太旧。"
+        },
+        "wake-outdated-several": {
+          "title": "先更新同一网络里的电脑，才能唤醒它",
+          "body": "唤醒信号要由它们代发，那些电脑上的 Cindy 版本太旧。"
+        },
+        "wake-none": {
+          "title": "现在没有电脑能唤醒它",
+          "body": "需要同一网络里有一台开着 Cindy 的电脑来代发信号。"
+        },
+        "peer-revoked": {
+          "title": "对方收回了这台电脑的访问权限",
+          "body": "要再控制它，需要在那台电脑上重新允许。"
+        },
+        "peer-off": {
+          "title": "对方没有允许远程控制",
+          "body": "到那台电脑的「状态与设备」里，打开「允许我的其他设备控制这台电脑」。"
+        },
+        "control-off": {
+          "title": "你关闭了对它的控制",
+          "body": "打开后就能用远程桌面、终端和远程设置。"
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "已关机",
+        "starting": "正在开机，通常 1–2 分钟后上线",
+        "stopping": "正在关机",
+        "rebooting": "正在重启，完成后会自动上线",
+        "preparing": "正在准备，好了会自动上线",
+        "reinstalling": "正在重装系统",
+        "reconnecting": "正在重新连接，通常 1–5 分钟",
+        "deleting": "正在删除",
+        "unknown": "暂时查不到状态",
+        "blocked": "暂时不能用",
+        "lost": "没有连上",
+        "failed": "已关机"
+      },
+      "hint": {
+        "stopped": "已关机",
+        "starting": "开机中…",
+        "stopping": "关机中…",
+        "rebooting": "重启中…",
+        "preparing": "准备中…",
+        "reinstalling": "重装系统中…",
+        "reconnecting": "重新连接中…",
+        "deleting": "删除中…",
+        "unknown": "状态未知"
+      },
+      "line": {
+        "blocked": "需要在网页上处理",
+        "lost": "开着，但连不上",
+        "failed": "上次开关机没有成功"
+      }
+    },
+    "link": {
+      "viaRelay": "经中转",
+      "connecting": "正在建立连接",
+      "none": "还没有建立连接",
+      "ssh": "SSH 登录",
+      "sshRestore": "重新添加",
+      "route": {
+        "auto": "自动选线",
+        "autoNote": "哪条快走哪条，差不多时优先直连",
+        "direct": "只走直连",
+        "relay": "只走中转"
+      }
+    },
+    "network": {
+      "title": "网络",
+      "relay": "中转",
+      "traffic": "流量",
+      "moreSettings": "更多网络与 SSH 设置",
+      "row": {
+        "down": "中转连不上",
+        "requests_other": "{{count}} 个加入请求"
+      },
+      "status": {
+        "encrypted": "能直连就直连，其余经「{{relay}}」，全程端到端加密",
+        "mixed_other": "能直连就直连，其余经「{{relay}}」，有 {{count}} 台没有端到端加密",
+        "relayOnly": "全部经「{{relay}}」，没有端到端加密",
+        "down": "中转连不上，正在重连"
+      },
+      "section": {
+        "graph": "现在的线路",
+        "advanced": "高级",
+        "recent": "最近上下线"
+      },
+      "graph": {
+        "identity": "已拦截",
+        "unresponsive": "没有响应",
+        "connecting": "连接中…",
+        "unlinked": "未连接"
+      },
+      "protocol": {
+        "label": "连接协议",
+        "agentNet": "端到端加密，能直连时更快",
+        "deviceLink": "兼容旧设备，总是经过中转，没有端到端加密",
+        "others": "其他电脑的连接协议"
+      }
+    },
+    "self": {
+      "signedOut": "还没有登录",
+      "connected": "这台电脑，已连接",
+      "allowed": "其他设备可以控制",
+      "notAllowed": "其他设备不能控制",
+      "permissionGap": "远程桌面还差系统授权",
+      "visitors_other": "{{count}} 台设备正在使用",
+      "allUpdates": "所有电脑的更新",
+      "power": "休眠、重启和关机",
+      "visitor": {
+        "using": "{{name}} 正在使用",
+        "viewing": "{{name}} 正在查看",
+        "executing": "{{name}} 正在执行任务"
+      },
+      "signIn": {
+        "title": "登录后，你的设备会出现在这里",
+        "body": "同一账号的手机和电脑可以互相查看和控制。"
+      },
+      "section": {
+        "control": "远程控制",
+        "visitors": "正在使用这台电脑",
+        "update": "更新"
+      },
+      "control": {
+        "allow": "允许我的其他设备控制这台电脑",
+        "on": "同一账号的设备不用每次确认。有人控制时这里会提示，可以随时断开。",
+        "off": "关闭时，其他设备只能看到它在线，不能操作。"
+      },
+      "desktop": {
+        "missing": "还差系统授权：{{permissions}}"
+      },
+      "lock": {
+        "ready": "锁屏后也能控制，重启 Cindy 后要重新授权",
+        "missing": "锁屏后不能控制，需要管理员授权",
+        "stopped": "锁屏控制没有运行，锁屏后不能控制",
+        "mismatch": "更新后要重新授权，锁屏后才能控制",
+        "refused": "锁屏控制没有响应，锁屏后不能控制",
+        "installRequired": "还差一个组件，锁屏后不能控制",
+        "unavailable": "暂时不知道锁屏后能不能控制",
+        "action": {
+          "prepare": "去准备",
+          "authorize": "去授权",
+          "reauthorize": "重新授权"
+        }
+      },
+      "ssh": {
+        "command": "在其他设备的终端里输入 {{command}}",
+        "allowed_other": "{{count}} 台设备可以登录",
+        "addedAt": "{{time}} 添加",
+        "howToStart": "看怎么启动",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 的「远程登录」没有打开，其他设备连不上",
+          "SSHD_UNREACHABLE": "SSH 服务没有运行，其他设备连不上",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 改不了 ~/.ssh/authorized_keys，请检查它是不是链接、过大或内容损坏"
+        }
+      },
+      "action": {
+        "signInAgain": "退出并重新登录",
+        "updateCindy": "更新 Cindy",
+        "newIdentity": "给这台换新身份"
+      },
+      "issue": {
+        "removed": {
+          "state": "这台电脑，没有连接",
+          "line": "已从账号中移除",
+          "title": "这台电脑已从账号中移除",
+          "body": "重新加入后就能继续使用，任务和文件都还在。",
+          "bodySignOut": "在这台电脑上退出登录，再登录一次就能恢复。"
+        },
+        "auth": {
+          "state": "这台电脑，没有连接",
+          "line": "登录已失效",
+          "title": "登录已失效",
+          "body": "重新登录后会自动连上，其他设备现在看不到这台电脑。"
+        },
+        "limit": {
+          "state": "这台电脑，没有连接",
+          "line": "连接的设备太多",
+          "title": "同一账号连接的设备已达上限",
+          "body": "先在不用的设备上退出 Cindy，这台电脑会自动连上。"
+        },
+        "version": {
+          "state": "这台电脑，没有连接",
+          "line": "需要更新 Cindy",
+          "title": "Cindy 版本太旧，连不上其他设备",
+          "body": "更新这台电脑上的 Cindy 就能恢复。"
+        },
+        "twin": {
+          "state": "这台电脑，连接不稳定",
+          "line": "和「{{name}}」身份相同",
+          "title": "这台电脑和「{{name}}」被认成了同一台",
+          "body": "两边会互相挤掉连接，还可能被退出登录。给其中一台换个新身份就好。"
+        },
+        "replaced": {
+          "state": "这台电脑，连接已断开",
+          "line": "连接被另一个 Cindy 取代",
+          "title": "连接被另一个 Cindy 取代了",
+          "body": "它可能就在这台电脑上，也可能在另一台被认成同一台的电脑上。退出那一个就能恢复。"
+        },
+        "unstable": {
+          "state": "这台电脑，连接不稳定",
+          "line": "连接反复断开",
+          "title": "连接反复断开又重连",
+          "body": "先检查网络。一直这样的话，重启 Cindy。"
+        },
+        "relay-down": {
+          "state": "这台电脑，只剩直连",
+          "line": "中转连不上，正在重连",
+          "title": "中转暂时连不上，正在重连",
+          "body": "已经直连的电脑照常可用，其他设备要等中转恢复。"
+        },
+        "standby": {
+          "state": "这台电脑，没有连接",
+          "line": "另一个 Cindy 正在使用连接",
+          "title": "这台电脑上的另一个 Cindy 正在使用远程连接",
+          "body": "关掉它，这里会自动接上。"
+        },
+        "connecting": {
+          "state": "这台电脑，正在连接…",
+          "line": "正在连接…"
+        },
+        "stopped": {
+          "state": "这台电脑，没有连接",
+          "line": "没有连接",
+          "title": "这台电脑没有连上其他设备",
+          "body": "先检查网络。一直这样的话，重启 Cindy。"
+        }
+      }
+    },
+    "version": {
+      "updateTo": "更新到 {{version}}",
+      "restartTo": "重启更新到 {{version}}",
+      "willUpdateTo": "会更新到 {{version}}",
+      "scheduledTo": "空闲时会更新到 {{version}}",
+      "scheduledBy": "「{{name}}」安排了空闲时更新到 {{version}}",
+      "restartsAfterDownload": "下载完会自动重启，连接会断开一小会儿",
+      "checking": "正在检查更新",
+      "latest": "已是最新",
+      "unknown": "暂时查不到更新",
+      "later": "连上后更新",
+      "development": "开发版不能远程更新",
+      "unsupported": "版本太旧，不能远程更新",
+      "service": "后台服务",
+      "serviceHint": "在那台电脑上用包管理器更新",
+      "note": {
+        "scheduled": "已安排在空闲时更新",
+        "password": "更新时要在那台电脑上输入系统密码"
+      }
+    },
+    "update": {
+      "title": "更新",
+      "section": {
+        "now": "这次更新",
+        "blocked": "要你动手",
+        "auto": "以后"
+      },
+      "strip": {
+        "ready_other": "{{count}} 台电脑可更新",
+        "readySelf": "这台电脑可更新",
+        "running": "正在更新 {{done}}/{{total}}",
+        "runningOne": "正在更新",
+        "starting": "马上开始",
+        "waiting": "等电脑空下来",
+        "updated_other": "已更新 {{count}} 台",
+        "busy_other": "还有 {{count}} 台在忙",
+        "busyAndFailed": "{{busy}} 台在忙，{{failed}} 台没有成功",
+        "halted": "更新已停下",
+        "lost": "{{name}} 没有连回来",
+        "lostSeveral_other": "{{count}} 台没有连回来",
+        "failed_other": "{{count}} 台没有更新成功",
+        "last": "只差这台电脑",
+        "lastLine": "重启 Cindy 就完成",
+        "done": "都更新好了",
+        "doneSome_other": "已更新 {{count}} 台",
+        "awayLater_other": "另外 {{count}} 台连上后更新",
+        "current": "现在都是 {{version}}"
+      },
+      "status": {
+        "ready_other": "{{count}} 台电脑可更新",
+        "readyTo_other": "{{count}} 台电脑可更新到 {{version}}",
+        "readySelf": "这台电脑可更新到 {{version}}",
+        "running": "正在更新，完成 {{done}} 台，共 {{total}} 台",
+        "runningOne": "正在更新",
+        "waiting_other": "{{count}} 台在等空下来",
+        "waitingAfter_other": "已更新 {{done}} 台，还有 {{count}} 台在等空下来",
+        "waitingAndFailed_other": "还有 {{count}} 台在等空下来，{{failed}} 台没有成功",
+        "halted_other": "已停下，其余 {{count}} 台还没动",
+        "failed_other": "{{count}} 台没有更新成功",
+        "failedAfter_other": "已更新 {{done}} 台，{{count}} 台没有成功",
+        "last": "其他电脑都更新好了",
+        "selfLater": "其他电脑都是最新的，这台空闲时会自己更新",
+        "doneOne": "已更新到 {{version}}",
+        "doneTo_other": "{{count}} 台电脑都是最新的 {{version}}",
+        "done_other": "{{count}} 台电脑都更新好了",
+        "checking": "正在检查更新",
+        "rest": "能更新的都更新好了",
+        "latest": "所有电脑都是最新的 {{version}}",
+        "unknown": "暂时没有发现更新"
+      },
+      "action": {
+        "update": "更新",
+        "all": "全部更新",
+        "now": "现在更新",
+        "restart": "重启更新",
+        "restartShort": "重启",
+        "restartNow": "现在重启",
+        "later": "空闲时再装",
+        "whenBack": "连上后更新",
+        "retryAll": "全部重试",
+        "reconnect": "再连一次",
+        "continue": "跳过它，继续更新",
+        "skipFailed": "先跳过",
+        "cancel": "取消",
+        "stop": "停止",
+        "releaseNotes": "更新内容"
+      },
+      "row": {
+        "done": "已更新",
+        "first": "先更新这台",
+        "next": "接着更新",
+        "skipped": "这次先不更新",
+        "selfLast": "最后，重启前会问你",
+        "selfReady": "已下载好，等重启",
+        "selfScheduled": "空闲时会自己重启更新"
+      },
+      "away": {
+        "label_other": "{{count}} 台现在连不上",
+        "later": "连上后更新"
+      },
+      "note": {
+        "order": "先更新一台，它能连回来再更新其余的。有任务或有人在用的，会等它空下来。",
+        "single": "有任务或有人在用时，会等它空下来。",
+        "leave": "可以离开这个页面，只要这台电脑开着 Cindy 就会继续。",
+        "phones": "手机和平板由手机上的 Cindy 自己更新，不算在内。"
+      },
+      "halted": {
+        "title": "「{{name}}」更新后没有连回来，其余的先不更新了",
+        "titleSeveral_other": "{{count}} 台更新后没有连回来，其余的先不更新了",
+        "body": "可能只是重启得慢，也可能要在那台电脑上确认系统权限。其他电脑不受影响。"
+      },
+      "last": {
+        "title": "只差这台电脑了",
+        "body": "重启 Cindy 就完成。对话任务重启后会接着跑，后台命令会中断。",
+        "bodyDownloaded": "更新已经下载好，重启 Cindy 就完成。对话任务重启后会接着跑，后台命令会中断。"
+      },
+      "confirm": {
+        "title": "现在更新「{{name}}」到 {{version}}？",
+        "you": "你正在远程使用它，重启时会断开。",
+        "peer": "「{{name}}」正在远程使用，重启时会断开。",
+        "peers_other": "{{count}} 台设备正在远程使用，重启时会断开。",
+        "recent": "那台电脑最近 10 分钟内有人用过。",
+        "unknown": "没法确认那台电脑有没有人在用。",
+        "password": "更新时要在那台电脑上输入系统密码。"
+      },
+      "now": {
+        "downloading": "{{name}} 正在下载",
+        "relaunching": "{{name}} 正在重启 Cindy",
+        "updating": "{{name}} 正在更新",
+        "reconnecting": "{{name}} 正在重新连接",
+        "self": {
+          "downloading": "这台电脑正在下载",
+          "relaunching": "这台电脑正在重启 Cindy"
+        }
+      },
+      "step": {
+        "downloading": "正在下载",
+        "relaunching": "正在重启 Cindy",
+        "updating": "正在更新",
+        "reconnecting": "正在重新连接"
+      },
+      "wait": {
+        "tasks_other": "等 {{count}} 个任务跑完",
+        "busy": "等它忙完",
+        "you": "等你用完",
+        "peer": "等 {{name}} 用完",
+        "peers_other": "等 {{count}} 台设备用完",
+        "here": "等它用完这台电脑",
+        "remote": "等那边没人用",
+        "person": "等那边没人用",
+        "unknown": "没法确认有没有人在用",
+        "queued": "排队中"
+      },
+      "failed": {
+        "lost": "更新后没有连回来",
+        "download": "下载中断，还是原来的版本",
+        "unchanged": "这次没有装上，还是原来的版本",
+        "same": "重启后还是原来的版本，可能要在那台电脑上确认系统权限",
+        "rollback": "新版本没有正常启动，已恢复原来的版本",
+        "check": "查不到新版本，可能是那台电脑的网络问题"
+      },
+      "blocked": {
+        "peer-off": "没有允许远程控制",
+        "peer-revoked": "收回了这台电脑的访问权限",
+        "identity": "身份没有通过验证",
+        "control-off": "你关闭了对它的控制",
+        "service": "装的是后台服务，要在那台电脑上用命令更新",
+        "password": "更新时要在那台电脑上输入系统密码",
+        "unsupported": "版本太旧，要在那台电脑上更新一次",
+        "cloud-outdated": "后台服务太旧，要在网页上重装系统才能更新"
+      },
+      "auto": {
+        "title": "自动更新",
+        "self": "空闲时自动安装更新",
+        "all": "所有电脑空闲时自动更新",
+        "allHint": "没有任务、10 分钟没人用时自动装，不用再来点。",
+        "allHintCloud": "没有任务、10 分钟没人用时自动装，不用再来点。云主机除外。",
+        "rule": "没有任务、10 分钟没人用时自动装",
+        "on": "空闲时自动装",
+        "off": "不自动更新",
+        "someOn_other": "{{count}} 台已打开",
+        "mixedWindow": "各不相同",
+        "deviceTimeZone": "按那台电脑的时间（{{timeZone}}）计算",
+        "deviceTime": "按那台电脑的时间计算"
+      },
+      "toast": {
+        "view": "查看",
+        "halted": "「{{name}}」更新后没有连回来，其余的先不更新了",
+        "failed_other": "{{count}} 台电脑没有更新成功",
+        "last": "其他电脑都更新好了，只差这台电脑",
+        "done": "所有电脑都更新好了",
+        "updated": "「{{name}}」已更新到 {{version}}",
+        "updatedLatest": "「{{name}}」已更新到最新版"
+      }
     }
   },
   "accountDeletion": {
@@ -13735,6 +14308,14 @@
         "unified": "统一",
         "split": "分栏"
       },
+      "addComment": "添加批注",
+      "removeComment": "删除批注",
+      "oldSide": "旧文件",
+      "newSide": "新文件",
+      "requestChanges": "请根据以下审查批注修改代码。",
+      "commentFailed": "批注发送失败，请检查任务状态后重试。",
+      "clearComments": "发送后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 文件末尾没有换行符",
       "commitMenu": {
         "loading": "正在加载提交…",
@@ -14419,6 +15000,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
+      "silentTasks": "静默任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
@@ -15141,7 +15723,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持不调用工具的纯对话回复，其他群成员提问时无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型，或调整群成员的权限。"
         }
       },
       "settings": {
@@ -18853,6 +19436,7 @@
         "overflowDescriptionRemote": "当前远程任务的上下文已用 {{used}} / {{total}}（约 {{pct}}%），无法安全切换到这个小窗口模型。请保留当前模型，或新建任务后再选择。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "保留当前模型",
         "engineNotReady": "引擎已切换，但新引擎启动失败；发送消息时会自动重试",
         "waitingForCompaction": "正在等待上下文压缩完成，随后登记模型切换…",
         "failed": "引擎切换失败，未生效",
@@ -20626,6 +21210,11 @@
       "openInCurrentWindow": "在当前窗口打开",
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "复制",
+      "copied": "已复制"
     },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
@@ -25456,6 +26045,8 @@
         "saveChanges": "保存更改",
         "saving": "保存中…",
         "saved": "已保存",
+        "openSession": "前往任务",
+        "openSessionAria": "前往 {{name}} 的任务",
         "saveAndContinue": "保存并继续",
         "editingMember": "正在编辑 {{name}}",
         "remainingChanges": "部分更改已保存，请重试剩余项。",
@@ -28025,6 +28616,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连接。请检查本机连接后重试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",
@@ -29858,5 +30450,11 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "关闭",
+    "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",
+    "return": "返回原任务"
   }
 }

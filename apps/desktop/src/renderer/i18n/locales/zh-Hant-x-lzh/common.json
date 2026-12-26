@@ -4534,7 +4534,13 @@
         "downloadError": {
           "incomplete": "模型倉庫之分片未全，請另擇版本或模型。",
           "checksum": "所取模型卷校驗未合，請再試。若仍未成，請另擇版本。",
-          "unavailable": "此模型之卷訊暫不可得，請稍後再試，或另擇模型。"
+          "unavailable": "此模型之卷訊暫不可得，請稍後再試，或另擇模型。",
+          "network": "不能連 Hugging Face，請察網路或 Proxy 之設而再試。",
+          "timeout": "連 Hugging Face 逾時，請察網路或 Proxy 之設而再試。",
+          "forbidden": "此模型須 Hugging Face 授權，或已受限不得取，請另擇模型。",
+          "notFound": "模型之卷不存，或已見刪，請另擇模型。",
+          "blocked": "所取之址為安全之策所阻，請察網路或 Proxy 之設而再試。",
+          "size": "模型卷之大小與目錄所記不合，請另擇模型或稍後再試。"
         },
         "progress": {
           "install": "方裝 llama.cpp…",
@@ -5984,6 +5990,10 @@
         "reset": "復常例",
         "unavailable": "所擇目錄今不可達；新言談暫用 Cindy 所掌之專用目錄。"
       },
+      "syncDesktopReplies": {
+        "title": "同步電腦端之覆於微信",
+        "hint": "開之，則所繫個人微信言談中自電腦端所起之輪，助手終稿亦送達對應微信聯絡人；惟不並傳中間進度、工具呼叫及誤。"
+      },
       "unbind": {
         "title": "解繫個人微信？",
         "description": "解繫則止收遣、刪此機微信憑證，並清未竟之行。已立之 Cindy 差事、舊訊與已存附件皆留。",
@@ -5997,7 +6007,8 @@
         "unbindFailed": "解繫未成，請稍後再試",
         "workingDirSaved": "微信新言談之工作目錄已更",
         "workingDirReset": "微信新言談已復用常例目錄",
-        "workingDirFailed": "工作目錄更之未成，請重擇"
+        "workingDirFailed": "工作目錄更之未成，請重擇",
+        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試"
       },
       "companion": {
         "assigned": "由所繫同伴應答",
@@ -6935,6 +6946,19 @@
       "toggleAria": "切換次訊之輸入建議"
     },
     "collaboration": {
+      "rotation": {
+        "title": "同伴主聊輪換",
+        "hint": "閒置達標後更新模型上下文，保留歷史。強制上限免等待。Token 留空即關閉。",
+        "softMessages": "一般訊息數",
+        "hardMessages": "強制訊息數",
+        "softBytes": "一般位元組數",
+        "hardBytes": "強制位元組數",
+        "idleMinutes": "閒置時間（分鐘）",
+        "intervalMinutes": "檢查間隔（分鐘）",
+        "contextTokens": "目前上下文 Token",
+        "invalid": "請輸入正整數，強制上限不得低於一般上限，檢查間隔最多 35791 分鐘。",
+        "reset": "重設主聊輪換"
+      },
       "loading": "方載協同之設…",
       "title": "協同",
       "remoteWorkerModel": "遠端 Worker 常用模型",
@@ -7221,7 +7245,7 @@
         "description": "令 Agent 藉 ADB 察看並操作已連之 Android 裝置",
         "toggleAria": "切換代操 Android",
         "refresh": "再察",
-        "toggleHint": "及於此機，僅於新開之 Agent 會話生效",
+        "toggleHint": "施於此機諸案。新開 Agent 會話用今之設定，支援熱同步之方行會話俟閒或下一輪自動同步更易。",
         "status": {
           "checking": "方察 ADB 之狀…",
           "disabled": "代操 Android 未啟。啟之則偵測 ADB 與裝置。",
@@ -7359,7 +7383,7 @@
           "windowsHint": "Windows 無須另授系統權限。使用時請令目標應用見於當前活動桌面，Agent 將接管前臺操作。",
           "linuxHint": "Linux 無須 macOS 之 TCC 授權；請確保當前桌面會話許可視窗讀取與輸入自動化。"
         },
-        "toggleHint": "此開關僅於此後新開之 Agent 會話生效；方行之 Agent 會話不受其擾。",
+        "toggleHint": "新開 Agent 會話用今之設定，支援熱同步之方行會話俟閒或下一輪自動同步更易；不支援自動更新之會話需新開會話。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關徑操此機。",
         "update": {
           "available": "新版 v{{version}} 已出，更新後若系統權限失效，須重新授權。",
@@ -10695,7 +10719,6 @@
         "debugTitle": "確認用 Cindy 除錯身分",
         "debugDescription": "納後，此開發副本向下列網域發請求時，將附以君當前個人身分所簽之除錯令牌。請確認此即君方才所建之法器；不確認亦照常納之，唯不用除錯身分。",
         "debugHostsLabel": "收除錯令牌之網域",
-        "typedIdLabel": "輸入法器 id <strong>{{id}}</strong> 以確認",
         "confirm": "納之並許自測",
         "cancel": "罷",
         "debugConfirm": "納之並用除錯身分",
@@ -12435,21 +12458,7 @@
       "view": "查看裝置"
     },
     "statusModal": {
-      "title": "狀態",
       "description": "查看在線與離線裝置、連線拓撲、近期活動並管理存取權限。",
-      "nav": {
-        "devices": "裝置",
-        "topology": "拓撲",
-        "topologyLive": "即時",
-        "activity": "活動",
-        "thisDevice": "本器",
-        "thisDeviceOn": "已啟",
-        "thisDeviceOff": "已閉"
-      },
-      "e2eeBadge": "Agent-Net 端對端加密",
-      "selfBadge": "本機 · {{name}}",
-      "advancedSettings": "進階網路與 SSH 設定",
-      "connectNewDevice": "連線新裝置",
       "noOnlinePeers": "目前沒有其他在線裝置。",
       "offlineGroup": "離線",
       "collapseOffline": "收起離線裝置",
@@ -12471,14 +12480,6 @@
         "permissions": "存取權限",
         "viewingThisMac": "方閱本機差事",
         "executingThisMac": "方於本機行差事"
-      },
-      "thisDeviceTitle": "本器之設",
-      "thisDeviceDisabledHint": "啟上方「許同籍諸器遙御本器」後，方可續設遙觀桌面與 SSH 之途。",
-      "selfStrip": {
-        "allowControlShort": "許遙御",
-        "configure": "詳設",
-        "openAria": "觀並設本器之詳（遙觀桌面、SSH 及通途）",
-        "controlOff": "未啟遙御"
       }
     },
     "iconEditor": {
@@ -12534,6 +12535,578 @@
         "handheld": "掌中器"
       },
       "defaultDetectedHint": "常制 · 辨為 {{label}}"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": "，",
+    "nameLabel": "裝置之名",
+    "action": {
+      "goEnable": "往啟之",
+      "goLook": "往觀",
+      "goUpdate": "往新之",
+      "openConsole": "啟管理頁",
+      "openTerminal": "啟終端",
+      "tryAgain": "再試",
+      "turnOn": "復啟"
+    },
+    "add": {
+      "label": "添裝置",
+      "device": "手機或電腦",
+      "deviceNote": "登入同一帳號即現",
+      "cloud": "雲主機",
+      "cloudNote": "既開通，自見於列"
+    },
+    "group": {
+      "attention": "待處置",
+      "active": "方用",
+      "online": "在線",
+      "offline": "離線"
+    },
+    "list": {
+      "back": "諸裝置",
+      "search": "尋裝置",
+      "loading": "方載裝置",
+      "signIn": "登入",
+      "signedOut": "登入而後可見君之他裝置",
+      "failed": "未得裝置之列",
+      "stale": "此列或非最新",
+      "notFound": "無名「{{query}}」之裝置"
+    },
+    "start": {
+      "phone": {
+        "title": "以手機控此機",
+        "body": "手機掃碼裝 Cindy，登入同一帳號",
+        "action": "示二維碼"
+      },
+      "computer": {
+        "title": "再連一機",
+        "body": "於彼機裝 Cindy，登入同一帳號，自見於列",
+        "action": "錄下載連結"
+      },
+      "cloud": {
+        "title": "啟一雲主機",
+        "body": "此機雖關，差事猶行",
+        "action": "往開通"
+      }
+    },
+    "device": {
+      "tasks_other": "{{count}} 件差事",
+      "tasksRunning_other": "{{count}} 件差事方行",
+      "action": {
+        "wake": "喚醒"
+      },
+      "section": {
+        "now": "此時",
+        "cost": "所費",
+        "access": "權限",
+        "link": "連線",
+        "about": "關於"
+      },
+      "status": {
+        "offline": "離線",
+        "offlineSince": "離線，前次在線 {{time}}",
+        "waking": "方發喚醒之訊",
+        "waiting": "訊已發，候其上線",
+        "reconnecting": "方重連",
+        "relaunching": "方重啟 Cindy，少頃即回",
+        "updating": "方更新，常需一二分鐘",
+        "identity": "連線已攔",
+        "unresponsive": "不應"
+      },
+      "line": {
+        "reconnecting": "方重連…",
+        "identity": "身分未得驗證",
+        "unresponsive": "不應，方重試"
+      },
+      "here": {
+        "using": "方用此機",
+        "viewing": "方觀此機",
+        "executing": "方於此機行差事"
+      },
+      "session": {
+        "youControl": "君方控之",
+        "youView": "君方觀之",
+        "peerControls": "{{name}} 方控之",
+        "peerViews": "{{name}} 方觀之",
+        "youAndOthers_other": "君與他裝置 {{count}} 台方用之",
+        "several_other": "裝置 {{count}} 台方用之"
+      },
+      "hint": {
+        "updating": "更新中…",
+        "updateFailed": "更新未成",
+        "peerRevoked": "彼已收其權",
+        "peerOff": "未許操控",
+        "controlOff": "已閉操控",
+        "connecting": "連線中…",
+        "slow": "延遲頗高",
+        "wakeFailed": "喚醒未成"
+      },
+      "now": {
+        "oldVersion": "更新彼機之 Cindy，此處即顯差事之數"
+      },
+      "access": {
+        "out": "此機可控之",
+        "in": "彼可控此機",
+        "wake": "彼可喚醒此機",
+        "wakeHint": "此機休眠之後，由彼於同一網路代發喚醒之訊",
+        "desktopOff": "彼機已閉遠端桌面",
+        "selfOff": "此機尚未許他裝置操控"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "須於網頁處置",
+          "body": "請往觀其由，處置既畢，自復如初。"
+        },
+        "cloud-lost": {
+          "title": "雲主機已啟，而 Cindy 不能連之",
+          "body": "或因登入已失效。差事與檔案俱在，重連常需一至五分鐘。"
+        },
+        "cloud-failed": {
+          "title": "前次啟關未成"
+        },
+        "identity": {
+          "title": "身分未得驗證",
+          "body": "請於彼機之「狀態與裝置」中點「重新加入」。若仍不成，先退彼機之 Cindy，俟其離線，於此刪之，再令其重入。"
+        },
+        "unresponsive": {
+          "title": "方自重試，毋須久候",
+          "body": "若終不能連，請往彼機察 Cindy 是否滯而不動。"
+        },
+        "update-lost": {
+          "title": "更新後未復連",
+          "body": "或重啟稍遲，或須於彼機確認系統權限。"
+        },
+        "wake-failed": {
+          "title": "已候一分鐘，猶未上線",
+          "body": "或已關機，或未啟網路喚醒，或 Cindy 未隨系統而啟。"
+        },
+        "wake-outdated": {
+          "title": "先更新「{{name}}」，而後可喚醒之",
+          "body": "喚醒之訊須由同一網路之機代發，而彼機之 Cindy 版本過舊。"
+        },
+        "wake-outdated-several": {
+          "title": "先更新同一網路之諸機，而後可喚醒之",
+          "body": "喚醒之訊須由諸機代發，而其 Cindy 版本過舊。"
+        },
+        "wake-none": {
+          "title": "今無機可喚醒之",
+          "body": "須同一網路中有一機啟 Cindy，以代發其訊。"
+        },
+        "peer-revoked": {
+          "title": "彼已收此機之存取權",
+          "body": "欲復控之，須於彼機重新許之。"
+        },
+        "peer-off": {
+          "title": "彼未許遠端操控",
+          "body": "請於彼機之「狀態與裝置」中，啟「許吾他裝置控此機」。"
+        },
+        "control-off": {
+          "title": "君已閉對彼之操控",
+          "body": "啟之，則遠端桌面、終端與遠端設定皆可用。"
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "已關",
+        "starting": "方啟機，常需一二分鐘而後上線",
+        "stopping": "方關機",
+        "rebooting": "方重啟，既畢自上線",
+        "preparing": "方籌備，既成自上線",
+        "reinstalling": "方重裝系統",
+        "reconnecting": "方重連，常需一至五分鐘",
+        "deleting": "方移除",
+        "unknown": "其狀暫不可知",
+        "blocked": "暫不可用",
+        "lost": "未連",
+        "failed": "已關"
+      },
+      "hint": {
+        "stopped": "已關",
+        "starting": "啟機中…",
+        "stopping": "關機中…",
+        "rebooting": "重啟中…",
+        "preparing": "籌備中…",
+        "reinstalling": "重裝系統中…",
+        "reconnecting": "重連中…",
+        "deleting": "移除中…",
+        "unknown": "未明"
+      },
+      "line": {
+        "blocked": "須於網頁處置",
+        "lost": "已啟而不能連",
+        "failed": "前次啟關未成"
+      }
+    },
+    "link": {
+      "viaRelay": "經中轉",
+      "connecting": "方建連線",
+      "none": "連線未建",
+      "ssh": "SSH 登入",
+      "sshRestore": "復添之",
+      "route": {
+        "auto": "自擇其路",
+        "autoNote": "擇速者行，相若則尚直連",
+        "direct": "唯行直連",
+        "relay": "唯行中轉"
+      }
+    },
+    "network": {
+      "title": "網路",
+      "relay": "中轉",
+      "traffic": "流量",
+      "moreSettings": "更多網路與 SSH 設定",
+      "row": {
+        "down": "中轉不能連",
+        "requests_other": "求入者 {{count}}"
+      },
+      "status": {
+        "encrypted": "可直連則直連，餘者經「{{relay}}」，全程端對端加密",
+        "mixed_other": "可直連則直連，餘者經「{{relay}}」，未端對端加密者 {{count}} 台",
+        "relayOnly": "皆經「{{relay}}」，未端對端加密",
+        "down": "中轉不能連，方重連"
+      },
+      "section": {
+        "graph": "當下之路",
+        "advanced": "進階",
+        "recent": "近時上下線"
+      },
+      "graph": {
+        "identity": "已攔",
+        "unresponsive": "不應",
+        "connecting": "連線中…",
+        "unlinked": "未連"
+      },
+      "protocol": {
+        "label": "連線協定",
+        "agentNet": "端對端加密，可直連則更速",
+        "deviceLink": "舊裝置亦可用，恆經中轉，未端對端加密",
+        "others": "他機之連線協定"
+      }
+    },
+    "self": {
+      "signedOut": "尚未登入",
+      "connected": "此機，已連",
+      "allowed": "他裝置可控之",
+      "notAllowed": "他裝置不可控之",
+      "permissionGap": "遠端桌面尚缺系統授權",
+      "visitors_other": "裝置 {{count}} 台方用之",
+      "allUpdates": "諸機之更新",
+      "power": "休眠、重啟與關機",
+      "visitor": {
+        "using": "{{name}} 方用之",
+        "viewing": "{{name}} 方觀之",
+        "executing": "{{name}} 方行差事"
+      },
+      "signIn": {
+        "title": "登入之後，君之裝置自見於此",
+        "body": "同一帳號之手機與電腦，可互觀互控。"
+      },
+      "section": {
+        "control": "遠端控制",
+        "visitors": "方用此機者",
+        "update": "更新"
+      },
+      "control": {
+        "allow": "許吾他裝置控此機",
+        "on": "同一帳號之裝置毋須逐次確認。有控之者，此處即示，隨時可斷。",
+        "off": "既閉，他裝置但見其在線，不能操控。"
+      },
+      "desktop": {
+        "missing": "尚缺系統授權：{{permissions}}"
+      },
+      "lock": {
+        "ready": "鎖屏之後亦可控，重啟 Cindy 後須再授權",
+        "missing": "鎖屏之後不可控，須管理員授權",
+        "stopped": "鎖屏操控未行，鎖屏之後不可控",
+        "mismatch": "更新後須再授權，鎖屏之後方可控",
+        "refused": "鎖屏操控不應，鎖屏之後不可控",
+        "installRequired": "尚缺一元件，鎖屏之後不可控",
+        "unavailable": "鎖屏之後可控與否，暫不可知",
+        "action": {
+          "prepare": "往備之",
+          "authorize": "往授權",
+          "reauthorize": "再授權"
+        }
+      },
+      "ssh": {
+        "command": "於他裝置之終端鍵入 {{command}}",
+        "allowed_other": "可登入者 {{count}} 台",
+        "addedAt": "{{time}} 所添",
+        "howToStart": "觀啟動之法",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS 之「遠端登入」未啟，他裝置不能連",
+          "SSHD_UNREACHABLE": "SSH 服務未行，他裝置不能連",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy 不能改寫 ~/.ssh/authorized_keys，請察其是否為連結、過大或已損"
+        }
+      },
+      "action": {
+        "signInAgain": "辭出而重新登入",
+        "updateCindy": "更新 Cindy",
+        "newIdentity": "予此機新身分"
+      },
+      "issue": {
+        "removed": {
+          "state": "此機，未連",
+          "line": "已自帳號移除",
+          "title": "此機已自帳號移除",
+          "body": "重入即可續用，差事與檔案俱在。",
+          "bodySignOut": "於此機辭出，再登入一次即復。"
+        },
+        "auth": {
+          "state": "此機，未連",
+          "line": "登入已失效",
+          "title": "登入已失效",
+          "body": "重新登入即自連，他裝置今不見此機。"
+        },
+        "limit": {
+          "state": "此機，未連",
+          "line": "所連裝置過多",
+          "title": "同一帳號所連裝置已達上限",
+          "body": "請於不用之裝置退 Cindy，此機自連。"
+        },
+        "version": {
+          "state": "此機，未連",
+          "line": "Cindy 須更新",
+          "title": "Cindy 版本過舊，不能連他裝置",
+          "body": "更新此機之 Cindy 即復。"
+        },
+        "twin": {
+          "state": "此機，連線不穩",
+          "line": "與「{{name}}」身分相同",
+          "title": "此機與「{{name}}」被認作一機",
+          "body": "兩者互奪連線，或致辭出。予其一以新身分即可。"
+        },
+        "replaced": {
+          "state": "此機，連線已斷",
+          "line": "連線為另一 Cindy 所代",
+          "title": "連線為另一 Cindy 所代",
+          "body": "彼或在此機，或在被認作同一者之他機。退之即復。"
+        },
+        "unstable": {
+          "state": "此機，連線不穩",
+          "line": "連線屢斷",
+          "title": "連線屢斷屢續",
+          "body": "請先察網路。若久而不愈，則重啟 Cindy。"
+        },
+        "relay-down": {
+          "state": "此機，唯餘直連",
+          "line": "中轉不能連，方重連",
+          "title": "中轉暫不能連，方重連",
+          "body": "已直連之機照常可用，他裝置須俟中轉復常。"
+        },
+        "standby": {
+          "state": "此機，未連",
+          "line": "另一 Cindy 方用連線",
+          "title": "此機另一 Cindy 方用遠端連線",
+          "body": "閉之，則此處自接。"
+        },
+        "connecting": {
+          "state": "此機，方連…",
+          "line": "方連…"
+        },
+        "stopped": {
+          "state": "此機，未連",
+          "line": "未連",
+          "title": "此機未連他裝置",
+          "body": "請先察網路。若久而不愈，則重啟 Cindy。"
+        }
+      }
+    },
+    "version": {
+      "updateTo": "更新至 {{version}}",
+      "restartTo": "重啟以更新至 {{version}}",
+      "willUpdateTo": "將更新至 {{version}}",
+      "scheduledTo": "閒時將更新至 {{version}}",
+      "scheduledBy": "「{{name}}」已定於閒時更新至 {{version}}",
+      "restartsAfterDownload": "下載既畢即自重啟，連線暫斷片刻",
+      "checking": "方察新版",
+      "latest": "已臻最新",
+      "unknown": "暫不能察新版",
+      "later": "既連而後更新",
+      "development": "開發之版不能遠端更新",
+      "unsupported": "版本過舊，不能遠端更新",
+      "service": "背景服務",
+      "serviceHint": "請於彼機以套件管理器更新",
+      "note": {
+        "scheduled": "已定於閒時更新",
+        "password": "更新時須於彼機輸入系統密碼"
+      }
+    },
+    "update": {
+      "title": "更新",
+      "section": {
+        "now": "此番更新",
+        "blocked": "待君親為",
+        "auto": "自今而後"
+      },
+      "strip": {
+        "ready_other": "可更新者 {{count}} 台",
+        "readySelf": "此機可更新",
+        "running": "方更新 {{done}}/{{total}}",
+        "runningOne": "方更新",
+        "starting": "即將開始",
+        "waiting": "候諸機得閒",
+        "updated_other": "已更新 {{count}} 台",
+        "busy_other": "方忙者尚有 {{count}} 台",
+        "busyAndFailed": "方忙 {{busy}} 台，未成 {{failed}} 台",
+        "halted": "更新已止",
+        "lost": "{{name}} 未復連",
+        "lostSeveral_other": "未復連者 {{count}} 台",
+        "failed_other": "更新未成者 {{count}} 台",
+        "last": "唯餘此機",
+        "lastLine": "重啟 Cindy 即畢",
+        "done": "皆已更新",
+        "doneSome_other": "已更新 {{count}} 台",
+        "awayLater_other": "餘 {{count}} 台，既連而後更新",
+        "current": "今皆為 {{version}}"
+      },
+      "status": {
+        "ready_other": "可更新者 {{count}} 台",
+        "readyTo_other": "可更新至 {{version}} 者 {{count}} 台",
+        "readySelf": "此機可更新至 {{version}}",
+        "running": "方更新，共 {{total}} 台，已畢 {{done}} 台",
+        "runningOne": "方更新",
+        "waiting_other": "候閒者 {{count}} 台",
+        "waitingAfter_other": "已更新 {{done}} 台，候閒者尚有 {{count}} 台",
+        "waitingAndFailed_other": "候閒者尚有 {{count}} 台，未成者 {{failed}} 台",
+        "halted_other": "已止，餘 {{count}} 台未動",
+        "failed_other": "更新未成者 {{count}} 台",
+        "failedAfter_other": "已更新 {{done}} 台，未成者 {{count}} 台",
+        "last": "他機皆已更新",
+        "selfLater": "他機皆臻最新，此機閒時自行更新",
+        "doneOne": "已更新至 {{version}}",
+        "doneTo_other": "{{count}} 台機皆臻最新之 {{version}}",
+        "done_other": "{{count}} 台機皆已更新",
+        "checking": "方察新版",
+        "rest": "可更新者皆已更新",
+        "latest": "諸機皆臻最新之 {{version}}",
+        "unknown": "暫未見新版"
+      },
+      "action": {
+        "update": "新之",
+        "all": "盡新之",
+        "now": "即刻新之",
+        "restart": "重啟以新之",
+        "restartShort": "重啟",
+        "restartNow": "即刻重啟",
+        "later": "閒時再裝",
+        "whenBack": "既連而後更新",
+        "retryAll": "盡重試",
+        "reconnect": "再連一次",
+        "continue": "略之而續",
+        "skipFailed": "姑略之",
+        "cancel": "罷",
+        "stop": "止",
+        "releaseNotes": "新版所載"
+      },
+      "row": {
+        "done": "已更新",
+        "first": "先更新此台",
+        "next": "繼而更新",
+        "skipped": "此番暫不更新",
+        "selfLast": "最後，重啟之前必先問君",
+        "selfReady": "已下載，候重啟",
+        "selfScheduled": "閒時自行重啟更新"
+      },
+      "away": {
+        "label_other": "今不能連者 {{count}} 台",
+        "later": "既連而後更新"
+      },
+      "note": {
+        "order": "先更新一台，俟其復連，再及其餘。有差事或有人用者，候其得閒。",
+        "single": "有差事或有人用之，則候其得閒。",
+        "leave": "可離此頁，但此機猶啟 Cindy，更新即續。",
+        "phones": "手機與平板由其 Cindy 自行更新，不計於此。"
+      },
+      "halted": {
+        "title": "「{{name}}」更新後未復連，餘者暫不更新",
+        "titleSeveral_other": "{{count}} 台更新後未復連，餘者暫不更新",
+        "body": "或重啟稍遲，或須於彼機確認系統權限。他機無礙。"
+      },
+      "last": {
+        "title": "唯餘此機",
+        "body": "重啟 Cindy 即畢。對談之差事重啟後自續，背景指令則中斷。",
+        "bodyDownloaded": "新版已下載，重啟 Cindy 即畢。對談之差事重啟後自續，背景指令則中斷。"
+      },
+      "confirm": {
+        "title": "即刻更新「{{name}}」至 {{version}} 乎？",
+        "you": "君方遠端用之，重啟時將斷。",
+        "peer": "「{{name}}」方遠端用之，重啟時將斷。",
+        "peers_other": "裝置 {{count}} 台方遠端用之，重啟時將斷。",
+        "recent": "近十分鐘內，彼機有人用之。",
+        "unknown": "彼機有無人用，不能確認。",
+        "password": "更新時須於彼機輸入系統密碼。"
+      },
+      "now": {
+        "downloading": "{{name}} 方下載",
+        "relaunching": "{{name}} 方重啟 Cindy",
+        "updating": "{{name}} 方更新",
+        "reconnecting": "{{name}} 方重連",
+        "self": {
+          "downloading": "此機方下載",
+          "relaunching": "此機方重啟 Cindy"
+        }
+      },
+      "step": {
+        "downloading": "方下載",
+        "relaunching": "方重啟 Cindy",
+        "updating": "方更新",
+        "reconnecting": "方重連"
+      },
+      "wait": {
+        "tasks_other": "候 {{count}} 件差事畢",
+        "busy": "候其忙畢",
+        "you": "候君用畢",
+        "peer": "候 {{name}} 用畢",
+        "peers_other": "候 {{count}} 台裝置用畢",
+        "here": "候其用畢此機",
+        "remote": "候彼處無人用",
+        "person": "候彼處無人用",
+        "unknown": "有無人用，不能確認",
+        "queued": "列隊中"
+      },
+      "failed": {
+        "lost": "更新後未復連",
+        "download": "下載中斷，仍為舊版",
+        "unchanged": "此番未裝成，仍為舊版",
+        "same": "重啟後仍為舊版，或須於彼機確認系統權限",
+        "rollback": "新版未能啟動，已復舊版",
+        "check": "未察得新版，或彼機網路有礙"
+      },
+      "blocked": {
+        "peer-off": "未許遠端操控",
+        "peer-revoked": "已收此機之存取權",
+        "identity": "身分未得驗證",
+        "control-off": "君已閉對彼之操控",
+        "service": "所裝為背景服務，須於彼機以指令更新",
+        "password": "更新時須於彼機輸入系統密碼",
+        "unsupported": "版本過舊，須於彼機更新一次",
+        "cloud-outdated": "背景服務過舊，須於網頁重裝系統而後可更新"
+      },
+      "auto": {
+        "title": "自更新",
+        "self": "閒時自裝更新",
+        "all": "諸機閒時自更新",
+        "allHint": "無差事且十分鐘無人用，則自裝之，毋須再點。",
+        "allHintCloud": "無差事且十分鐘無人用，則自裝之，毋須再點。雲主機不在此列。",
+        "rule": "無差事且十分鐘無人用，則自裝之",
+        "on": "閒時自裝",
+        "off": "不自更新",
+        "someOn_other": "已啟者 {{count}} 台",
+        "mixedWindow": "各異",
+        "deviceTimeZone": "以彼機之時（{{timeZone}}）計",
+        "deviceTime": "以彼機之時計"
+      },
+      "toast": {
+        "view": "觀之",
+        "halted": "「{{name}}」更新後未復連，餘者暫不更新",
+        "failed_other": "更新未成者 {{count}} 台",
+        "last": "他機皆已更新，唯餘此機",
+        "done": "諸機皆已更新",
+        "updated": "「{{name}}」已更新至 {{version}}",
+        "updatedLatest": "「{{name}}」已更新至最新版"
+      }
     }
   },
   "accountDeletion": {
@@ -13735,6 +14308,14 @@
         "unified": "合觀",
         "split": "並列"
       },
+      "addComment": "加批註",
+      "removeComment": "刪批註",
+      "oldSide": "舊本",
+      "newSide": "新本",
+      "requestChanges": "請依下列批註修訂程式碼。",
+      "commentFailed": "批註未達，請查任務再試。",
+      "clearComments": "發後清空",
+      "sendComments": "傳送批註",
       "noNewlineAtEof": "\\ 卷末無換行符",
       "commitMenu": {
         "loading": "方載提交…",
@@ -14419,6 +15000,7 @@
       "showLess": "收",
       "doneCount_other": "已畢 {{count}}",
       "recentTasks": "近日差事",
+      "silentTasks": "默行差事",
       "activeTasksHint": "覽果不竟差事",
       "unread": "未讀之果",
       "outputs": "所出",
@@ -15141,7 +15723,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能作不呼叫工具之純言談回覆，他群成員提問則無以應答。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型，或改群成員之權限。"
         }
       },
       "settings": {
@@ -18853,6 +19436,7 @@
         "overflowDescriptionRemote": "今遠端差事之上下文已用 {{used}} / {{total}}（約 {{pct}}%），不能安然切換至此小視窗模型。請留今之模型，或新開差事後再擇。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "仍用今模",
         "engineNotReady": "引擎已切換，然新引擎啟動未成；遣訊時將自再試",
         "waitingForCompaction": "俟上下文壓縮畢，再登記切換模型…",
         "failed": "引擎切換未成，未生效",
@@ -20617,6 +21201,11 @@
       "openInCurrentWindow": "於此視窗開",
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "錄之",
+      "copied": "已錄"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -25456,6 +26045,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而後繼續",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，請再試餘項。",
@@ -28152,6 +28743,7 @@
       "SETUP_TRANSFER_BUSY": "那台電腦正在處理另一個遷移請求，請稍後再試",
       "SETUP_TRANSFER_INVALID": "無法辨識那台電腦的回覆",
       "SETUP_SOURCE_OUTDATED": "那台電腦的 Cindy 版本過舊，更新後才能複製",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本機未能連上。請察本機之連線，而後再試。",
       "SETUP_SOURCE_UNAVAILABLE": "那台電腦現在沒有回應",
       "SSH_AUTHORIZE_FAILED": "那台電腦沒能把新金鑰加到這台伺服器上",
       "SSH_KEYGEN_FAILED": "這台電腦沒能產生 SSH 金鑰（需要系統內建的 ssh-keygen）",
@@ -29860,5 +30452,11 @@
     "pickUiUnsupported": "遠端法器呼叫暫不支援在本機選擇檔案或目錄，請到法器安裝裝置操作",
     "localControlDisabled": "本機已閉對彼電腦之遙制，請於本機 Cindy 設定復啟。",
     "localRevoked": "本機已撤與彼電腦之遙訪授命，請於本機 Cindy 設定重授。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "關之",
+    "message": "視窗因記憶體不足已自動恢復，正在執行的工作已保留。",
+    "return": "返回原差事"
   }
 }

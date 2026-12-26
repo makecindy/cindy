@@ -4580,7 +4580,13 @@
         "downloadError": {
           "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
           "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
-          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain.",
+          "network": "Tidak dapat terhubung ke Hugging Face. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "timeout": "Koneksi ke Hugging Face habis waktu. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "forbidden": "Model ini tidak dapat diunduh karena memerlukan otorisasi Hugging Face atau dibatasi. Pilih model lain.",
+          "notFound": "Berkas model tidak ada atau telah dihapus. Pilih model lain.",
+          "blocked": "Alamat unduhan diblokir oleh kebijakan keamanan. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "size": "Ukuran berkas model tidak sesuai dengan katalog. Pilih model lain atau coba lagi nanti."
         },
         "progress": {
           "install": "Sedang memasang llama.cpp…",
@@ -6031,6 +6037,10 @@
         "reset": "Pulihkan default",
         "unavailable": "Direktori yang dipilih tidak dapat diakses; obrolan baru sementara memakai direktori khusus yang dikelola Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sinkronkan balasan desktop ke WeChat",
+        "hint": "Saat aktif, balasan akhir dari giliran yang dimulai di desktop dalam percakapan WeChat pribadi yang tertaut juga dikirim ke kontak WeChat-nya. Kemajuan, pemanggilan alat, dan kesalahan tidak disinkronkan."
+      },
       "unbind": {
         "title": "Lepas ikatan WeChat Pribadi?",
         "description": "Melepas ikatan akan menghentikan kirim-terima, menghapus kredensial WeChat di komputer ini, dan membersihkan eksekusi yang belum selesai. Tugas Cindy yang sudah dibuat, riwayat pesan, dan lampiran tersimpan tetap ada.",
@@ -6044,7 +6054,8 @@
         "unbindFailed": "Gagal memutus tautan. Coba lagi nanti.",
         "workingDirSaved": "Direktori kerja obrolan baru WeChat diperbarui",
         "workingDirReset": "Obrolan baru WeChat kembali memakai direktori bawaan",
-        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang."
+        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang.",
+        "syncDesktopRepliesFailed": "Gagal memperbarui sinkronisasi balasan desktop. Coba lagi."
       },
       "companion": {
         "assigned": "Dibalas oleh Rekan yang tertaut",
@@ -6982,6 +6993,19 @@
       "toggleAria": "Alihkan saran untuk pesan berikutnya"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Pembaruan obrolan utama rekan",
+        "hint": "Konteks model diperbarui setelah tidak aktif. Batas mutlak berlaku langsung. Kosongkan token untuk menonaktifkannya.",
+        "softMessages": "Pesan",
+        "hardMessages": "Batas mutlak (pesan)",
+        "softBytes": "Byte",
+        "hardBytes": "Batas mutlak (byte)",
+        "idleMinutes": "Waktu tidak aktif (menit)",
+        "intervalMinutes": "Interval pemeriksaan (menit)",
+        "contextTokens": "Konteks saat ini (token)",
+        "invalid": "Gunakan bilangan bulat positif. Batas mutlak tidak boleh lebih rendah. Interval maksimal 35791 menit.",
+        "reset": "Atur ulang pembaruan"
+      },
       "loading": "Memuat pengaturan kolaborasi…",
       "title": "Kolaborasi",
       "remoteWorkerModel": "Model default untuk Worker jarak jauh",
@@ -7268,7 +7292,7 @@
         "description": "Biarkan Agent memeriksa dan mengoperasikan perangkat Android yang terhubung lewat ADB",
         "toggleAria": "Alihkan otomasi Android",
         "refresh": "Periksa ulang",
-        "toggleHint": "Berlaku untuk komputer ini dan hanya untuk sesi Agent baru",
+        "toggleHint": "Berlaku untuk seluruh komputer ini. Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya.",
         "status": {
           "checking": "Memeriksa status ADB…",
           "disabled": "Otomasi Android nonaktif. Sesudah diaktifkan, ADB dan perangkat akan dideteksi.",
@@ -7406,7 +7430,7 @@
           "windowsHint": "Windows tidak memerlukan izin sistem tambahan. Saat dipakai, biarkan App tujuan tetap terlihat di desktop aktif; Agent akan mengambil alih operasi di latar depan.",
           "linuxHint": "Linux tidak memakai izin TCC macOS; pastikan sesi desktop saat ini mengizinkan pembacaan jendela dan otomasi input."
         },
-        "toggleHint": "Tombol ini hanya berlaku untuk sesi Agent yang dibuat setelahnya; sesi Agent yang sedang berjalan tidak terpengaruh.",
+        "toggleHint": "Sesi Agent baru memakai pengaturan saat ini, dan sesi berjalan yang didukung otomatis menyinkronkan perubahan saat menganggur atau pada giliran berikutnya. Sesi tanpa pembaruan otomatis perlu membuat sesi baru.",
         "noProjectHint": "Buka Setelan dari tugas proyek untuk mengalihkan kontrol komputer langsung bagi proyek tersebut.",
         "update": {
           "available": "Versi baru tersedia: versi {{version}}. Setelah diperbarui, izin sistem mungkin perlu diberikan ulang.",
@@ -8884,7 +8908,7 @@
         "busy": "Sibuk"
       },
       "lastSeen": "Terakhir online {{time}}",
-      "justNow": "Baru saja",
+      "justNow": "baru saja",
       "minutesAgo": "{{count}} menit lalu",
       "hoursAgo": "{{count}} jam lalu",
       "daysAgo": "{{count}} hari lalu",
@@ -10742,7 +10766,6 @@
         "debugTitle": "Konfirmasi identitas debug Cindy",
         "debugDescription": "Setelah dipasang, salinan pengembangan ini akan menyertakan token debug yang diterbitkan dengan identitas pribadi kamu saat ini setiap kali mengirim permintaan ke host berikut. Pastikan ini Plugin yang baru kamu buat. Kalau tidak dikonfirmasi, Plugin tetap dipasang, hanya tanpa identitas debug.",
         "debugHostsLabel": "Host penerima token debug",
-        "typedIdLabel": "Masukkan id Plugin <strong>{{id}}</strong> untuk konfirmasi",
         "confirm": "Pasang dan izinkan uji",
         "cancel": "Batal",
         "debugConfirm": "Pasang dan pakai identitas debug",
@@ -12462,21 +12485,7 @@
       "view": "Lihat perangkat"
     },
     "statusModal": {
-      "title": "Status",
       "description": "Lihat perangkat online, topologi koneksi, aktivitas terbaru, dan izin perangkat.",
-      "nav": {
-        "devices": "Perangkat",
-        "topology": "Topologi",
-        "topologyLive": "Langsung",
-        "activity": "Aktivitas",
-        "thisDevice": "Perangkat ini",
-        "thisDeviceOn": "Aktif",
-        "thisDeviceOff": "Nonaktif"
-      },
-      "e2eeBadge": "Agent-Net E2EE",
-      "selfBadge": "Perangkat ini · {{name}}",
-      "advancedSettings": "Pengaturan jaringan & SSH",
-      "connectNewDevice": "Hubungkan perangkat",
       "noOnlinePeers": "Tidak ada perangkat lain yang online saat ini.",
       "offlineGroup": "Offline",
       "collapseOffline": "Tampilkan lebih sedikit perangkat offline",
@@ -12498,14 +12507,6 @@
         "permissions": "Izin",
         "viewingThisMac": "Melihat tugas di komputer ini",
         "executingThisMac": "Menjalankan tugas di komputer ini"
-      },
-      "thisDeviceTitle": "Perangkat ini",
-      "thisDeviceDisabledHint": "Aktifkan kontrol jarak jauh di atas untuk mengatur Desktop Jarak Jauh dan akses SSH.",
-      "selfStrip": {
-        "allowControlShort": "Izinkan kontrol",
-        "configure": "Pengaturan",
-        "openAria": "Buka pengaturan detail perangkat ini (Desktop Jarak Jauh, SSH, dan rute)",
-        "controlOff": "Kontrol nonaktif"
       }
     },
     "schedules": {
@@ -12581,6 +12582,578 @@
         "handheld": "Perangkat genggam"
       },
       "defaultDetectedHint": "Default · Terdeteksi {{label}}"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": ", ",
+    "nameLabel": "Nama perangkat",
+    "action": {
+      "goEnable": "Buka pengaturan",
+      "goLook": "Lihat",
+      "goUpdate": "Buka pembaruan",
+      "openConsole": "Buka konsol",
+      "openTerminal": "Buka terminal",
+      "tryAgain": "Coba lagi",
+      "turnOn": "Aktifkan"
+    },
+    "add": {
+      "label": "Tambah perangkat",
+      "device": "Ponsel atau komputer",
+      "deviceNote": "Muncul setelah masuk ke akun yang sama",
+      "cloud": "Komputer cloud",
+      "cloudNote": "Muncul di daftar setelah siap"
+    },
+    "group": {
+      "attention": "Perlu ditangani",
+      "active": "Sedang dipakai",
+      "online": "Online",
+      "offline": "Offline"
+    },
+    "list": {
+      "back": "Semua perangkat",
+      "search": "Cari perangkat",
+      "loading": "Memuat perangkat",
+      "signIn": "Masuk",
+      "signedOut": "Masuk untuk melihat perangkatmu yang lain",
+      "failed": "Daftar perangkat tidak dapat dimuat",
+      "stale": "Daftar ini mungkin belum terbaru",
+      "notFound": "Tidak ada perangkat bernama “{{query}}”"
+    },
+    "start": {
+      "phone": {
+        "title": "Kendalikan komputer ini dari ponsel",
+        "body": "Pindai untuk memasang Cindy, lalu masuk ke akun yang sama",
+        "action": "Tampilkan kode QR"
+      },
+      "computer": {
+        "title": "Hubungkan komputer lain",
+        "body": "Pasang Cindy di sana dan masuk ke akun yang sama. Komputer itu akan muncul sendiri di daftar",
+        "action": "Salin tautan unduhan"
+      },
+      "cloud": {
+        "title": "Siapkan komputer cloud",
+        "body": "Tugas tetap berjalan meski komputer ini dimatikan",
+        "action": "Siapkan"
+      }
+    },
+    "device": {
+      "tasks_other": "{{count}} tugas",
+      "tasksRunning_other": "{{count}} tugas berjalan",
+      "action": {
+        "wake": "Bangunkan"
+      },
+      "section": {
+        "now": "Saat ini",
+        "cost": "Biaya",
+        "access": "Izin",
+        "link": "Koneksi",
+        "about": "Tentang"
+      },
+      "status": {
+        "offline": "Offline",
+        "offlineSince": "Offline, terakhir online {{time}}",
+        "waking": "Mengirim sinyal bangun",
+        "waiting": "Sinyal terkirim, menunggu perangkat online",
+        "reconnecting": "Menghubungkan ulang",
+        "relaunching": "Memulai ulang Cindy, sebentar lagi kembali",
+        "updating": "Memperbarui, biasanya 1–2 menit",
+        "identity": "Koneksi diblokir",
+        "unresponsive": "Tidak merespons"
+      },
+      "line": {
+        "reconnecting": "Menghubungkan ulang…",
+        "identity": "Identitas belum terverifikasi",
+        "unresponsive": "Tidak merespons, mencoba lagi"
+      },
+      "here": {
+        "using": "Memakai komputer ini",
+        "viewing": "Melihat komputer ini",
+        "executing": "Menjalankan tugas di sini"
+      },
+      "session": {
+        "youControl": "Kamu sedang mengendalikan",
+        "youView": "Kamu sedang melihat",
+        "peerControls": "{{name}} sedang mengendalikan",
+        "peerViews": "{{name}} sedang melihat",
+        "youAndOthers_other": "Kamu dan {{count}} perangkat lain",
+        "several_other": "Dipakai {{count}} perangkat"
+      },
+      "hint": {
+        "updating": "Memperbarui…",
+        "updateFailed": "Pembaruan gagal",
+        "peerRevoked": "Akses dicabut",
+        "peerOff": "Kendali tidak diizinkan",
+        "controlOff": "Kendali dimatikan",
+        "connecting": "Menghubungkan…",
+        "slow": "Latensi tinggi",
+        "wakeFailed": "Gagal dibangunkan"
+      },
+      "now": {
+        "oldVersion": "Perbarui Cindy di komputer itu untuk melihat tugasnya di sini"
+      },
+      "access": {
+        "out": "Komputer ini dapat mengendalikannya",
+        "in": "Perangkat itu dapat mengendalikan komputer ini",
+        "wake": "Perangkat itu dapat membangunkan komputer ini",
+        "wakeHint": "Saat komputer ini tidur, perangkat itu mengirim sinyal bangun lewat jaringan yang sama",
+        "desktopOff": "Desktop jarak jauh dimatikan di komputer itu",
+        "selfOff": "Komputer ini belum mengizinkan perangkat lain mengendalikannya"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "Perlu ditangani di web",
+          "body": "Lihat penyebabnya di sana. Setelah beres, semuanya pulih sendiri."
+        },
+        "cloud-lost": {
+          "title": "Komputer cloud menyala, tetapi Cindy tidak dapat menjangkaunya",
+          "body": "Mungkin login-nya kedaluwarsa. Tugas dan file masih ada. Menghubungkan ulang biasanya 1–5 menit."
+        },
+        "cloud-failed": {
+          "title": "Penyalaan atau pematian terakhir tidak selesai"
+        },
+        "identity": {
+          "title": "Identitas belum terverifikasi",
+          "body": "Di komputer itu, pilih “Gabung lagi” di “Perangkat & Status”. Jika belum berhasil, tutup Cindy di sana, hapus perangkatnya di sini setelah offline, lalu gabungkan lagi."
+        },
+        "unresponsive": {
+          "title": "Dicoba lagi secara otomatis, tidak perlu menunggu",
+          "body": "Jika tidak kunjung terhubung, periksa apakah Cindy macet di komputer itu."
+        },
+        "update-lost": {
+          "title": "Belum terhubung lagi sejak pembaruan",
+          "body": "Mungkin hanya lambat memulai ulang, atau ada izin sistem yang perlu dikonfirmasi di komputer itu."
+        },
+        "wake-failed": {
+          "title": "Belum online setelah 1 menit",
+          "body": "Mungkin sudah dimatikan, Wake-on-LAN tidak aktif, atau Cindy tidak terbuka saat sistem dinyalakan."
+        },
+        "wake-outdated": {
+          "title": "Perbarui “{{name}}” dulu agar bisa membangunkannya",
+          "body": "Sinyal bangun dikirim oleh komputer di jaringan yang sama, dan versi Cindy di sana terlalu lama."
+        },
+        "wake-outdated-several": {
+          "title": "Perbarui dulu komputer di jaringannya agar bisa membangunkannya",
+          "body": "Merekalah yang mengirim sinyal bangun, dan versi Cindy di sana terlalu lama."
+        },
+        "wake-none": {
+          "title": "Saat ini tidak ada komputer yang dapat membangunkannya",
+          "body": "Perlu ada komputer di jaringan yang sama dengan Cindy terbuka untuk mengirim sinyalnya."
+        },
+        "peer-revoked": {
+          "title": "Akses komputer ini telah dicabut",
+          "body": "Untuk mengendalikannya lagi, izinkan kembali di komputer itu."
+        },
+        "peer-off": {
+          "title": "Perangkat itu tidak mengizinkan kendali jarak jauh",
+          "body": "Di komputer itu, aktifkan “Izinkan perangkat saya yang lain mengendalikan komputer ini” di “Perangkat & Status”."
+        },
+        "control-off": {
+          "title": "Kamu mematikan kendali atas perangkat ini",
+          "body": "Aktifkan untuk memakai desktop jarak jauh, terminal, dan pengaturan jarak jauh."
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "Dimatikan",
+        "starting": "Menyalakan, biasanya online dalam 1–2 menit",
+        "stopping": "Mematikan",
+        "rebooting": "Memulai ulang, akan online lagi setelah selesai",
+        "preparing": "Menyiapkan, akan online setelah siap",
+        "reinstalling": "Menginstal ulang sistem",
+        "reconnecting": "Menghubungkan ulang, biasanya 1–5 menit",
+        "deleting": "Menghapus",
+        "unknown": "Status belum dapat diperiksa",
+        "blocked": "Belum dapat dipakai",
+        "lost": "Belum terhubung",
+        "failed": "Dimatikan"
+      },
+      "hint": {
+        "stopped": "Dimatikan",
+        "starting": "Menyalakan…",
+        "stopping": "Mematikan…",
+        "rebooting": "Memulai ulang…",
+        "preparing": "Menyiapkan…",
+        "reinstalling": "Menginstal ulang…",
+        "reconnecting": "Menghubungkan ulang…",
+        "deleting": "Menghapus…",
+        "unknown": "Tidak diketahui"
+      },
+      "line": {
+        "blocked": "Perlu ditangani di web",
+        "lost": "Menyala, tetapi tidak terjangkau",
+        "failed": "Penyalaan atau pematian terakhir gagal"
+      }
+    },
+    "link": {
+      "viaRelay": "Lewat relay",
+      "connecting": "Membuat koneksi",
+      "none": "Belum terhubung",
+      "ssh": "Login SSH",
+      "sshRestore": "Tambahkan lagi",
+      "route": {
+        "auto": "Otomatis",
+        "autoNote": "Memakai jalur tercepat, dan jalur langsung jika hampir sama",
+        "direct": "Hanya langsung",
+        "relay": "Hanya relay"
+      }
+    },
+    "network": {
+      "title": "Jaringan",
+      "relay": "Relay",
+      "traffic": "Lalu lintas",
+      "moreSettings": "Pengaturan jaringan dan SSH lainnya",
+      "row": {
+        "down": "Relay tidak terjangkau",
+        "requests_other": "{{count}} permintaan bergabung"
+      },
+      "status": {
+        "encrypted": "Langsung jika bisa, selebihnya lewat {{relay}}. Selalu terenkripsi end-to-end",
+        "mixed_other": "Langsung jika bisa, selebihnya lewat {{relay}}. {{count}} perangkat belum terenkripsi end-to-end",
+        "relayOnly": "Semua lewat {{relay}}, tanpa enkripsi end-to-end",
+        "down": "Relay tidak terjangkau, menghubungkan ulang"
+      },
+      "section": {
+        "graph": "Jalur saat ini",
+        "advanced": "Lanjutan",
+        "recent": "Baru saja online dan offline"
+      },
+      "graph": {
+        "identity": "Diblokir",
+        "unresponsive": "Tidak merespons",
+        "connecting": "Menghubungkan…",
+        "unlinked": "Belum terhubung"
+      },
+      "protocol": {
+        "label": "Protokol koneksi",
+        "agentNet": "Terenkripsi end-to-end, lebih cepat saat langsung",
+        "deviceLink": "Cocok untuk perangkat lama. Selalu lewat relay, tanpa enkripsi end-to-end",
+        "others": "Protokol koneksi komputer lain"
+      }
+    },
+    "self": {
+      "signedOut": "Belum masuk",
+      "connected": "Komputer ini, terhubung",
+      "allowed": "Perangkat lain dapat mengendalikannya",
+      "notAllowed": "Kontrol jarak jauh nonaktif",
+      "permissionGap": "Desktop jarak jauh perlu izin",
+      "visitors_other": "Dipakai {{count}} perangkat",
+      "allUpdates": "Pembaruan semua komputer",
+      "power": "Tidur, mulai ulang, dan matikan",
+      "visitor": {
+        "using": "{{name}} sedang memakainya",
+        "viewing": "{{name}} sedang melihat",
+        "executing": "{{name}} sedang menjalankan tugas"
+      },
+      "signIn": {
+        "title": "Masuk untuk melihat perangkatmu di sini",
+        "body": "Ponsel dan komputer dengan akun yang sama dapat saling melihat dan mengendalikan."
+      },
+      "section": {
+        "control": "Kendali jarak jauh",
+        "visitors": "Sedang memakai komputer ini",
+        "update": "Pembaruan"
+      },
+      "control": {
+        "allow": "Izinkan perangkat saya yang lain mengendalikan komputer ini",
+        "on": "Perangkat di akunmu tidak perlu konfirmasi setiap kali. Di sini terlihat saat ada yang mengendalikan, dan bisa diputuskan kapan saja.",
+        "off": "Saat dimatikan, perangkat lain hanya melihat bahwa komputer ini online."
+      },
+      "desktop": {
+        "missing": "Izin sistem yang masih kurang: {{permissions}}"
+      },
+      "lock": {
+        "ready": "Tetap berfungsi saat layar terkunci. Perlu diizinkan lagi setelah Cindy dimulai ulang",
+        "missing": "Tidak berfungsi saat layar terkunci. Perlu izin administrator",
+        "stopped": "Tidak berfungsi saat layar terkunci. Kontrol layar kunci tidak berjalan",
+        "mismatch": "Izinkan lagi setelah pembaruan agar berfungsi saat layar terkunci",
+        "refused": "Tidak berfungsi saat layar terkunci. Kontrol layar kunci tidak merespons",
+        "installRequired": "Tidak berfungsi saat layar terkunci. Ada komponen yang belum terpasang",
+        "unavailable": "Belum diketahui apakah berfungsi saat layar terkunci",
+        "action": {
+          "prepare": "Siapkan",
+          "authorize": "Izinkan",
+          "reauthorize": "Izinkan lagi"
+        }
+      },
+      "ssh": {
+        "command": "Ketik {{command}} di terminal perangkat lain",
+        "allowed_other": "{{count}} perangkat dapat masuk",
+        "addedAt": "Ditambahkan {{time}}",
+        "howToStart": "Lihat cara memulainya",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "Login Jarak Jauh mati di macOS, jadi perangkat lain tidak dapat terhubung",
+          "SSHD_UNREACHABLE": "Server SSH tidak berjalan, jadi perangkat lain tidak dapat terhubung",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy tidak dapat mengubah ~/.ssh/authorized_keys. Periksa apakah berupa tautan, terlalu besar, atau rusak"
+        }
+      },
+      "action": {
+        "signInAgain": "Keluar lalu masuk lagi",
+        "updateCindy": "Perbarui Cindy",
+        "newIdentity": "Beri komputer ini identitas baru"
+      },
+      "issue": {
+        "removed": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Dihapus dari akun",
+          "title": "Komputer ini dihapus dari akunmu",
+          "body": "Gabung lagi untuk terus memakainya. Tugas dan file masih ada.",
+          "bodySignOut": "Keluar di komputer ini, lalu masuk lagi untuk memulihkannya."
+        },
+        "auth": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Login kedaluwarsa",
+          "title": "Login-mu kedaluwarsa",
+          "body": "Setelah masuk lagi, komputer ini terhubung sendiri. Untuk saat ini, perangkat lain tidak melihatnya."
+        },
+        "limit": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Terlalu banyak perangkat terhubung",
+          "title": "Akunmu mencapai batas perangkat yang terhubung",
+          "body": "Tutup Cindy di perangkat yang tidak dipakai, lalu komputer ini terhubung sendiri."
+        },
+        "version": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Cindy perlu diperbarui",
+          "title": "Versi Cindy ini terlalu lama untuk terhubung",
+          "body": "Perbarui Cindy di komputer ini untuk memulihkannya."
+        },
+        "twin": {
+          "state": "Komputer ini, koneksi tidak stabil",
+          "line": "Identitas sama dengan “{{name}}”",
+          "title": "Komputer ini dan “{{name}}” dianggap perangkat yang sama",
+          "body": "Keduanya saling memutus koneksi dan mungkin dikeluarkan dari akun. Beri salah satunya identitas baru."
+        },
+        "replaced": {
+          "state": "Komputer ini, terputus",
+          "line": "Cindy lain mengambil alih",
+          "title": "Cindy lain mengambil alih koneksi",
+          "body": "Mungkin ada di komputer ini, atau di komputer lain yang dianggap sama. Tutup yang itu untuk memulihkan koneksi."
+        },
+        "unstable": {
+          "state": "Komputer ini, koneksi tidak stabil",
+          "line": "Terus terputus",
+          "title": "Koneksi terus terputus",
+          "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        },
+        "relay-down": {
+          "state": "Komputer ini, hanya langsung",
+          "line": "Relay tidak terjangkau",
+          "title": "Relay tidak terjangkau, menghubungkan ulang",
+          "body": "Komputer yang terhubung langsung tetap bisa dipakai. Perangkat lain harus menunggu relay pulih."
+        },
+        "standby": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Cindy lain memakai koneksi",
+          "title": "Cindy lain di komputer ini memakai koneksi jarak jauh",
+          "body": "Tutup yang itu, lalu yang ini mengambil alih sendiri."
+        },
+        "connecting": {
+          "state": "Komputer ini, menghubungkan…",
+          "line": "Menghubungkan…"
+        },
+        "stopped": {
+          "state": "Komputer ini, belum terhubung",
+          "line": "Belum terhubung",
+          "title": "Komputer ini tidak terhubung ke perangkat lain",
+          "body": "Periksa jaringan dulu. Jika terus begitu, mulai ulang Cindy."
+        }
+      }
+    },
+    "version": {
+      "updateTo": "Perbarui ke {{version}}",
+      "restartTo": "Mulai ulang untuk memperbarui ke {{version}}",
+      "willUpdateTo": "Akan diperbarui ke {{version}}",
+      "scheduledTo": "Diperbarui ke {{version}} saat idle",
+      "scheduledBy": "“{{name}}” menjadwalkan {{version}} untuk saat idle",
+      "restartsAfterDownload": "Dimulai ulang setelah unduhan selesai, koneksi terputus sebentar",
+      "checking": "Memeriksa pembaruan",
+      "latest": "Sudah terbaru",
+      "unknown": "Pembaruan belum dapat diperiksa",
+      "later": "Perbarui saat terhubung",
+      "development": "Versi pengembangan tidak dapat diperbarui dari jauh",
+      "unsupported": "Versi terlalu lama untuk diperbarui dari jauh",
+      "service": "Layanan latar belakang",
+      "serviceHint": "Perbarui dengan pengelola paket di komputer itu",
+      "note": {
+        "scheduled": "Dijadwalkan untuk saat idle",
+        "password": "Pembaruan memerlukan sandi sistem yang diketik di komputer itu"
+      }
+    },
+    "update": {
+      "title": "Pembaruan",
+      "section": {
+        "now": "Pembaruan ini",
+        "blocked": "Perlu kamu tangani",
+        "auto": "Selanjutnya"
+      },
+      "strip": {
+        "ready_other": "{{count}} komputer bisa diperbarui",
+        "readySelf": "Komputer ini bisa diperbarui",
+        "running": "Memperbarui {{done}}/{{total}}",
+        "runningOne": "Memperbarui",
+        "starting": "Segera dimulai",
+        "waiting": "Menunggu komputer idle",
+        "updated_other": "{{count}} sudah diperbarui",
+        "busy_other": "{{count}} masih sibuk",
+        "busyAndFailed": "{{busy}} sibuk, {{failed}} gagal",
+        "halted": "Pembaruan dihentikan",
+        "lost": "{{name}} belum terhubung lagi",
+        "lostSeveral_other": "{{count}} belum terhubung lagi",
+        "failed_other": "{{count}} gagal diperbarui",
+        "last": "Tinggal komputer ini",
+        "lastLine": "Mulai ulang Cindy untuk menyelesaikan",
+        "done": "Semua sudah diperbarui",
+        "doneSome_other": "{{count}} sudah diperbarui",
+        "awayLater_other": "{{count}} lagi setelah terhubung",
+        "current": "Semua di {{version}}"
+      },
+      "status": {
+        "ready_other": "{{count}} komputer bisa diperbarui",
+        "readyTo_other": "{{count}} komputer bisa diperbarui ke {{version}}",
+        "readySelf": "Komputer ini bisa diperbarui ke {{version}}",
+        "running": "Memperbarui, {{done}} dari {{total}} selesai",
+        "runningOne": "Memperbarui",
+        "waiting_other": "{{count}} menunggu idle",
+        "waitingAfter_other": "{{done}} sudah diperbarui, {{count}} menunggu idle",
+        "waitingAndFailed_other": "{{count}} menunggu idle, {{failed}} gagal",
+        "halted_other": "Dihentikan, {{count}} belum dimulai",
+        "failed_other": "{{count}} komputer gagal diperbarui",
+        "failedAfter_other": "{{done}} sudah diperbarui, {{count}} gagal",
+        "last": "Komputermu yang lain sudah diperbarui",
+        "selfLater": "Komputermu yang lain sudah terbaru. Yang ini diperbarui saat idle",
+        "doneOne": "Diperbarui ke {{version}}",
+        "doneTo_other": "{{count}} komputer sudah memakai versi terbaru, {{version}}",
+        "done_other": "{{count}} komputer sudah diperbarui",
+        "checking": "Memeriksa pembaruan",
+        "rest": "Semua yang bisa diperbarui sudah diperbarui",
+        "latest": "Semua komputer memakai versi terbaru, {{version}}",
+        "unknown": "Belum ada pembaruan ditemukan"
+      },
+      "action": {
+        "update": "Perbarui",
+        "all": "Perbarui semua",
+        "now": "Perbarui sekarang",
+        "restart": "Mulai ulang dan perbarui",
+        "restartShort": "Mulai ulang",
+        "restartNow": "Mulai ulang sekarang",
+        "later": "Pasang saat idle",
+        "whenBack": "Perbarui saat terhubung",
+        "retryAll": "Coba lagi semua",
+        "reconnect": "Coba hubungkan lagi",
+        "continue": "Lewati dan lanjutkan",
+        "skipFailed": "Lewati dulu",
+        "cancel": "Batal",
+        "stop": "Hentikan",
+        "releaseNotes": "Yang baru"
+      },
+      "row": {
+        "done": "Sudah diperbarui",
+        "first": "Paling dulu",
+        "next": "Berikutnya",
+        "skipped": "Dilewati kali ini",
+        "selfLast": "Terakhir, akan bertanya sebelum mulai ulang",
+        "selfReady": "Sudah diunduh, siap mulai ulang",
+        "selfScheduled": "Mulai ulang dan diperbarui saat idle"
+      },
+      "away": {
+        "label_other": "{{count}} komputer tidak terjangkau",
+        "later": "Diperbarui saat terhubung"
+      },
+      "note": {
+        "order": "Satu komputer diperbarui lebih dulu. Sisanya menyusul setelah komputer itu terhubung lagi. Yang sibuk atau sedang dipakai akan ditunggu sampai idle.",
+        "single": "Jika sibuk atau sedang dipakai, pembaruan menunggu sampai idle.",
+        "leave": "Kamu boleh meninggalkan halaman ini. Pembaruan berlanjut selama Cindy terbuka di komputer ini.",
+        "phones": "Ponsel dan tablet tidak dihitung di sini. Cindy di sana memperbarui dirinya sendiri."
+      },
+      "halted": {
+        "title": "“{{name}}” belum terhubung lagi, jadi yang lain ditunda",
+        "titleSeveral_other": "{{count}} komputer belum terhubung lagi, jadi yang lain ditunda",
+        "body": "Mungkin hanya lambat memulai ulang, atau ada izin sistem yang perlu dikonfirmasi di komputer itu. Komputer lain tidak terpengaruh."
+      },
+      "last": {
+        "title": "Tinggal komputer ini",
+        "body": "Mulai ulang Cindy untuk menyelesaikan. Tugas chat berlanjut setelahnya. Perintah latar belakang terhenti.",
+        "bodyDownloaded": "Pembaruan sudah diunduh. Mulai ulang Cindy untuk menyelesaikan. Tugas chat berlanjut setelahnya. Perintah latar belakang terhenti."
+      },
+      "confirm": {
+        "title": "Perbarui “{{name}}” ke {{version}} sekarang?",
+        "you": "Kamu sedang memakainya dari jauh. Koneksimu terputus saat mulai ulang.",
+        "peer": "“{{name}}” sedang memakainya dari jauh. Koneksinya terputus saat mulai ulang.",
+        "peers_other": "{{count}} perangkat sedang memakainya dari jauh. Koneksinya terputus saat mulai ulang.",
+        "recent": "Komputer itu dipakai dalam 10 menit terakhir.",
+        "unknown": "Belum diketahui apakah komputer itu sedang dipakai.",
+        "password": "Pembaruan memerlukan sandi sistem yang diketik di komputer itu."
+      },
+      "now": {
+        "downloading": "{{name}} sedang mengunduh",
+        "relaunching": "{{name}} sedang memulai ulang Cindy",
+        "updating": "{{name}} sedang diperbarui",
+        "reconnecting": "{{name}} sedang menghubungkan ulang",
+        "self": {
+          "downloading": "Komputer ini sedang mengunduh",
+          "relaunching": "Komputer ini memulai ulang Cindy"
+        }
+      },
+      "step": {
+        "downloading": "Mengunduh",
+        "relaunching": "Memulai ulang Cindy",
+        "updating": "Memperbarui",
+        "reconnecting": "Menghubungkan ulang"
+      },
+      "wait": {
+        "tasks_other": "Menunggu {{count}} tugas selesai",
+        "busy": "Menunggu sampai selesai",
+        "you": "Menunggu kamu selesai memakainya",
+        "peer": "Menunggu {{name}} selesai memakainya",
+        "peers_other": "Menunggu {{count}} perangkat selesai memakainya",
+        "here": "Menunggu sampai selesai memakai komputer ini",
+        "remote": "Menunggu sampai tidak ada yang memakainya",
+        "person": "Menunggu sampai tidak ada yang memakainya",
+        "unknown": "Belum diketahui apakah sedang dipakai",
+        "queued": "Dalam antrean"
+      },
+      "failed": {
+        "lost": "Belum terhubung lagi sejak pembaruan",
+        "download": "Unduhan terputus, masih versi lama",
+        "unchanged": "Pembaruan tidak terpasang, masih versi lama",
+        "same": "Masih versi lama setelah mulai ulang. Mungkin ada izin sistem yang perlu dikonfirmasi di komputer itu",
+        "rollback": "Versi baru gagal dijalankan, versi lama dipulihkan",
+        "check": "Versi baru tidak ditemukan. Mungkin ada masalah jaringan di komputer itu"
+      },
+      "blocked": {
+        "peer-off": "Tidak mengizinkan kendali jarak jauh",
+        "peer-revoked": "Mencabut akses komputer ini",
+        "identity": "Identitas belum terverifikasi",
+        "control-off": "Kamu mematikan kendali atas perangkat ini",
+        "service": "Berupa layanan latar belakang. Perbarui dengan perintah di komputer itu",
+        "password": "Pembaruan memerlukan sandi sistem yang diketik di komputer itu",
+        "unsupported": "Versi terlalu lama. Perbarui sekali langsung di komputer itu",
+        "cloud-outdated": "Layanan latar belakangnya terlalu lama. Instal ulang sistem di web untuk memperbarui"
+      },
+      "auto": {
+        "title": "Pembaruan otomatis",
+        "self": "Instal pembaruan otomatis ketika idle",
+        "all": "Perbarui semua komputer saat idle",
+        "allHint": "Dipasang sendiri saat tidak ada tugas berjalan dan komputer tidak dipakai selama 10 menit.",
+        "allHintCloud": "Dipasang sendiri saat tidak ada tugas berjalan dan komputer tidak dipakai selama 10 menit. Komputer cloud tidak termasuk.",
+        "rule": "Dipasang saat tidak ada tugas berjalan dan tidak dipakai selama 10 menit",
+        "on": "Saat idle",
+        "off": "Mati",
+        "someOn_other": "Aktif di {{count}} komputer",
+        "mixedWindow": "Berbeda-beda",
+        "deviceTimeZone": "Menurut waktu komputer itu ({{timeZone}})",
+        "deviceTime": "Menurut waktu komputer itu"
+      },
+      "toast": {
+        "view": "Lihat",
+        "halted": "“{{name}}” belum terhubung lagi, jadi yang lain ditunda",
+        "failed_other": "{{count}} komputer gagal diperbarui",
+        "last": "Komputermu yang lain sudah diperbarui. Tinggal yang ini",
+        "done": "Semua komputer sudah diperbarui",
+        "updated": "“{{name}}” diperbarui ke {{version}}",
+        "updatedLatest": "“{{name}}” diperbarui ke versi terbaru"
+      }
     }
   },
   "accountDeletion": {
@@ -13782,6 +14355,14 @@
         "unified": "Unified",
         "split": "Split"
       },
+      "addComment": "Tambah komentar",
+      "removeComment": "Hapus komentar",
+      "oldSide": "Lama",
+      "newSide": "Baru",
+      "requestChanges": "Harap ubah kode sesuai komentar berikut.",
+      "commentFailed": "Gagal mengirim. Periksa tugas dan coba lagi.",
+      "clearComments": "Hapus setelah dikirim",
+      "sendComments": "Kirim komentar",
       "noNewlineAtEof": "\\ Tidak ada baris baru di akhir berkas",
       "commitMenu": {
         "loading": "Memuat commit…",
@@ -14472,6 +15053,7 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
+      "silentTasks": "Tugas senyap",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
@@ -15194,7 +15776,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "Saat ini belum ada Cindy yang online di komputer {{name}}.\nBuka dan sambungkan Cindy di komputermu, lalu coba lagi.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} belum memilih komputer untuk grup ini.\nPilih satu komputer dan permintaan ini akan dilanjutkan otomatis.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.\nPastikan Cindy di komputer itu online, atau pilih komputer lain.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung balasan tanpa alat. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya, atau mengubah izin untuk anggota grup."
         }
       },
       "settings": {
@@ -18922,6 +19505,7 @@
         "overflowDescriptionRemote": "Konteks tugas jarak jauh ini sudah memakai {{used}} / {{total}} (sekitar {{pct}}%), jadi tidak bisa dialihkan dengan aman ke model berjendela kecil ini. Pertahankan model saat ini, atau mulai tugas baru sebelum memilih model ini."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Pertahankan model saat ini",
         "engineNotReady": "Engine sudah dialihkan, tetapi engine baru gagal dimulai; akan dicoba ulang saat kamu mengirim pesan",
         "waitingForCompaction": "Menunggu pemadatan konteks sebelum mengganti model…",
         "failed": "Pengalihan engine gagal; tidak diterapkan",
@@ -20711,6 +21295,11 @@
       "openInCurrentWindow": "Buka di jendela saat ini",
       "locateProject": "Temukan proyek",
       "shiftClick": "Shift+klik"
+    },
+    "draftFrame": {
+      "defaultTitle": "Draf",
+      "copy": "Salin",
+      "copied": "Disalin"
     },
     "ghostSummon": {
       "directiveLabel": "Instruksi yang ditambahkan untuk model",
@@ -25557,6 +26146,8 @@
         "saveChanges": "Simpan perubahan",
         "saving": "Menyimpan…",
         "saved": "Tersimpan",
+        "openSession": "Buka tugas",
+        "openSessionAria": "Buka tugas {{name}}",
         "saveAndContinue": "Simpan dan lanjutkan",
         "editingMember": "Mengedit {{name}}",
         "remainingChanges": "Sebagian perubahan telah disimpan. Coba lagi untuk perubahan yang tersisa.",
@@ -28136,6 +28727,7 @@
       "SETUP_TRANSFER_BUSY": "Komputer itu sedang menangani permintaan pemindahan lain. Coba lagi nanti",
       "SETUP_TRANSFER_INVALID": "Balasan dari komputer itu tidak bisa dibaca",
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di komputer itu terlalu lama. Perbarui dulu untuk menyalin",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Komputer ini tidak dapat terhubung. Periksa koneksi komputer ini, lalu coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Komputer itu tidak merespons saat ini",
       "SSH_AUTHORIZE_FAILED": "Komputer itu gagal menambahkan kunci baru ke server ini",
       "SSH_KEYGEN_FAILED": "Komputer ini gagal membuat kunci SSH (perlu ssh-keygen bawaan sistem)",
@@ -29982,5 +30574,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Tutup",
+    "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
+    "return": "Kembali ke tugas asli"
   }
 }

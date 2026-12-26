@@ -413,6 +413,24 @@ it("keeps the plugin engine options and agents references across re-renders unti
   expect(h.picker.unified.pluginEngines.onOpen).toBe(options.onOpen);
 });
 
+it("refreshes only local plugin engines when the picker opens", async () => {
+  h.pluginEngines = [{
+    key: "dsh:dsh",
+    providerId: "acp-plugin:dsh:dsh",
+    ghostId: "dsh",
+    harnessId: "dsh",
+    name: "DeepSeek Harness",
+    availability: { state: "available" },
+    models: [{ id: "deepseek-v4", displayName: "DeepSeek V4" }],
+  }];
+  await renderDraft();
+  h.refreshLocal.mockClear();
+  h.refreshRemote.mockClear();
+  await act(async () => h.picker.unified.pluginEngines.onOpen());
+  expect(h.refreshLocal).toHaveBeenCalledTimes(1);
+  expect(h.refreshRemote).not.toHaveBeenCalled();
+});
+
 it("waits for picker onClosed before reopening the draft sheet after selecting a model group", async () => {
   const { resetHostModelGroupsCacheForTests } = await import("@/session/hostModelGroups");
   resetHostModelGroupsCacheForTests();

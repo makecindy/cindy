@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, type ForwardedRequestSource, verifiedOwnerRequestText } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -106,6 +106,7 @@ import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
   isAttachmentOnlyContent,
+  isSessionAgentRequestReceipt,
   isUntrustedInputSource,
   readAutoReviewUserText,
 } from './autoReviewUserIntent.js';
@@ -240,23 +241,6 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
-}
-
-function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
-  const receipt = item.autoReviewUserText;
-  const origin = item.origin;
-  if (!receipt || typeof receipt !== 'object'
-    || receipt.kind !== 'agent-request'
-    || origin?.kind !== 'session'
-    || !origin.dispatchReceipt
-    || isUntrustedInputSource(item)
-    || verifiedOwnerRequestText(receipt) !== undefined) return false;
-  const request = readForwardedRequestSource(receipt.request);
-  return !!request?.plainBody
-    && request.delegatedText === undefined
-    && request.sessionId === sessionId
-    && typeof request.clientId === 'string'
-    && request.clientId.length > 0;
 }
 
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
@@ -510,6 +494,7 @@ export interface AgentInputCoordinatorDeps {
   isTurnRunning: (sessionId: string) => boolean;
   supportsSameTurnSteer?: (sessionId: string) => boolean | null | undefined;
   isAwaitingBackgroundTasks?: (sessionId: string) => boolean;
+  hasPendingAgentSwitch?: (sessionId: string) => boolean;
   isLiveTurnRunning?: (sessionId: string) => boolean | undefined;
   isLiveSessionPresent?: (sessionId: string) => boolean | undefined;
   getTurnGeneration?: (sessionId: string) => number | null;
@@ -3503,7 +3488,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false || (steersStoredQueueItem && latest.recovery?.kind === 'active-turn')) {
+        if (opts?.fallbackToTurn === false || latest.recovery?.kind === 'active-turn') {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);
@@ -3524,7 +3509,7 @@ export class AgentInputCoordinator {
         const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
         const imageRejected = imagePromptRejected || isImageInputUnsupportedError(err);
         const uncertain = !imageRejected && isSteerDeliveryUncertainError(err);
-        const keepTurnFailure = steersStoredQueueItem && latest.recovery?.kind === 'active-turn'
+        const keepTurnFailure = latest.recovery?.kind === 'active-turn'
           && !imageRejected && !uncertain;
         if (!keepTurnFailure) {
           latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
@@ -7060,6 +7045,7 @@ export class AgentInputCoordinator {
     state: SessionInputState,
   ): AgentInputQueuedMessage | null {
     if (this.deps.isAwaitingBackgroundTasks?.(sessionId) !== true) return null;
+    if (this.deps.hasPendingAgentSwitch?.(sessionId) === true) return null;
     if (this.deps.supportsSameTurnSteer?.(sessionId) === false) return null;
     const head = this.drainQueueHead(sessionId, state);
     if (!head || this.backgroundWaitSteerAttempts.has(head) || !this.isOwnerChatInput(head)) return null;

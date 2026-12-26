@@ -4664,7 +4664,13 @@
         "downloadError": {
           "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
           "checksum": "O ficheiro do modelo transferido não passou na verificação. Tente novamente ou escolha outra versão se continuar a falhar.",
-          "unavailable": "Não foi possível obter as informações dos ficheiros deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+          "unavailable": "Não foi possível obter as informações dos ficheiros deste modelo. Tente novamente mais tarde ou escolha outro modelo.",
+          "network": "Não foi possível ligar ao Hugging Face. Verifique as definições de rede ou proxy e tente novamente.",
+          "timeout": "A ligação ao Hugging Face excedeu o tempo limite. Verifique as definições de rede ou proxy e tente novamente.",
+          "forbidden": "Este modelo não pode ser transferido porque exige autorização do Hugging Face ou está restrito. Escolha outro modelo.",
+          "notFound": "O ficheiro do modelo não existe ou foi removido. Escolha outro modelo.",
+          "blocked": "O endereço de transferência foi bloqueado pela política de segurança. Verifique as definições de rede ou proxy e tente novamente.",
+          "size": "O tamanho do ficheiro do modelo não corresponde ao catálogo. Escolha outro modelo ou tente novamente mais tarde."
         },
         "progress": {
           "install": "A instalar llama.cpp…",
@@ -6123,6 +6129,10 @@
         "reset": "Repor predefinição",
         "unavailable": "O diretório selecionado está indisponível. As novas conversas utilizam temporariamente um diretório gerido pela Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respostas do computador para o WeChat",
+        "hint": "Quando ativado, as respostas finais dos turnos iniciados no computador numa conversa pessoal do WeChat associada também são enviadas ao contacto do WeChat correspondente. O progresso, as chamadas de ferramentas e os erros não são sincronizados."
+      },
       "unbind": {
         "title": "Desassociar WeChat pessoal?",
         "description": "A desassociação interrompe as mensagens, remove as credenciais locais do WeChat e limpa as tarefas por concluir. As tarefas existentes da Cindy, o histórico e os anexos guardados são mantidos.",
@@ -6136,7 +6146,8 @@
         "unbindFailed": "Falha na desassociação. Tente novamente mais tarde.",
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "As novas conversas do WeChat utilizam agora o diretório predefinido",
-        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente."
+        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas são enviadas pelo amigo associado",
@@ -7076,6 +7087,19 @@
       "toggleAria": "Ativar/desativar sugestões para a próxima mensagem"
     },
     "collaboration": {
+      "rotation": {
+        "title": "Renovação do chat principal do amigo",
+        "hint": "O contexto do modelo é renovado após inatividade. Limites rígidos são imediatos. Deixe os tokens em branco para desativar.",
+        "softMessages": "Mensagens",
+        "hardMessages": "Limite rígido (mensagens)",
+        "softBytes": "Bytes",
+        "hardBytes": "Limite rígido (bytes)",
+        "idleMinutes": "Inatividade (min)",
+        "intervalMinutes": "Intervalo de verificação (min)",
+        "contextTokens": "Contexto atual (tokens)",
+        "invalid": "Use inteiros positivos. Os limites rígidos não podem ser inferiores aos normais. Intervalo máximo de 35791 minutos.",
+        "reset": "Repor renovação"
+      },
       "loading": "A carregar definições de colaboração…",
       "title": "Colaboração",
       "remoteWorkerModel": "Modelo predefinido para Workers remotos",
@@ -7362,7 +7386,7 @@
         "description": "Permitir que os Agents inspecionem e operem um dispositivo Android ligado através de ADB",
         "toggleAria": "Ativar ou desativar automatização Android",
         "refresh": "Verificar novamente",
-        "toggleHint": "Aplica-se a todo o computador, apenas a novas sessões de Agent.",
+        "toggleHint": "Aplica-se a todo este computador. As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte.",
         "status": {
           "checking": "A verificar o estado do ADB…",
           "disabled": "A automatização Android está desativada. Ative-a para detetar o ADB e os dispositivos.",
@@ -7500,7 +7524,7 @@
           "windowsHint": "O Windows não requer permissões adicionais do sistema. Mantenha a aplicação de destino visível no ambiente de trabalho ativo enquanto o Agent trabalha.",
           "linuxHint": "O Linux não utiliza as permissões TCC do macOS; certifique-se de que a sessão atual do ambiente de trabalho permite a inspeção de janelas e a automatização de entrada."
         },
-        "toggleHint": "Esta opção aplica-se apenas a sessões do Agent iniciadas posteriormente; não afeta uma sessão já em execução.",
+        "toggleHint": "As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte. As sessões sem atualização automática precisam de uma nova sessão.",
         "noProjectHint": "Abra as Definições a partir de uma tarefa de projeto para ativar ou desativar o controlo direto do computador nesse projeto.",
         "update": {
           "available": "Nova versão v{{version}} disponível. Poderá ter de voltar a conceder permissões do sistema após a atualização.",
@@ -10864,7 +10888,6 @@
         "debugTitle": "Confirmar identidade de depuração Cindy",
         "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com a sua identidade pessoal atual aos pedidos que enviar para os domínios abaixo. Confirme que este é o plugin que acabou de criar. Se não confirmar, o plugin é instalado na mesma, mas sem identidade de depuração.",
         "debugHostsLabel": "Domínios que recebem o token de depuração",
-        "typedIdLabel": "Introduza o identificador do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar e utilizar identidade de depuração",
@@ -12607,21 +12630,7 @@
       "view": "Ver dispositivos"
     },
     "statusModal": {
-      "title": "Estado",
       "description": "Veja os dispositivos online, a topologia de ligação, a atividade recente e as permissões dos dispositivos.",
-      "nav": {
-        "devices": "Dispositivos",
-        "topology": "Topologia",
-        "topologyLive": "Em direto",
-        "activity": "Atividade",
-        "thisDevice": "Este dispositivo",
-        "thisDeviceOn": "Ativo",
-        "thisDeviceOff": "Inativo"
-      },
-      "e2eeBadge": "Agent-Net E2EE",
-      "selfBadge": "Este dispositivo · {{name}}",
-      "advancedSettings": "Definições de rede e SSH",
-      "connectNewDevice": "Ligar dispositivo",
       "noOnlinePeers": "Não há outros dispositivos online neste momento.",
       "offlineGroup": "Offline",
       "collapseOffline": "Mostrar menos dispositivos offline",
@@ -12643,14 +12652,6 @@
         "permissions": "Permissões",
         "viewingThisMac": "A ver tarefas neste computador",
         "executingThisMac": "A executar uma tarefa neste computador"
-      },
-      "thisDeviceTitle": "Este dispositivo",
-      "thisDeviceDisabledHint": "Ative o controlo remoto acima para configurar o Ambiente de Trabalho Remoto e o acesso SSH.",
-      "selfStrip": {
-        "allowControlShort": "Permitir controlo",
-        "configure": "Definições",
-        "openAria": "Abrir definições detalhadas deste dispositivo (Ambiente de Trabalho Remoto, SSH e rota)",
-        "controlOff": "Controlo desativado"
       }
     },
     "iconEditor": {
@@ -12706,6 +12707,642 @@
         "handheld": "Portátil"
       },
       "defaultDetectedHint": "Predefinido · {{label}} detetado"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": ", ",
+    "nameLabel": "Nome do dispositivo",
+    "action": {
+      "goEnable": "Ver definição",
+      "goLook": "Ver",
+      "goUpdate": "Ir para a atualização",
+      "openConsole": "Abrir consola",
+      "openTerminal": "Abrir terminal",
+      "tryAgain": "Tentar novamente",
+      "turnOn": "Ativar"
+    },
+    "add": {
+      "label": "Adicionar dispositivo",
+      "device": "Telemóvel ou computador",
+      "deviceNote": "Aparece ao entrar com a mesma conta",
+      "cloud": "Computador na nuvem",
+      "cloudNote": "Aparece nesta lista quando estiver pronto"
+    },
+    "group": {
+      "attention": "Requer atenção",
+      "active": "Em utilização",
+      "online": "Online",
+      "offline": "Offline"
+    },
+    "list": {
+      "back": "Todos os dispositivos",
+      "search": "Procurar dispositivos",
+      "loading": "A carregar dispositivos",
+      "signIn": "Iniciar sessão",
+      "signedOut": "Inicie sessão para ver os seus outros dispositivos",
+      "failed": "Não foi possível carregar os seus dispositivos",
+      "stale": "Esta lista pode estar desatualizada",
+      "notFound": "Nenhum dispositivo com o nome «{{query}}»"
+    },
+    "start": {
+      "phone": {
+        "title": "Controle este computador a partir do telemóvel",
+        "body": "Leia o código para instalar o Cindy e entre com a mesma conta",
+        "action": "Mostrar código QR"
+      },
+      "computer": {
+        "title": "Ligue outro computador",
+        "body": "Instale nele o Cindy e entre com a mesma conta. Aparece sozinho na lista",
+        "action": "Copiar ligação de transferência"
+      },
+      "cloud": {
+        "title": "Configure um computador na nuvem",
+        "body": "As tarefas continuam mesmo com este computador desligado",
+        "action": "Configurar"
+      }
+    },
+    "device": {
+      "tasks_one": "{{count}} tarefa",
+      "tasks_many": "{{count}} tarefas",
+      "tasks_other": "{{count}} tarefas",
+      "tasksRunning_one": "{{count}} tarefa em execução",
+      "tasksRunning_many": "{{count}} tarefas em execução",
+      "tasksRunning_other": "{{count}} tarefas em execução",
+      "action": {
+        "wake": "Acordar"
+      },
+      "section": {
+        "now": "Agora",
+        "cost": "Custo",
+        "access": "Permissões",
+        "link": "Ligação",
+        "about": "Acerca de"
+      },
+      "status": {
+        "offline": "Offline",
+        "offlineSince": "Offline, visto online {{time}}",
+        "waking": "A enviar o sinal para acordar",
+        "waiting": "Sinal enviado, a aguardar que fique online",
+        "reconnecting": "A ligar novamente",
+        "relaunching": "A reiniciar o Cindy, volta já",
+        "updating": "A atualizar, costuma demorar 1–2 minutos",
+        "identity": "Ligação bloqueada",
+        "unresponsive": "Sem resposta"
+      },
+      "line": {
+        "reconnecting": "A ligar novamente…",
+        "identity": "Identidade não verificada",
+        "unresponsive": "Sem resposta, a tentar de novo"
+      },
+      "here": {
+        "using": "A utilizar este computador",
+        "viewing": "A ver este computador",
+        "executing": "A executar tarefas aqui"
+      },
+      "session": {
+        "youControl": "Está a controlar",
+        "youView": "Está a ver",
+        "peerControls": "{{name}} está a controlar",
+        "peerViews": "{{name}} está a ver",
+        "youAndOthers_one": "Por si e mais {{count}} dispositivo",
+        "youAndOthers_many": "Por si e mais {{count}} dispositivos",
+        "youAndOthers_other": "Por si e mais {{count}} dispositivos",
+        "several_one": "Utilizado por {{count}} dispositivo",
+        "several_many": "Utilizado por {{count}} dispositivos",
+        "several_other": "Utilizado por {{count}} dispositivos"
+      },
+      "hint": {
+        "updating": "A atualizar…",
+        "updateFailed": "A atualização falhou",
+        "peerRevoked": "Acesso removido",
+        "peerOff": "Controlo não permitido",
+        "controlOff": "Controlo desativado",
+        "connecting": "A ligar…",
+        "slow": "Latência elevada",
+        "wakeFailed": "Não acordou"
+      },
+      "now": {
+        "oldVersion": "Atualize o Cindy nesse computador para ver aqui as tarefas dele"
+      },
+      "access": {
+        "out": "Este computador pode controlá-lo",
+        "in": "Pode controlar este computador",
+        "wake": "Pode acordar este computador",
+        "wakeHint": "Quando este computador está suspenso, envia o sinal para acordar pela mesma rede",
+        "desktopOff": "O ambiente de trabalho remoto está desativado nesse computador",
+        "selfOff": "Este computador ainda não permite o controlo por outros dispositivos"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "Tem de ser resolvido na web",
+          "body": "Veja lá o motivo. Depois de resolvido, volta a funcionar sozinho."
+        },
+        "cloud-lost": {
+          "title": "O computador na nuvem está ligado, mas o Cindy não consegue aceder-lhe",
+          "body": "O acesso dele à conta pode ter expirado. As suas tarefas e ficheiros continuam lá. Voltar a ligar costuma demorar 1–5 minutos."
+        },
+        "cloud-failed": {
+          "title": "O último arranque ou encerramento não foi concluído"
+        },
+        "identity": {
+          "title": "Não foi possível verificar a identidade",
+          "body": "Nesse computador, escolha «Reingressar» em «Dispositivos e estado». Se não resolver, feche lá o Cindy, elimine-o aqui quando estiver offline e faça-o reingressar."
+        },
+        "unresponsive": {
+          "title": "A tentar de novo automaticamente, não precisa de esperar",
+          "body": "Se nunca ligar, veja se o Cindy bloqueou nesse computador."
+        },
+        "update-lost": {
+          "title": "Ainda não voltou a ligar desde a atualização",
+          "body": "Pode estar apenas a demorar a reiniciar, ou haver uma permissão do sistema a confirmar nesse computador."
+        },
+        "wake-failed": {
+          "title": "Continua offline após 1 minuto",
+          "body": "Pode estar desligado, ter o Wake-on-LAN desativado ou não abrir o Cindy no arranque."
+        },
+        "wake-outdated": {
+          "title": "Atualize primeiro «{{name}}» para o poder acordar",
+          "body": "Um computador na mesma rede envia o sinal para acordar, e o Cindy desse é demasiado antigo."
+        },
+        "wake-outdated-several": {
+          "title": "Atualize primeiro os computadores da mesma rede para o poder acordar",
+          "body": "São eles que enviam o sinal para acordar, e o Cindy deles é demasiado antigo."
+        },
+        "wake-none": {
+          "title": "Nenhum computador o pode acordar agora",
+          "body": "É preciso um computador com o Cindy aberto na mesma rede para enviar o sinal."
+        },
+        "peer-revoked": {
+          "title": "O acesso deste computador foi removido",
+          "body": "Para o voltar a controlar, permita novamente este computador nesse dispositivo."
+        },
+        "peer-off": {
+          "title": "O controlo remoto não é permitido",
+          "body": "Nesse computador, ative «Permitir que os meus outros dispositivos controlem este computador» em «Dispositivos e estado»."
+        },
+        "control-off": {
+          "title": "Desativou o controlo deste dispositivo",
+          "body": "Ative-o para utilizar o ambiente de trabalho remoto, o terminal e as definições remotas."
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "Desligado",
+        "starting": "A iniciar, costuma ficar online em 1–2 minutos",
+        "stopping": "A desligar",
+        "rebooting": "A reiniciar, volta a ficar online no fim",
+        "preparing": "A preparar, fica online quando estiver pronto",
+        "reinstalling": "A reinstalar o sistema",
+        "reconnecting": "A ligar novamente, costuma demorar 1–5 minutos",
+        "deleting": "A eliminar",
+        "unknown": "Estado indisponível de momento",
+        "blocked": "Indisponível de momento",
+        "lost": "Não ligado",
+        "failed": "Desligado"
+      },
+      "hint": {
+        "stopped": "Desligado",
+        "starting": "A iniciar…",
+        "stopping": "A desligar…",
+        "rebooting": "A reiniciar…",
+        "preparing": "A preparar…",
+        "reinstalling": "A reinstalar…",
+        "reconnecting": "A ligar novamente…",
+        "deleting": "A eliminar…",
+        "unknown": "Desconhecido"
+      },
+      "line": {
+        "blocked": "Tem de ser resolvido na web",
+        "lost": "Ligado, mas inacessível",
+        "failed": "Falhou ao ligar ou desligar"
+      }
+    },
+    "link": {
+      "viaRelay": "Via relay",
+      "connecting": "A estabelecer ligação",
+      "none": "Ainda sem ligação",
+      "ssh": "Acesso por SSH",
+      "sshRestore": "Adicionar novamente",
+      "route": {
+        "auto": "Automático",
+        "autoNote": "Utiliza o caminho mais rápido e, se forem semelhantes, o direto",
+        "direct": "Só direto",
+        "relay": "Só relay"
+      }
+    },
+    "network": {
+      "title": "Rede",
+      "relay": "Relay",
+      "traffic": "Tráfego",
+      "moreSettings": "Mais definições de rede e SSH",
+      "row": {
+        "down": "Relay inacessível",
+        "requests_one": "{{count}} pedido de adesão",
+        "requests_many": "{{count}} pedidos de adesão",
+        "requests_other": "{{count}} pedidos de adesão"
+      },
+      "status": {
+        "encrypted": "Direto quando possível, senão via {{relay}}. Sempre com encriptação ponto a ponto",
+        "mixed_one": "Direto quando possível, senão via {{relay}}. {{count}} dispositivo está sem encriptação ponto a ponto",
+        "mixed_many": "Direto quando possível, senão via {{relay}}. {{count}} dispositivos estão sem encriptação ponto a ponto",
+        "mixed_other": "Direto quando possível, senão via {{relay}}. {{count}} dispositivos estão sem encriptação ponto a ponto",
+        "relayOnly": "Tudo passa por {{relay}}, sem encriptação ponto a ponto",
+        "down": "Relay inacessível, a ligar novamente"
+      },
+      "section": {
+        "graph": "Caminhos atuais",
+        "advanced": "Avançado",
+        "recent": "Entradas e saídas recentes"
+      },
+      "graph": {
+        "identity": "Bloqueado",
+        "unresponsive": "Sem resposta",
+        "connecting": "A ligar…",
+        "unlinked": "Não ligado"
+      },
+      "protocol": {
+        "label": "Protocolo de ligação",
+        "agentNet": "Encriptação ponto a ponto, mais rápido quando direto",
+        "deviceLink": "Compatível com dispositivos antigos. Sempre via relay, sem encriptação ponto a ponto",
+        "others": "Protocolo de ligação dos outros computadores"
+      }
+    },
+    "self": {
+      "signedOut": "Sem sessão iniciada",
+      "connected": "Este computador, ligado",
+      "allowed": "Outros dispositivos podem controlá-lo",
+      "notAllowed": "Controlo remoto desativado",
+      "permissionGap": "Faltam permissões do sistema",
+      "visitors_one": "Utilizado por {{count}} dispositivo",
+      "visitors_many": "Utilizado por {{count}} dispositivos",
+      "visitors_other": "Utilizado por {{count}} dispositivos",
+      "allUpdates": "Atualizações de todos os computadores",
+      "power": "Suspender, reiniciar e encerrar",
+      "visitor": {
+        "using": "{{name}} está a utilizá-lo",
+        "viewing": "{{name}} está a ver",
+        "executing": "{{name}} está a executar tarefas"
+      },
+      "signIn": {
+        "title": "Inicie sessão para ver aqui os seus dispositivos",
+        "body": "Telemóveis e computadores com a mesma conta podem ver-se e controlar-se entre si."
+      },
+      "section": {
+        "control": "Controlo remoto",
+        "visitors": "A utilizar este computador",
+        "update": "Atualizações"
+      },
+      "control": {
+        "allow": "Permitir que os meus outros dispositivos controlem este computador",
+        "on": "Os dispositivos da sua conta não precisam de confirmação de cada vez. Vê aqui quando um deles assume o controlo e pode desligá-lo em qualquer altura.",
+        "off": "Quando está desativado, os outros dispositivos só veem que está online."
+      },
+      "desktop": {
+        "missing": "Permissões do sistema em falta: {{permissions}}"
+      },
+      "lock": {
+        "ready": "Também funciona com o ecrã bloqueado. Precisa de nova autorização ao reiniciar o Cindy",
+        "missing": "Não funciona com o ecrã bloqueado. Precisa de autorização de administrador",
+        "stopped": "Não funciona com o ecrã bloqueado. O controlo do ecrã de bloqueio não está em execução",
+        "mismatch": "Autorize novamente após a atualização para funcionar com o ecrã bloqueado",
+        "refused": "Não funciona com o ecrã bloqueado. O controlo do ecrã de bloqueio não responde",
+        "installRequired": "Não funciona com o ecrã bloqueado. Falta um componente",
+        "unavailable": "Não foi possível verificar se funciona com o ecrã bloqueado",
+        "action": {
+          "prepare": "Preparar",
+          "authorize": "Autorizar",
+          "reauthorize": "Autorizar novamente"
+        }
+      },
+      "ssh": {
+        "command": "Escreva {{command}} no terminal do outro dispositivo",
+        "allowed_one": "{{count}} dispositivo pode entrar",
+        "allowed_many": "{{count}} dispositivos podem entrar",
+        "allowed_other": "{{count}} dispositivos podem entrar",
+        "addedAt": "Adicionado {{time}}",
+        "howToStart": "Ver como iniciar",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "O «Início de sessão remoto» está desativado no macOS, por isso outros dispositivos não se conseguem ligar",
+          "SSHD_UNREACHABLE": "O servidor SSH não está em execução, por isso outros dispositivos não se conseguem ligar",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "O Cindy não consegue alterar ~/.ssh/authorized_keys. Verifique se é uma ligação, se é demasiado grande ou se está danificado"
+        }
+      },
+      "action": {
+        "signInAgain": "Terminar sessão e voltar a entrar",
+        "updateCindy": "Atualizar o Cindy",
+        "newIdentity": "Dar uma nova identidade a este"
+      },
+      "issue": {
+        "removed": {
+          "state": "Este computador, não ligado",
+          "line": "Removido da sua conta",
+          "title": "Este computador foi removido da sua conta",
+          "body": "Reingresse para continuar a utilizá-lo. As suas tarefas e ficheiros continuam aqui.",
+          "bodySignOut": "Termine sessão neste computador e volte a iniciá-la para o recuperar."
+        },
+        "auth": {
+          "state": "Este computador, não ligado",
+          "line": "O acesso expirou",
+          "title": "O seu acesso à conta expirou",
+          "body": "Volte a iniciar sessão e a ligação é retomada sozinha. Por agora, os outros dispositivos não veem este computador."
+        },
+        "limit": {
+          "state": "Este computador, não ligado",
+          "line": "Demasiados dispositivos ligados",
+          "title": "A sua conta atingiu o limite de dispositivos ligados",
+          "body": "Feche o Cindy num dispositivo que não esteja a utilizar, e este computador liga-se sozinho."
+        },
+        "version": {
+          "state": "Este computador, não ligado",
+          "line": "O Cindy precisa de ser atualizado",
+          "title": "Esta versão do Cindy é demasiado antiga para se ligar",
+          "body": "Atualize o Cindy neste computador para resolver."
+        },
+        "twin": {
+          "state": "Este computador, ligação instável",
+          "line": "Mesma identidade que «{{name}}»",
+          "title": "Este computador e «{{name}}» são vistos como o mesmo",
+          "body": "Cortam a ligação um ao outro e a sessão pode ser terminada. Dê uma nova identidade a um deles para resolver."
+        },
+        "replaced": {
+          "state": "Este computador, desligado da rede",
+          "line": "Outro Cindy assumiu a ligação",
+          "title": "Outro Cindy assumiu a ligação",
+          "body": "Pode estar neste computador ou noutro visto como o mesmo. Feche-o para recuperar a ligação."
+        },
+        "unstable": {
+          "state": "Este computador, ligação instável",
+          "line": "A ligação cai repetidamente",
+          "title": "A ligação cai repetidamente",
+          "body": "Verifique primeiro a rede. Se continuar assim, reinicie o Cindy."
+        },
+        "relay-down": {
+          "state": "Este computador, só direto",
+          "line": "Relay inacessível",
+          "title": "O relay está inacessível, a ligar novamente",
+          "body": "Os computadores com ligação direta continuam a funcionar. Os outros dispositivos têm de esperar pelo relay."
+        },
+        "standby": {
+          "state": "Este computador, não ligado",
+          "line": "Outro Cindy está a utilizar a ligação",
+          "title": "Outro Cindy neste computador está a utilizar a ligação remota",
+          "body": "Feche-o, e este assume sozinho."
+        },
+        "connecting": {
+          "state": "Este computador, a ligar…",
+          "line": "A ligar…"
+        },
+        "stopped": {
+          "state": "Este computador, não ligado",
+          "line": "Não ligado",
+          "title": "Este computador não está ligado aos seus outros dispositivos",
+          "body": "Verifique primeiro a rede. Se continuar assim, reinicie o Cindy."
+        }
+      }
+    },
+    "version": {
+      "updateTo": "Atualizar para {{version}}",
+      "restartTo": "Reiniciar para atualizar para {{version}}",
+      "willUpdateTo": "Será atualizado para {{version}}",
+      "scheduledTo": "Será atualizado para {{version}} quando estiver inativo",
+      "scheduledBy": "«{{name}}» agendou {{version}} para quando estiver inativo",
+      "restartsAfterDownload": "Reinicia após a transferência, e a ligação cai por um instante",
+      "checking": "A procurar atualizações",
+      "latest": "Atualizado",
+      "unknown": "Não foi possível procurar atualizações",
+      "later": "Atualizar quando ligar",
+      "development": "As versões de desenvolvimento não podem ser atualizadas remotamente",
+      "unsupported": "Demasiado antigo para atualizar remotamente",
+      "service": "Serviço em segundo plano",
+      "serviceHint": "Atualize-o com o gestor de pacotes nesse computador",
+      "note": {
+        "scheduled": "Agendado para quando estiver inativo",
+        "password": "A atualização pede a palavra-passe do sistema nesse computador"
+      }
+    },
+    "update": {
+      "title": "Atualizações",
+      "section": {
+        "now": "Esta atualização",
+        "blocked": "Depende de si",
+        "auto": "Daqui em diante"
+      },
+      "strip": {
+        "ready_one": "{{count}} computador por atualizar",
+        "ready_many": "{{count}} computadores por atualizar",
+        "ready_other": "{{count}} computadores por atualizar",
+        "readySelf": "Este computador por atualizar",
+        "running": "A atualizar {{done}}/{{total}}",
+        "runningOne": "A atualizar",
+        "starting": "Começa já",
+        "waiting": "A aguardar inatividade",
+        "updated_one": "{{count}} atualizado",
+        "updated_many": "{{count}} atualizados",
+        "updated_other": "{{count}} atualizados",
+        "busy_one": "{{count}} ainda ocupado",
+        "busy_many": "{{count}} ainda ocupados",
+        "busy_other": "{{count}} ainda ocupados",
+        "busyAndFailed": "Ocupados: {{busy}}. Com falha: {{failed}}",
+        "halted": "Atualização em pausa",
+        "lost": "{{name}} não voltou a ligar",
+        "lostSeveral_one": "{{count}} não voltou a ligar",
+        "lostSeveral_many": "{{count}} não voltaram a ligar",
+        "lostSeveral_other": "{{count}} não voltaram a ligar",
+        "failed_one": "{{count}} atualização falhou",
+        "failed_many": "{{count}} atualizações falharam",
+        "failed_other": "{{count}} atualizações falharam",
+        "last": "Só falta este computador",
+        "lastLine": "Reinicie o Cindy para concluir",
+        "done": "Tudo atualizado",
+        "doneSome_one": "{{count}} atualizado",
+        "doneSome_many": "{{count}} atualizados",
+        "doneSome_other": "{{count}} atualizados",
+        "awayLater_one": "Mais {{count}} quando ligar",
+        "awayLater_many": "Mais {{count}} quando ligarem",
+        "awayLater_other": "Mais {{count}} quando ligarem",
+        "current": "Todos na {{version}}"
+      },
+      "status": {
+        "ready_one": "{{count}} computador pode ser atualizado",
+        "ready_many": "{{count}} computadores podem ser atualizados",
+        "ready_other": "{{count}} computadores podem ser atualizados",
+        "readyTo_one": "{{count}} computador pode ser atualizado para {{version}}",
+        "readyTo_many": "{{count}} computadores podem ser atualizados para {{version}}",
+        "readyTo_other": "{{count}} computadores podem ser atualizados para {{version}}",
+        "readySelf": "Este computador pode ser atualizado para {{version}}",
+        "running": "A atualizar, {{done}} de {{total}} concluídos",
+        "runningOne": "A atualizar",
+        "waiting_one": "{{count}} a aguardar inatividade",
+        "waiting_many": "{{count}} a aguardar inatividade",
+        "waiting_other": "{{count}} a aguardar inatividade",
+        "waitingAfter_one": "Atualizados: {{done}}. {{count}} a aguardar inatividade",
+        "waitingAfter_many": "Atualizados: {{done}}. {{count}} a aguardar inatividade",
+        "waitingAfter_other": "Atualizados: {{done}}. {{count}} a aguardar inatividade",
+        "waitingAndFailed_one": "{{count}} a aguardar inatividade. Com falha: {{failed}}",
+        "waitingAndFailed_many": "{{count}} a aguardar inatividade. Com falha: {{failed}}",
+        "waitingAndFailed_other": "{{count}} a aguardar inatividade. Com falha: {{failed}}",
+        "halted_one": "Em pausa, falta começar {{count}}",
+        "halted_many": "Em pausa, falta começar {{count}}",
+        "halted_other": "Em pausa, falta começar {{count}}",
+        "failed_one": "{{count}} computador não foi atualizado",
+        "failed_many": "{{count}} computadores não foram atualizados",
+        "failed_other": "{{count}} computadores não foram atualizados",
+        "failedAfter_one": "Atualizados: {{done}}. {{count}} falhou",
+        "failedAfter_many": "Atualizados: {{done}}. {{count}} falharam",
+        "failedAfter_other": "Atualizados: {{done}}. {{count}} falharam",
+        "last": "Os seus outros computadores estão atualizados",
+        "selfLater": "Os seus outros computadores estão em dia. Este será atualizado quando estiver inativo",
+        "doneOne": "Atualizado para {{version}}",
+        "doneTo_one": "{{count}} computador tem a versão mais recente, {{version}}",
+        "doneTo_many": "Os {{count}} computadores têm a versão mais recente, {{version}}",
+        "doneTo_other": "Os {{count}} computadores têm a versão mais recente, {{version}}",
+        "done_one": "{{count}} computador atualizado",
+        "done_many": "{{count}} computadores atualizados",
+        "done_other": "{{count}} computadores atualizados",
+        "checking": "A procurar atualizações",
+        "rest": "Tudo o que podia ser atualizado está em dia",
+        "latest": "Todos os computadores têm a versão mais recente, {{version}}",
+        "unknown": "Por agora, não há atualizações"
+      },
+      "action": {
+        "update": "Atualizar",
+        "all": "Atualizar tudo",
+        "now": "Atualizar agora",
+        "restart": "Reiniciar e atualizar",
+        "restartShort": "Reiniciar",
+        "restartNow": "Reiniciar agora",
+        "later": "Instalar quando estiver inativo",
+        "whenBack": "Atualizar quando ligar",
+        "retryAll": "Tentar tudo de novo",
+        "reconnect": "Tentar ligar de novo",
+        "continue": "Ignorar e continuar",
+        "skipFailed": "Ignorar por agora",
+        "cancel": "Cancelar",
+        "stop": "Parar",
+        "releaseNotes": "Novidades"
+      },
+      "row": {
+        "done": "Atualizado",
+        "first": "Vai primeiro",
+        "next": "Vai a seguir",
+        "skipped": "Ignorado desta vez",
+        "selfLast": "Por último, com aviso antes de reiniciar",
+        "selfReady": "Transferido, pronto para reiniciar",
+        "selfScheduled": "Reinicia e atualiza quando estiver inativo"
+      },
+      "away": {
+        "label_one": "{{count}} computador sem ligação agora",
+        "label_many": "{{count}} computadores sem ligação agora",
+        "label_other": "{{count}} computadores sem ligação agora",
+        "later": "Será atualizado quando ligar"
+      },
+      "note": {
+        "order": "Um computador é atualizado primeiro, e os restantes seguem depois de ele voltar a ligar. Se algum estiver ocupado ou em utilização, a atualização espera que fique inativo.",
+        "single": "Se estiver ocupado ou em utilização, a atualização espera que fique inativo.",
+        "leave": "Pode sair desta página. A atualização continua enquanto o Cindy estiver aberto neste computador.",
+        "phones": "Telemóveis e tablets não entram nesta contagem. Neles, o Cindy atualiza-se sozinho."
+      },
+      "halted": {
+        "title": "«{{name}}» não voltou a ligar, por isso os restantes estão em espera",
+        "titleSeveral_one": "{{count}} computador não voltou a ligar, por isso os restantes estão em espera",
+        "titleSeveral_many": "{{count}} computadores não voltaram a ligar, por isso os restantes estão em espera",
+        "titleSeveral_other": "{{count}} computadores não voltaram a ligar, por isso os restantes estão em espera",
+        "body": "Pode estar apenas a demorar a reiniciar, ou haver uma permissão do sistema a confirmar nesse computador. Os outros computadores não são afetados."
+      },
+      "last": {
+        "title": "Só falta este computador",
+        "body": "Reinicie o Cindy para concluir. As tarefas de conversa continuam depois. Os comandos em segundo plano são interrompidos.",
+        "bodyDownloaded": "A atualização já foi transferida. Reinicie o Cindy para concluir. As tarefas de conversa continuam depois. Os comandos em segundo plano são interrompidos."
+      },
+      "confirm": {
+        "title": "Atualizar «{{name}}» para {{version}} agora?",
+        "you": "Está a utilizá-lo remotamente. O reinício vai cortar a sua ligação.",
+        "peer": "«{{name}}» está a utilizá-lo remotamente. O reinício vai cortar essa ligação.",
+        "peers_one": "{{count}} dispositivo está a utilizá-lo remotamente. O reinício vai cortar essa ligação.",
+        "peers_many": "{{count}} dispositivos estão a utilizá-lo remotamente. O reinício vai cortar essas ligações.",
+        "peers_other": "{{count}} dispositivos estão a utilizá-lo remotamente. O reinício vai cortar essas ligações.",
+        "recent": "Alguém utilizou esse computador nos últimos 10 minutos.",
+        "unknown": "Não é possível saber se alguém está a utilizar esse computador.",
+        "password": "A atualização pede a palavra-passe do sistema nesse computador."
+      },
+      "now": {
+        "downloading": "{{name}} está a transferir",
+        "relaunching": "{{name}} está a reiniciar o Cindy",
+        "updating": "{{name}} está a atualizar",
+        "reconnecting": "{{name}} está a ligar novamente",
+        "self": {
+          "downloading": "Este computador está a transferir",
+          "relaunching": "A reiniciar o Cindy neste computador"
+        }
+      },
+      "step": {
+        "downloading": "A transferir",
+        "relaunching": "A reiniciar o Cindy",
+        "updating": "A atualizar",
+        "reconnecting": "A ligar novamente"
+      },
+      "wait": {
+        "tasks_one": "A aguardar que {{count}} tarefa termine",
+        "tasks_many": "A aguardar que {{count}} tarefas terminem",
+        "tasks_other": "A aguardar que {{count}} tarefas terminem",
+        "busy": "A aguardar que termine",
+        "you": "A aguardar que deixe de o utilizar",
+        "peer": "A aguardar que {{name}} deixe de o utilizar",
+        "peers_one": "A aguardar que {{count}} dispositivo deixe de o utilizar",
+        "peers_many": "A aguardar que {{count}} dispositivos deixem de o utilizar",
+        "peers_other": "A aguardar que {{count}} dispositivos deixem de o utilizar",
+        "here": "A aguardar que deixe de utilizar este computador",
+        "remote": "A aguardar que ninguém o esteja a utilizar",
+        "person": "A aguardar que ninguém o esteja a utilizar",
+        "unknown": "Não é possível saber se está em utilização",
+        "queued": "Na fila"
+      },
+      "failed": {
+        "lost": "Sem ligação após a atualização",
+        "download": "Transferência interrompida, continua na versão anterior",
+        "unchanged": "Não foi instalada, continua na versão anterior",
+        "same": "Continua na versão anterior após reiniciar. Pode ser preciso confirmar uma permissão do sistema nesse computador",
+        "rollback": "A nova versão não arrancou, e a anterior foi reposta",
+        "check": "Nova versão não encontrada. Pode ser um problema de rede desse computador"
+      },
+      "blocked": {
+        "peer-off": "O controlo remoto não é permitido",
+        "peer-revoked": "O acesso deste computador foi removido",
+        "identity": "Não foi possível verificar a identidade",
+        "control-off": "Desativou o controlo deste dispositivo",
+        "service": "É um serviço em segundo plano. Atualize-o com um comando nesse computador",
+        "password": "A atualização pede a palavra-passe do sistema nesse computador",
+        "unsupported": "Demasiado antigo. Atualize-o uma vez nesse computador",
+        "cloud-outdated": "O serviço em segundo plano é demasiado antigo. Reinstale o sistema na web para atualizar"
+      },
+      "auto": {
+        "title": "Atualizações automáticas",
+        "self": "Instalar atualizações durante a inatividade",
+        "all": "Atualizar todos os computadores quando estiverem inativos",
+        "allHint": "Instala sozinho quando não há tarefas em execução e ninguém utilizou o computador durante 10 minutos.",
+        "allHintCloud": "Instala sozinho quando não há tarefas em execução e ninguém utilizou o computador durante 10 minutos. Não inclui computadores na nuvem.",
+        "rule": "Instala quando não há tarefas em execução e ninguém o utilizou durante 10 minutos",
+        "on": "Quando estiver inativo",
+        "off": "Desativadas",
+        "someOn_one": "Ativadas em {{count}} computador",
+        "someOn_many": "Ativadas em {{count}} computadores",
+        "someOn_other": "Ativadas em {{count}} computadores",
+        "mixedWindow": "Horários diferentes",
+        "deviceTimeZone": "Na hora desse computador ({{timeZone}})",
+        "deviceTime": "Na hora desse computador"
+      },
+      "toast": {
+        "view": "Ver",
+        "halted": "«{{name}}» não voltou a ligar, por isso os restantes estão em espera",
+        "failed_one": "{{count}} computador não foi atualizado",
+        "failed_many": "{{count}} computadores não foram atualizados",
+        "failed_other": "{{count}} computadores não foram atualizados",
+        "last": "Os seus outros computadores estão atualizados. Só falta este",
+        "done": "Todos os computadores estão atualizados",
+        "updated": "«{{name}}» foi atualizado para {{version}}",
+        "updatedLatest": "«{{name}}» foi atualizado para a versão mais recente"
+      }
     }
   },
   "accountDeletion": {
@@ -13909,6 +14546,14 @@
         "unified": "Unificado",
         "split": "Dividido"
       },
+      "addComment": "Adicionar comentário",
+      "removeComment": "Eliminar comentário",
+      "oldSide": "Anterior",
+      "newSide": "Novo",
+      "requestChanges": "Altere o código de acordo com os comentários seguintes.",
+      "commentFailed": "Falha ao enviar. Verifique a tarefa e tente novamente.",
+      "clearComments": "Limpar após enviar",
+      "sendComments": "Enviar comentários",
       "noNewlineAtEof": "\\ Sem nova linha no fim do ficheiro",
       "commitMenu": {
         "loading": "A carregar commits…",
@@ -14615,6 +15260,7 @@
       "doneCount_one": "{{count}} concluído",
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
+      "silentTasks": "Tarefas silenciosas",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -15345,7 +15991,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite responder sem ferramentas. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele, ou alterar as permissões para os membros do grupo."
         }
       },
       "settings": {
@@ -19120,6 +19767,7 @@
         "overflowDescriptionRemote": "Esta tarefa remota já utiliza {{used}} / {{total}} do contexto do modelo mais pequeno (cerca de {{pct}}%), pelo que Cindy não pode mudar em segurança. Mantenha o modelo atual ou inicie uma nova tarefa antes de escolher este modelo."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Manter o modelo atual",
         "engineNotReady": "Motor alterado, mas o novo motor não arrancou; voltará a tentar quando enviar uma mensagem",
         "waitingForCompaction": "A aguardar o fim da compactação do contexto para mudar de modelo…",
         "failed": "Falha ao alterar o motor; alteração não aplicada",
@@ -20911,6 +21559,11 @@
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
+    },
+    "draftFrame": {
+      "defaultTitle": "Rascunho",
+      "copy": "Copiar",
+      "copied": "Copiado"
     },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",
@@ -25889,6 +26542,8 @@
         "saveChanges": "Guardar alterações",
         "saving": "A guardar…",
         "saved": "Guardado",
+        "openSession": "Ir para a tarefa",
+        "openSessionAria": "Ir para a tarefa de {{name}}",
         "saveAndContinue": "Guardar e continuar",
         "editingMember": "A editar {{name}}",
         "remainingChanges": "Algumas alterações foram guardadas. Tente guardar as restantes novamente.",
@@ -28504,6 +29159,7 @@
       "SETUP_TRANSFER_BUSY": "O outro computador está a tratar outro pedido. Tente novamente daqui a pouco",
       "SETUP_TRANSFER_INVALID": "Não foi possível ler a resposta do outro computador",
       "SETUP_SOURCE_OUTDATED": "Atualize o Cindy no outro computador para copiar isto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este computador não conseguiu ligar-se. Verifique a ligação deste computador e tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "O outro computador não está a responder",
       "SSH_AUTHORIZE_FAILED": "O outro computador não conseguiu adicionar a nova chave a este servidor",
       "SSH_KEYGEN_FAILED": "Este computador não conseguiu criar uma chave SSH (é necessário o ssh-keygen)",
@@ -30393,5 +31049,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Fechar",
+    "message": "A janela foi recuperada automaticamente depois de ficar sem memória. As tarefas em curso foram mantidas.",
+    "return": "Voltar à tarefa original"
   }
 }

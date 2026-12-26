@@ -4534,7 +4534,13 @@
         "downloadError": {
           "incomplete": "モデルのリポジトリに一部の分割ファイルがありません。別のバージョンまたはモデルを選択してください。",
           "checksum": "ダウンロードしたモデルファイルの検証に失敗しました。もう一度お試しください。繰り返し失敗する場合は、別のバージョンを選択してください。",
-          "unavailable": "このモデルのファイル情報を取得できませんでした。しばらくしてからもう一度試すか、別のモデルを選択してください。"
+          "unavailable": "このモデルのファイル情報を取得できませんでした。しばらくしてからもう一度試すか、別のモデルを選択してください。",
+          "network": "Hugging Face に接続できません。ネットワークまたはプロキシ設定を確認してから再試行してください。",
+          "timeout": "Hugging Face への接続がタイムアウトしました。ネットワークまたはプロキシ設定を確認してから再試行してください。",
+          "forbidden": "このモデルは Hugging Face の認可が必要か、ダウンロードが制限されています。別のモデルを選択してください。",
+          "notFound": "モデルファイルが存在しないか、削除されています。別のモデルを選択してください。",
+          "blocked": "ダウンロード先がセキュリティポリシーによりブロックされました。ネットワークまたはプロキシ設定を確認してから再試行してください。",
+          "size": "モデルファイルのサイズがカタログ情報と一致しません。別のモデルを選択するか、しばらくしてから再試行してください。"
         },
         "progress": {
           "install": "llama.cpp をインストール中…",
@@ -5984,6 +5990,10 @@
         "reset": "デフォルトに戻す",
         "unavailable": "選択したディレクトリにアクセスできません。新しい会話では一時的に Cindy 管理のディレクトリを使用します。"
       },
+      "syncDesktopReplies": {
+        "title": "PC 側の返信を WeChat に同期",
+        "hint": "オンにすると、連携済みの個人 WeChat 会話で PC から開始したターンの最終返信も、対応する WeChat 連絡先へ送信されます。進捗、ツール呼び出し、エラーは同期されません。"
+      },
       "unbind": {
         "title": "個人 WeChat の連携を解除しますか？",
         "description": "連携を解除するとメッセージ送受信を停止し、ローカルの WeChat 認証情報と未完了の作業を削除します。既存の Cindy タスク、履歴、保存済み添付ファイルは残ります。",
@@ -5997,7 +6007,8 @@
         "unbindFailed": "連携解除に失敗しました。しばらくしてからもう一度お試しください。",
         "workingDirSaved": "WeChat の新しい会話の作業ディレクトリを更新しました",
         "workingDirReset": "WeChat の新しい会話はデフォルトディレクトリを使用します",
-        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。"
+        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。",
+        "syncDesktopRepliesFailed": "PC 側の返信同期を更新できませんでした。もう一度お試しください。"
       },
       "companion": {
         "assigned": "連携した仲間が返信します",
@@ -6935,6 +6946,19 @@
       "toggleAria": "次のメッセージの入力候補を切り替え"
     },
     "collaboration": {
+      "rotation": {
+        "title": "仲間のメインチャット更新",
+        "hint": "待機後にモデルのコンテキストを更新します。強制上限では待機しません。トークンは空欄で無効です。",
+        "softMessages": "メッセージ数",
+        "hardMessages": "強制上限（件）",
+        "softBytes": "バイト数",
+        "hardBytes": "強制上限（バイト）",
+        "idleMinutes": "待機時間（分）",
+        "intervalMinutes": "確認間隔（分）",
+        "contextTokens": "現在のコンテキスト（トークン）",
+        "invalid": "正の整数を入力してください。強制上限は通常以上、確認間隔は35791分以内です。",
+        "reset": "更新設定をリセット"
+      },
       "loading": "協同設定を読み込み中…",
       "title": "協同",
       "remoteWorkerModel": "リモート Worker の既定のモデル",
@@ -7221,7 +7245,7 @@
         "description": "Agent が ADB 経由で接続済みの Android デバイスを確認し、操作できます",
         "toggleAria": "Android 自動操作を切り替える",
         "refresh": "再確認",
-        "toggleHint": "このパソコン全体に適用され、新しく開始する Agent セッションでのみ有効です。",
+        "toggleHint": "このパソコン全体に適用されます。新規の Agent セッションは現在の設定を使用し、対応エンジンの実行中セッションにもアイドル時または次のターンで変更が自動同期されます。",
         "status": {
           "checking": "ADB の状態を確認しています…",
           "disabled": "Android 自動操作はオフです。オンにすると ADB とデバイスを検出します。",
@@ -7359,7 +7383,7 @@
           "windowsHint": "Windows では追加のシステム権限は不要です。Agent が作業している間は、対象アプリを現在のアクティブなデスクトップ上で表示したままにしてください。",
           "linuxHint": "Linux では macOS の TCC 権限は使いません。現在のデスクトップセッションでウィンドウ取得と入力自動化が許可されていることを確認してください。"
         },
-        "toggleHint": "この切り替えは、以降に開始した Agent セッションにのみ反映されます。実行中のセッションには影響しません。",
+        "toggleHint": "新規の Agent セッションは現在の設定を使用し、対応エンジンの実行中セッションにもアイドル時または次のターンで変更が自動同期されます。自動更新に対応していないセッションは、新しいセッションを開始してください。",
         "noProjectHint": "プロジェクトのタスクから「設定」を開くと、そのプロジェクトのコンピュータ直接操作を切り替えられます。",
         "update": {
           "available": "新しいバージョン v{{version}} が利用可能です。更新後、システム権限の再許可が必要になる場合があります。",
@@ -10695,7 +10719,6 @@
         "debugTitle": "Cindy のデバッグ ID を確認",
         "debugDescription": "インストール後、この開発用コピーは以下のドメインにリクエストを送るとき、現在の個人 ID で発行されたデバッグ用トークンを添付します。今ビルドしたプラグインであることを確認してください。確認しなくてもインストールは行われますが、デバッグ ID は使用されません。",
         "debugHostsLabel": "デバッグ用トークンを受け取るドメイン",
-        "typedIdLabel": "確認するにはプラグイン id <strong>{{id}}</strong> を入力",
         "confirm": "インストールしてテストを許可",
         "cancel": "キャンセル",
         "debugConfirm": "インストールしてデバッグ ID を使用",
@@ -12435,21 +12458,7 @@
       "view": "デバイスを表示"
     },
     "statusModal": {
-      "title": "ステータス",
       "description": "オンライン／オフラインのデバイス、接続トポロジ、最近のアクティビティと権限を管理します。",
-      "nav": {
-        "devices": "デバイス",
-        "topology": "トポロジ",
-        "topologyLive": "リアルタイム",
-        "activity": "アクティビティ",
-        "thisDevice": "このデバイス",
-        "thisDeviceOn": "オン",
-        "thisDeviceOff": "オフ"
-      },
-      "e2eeBadge": "Agent-Net E2E暗号化",
-      "selfBadge": "このデバイス · {{name}}",
-      "advancedSettings": "ネットワークと SSH 設定",
-      "connectNewDevice": "デバイスを接続",
       "noOnlinePeers": "現在オンラインの他のデバイスはありません。",
       "offlineGroup": "オフライン",
       "collapseOffline": "オフラインデバイスを折りたたむ",
@@ -12471,14 +12480,6 @@
         "permissions": "アクセス権限",
         "viewingThisMac": "このコンピュータのタスクを閲覧中",
         "executingThisMac": "このコンピュータでタスクを実行中"
-      },
-      "thisDeviceTitle": "このデバイスの設定",
-      "thisDeviceDisabledHint": "上のリモート操作の許可をオンにすると、リモートデスクトップや SSH アクセスを設定できます。",
-      "selfStrip": {
-        "allowControlShort": "操作を許可",
-        "configure": "詳細設定",
-        "openAria": "このデバイスの詳細設定（リモートデスクトップ、SSH、接続ルート）を開く",
-        "controlOff": "操作オフ"
       }
     },
     "iconEditor": {
@@ -12534,6 +12535,578 @@
         "handheld": "ハンドヘルド"
       },
       "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
+    }
+  },
+  "statusDevices": {
+    "factSeparator": "、",
+    "nameLabel": "デバイス名",
+    "action": {
+      "goEnable": "設定を開く",
+      "goLook": "見る",
+      "goUpdate": "更新へ進む",
+      "openConsole": "管理ページを開く",
+      "openTerminal": "ターミナルを開く",
+      "tryAgain": "再試行",
+      "turnOn": "オンにする"
+    },
+    "add": {
+      "label": "デバイスを追加",
+      "device": "スマートフォンまたはパソコン",
+      "deviceNote": "同じアカウントでログインすると表示されます",
+      "cloud": "クラウドホスト",
+      "cloudNote": "準備ができると一覧に自動で表示されます"
+    },
+    "group": {
+      "attention": "対応が必要",
+      "active": "使用中",
+      "online": "オンライン",
+      "offline": "オフライン"
+    },
+    "list": {
+      "back": "すべてのデバイス",
+      "search": "デバイスを検索",
+      "loading": "デバイスを読み込んでいます",
+      "signIn": "ログイン",
+      "signedOut": "ログインすると、ほかのデバイスが表示されます",
+      "failed": "デバイスの一覧を取得できませんでした",
+      "stale": "この一覧は最新ではない可能性があります",
+      "notFound": "「{{query}}」という名前のデバイスはありません"
+    },
+    "start": {
+      "phone": {
+        "title": "スマートフォンからこのパソコンを操作",
+        "body": "スキャンして Cindy をインストールし、同じアカウントでログインします",
+        "action": "QR コードを表示"
+      },
+      "computer": {
+        "title": "別のパソコンを接続",
+        "body": "そのパソコンに Cindy をインストールし、同じアカウントでログインすると、一覧に自動で表示されます",
+        "action": "ダウンロードリンクをコピー"
+      },
+      "cloud": {
+        "title": "クラウドホストを用意",
+        "body": "このパソコンの電源を切っても、タスクは続きます",
+        "action": "用意する"
+      }
+    },
+    "device": {
+      "tasks_other": "タスク {{count}} 件",
+      "tasksRunning_other": "タスク {{count}} 件を実行中",
+      "action": {
+        "wake": "スリープ解除"
+      },
+      "section": {
+        "now": "現在",
+        "cost": "コスト",
+        "access": "権限",
+        "link": "接続",
+        "about": "情報"
+      },
+      "status": {
+        "offline": "オフライン",
+        "offlineSince": "オフライン、最終オンライン {{time}}",
+        "waking": "スリープ解除の信号を送信しています",
+        "waiting": "信号を送信しました。オンラインになるのを待っています",
+        "reconnecting": "再接続しています",
+        "relaunching": "Cindy を再起動しています。すぐに戻ります",
+        "updating": "更新しています。通常 1～2 分かかります",
+        "identity": "接続をブロックしました",
+        "unresponsive": "応答がありません"
+      },
+      "line": {
+        "reconnecting": "再接続しています…",
+        "identity": "端末の確認ができませんでした",
+        "unresponsive": "応答なし、再試行しています"
+      },
+      "here": {
+        "using": "このパソコンを使用中",
+        "viewing": "このパソコンを表示中",
+        "executing": "ここでタスクを実行中"
+      },
+      "session": {
+        "youControl": "あなたが操作中",
+        "youView": "あなたが表示中",
+        "peerControls": "{{name}} が操作中",
+        "peerViews": "{{name}} が表示中",
+        "youAndOthers_other": "あなたとほか {{count}} 台が使用中",
+        "several_other": "{{count}} 台が使用中"
+      },
+      "hint": {
+        "updating": "更新中…",
+        "updateFailed": "更新できませんでした",
+        "peerRevoked": "アクセス権が取り消されました",
+        "peerOff": "操作が許可されていません",
+        "controlOff": "操作はオフです",
+        "connecting": "接続中…",
+        "slow": "遅延が大きい",
+        "wakeFailed": "スリープ解除できませんでした"
+      },
+      "now": {
+        "oldVersion": "そのパソコンの Cindy を更新すると、ここにタスク数が表示されます"
+      },
+      "access": {
+        "out": "このパソコンから操作できる",
+        "in": "このパソコンを操作できる",
+        "wake": "このパソコンのスリープを解除できる",
+        "wakeHint": "このパソコンがスリープ中のとき、同じネットワークから信号を代わりに送ります",
+        "desktopOff": "そのパソコンのリモートデスクトップはオフです",
+        "selfOff": "このパソコンは、ほかのデバイスからの操作をまだ許可していません"
+      },
+      "callout": {
+        "cloud-blocked": {
+          "title": "Web での対応が必要です",
+          "body": "Web で理由を確認してください。解決すると自動で復旧します。"
+        },
+        "cloud-lost": {
+          "title": "クラウドホストは起動していますが、Cindy から接続できません",
+          "body": "ログインの期限が切れた可能性があります。タスクとファイルは残っています。再接続には通常 1～5 分かかります。"
+        },
+        "cloud-failed": {
+          "title": "前回の起動または停止が完了しませんでした"
+        },
+        "identity": {
+          "title": "端末の確認ができませんでした",
+          "body": "そのパソコンの「ステータスとデバイス」で「再参加」を選んでください。解決しない場合は、そのパソコンの Cindy を終了し、オフラインになったらここで削除してから、もう一度参加させてください。"
+        },
+        "unresponsive": {
+          "title": "自動で再試行しています。待つ必要はありません",
+          "body": "ずっと接続できない場合は、そのパソコンで Cindy が固まっていないか確認してください。"
+        },
+        "update-lost": {
+          "title": "更新後、まだ再接続していません",
+          "body": "再起動に時間がかかっているだけか、そのパソコンでシステムの権限確認が必要な可能性があります。"
+        },
+        "wake-failed": {
+          "title": "1 分待ちましたが、まだオンラインになりません",
+          "body": "電源が切れているか、Wake-on-LAN がオフか、Cindy が起動時に開かない設定の可能性があります。"
+        },
+        "wake-outdated": {
+          "title": "先に「{{name}}」を更新すると、スリープを解除できます",
+          "body": "信号は同じネットワークのパソコンが代わりに送りますが、そのパソコンの Cindy が古すぎます。"
+        },
+        "wake-outdated-several": {
+          "title": "先に同じネットワークのパソコンを更新してください",
+          "body": "信号はそれらのパソコンが代わりに送りますが、Cindy が古すぎます。"
+        },
+        "wake-none": {
+          "title": "今はスリープを解除できるパソコンがありません",
+          "body": "信号を送るには、同じネットワークに Cindy を開いているパソコンが必要です。"
+        },
+        "peer-revoked": {
+          "title": "このパソコンのアクセス権が取り消されました",
+          "body": "もう一度操作するには、そのパソコンで許可し直してください。"
+        },
+        "peer-off": {
+          "title": "リモート操作が許可されていません",
+          "body": "そのパソコンの「ステータスとデバイス」で「自分のほかのデバイスにこのパソコンの操作を許可」をオンにしてください。"
+        },
+        "control-off": {
+          "title": "このデバイスの操作をオフにしています",
+          "body": "オンにすると、リモートデスクトップ、ターミナル、リモート設定を使えます。"
+        }
+      }
+    },
+    "cloud": {
+      "status": {
+        "stopped": "停止中",
+        "starting": "起動しています。通常 1～2 分でオンラインになります",
+        "stopping": "停止しています",
+        "rebooting": "再起動しています。完了すると自動でオンラインになります",
+        "preparing": "準備しています。完了すると自動でオンラインになります",
+        "reinstalling": "OS を再インストールしています",
+        "reconnecting": "再接続しています。通常 1～5 分かかります",
+        "deleting": "削除しています",
+        "unknown": "状態を確認できません",
+        "blocked": "現在利用できません",
+        "lost": "未接続",
+        "failed": "停止中"
+      },
+      "hint": {
+        "stopped": "停止中",
+        "starting": "起動中…",
+        "stopping": "停止処理中…",
+        "rebooting": "再起動中…",
+        "preparing": "準備中…",
+        "reinstalling": "OS 再インストール中…",
+        "reconnecting": "再接続中…",
+        "deleting": "削除中…",
+        "unknown": "状態不明"
+      },
+      "line": {
+        "blocked": "Web での対応が必要です",
+        "lost": "起動中ですが接続できません",
+        "failed": "前回の起動または停止に失敗しました"
+      }
+    },
+    "link": {
+      "viaRelay": "中継経由",
+      "connecting": "接続を確立しています",
+      "none": "まだ接続していません",
+      "ssh": "SSH ログイン",
+      "sshRestore": "追加し直す",
+      "route": {
+        "auto": "自動",
+        "autoNote": "速い経路を使い、差が小さいときは直接を優先",
+        "direct": "直接のみ",
+        "relay": "中継のみ"
+      }
+    },
+    "network": {
+      "title": "ネットワーク",
+      "relay": "中継",
+      "traffic": "通信量",
+      "moreSettings": "その他のネットワークと SSH の設定",
+      "row": {
+        "down": "中継に接続できません",
+        "requests_other": "参加リクエスト {{count}} 件"
+      },
+      "status": {
+        "encrypted": "可能なら直接、それ以外は「{{relay}}」経由。常にエンドツーエンド暗号化",
+        "mixed_other": "可能なら直接、それ以外は「{{relay}}」経由。{{count}} 台はエンドツーエンド暗号化されていません",
+        "relayOnly": "すべて「{{relay}}」経由。エンドツーエンド暗号化なし",
+        "down": "中継に接続できません。再接続しています"
+      },
+      "section": {
+        "graph": "現在の経路",
+        "advanced": "詳細設定",
+        "recent": "最近のオンライン・オフライン"
+      },
+      "graph": {
+        "identity": "ブロック済み",
+        "unresponsive": "応答なし",
+        "connecting": "接続中…",
+        "unlinked": "未接続"
+      },
+      "protocol": {
+        "label": "接続プロトコル",
+        "agentNet": "エンドツーエンド暗号化。直接つながると高速",
+        "deviceLink": "古いデバイスにも対応。常に中継経由で、エンドツーエンド暗号化なし",
+        "others": "ほかのパソコンの接続プロトコル"
+      }
+    },
+    "self": {
+      "signedOut": "ログインしていません",
+      "connected": "このパソコン、接続済み",
+      "allowed": "ほかのデバイスから操作できます",
+      "notAllowed": "ほかのデバイスから操作できません",
+      "permissionGap": "リモートデスクトップの権限が不足",
+      "visitors_other": "{{count}} 台が使用中",
+      "allUpdates": "すべてのパソコンの更新",
+      "power": "スリープ、再起動、シャットダウン",
+      "visitor": {
+        "using": "{{name}} が使用中",
+        "viewing": "{{name}} が表示中",
+        "executing": "{{name}} がタスクを実行中"
+      },
+      "signIn": {
+        "title": "ログインすると、デバイスがここに表示されます",
+        "body": "同じアカウントのスマートフォンとパソコンは、互いに表示・操作できます。"
+      },
+      "section": {
+        "control": "リモート操作",
+        "visitors": "このパソコンを使用中",
+        "update": "更新"
+      },
+      "control": {
+        "allow": "自分のほかのデバイスにこのパソコンの操作を許可",
+        "on": "同じアカウントのデバイスは毎回の確認が不要です。操作されているときはここに表示され、いつでも切断できます。",
+        "off": "オフのとき、ほかのデバイスにはオンラインであることだけが表示されます。"
+      },
+      "desktop": {
+        "missing": "必要なシステムの権限：{{permissions}}"
+      },
+      "lock": {
+        "ready": "画面ロック中も操作できます。Cindy の再起動後は許可し直しが必要です",
+        "missing": "画面ロック中は操作できません。管理者の許可が必要です",
+        "stopped": "ロック画面の操作が動作していないため、画面ロック中は操作できません",
+        "mismatch": "更新後に許可し直すと、画面ロック中も操作できます",
+        "refused": "ロック画面の操作が応答しないため、画面ロック中は操作できません",
+        "installRequired": "コンポーネントが不足しているため、画面ロック中は操作できません",
+        "unavailable": "画面ロック中に操作できるか確認できません",
+        "action": {
+          "prepare": "準備する",
+          "authorize": "許可する",
+          "reauthorize": "許可し直す"
+        }
+      },
+      "ssh": {
+        "command": "ほかのデバイスのターミナルで {{command}} を実行",
+        "allowed_other": "{{count}} 台がログインできます",
+        "addedAt": "{{time}} に追加",
+        "howToStart": "起動方法を見る",
+        "blocked": {
+          "REMOTE_LOGIN_OFF": "macOS の「リモートログイン」がオフのため、ほかのデバイスから接続できません",
+          "SSHD_UNREACHABLE": "SSH サーバーが動作していないため、ほかのデバイスから接続できません",
+          "AUTHORIZED_KEYS_UNSUPPORTED": "Cindy は ~/.ssh/authorized_keys を変更できません。リンクになっていないか、大きすぎないか、壊れていないか確認してください"
+        }
+      },
+      "action": {
+        "signInAgain": "ログアウトしてログインし直す",
+        "updateCindy": "Cindy を更新",
+        "newIdentity": "このパソコンに新しいデバイス ID を割り当てる"
+      },
+      "issue": {
+        "removed": {
+          "state": "このパソコン、未接続",
+          "line": "アカウントから削除されました",
+          "title": "このパソコンはアカウントから削除されました",
+          "body": "再参加すると引き続き使えます。タスクとファイルは残っています。",
+          "bodySignOut": "このパソコンでログアウトし、もう一度ログインすると復旧します。"
+        },
+        "auth": {
+          "state": "このパソコン、未接続",
+          "line": "ログインの期限切れ",
+          "title": "ログインの期限が切れました",
+          "body": "ログインし直すと自動で接続します。今はほかのデバイスからこのパソコンが見えません。"
+        },
+        "limit": {
+          "state": "このパソコン、未接続",
+          "line": "接続デバイスが多すぎます",
+          "title": "アカウントに接続できるデバイス数の上限に達しました",
+          "body": "使っていないデバイスで Cindy を終了すると、このパソコンは自動で接続します。"
+        },
+        "version": {
+          "state": "このパソコン、未接続",
+          "line": "Cindy の更新が必要です",
+          "title": "Cindy のバージョンが古く、ほかのデバイスに接続できません",
+          "body": "このパソコンの Cindy を更新すると復旧します。"
+        },
+        "twin": {
+          "state": "このパソコン、接続が不安定",
+          "line": "「{{name}}」とデバイス ID が同じです",
+          "title": "このパソコンと「{{name}}」が同じものと認識されています",
+          "body": "互いに接続を切り合い、ログアウトされることもあります。どちらか一方に新しいデバイス ID を割り当てると解決します。"
+        },
+        "replaced": {
+          "state": "このパソコン、切断済み",
+          "line": "別の Cindy が接続を引き継ぎました",
+          "title": "別の Cindy が接続を引き継ぎました",
+          "body": "このパソコンか、同じものと認識されている別のパソコンにあります。そちらを終了すると復旧します。"
+        },
+        "unstable": {
+          "state": "このパソコン、接続が不安定",
+          "line": "接続が何度も切れています",
+          "title": "接続が切れては再接続を繰り返しています",
+          "body": "まずネットワークを確認してください。続く場合は Cindy を再起動してください。"
+        },
+        "relay-down": {
+          "state": "このパソコン、直接接続のみ",
+          "line": "中継に接続できず、再接続しています",
+          "title": "中継に接続できません。再接続しています",
+          "body": "直接つながっているパソコンは引き続き使えます。ほかのデバイスは中継の復旧をお待ちください。"
+        },
+        "standby": {
+          "state": "このパソコン、未接続",
+          "line": "別の Cindy が接続を使用中",
+          "title": "このパソコンの別の Cindy がリモート接続を使用しています",
+          "body": "そちらを終了すると、こちらが自動で引き継ぎます。"
+        },
+        "connecting": {
+          "state": "このパソコン、接続中…",
+          "line": "接続中…"
+        },
+        "stopped": {
+          "state": "このパソコン、未接続",
+          "line": "未接続",
+          "title": "このパソコンはほかのデバイスに接続していません",
+          "body": "まずネットワークを確認してください。続く場合は Cindy を再起動してください。"
+        }
+      }
+    },
+    "version": {
+      "updateTo": "{{version}} に更新",
+      "restartTo": "再起動して {{version}} に更新",
+      "willUpdateTo": "{{version}} に更新します",
+      "scheduledTo": "アイドル時に {{version}} へ更新します",
+      "scheduledBy": "「{{name}}」がアイドル時の {{version}} への更新を予約しました",
+      "restartsAfterDownload": "ダウンロード後に自動で再起動し、接続が少しの間切れます",
+      "checking": "更新を確認しています",
+      "latest": "最新です",
+      "unknown": "更新を確認できません",
+      "later": "接続したら更新",
+      "development": "開発版はリモートで更新できません",
+      "unsupported": "バージョンが古く、リモートで更新できません",
+      "service": "バックグラウンドサービス",
+      "serviceHint": "そのパソコンのパッケージマネージャーで更新してください",
+      "note": {
+        "scheduled": "アイドル時の更新を予約済み",
+        "password": "更新時に、そのパソコンでシステムのパスワード入力が必要です"
+      }
+    },
+    "update": {
+      "title": "更新",
+      "section": {
+        "now": "今回の更新",
+        "blocked": "あなたの対応が必要",
+        "auto": "今後"
+      },
+      "strip": {
+        "ready_other": "{{count}} 台を更新できます",
+        "readySelf": "このパソコンを更新できます",
+        "running": "更新中 {{done}}/{{total}}",
+        "runningOne": "更新中",
+        "starting": "まもなく開始",
+        "waiting": "パソコンの空きを待っています",
+        "updated_other": "{{count}} 台を更新済み",
+        "busy_other": "あと {{count}} 台が作業中",
+        "busyAndFailed": "作業中 {{busy}} 台、失敗 {{failed}} 台",
+        "halted": "更新を中断しました",
+        "lost": "{{name}} が戻ってきません",
+        "lostSeveral_other": "{{count}} 台が戻ってきません",
+        "failed_other": "{{count}} 台を更新できませんでした",
+        "last": "残りはこのパソコンだけ",
+        "lastLine": "Cindy を再起動すると完了",
+        "done": "すべて更新しました",
+        "doneSome_other": "{{count}} 台を更新済み",
+        "awayLater_other": "ほか {{count}} 台は接続後に更新",
+        "current": "すべて {{version}}"
+      },
+      "status": {
+        "ready_other": "{{count}} 台のパソコンを更新できます",
+        "readyTo_other": "{{count}} 台のパソコンを {{version}} に更新できます",
+        "readySelf": "このパソコンを {{version}} に更新できます",
+        "running": "更新中、{{total}} 台中 {{done}} 台完了",
+        "runningOne": "更新中",
+        "waiting_other": "{{count}} 台の空きを待っています",
+        "waitingAfter_other": "{{done}} 台を更新済み、{{count}} 台の空きを待っています",
+        "waitingAndFailed_other": "{{count}} 台の空きを待っています、{{failed}} 台は失敗",
+        "halted_other": "中断しました。残り {{count}} 台は未着手です",
+        "failed_other": "{{count}} 台を更新できませんでした",
+        "failedAfter_other": "{{done}} 台を更新済み、{{count}} 台は失敗",
+        "last": "ほかのパソコンはすべて更新しました",
+        "selfLater": "ほかのパソコンは最新です。このパソコンはアイドル時に更新します",
+        "doneOne": "{{version}} に更新しました",
+        "doneTo_other": "{{count}} 台すべてが最新の {{version}} です",
+        "done_other": "{{count}} 台すべてを更新しました",
+        "checking": "更新を確認しています",
+        "rest": "更新できるものはすべて更新しました",
+        "latest": "すべてのパソコンが最新の {{version}} です",
+        "unknown": "今のところ更新はありません"
+      },
+      "action": {
+        "update": "更新",
+        "all": "すべて更新",
+        "now": "今すぐ更新",
+        "restart": "再起動して更新",
+        "restartShort": "再起動",
+        "restartNow": "今すぐ再起動",
+        "later": "アイドル時にインストール",
+        "whenBack": "接続したら更新",
+        "retryAll": "すべて再試行",
+        "reconnect": "もう一度接続",
+        "continue": "スキップして続行",
+        "skipFailed": "今はスキップ",
+        "cancel": "キャンセル",
+        "stop": "停止",
+        "releaseNotes": "更新内容"
+      },
+      "row": {
+        "done": "更新済み",
+        "first": "最初に更新",
+        "next": "続けて更新",
+        "skipped": "今回は更新しません",
+        "selfLast": "最後に更新。再起動前に確認します",
+        "selfReady": "ダウンロード済み、再起動待ち",
+        "selfScheduled": "アイドル時に再起動して更新します"
+      },
+      "away": {
+        "label_other": "{{count}} 台は今つながりません",
+        "later": "接続後に更新"
+      },
+      "note": {
+        "order": "まず 1 台を更新し、再接続を確認してから残りを更新します。タスクの実行中や使用中のパソコンは、空くまで待ちます。",
+        "single": "タスクの実行中や使用中のときは、空くまで待ちます。",
+        "leave": "このページを離れても、このパソコンで Cindy を開いていれば続きます。",
+        "phones": "スマートフォンとタブレットは Cindy が自分で更新するため、ここには含まれません。"
+      },
+      "halted": {
+        "title": "「{{name}}」が更新後に再接続していないため、残りは保留しています",
+        "titleSeveral_other": "{{count}} 台が更新後に再接続していないため、残りは保留しています",
+        "body": "再起動に時間がかかっているだけか、そのパソコンでシステムの権限確認が必要な可能性があります。ほかのパソコンに影響はありません。"
+      },
+      "last": {
+        "title": "残りはこのパソコンだけです",
+        "body": "Cindy を再起動すると完了します。チャットのタスクは再起動後に続き、バックグラウンドのコマンドは中断されます。",
+        "bodyDownloaded": "更新はダウンロード済みです。Cindy を再起動すると完了します。チャットのタスクは再起動後に続き、バックグラウンドのコマンドは中断されます。"
+      },
+      "confirm": {
+        "title": "「{{name}}」を今すぐ {{version}} に更新しますか？",
+        "you": "あなたがリモートで使用中です。再起動時に切断されます。",
+        "peer": "「{{name}}」がリモートで使用中です。再起動時に切断されます。",
+        "peers_other": "{{count}} 台がリモートで使用中です。再起動時に切断されます。",
+        "recent": "そのパソコンは直近 10 分以内に使われています。",
+        "unknown": "そのパソコンが使用中かどうか確認できません。",
+        "password": "更新時に、そのパソコンでシステムのパスワード入力が必要です。"
+      },
+      "now": {
+        "downloading": "{{name}} でダウンロード中",
+        "relaunching": "{{name}} で Cindy を再起動中",
+        "updating": "{{name}} を更新中",
+        "reconnecting": "{{name}} に再接続中",
+        "self": {
+          "downloading": "このパソコンでダウンロード中",
+          "relaunching": "このパソコンで Cindy を再起動中"
+        }
+      },
+      "step": {
+        "downloading": "ダウンロード中",
+        "relaunching": "Cindy を再起動中",
+        "updating": "更新中",
+        "reconnecting": "再接続中"
+      },
+      "wait": {
+        "tasks_other": "タスク {{count}} 件の完了を待っています",
+        "busy": "作業の完了を待っています",
+        "you": "あなたの使用が終わるのを待っています",
+        "peer": "{{name}} の使用が終わるのを待っています",
+        "peers_other": "{{count}} 台の使用が終わるのを待っています",
+        "here": "このパソコンの使用が終わるのを待っています",
+        "remote": "使う人がいなくなるのを待っています",
+        "person": "使う人がいなくなるのを待っています",
+        "unknown": "使用中かどうか確認できません",
+        "queued": "順番待ち"
+      },
+      "failed": {
+        "lost": "更新後、まだ再接続していません",
+        "download": "ダウンロードが中断し、元のバージョンのままです",
+        "unchanged": "インストールされず、元のバージョンのままです",
+        "same": "再起動後も元のバージョンのままです。そのパソコンでシステムの権限確認が必要な可能性があります",
+        "rollback": "新しいバージョンが起動せず、元のバージョンに戻しました",
+        "check": "新しいバージョンが見つかりません。そのパソコンのネットワークに問題がある可能性があります"
+      },
+      "blocked": {
+        "peer-off": "リモート操作が許可されていません",
+        "peer-revoked": "このパソコンのアクセス権が取り消されました",
+        "identity": "端末の確認ができませんでした",
+        "control-off": "このデバイスの操作をオフにしています",
+        "service": "バックグラウンドサービスのため、そのパソコンでコマンドを使って更新してください",
+        "password": "更新時に、そのパソコンでシステムのパスワード入力が必要です",
+        "unsupported": "バージョンが古いため、一度そのパソコンで更新してください",
+        "cloud-outdated": "バックグラウンドサービスが古すぎます。Web で OS を再インストールすると更新できます"
+      },
+      "auto": {
+        "title": "自動更新",
+        "self": "アイドル時に更新をインストール",
+        "all": "すべてのパソコンをアイドル時に自動更新",
+        "allHint": "タスクがなく、10 分間使われていないときに自動でインストールします。",
+        "allHintCloud": "タスクがなく、10 分間使われていないときに自動でインストールします。クラウドホストは対象外です。",
+        "rule": "タスクがなく、10 分間使われていないときに自動でインストール",
+        "on": "アイドル時に自動更新",
+        "off": "自動更新しない",
+        "someOn_other": "{{count}} 台でオン",
+        "mixedWindow": "それぞれ異なります",
+        "deviceTimeZone": "そのパソコンの時刻（{{timeZone}}）で判断",
+        "deviceTime": "そのパソコンの時刻で判断"
+      },
+      "toast": {
+        "view": "表示",
+        "halted": "「{{name}}」が更新後に再接続していないため、残りは保留しています",
+        "failed_other": "{{count}} 台を更新できませんでした",
+        "last": "ほかのパソコンはすべて更新しました。残りはこのパソコンだけです",
+        "done": "すべてのパソコンを更新しました",
+        "updated": "「{{name}}」を {{version}} に更新しました",
+        "updatedLatest": "「{{name}}」を最新バージョンに更新しました"
+      }
     }
   },
   "accountDeletion": {
@@ -13735,6 +14308,14 @@
         "unified": "統合",
         "split": "分割"
       },
+      "addComment": "コメントを追加",
+      "removeComment": "コメントを削除",
+      "oldSide": "変更前",
+      "newSide": "変更後",
+      "requestChanges": "以下のレビューコメントに沿ってコードを修正してください。",
+      "commentFailed": "送信できませんでした。タスクを確認して再試行してください。",
+      "clearComments": "送信後にクリア",
+      "sendComments": "コメントを送信",
       "noNewlineAtEof": "\\ ファイル末尾に改行がありません",
       "commitMenu": {
         "loading": "コミットを読み込み中…",
@@ -14419,6 +15000,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
+      "silentTasks": "サイレントタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -15141,7 +15723,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} のパソコンでオンラインの Cindy が見つかりません。\nパソコンで Cindy を開いて接続してからもう一度お試しください。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} はこのグループで使うパソコンをまだ選んでいません。\nパソコンを選ぶと、このリクエストが自動で再開されます。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} がこのグループに選んだパソコンがオフラインです。\nそのパソコンの Cindy をオンラインにするか、別のパソコンを選んでください。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはツールを使わない返信に対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えるか、グループメンバーの権限を変更してください。"
         }
       },
       "settings": {
@@ -18853,6 +19436,7 @@
         "overflowDescriptionRemote": "このリモートタスクのコンテキストは、小さいモデルの {{total}} に対して {{used}}（約 {{pct}}%）を使用しているため、安全に切り替えられません。現在のモデルを維持するか、新しいタスクを作成してからこのモデルを選択してください。"
       },
       "agentSwitch": {
+        "keepCurrentModel": "現在のモデルを使い続ける",
         "engineNotReady": "エンジンは切り替わりましたが、新しいエンジンの起動に失敗しました。メッセージ送信時に自動的に再試行されます",
         "waitingForCompaction": "コンテキストの圧縮が終わり次第、モデルの切り替えを予約します…",
         "failed": "エンジンの切り替えに失敗しました(未適用)",
@@ -20626,6 +21210,11 @@
       "openInCurrentWindow": "現在のウィンドウで開く",
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
+    },
+    "draftFrame": {
+      "defaultTitle": "下書き",
+      "copy": "コピー",
+      "copied": "コピー済み"
     },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
@@ -25456,6 +26045,8 @@
         "saveChanges": "変更を保存",
         "saving": "保存中…",
         "saved": "保存済み",
+        "openSession": "タスクへ移動",
+        "openSessionAria": "{{name}} のタスクへ移動",
         "saveAndContinue": "保存して続行",
         "editingMember": "{{name}} を編集中",
         "remainingChanges": "一部の変更を保存しました。残りの変更を再試行してください。",
@@ -28022,6 +28613,7 @@
       "SETUP_TRANSFER_BUSY": "もう一方のパソコンが別の移行リクエストを処理中です。しばらくしてから再試行してください",
       "SETUP_TRANSFER_INVALID": "もう一方のパソコンの応答を読み取れません",
       "SETUP_SOURCE_OUTDATED": "コピーするには、もう一方のパソコンの Cindy を更新してください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "このコンピューターは接続できませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "もう一方のパソコンが応答していません",
       "SSH_AUTHORIZE_FAILED": "もう一方のパソコンが新しいキーをこのサーバーに追加できませんでした",
       "SSH_KEYGEN_FAILED": "このパソコンで SSH キーを作成できませんでした（ssh-keygen が必要です）",
@@ -29860,5 +30452,11 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
+  }
+,
+  "rendererOomRecovery": {
+    "close": "閉じる",
+    "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",
+    "return": "元のタスクに戻る"
   }
 }

@@ -444,7 +444,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   const started = Promise.withResolvers();
   const launches = [];
   const substituteGit = launch => (file, args, ...options) => {
-    if (file !== 'git') return launch(file, args, ...options);
+    if (path.basename(file) !== 'git') return launch(file, args, ...options);
     const child = launch(process.execPath, [probe, ...args], ...options);
     launches.push(child);
     child.stdout.once('data', () => started.resolve(child));
