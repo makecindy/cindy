@@ -18035,6 +18035,7 @@
           "previewTruncated": "…(truncated)",
           "choiceReceived": "Got your choice.",
           "allowedSession": "✅ Allowed (this session)",
+          "allowedAlways": "✅ Allowed (always)",
           "allowedOnce": "✅ Allowed (this time only)",
           "expired": "⌛ This confirmation has expired",
           "denied": "❌ Denied",

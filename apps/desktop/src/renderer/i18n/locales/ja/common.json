@@ -17913,6 +17913,7 @@
           "previewTruncated": "…（省略）",
           "choiceReceived": "選択を受け付けました。",
           "allowedSession": "✅ 許可しました（このタスク）",
+          "allowedAlways": "✅ 許可しました（常に許可）",
           "allowedOnce": "✅ 許可しました（今回のみ）",
           "expired": "⌛ この確認は無効になりました",
           "denied": "❌ 拒否しました",

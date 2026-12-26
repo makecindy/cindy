@@ -17913,6 +17913,7 @@
           "previewTruncated": "…（已截断）",
           "choiceReceived": "已收到你的选择。",
           "allowedSession": "✅ 已允许（本任务）",
+          "allowedAlways": "✅ 已允许（始终允许）",
           "allowedOnce": "✅ 已允许（仅本次）",
           "expired": "⌛ 本次确认已失效",
           "denied": "❌ 已拒绝",

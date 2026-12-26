@@ -17913,6 +17913,7 @@
           "previewTruncated": "…(생략됨)",
           "choiceReceived": "선택을 확인했습니다.",
           "allowedSession": "✅ 허용됨(이 작업)",
+          "allowedAlways": "✅ 허용됨(항상 허용)",
           "allowedOnce": "✅ 허용했어요 (이번만)",
           "expired": "⌛ 이 확인 요청은 만료되었습니다",
           "denied": "❌ 거부했어요",

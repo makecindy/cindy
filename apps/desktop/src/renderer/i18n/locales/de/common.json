@@ -18036,6 +18036,7 @@
           "previewTruncated": "…(gekürzt)",
           "choiceReceived": "Deine Auswahl ist angekommen.",
           "allowedSession": "✅ Erlaubt (für diese Aufgabe)",
+          "allowedAlways": "✅ Erlaubt (immer)",
           "allowedOnce": "✅ Erlaubt (nur dieses Mal)",
           "expired": "⌛ Diese Bestätigung ist abgelaufen",
           "denied": "❌ Abgelehnt",

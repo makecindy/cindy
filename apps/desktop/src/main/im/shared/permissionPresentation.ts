@@ -5,6 +5,7 @@ import {
   isExpiredPermissionDecision,
   type SharedPermission,
 } from '../../maker-ipc/sharedPermission';
+import { isPluginInstallAlwaysAllowForge } from '@cindy/maker-shared/interaction';
 import { forgetSharedPending, registerPendingExternal } from './pendingInteractions';
 import {
   isAlwaysAllowPermissionDecision,
@@ -22,9 +23,11 @@ export function permissionExpiredText(): string {
 export function permissionOutcomeText(decision: InteractionDecision, toolName?: string): string {
   const status =
     decision.kind === 'permission' && decision.behavior === 'allow'
-      ? isAlwaysAllowPermissionDecision(decision)
-        ? imText('imBot.text.shared.permission.allowedSession')
-        : imText('imBot.text.shared.permission.allowedOnce')
+      ? isPluginInstallAlwaysAllowForge(decision.permissionUpdates)
+        ? imText('imBot.text.shared.permission.allowedAlways')
+        : isAlwaysAllowPermissionDecision(decision)
+          ? imText('imBot.text.shared.permission.allowedSession')
+          : imText('imBot.text.shared.permission.allowedOnce')
       : isExpiredPermissionDecision(decision)
         ? permissionExpiredText()
         : imText('imBot.text.shared.permission.denied');

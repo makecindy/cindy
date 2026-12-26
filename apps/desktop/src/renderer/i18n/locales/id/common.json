@@ -17982,6 +17982,7 @@
           "previewTruncated": "…(dipotong)",
           "choiceReceived": "Pilihanmu sudah diterima.",
           "allowedSession": "✅ Diizinkan (tugas ini)",
+          "allowedAlways": "✅ Diizinkan (selalu)",
           "allowedOnce": "✅ Diizinkan (hanya kali ini)",
           "expired": "⌛ Konfirmasi ini sudah tidak berlaku",
           "denied": "❌ Ditolak",

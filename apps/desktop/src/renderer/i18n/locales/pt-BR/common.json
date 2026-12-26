@@ -18231,6 +18231,7 @@
           "previewTruncated": "…(truncado)",
           "choiceReceived": "Recebemos sua escolha.",
           "allowedSession": "✅ Permitido (esta tarefa)",
+          "allowedAlways": "✅ Permitido (sempre)",
           "allowedOnce": "✅ Permitido (só desta vez)",
           "expired": "⌛ Esta confirmação expirou",
           "denied": "❌ Negado",
