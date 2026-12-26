@@ -2303,7 +2303,6 @@ export function createMakerHookSessionRunner(
       try {
         const hasImages = imageBlocks.length > 0 || contextImageBlocks.length > 0;
         let userMessagePersisted = hookUserMessagePersisted;
-        // onAccepted 会先写入用户消息，随后来源仍可能拒收。已派发过的任务不能重排原文。
         let providerDispatched = Boolean(req.worktreeContinuation);
         const busyOutcome = (): HookRunOutcome => ({
           ...sessionBusyBeforeDispatchOutcome(Date.now() - startedAt),

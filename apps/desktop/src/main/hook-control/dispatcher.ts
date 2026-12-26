@@ -158,7 +158,6 @@ export interface HookRunRequest {
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
   directWorkspace?: boolean;
-  /** 切源重发前会话被占用，重排时复用已落库的用户消息。 */
   busyRetryInputId?: string;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
