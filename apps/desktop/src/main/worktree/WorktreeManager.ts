@@ -71,7 +71,7 @@ import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
 import { isPendingReservationRecycle } from './recycleRecordCore';
-import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
+import { hasLiveSessionReference, loadLiveSessionPathKeys, pathKey } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
 import {
@@ -1484,13 +1484,17 @@ async function retryLongPathCheckout(
 export async function ensureBackgroundCheckoutReady(
   sessionId: string,
   signal?: AbortSignal,
-  readOptions: { assertWriteAllowed?: () => void } = {},
+  readOptions: { assertWriteAllowed?: () => void; localTurnDir?: string } = {},
 ): Promise<void> {
   if (signal?.aborted) throw createAbortError(signal.reason);
   const active = activeBackgroundCheckouts.get(sessionId);
+  const meta = active ? null : readAfterWait(sessionId, readOptions);
+  if (readOptions.localTurnDir) {
+    const root = pathKey(active?.path ?? meta?.path);
+    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+  }
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
-    const meta = readAfterWait(sessionId, readOptions);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId && canRetryLongPathCheckout(meta, priorFailure)
       && await retryLongPathCheckout(meta, signal, readOptions)) return;
     if (priorFailure) throw priorFailure;
@@ -1525,13 +1529,14 @@ export async function ensureLocalTurnCheckoutReady(
 ): Promise<void> {
   if (session.agentDeviceId || session.remoteHostId) return;
   if (session.agentKind === 'acp') return ensureBackgroundCheckoutReady(session.id, signal);
-  if (!session.workDir || !getManagedWorktreeBasePath(session.workDir)) return;
+  const localTurnDir = pathKey(session.workDir);
+  if (!localTurnDir || !getManagedWorktreeBasePath(localTurnDir)) return;
   try {
-    await ensureBackgroundCheckoutReady(session.id, signal);
+    await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
   } catch (error) {
     if (signal?.aborted) throw createAbortError(signal.reason);
     const { message, hint } = classifyError(classifyAny(error));
-    throw new Error(`工作区检出未完成，已停止本轮任务。${message}${hint ? `。${hint}` : ''}`);
+    throwIpcError('PRECONDITION_FAILED', `工作区检出未完成，已停止本轮任务。${message}。${hint ?? '请检查本地 Git 仓库后重试'}`);
   }
 }
 

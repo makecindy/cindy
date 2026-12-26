@@ -7091,20 +7091,18 @@ export interface AutomationUserTurnGitBaselineHooks {
   onUndispatchedUserTurn(sessionId: string): void;
 }
 
-async function awaitLocalAcpWorktreeCheckoutIfNeeded(
+async function awaitLocalWorktreeCheckoutIfNeeded(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<void> {
   const live = getMakerIfReady()?.getSession(sessionId);
-  if (live?.agentKind === 'acp' && !live.agentDeviceId && !live.remoteHostId) {
-    await worktreeManager.ensureBackgroundCheckoutReady(sessionId, signal);
-  }
+  if (live) await worktreeManager.ensureLocalTurnCheckoutReady(live, signal);
 }
 
 export function createAutomationUserTurnGitBaselineHooks(): AutomationUserTurnGitBaselineHooks {
   return {
     beforeDispatchUserTurn: async (sessionId, signal) => {
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onUndispatchedUserTurn: (sessionId) => gitSnapshotCoordinator?.onTurnAbort(sessionId),
@@ -25205,7 +25203,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         patchMessageAgentMeta(sessionId, clientId, { piEntryId }),
       ),
     beforeDispatchDirectUserTurn: async (sessionId, signal) => {
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       await gitSnapshotCoordinator?.onTurnStart(sessionId, signal);
     },
     onModelDispatched: recordDispatchedModelHolder = withModelGroupStartSettlement(createTurnModelAttribution({
@@ -27286,7 +27284,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertBotDmThreadInputAllowed(sessionId);
       if (isRetiredGroupWelcomeInput(item)) throw new Error('INVALID_EXECUTION_TRIGGER');
       if (item.botTaskCoordination) await assertBotTaskCoordination(sessionId, item.botTaskCoordination);
-      await awaitLocalAcpWorktreeCheckoutIfNeeded(sessionId, signal);
+      await awaitLocalWorktreeCheckoutIfNeeded(sessionId, signal);
       autoResumeBookkeeping.markReplacementDispatching(sessionId, item.clientId);
       const liveSession = maker.getSession(sessionId);
       if (liveSession) {
