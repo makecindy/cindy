@@ -169,7 +169,6 @@ export function useTeammateRowRenderer({
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
     const rootSessionId = threads && online && row.item.revision !== CLOUD_ROW_REVISION ? conversationSessionId(row) : null;
-    // Shared tasks belong to one row, but each device can have its own conversation.
     const nestedKey = tmKey || (rootSessionId ? `threads:${row.key}` : undefined);
     const expandable = Boolean(nestedKey && onToggleTeammateTasks && (hasNestedTasks || rootSessionId));
     const tasksExpanded = nestedKey ? (expandedTasksByKey?.[nestedKey] ?? false) : false;
