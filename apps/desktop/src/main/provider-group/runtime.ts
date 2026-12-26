@@ -58,7 +58,7 @@ const runtime = createProviderGroupRuntime({
   readGroup: (providerId) => readProviderGroup(providerId),
   listBindings: () => listProviderGroupBindings(),
   readCooling: () => readProviderGroupCooling(),
-  writeCooling: (value) => { void writeProviderGroupCooling(value); },
+  writeCooling: (value) => { void writeProviderGroupCooling(value).catch(() => undefined); },
   captureShareRecovery: () => captureProviderShareGroupRecovery(),
 });
 const directoryFacade: ProviderGroupDirectory = runtime.directory;

@@ -27,6 +27,8 @@ import { createGroupContinuityRuntime } from './continuityRuntime.js';
 import { isGroupContinuityRequest } from '../../shared/providerGroupContinuity.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import { readBoundSubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
 
 export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (providerId: string) => void } = {}): void {
   const continuity = createGroupContinuityRuntime(readProviderRunningTurnsByProvider);
@@ -47,8 +49,10 @@ export function registerProviderGroupRemoteHandler(options: { onGroupChanged?: (
       currentProviderPartyUsageStore().replaceReported(controller, sinceDay, rows),
     sessionGroup: readProviderGroupOfSession,
     rebalanceSuggestion: readProviderGroupRebalanceSuggestion,
-    rebalanceDecision: (...args) => withDesktopSubscriptionWriter(() => recordProviderGroupRebalanceDecision(...args)),
-    rebalancePreference: (...args) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args)),
+    rebalanceDecision: hostOwnedGroupWrite(isDesktopProviderGroupHostOwned,
+      (...args: Parameters<typeof recordProviderGroupRebalanceDecision>) => withDesktopSubscriptionWriter(() => recordProviderGroupRebalanceDecision(...args))),
+    rebalancePreference: hostOwnedGroupWrite(isDesktopProviderGroupHostOwned,
+      (...args: Parameters<typeof setProviderGroupRebalancePreference>) => withDesktopSubscriptionWriter(() => setProviderGroupRebalancePreference(...args))),
   };
   setProviderGroupRemoteHandler({
     handle: (controller, raw) => runDesktopProviderWork(async () => {
