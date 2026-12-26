@@ -139,6 +139,9 @@ export interface BotSessionProjection {
   groupId?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
   threadLinkArchived?: boolean;
+  unreadCount?: number;
+  lastMessagePreview?: string | null;
+  lastMessageAt?: number | null;
   profileVersion?: number;
   runtimeSnapshot?: {
     profileVersion: number;

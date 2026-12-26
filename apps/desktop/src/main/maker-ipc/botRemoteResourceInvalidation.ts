@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceChangedPayload } from '@cindy/device-link';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import {
   BOT_REMOTE_RESOURCE_KIND,
@@ -102,8 +102,10 @@ export function scheduleBotRemoteResourceChangedForSession(
         .from(botSessionLinks)
         .where(and(
           eq(botSessionLinks.sessionId, sessionId),
-          inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']),
-          isNull(botSessionLinks.archivedAt),
+          or(
+            eq(botSessionLinks.role, 'thread'),
+            and(inArray(botSessionLinks.role, ['canonical', 'delegation', 'group']), isNull(botSessionLinks.archivedAt)),
+          ),
         ))
         .limit(1);
       if (!link || !isOwnerScopeCurrent(ownerScope)) return;
@@ -112,9 +114,9 @@ export function scheduleBotRemoteResourceChangedForSession(
         if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
       } else {
         const canonical = link.role === 'canonical';
-        broadcastBotRemoteResourceChanged(link.botId, canonical && pending === 'message'
-          ? { activity: { kind: 'message', sessionId } } : undefined);
-        if (canonical && typeof pending === 'function') pending(link.botId);
+        broadcastBotRemoteResourceChanged(link.botId, pending === 'message' && (canonical || link.role === 'thread')
+          ? { activity: canonical ? { kind: 'message', sessionId } : { kind: 'topic-message' } } : undefined);
+        if ((canonical || link.role === 'thread') && typeof pending === 'function') pending(link.botId);
       }
     })().catch((error: unknown) => {
       log.warn('resolve teammate Session invalidation failed', { error: describeErrorChain(error) });
@@ -131,12 +133,14 @@ export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: st
   }
   void (async () => {
     const db = getDbClient().drizzle;
-    const [started, bots] = await Promise.all([
+    const [started, topics, bots] = await Promise.all([
       db.select({ botId: botDelegations.requestingBotId }).from(botDelegations)
         .where(eq(botDelegations.childSessionId, sessionId)),
+      db.select({ botId: botSessionLinks.botId }).from(botSessionLinks)
+        .where(and(eq(botSessionLinks.sessionId, sessionId), eq(botSessionLinks.role, 'thread'))),
       db.select({ id: botProfiles.id }).from(botProfiles).where(eq(botProfiles.status, 'active')),
     ]);
-    const botIds = new Set(started.map((row) => row.botId));
+    const botIds = new Set([...started, ...topics].map((row) => row.botId));
     const root = ownerScopedUserDataPath();
     await Promise.all(bots.filter(({ id }) => !botIds.has(id)).map(async ({ id }) => {
       const records = await readTaskResponsibilities(root, id).catch(() => ({}));
@@ -148,5 +152,32 @@ export function scheduleBotRemoteResourceChangedForFollowedSession(sessionId: st
     log.warn('resolve followed task invalidation failed', {
       error: error instanceof Error ? error.message : String(error),
     });
+  });
+}
+
+export function scheduleBotRemoteResourceChangedForTopics(
+  topicSessionIds: readonly string[],
+  alreadyNotified: ReadonlySet<string>,
+): void {
+  if (!topicSessionIds.length) return;
+  let ownerScope: string;
+  try {
+    ownerScope = activeOwnerScopeKey();
+  } catch {
+    return;
+  }
+  void (async () => {
+    const botIds = new Set<string>();
+    for (let start = 0; start < topicSessionIds.length; start += 100) {
+      const links = await getDbClient().drizzle.select({ botId: botSessionLinks.botId }).from(botSessionLinks)
+        .where(and(inArray(botSessionLinks.sessionId, topicSessionIds.slice(start, start + 100)), eq(botSessionLinks.role, 'thread')));
+      for (const { botId } of links) botIds.add(botId);
+    }
+    if (!isOwnerScopeCurrent(ownerScope)) return;
+    for (const botId of botIds) {
+      if (!alreadyNotified.has(botId)) broadcastBotRemoteResourceChanged(botId, { local: false, activity: { kind: 'read-position' } });
+    }
+  })().catch((error: unknown) => {
+    log.warn('resolve topic read invalidation failed', { error: describeErrorChain(error) });
   });
 }

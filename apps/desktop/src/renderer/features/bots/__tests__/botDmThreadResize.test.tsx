@@ -82,6 +82,11 @@ function SummaryProbe({ visible }: { visible: boolean }) {
   return <span>{threads.get('c1')?.replyCount ?? 0} replies</span>;
 }
 
+function IndexToggle() {
+  const topics = useBotDmThreads();
+  return <button type="button" onClick={topics?.toggleIndex}>Topics</button>;
+}
+
 function OpenThreadButton({ rootClientId }: { rootClientId: string }) {
   const threads = useBotDmThreads() as BotDmThreadsValue;
   const open = useCallback(() => threads.openThread(rootClientId), [threads, rootClientId]);
@@ -343,6 +348,34 @@ describe('private topic panel resize', () => {
       await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
       expect(h.ensure).toHaveBeenCalledTimes(2);
     }
+  });
+
+  it('lists unread topics first with their count and last sentence, and keeps the rows while refreshing', async () => {
+    const topic = (id: string, lastMessageAt: number | null, unreadCount?: number, lastMessagePreview?: string) => ({
+      id, title: id, role: 'thread', status: 'active', updatedAt: 1_000, unreadCount, lastMessageAt, lastMessagePreview,
+      threadRoot: { rootSessionId: 'chat', rootClientId: id } });
+    const sessions = [topic('Read recently', 9_000, 0, 'seen'), topic('Unread older', 2_000, 120, 'older reply'),
+      topic('Unread newer', 3_000, 2, 'newer reply'), topic('Never answered', null)];
+    h.profiles = [{ id: 'bot', sessions }] as unknown as typeof h.profiles;
+    const host = <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>;
+    const view = render(host);
+    fireEvent.click(screen.getByText('Topics'));
+    await screen.findByText('Unread newer');
+    const rows = () => [...view.container.querySelectorAll('[data-topic-session]')].map(row => row.getAttribute('data-topic-session'));
+    const unread = () => [...view.container.querySelectorAll('[data-topic-unread]')].map(row => row.textContent);
+    expect(rows()).toEqual(['Unread newer', 'Unread older', 'Read recently', 'Never answered']);
+    expect(unread()).toEqual(['2', '99+']);
+    expect(screen.getByText('newer reply')).toBeTruthy();
+
+    const refreshed = Promise.withResolvers<unknown>();
+    h.getProfile.mockReturnValueOnce(refreshed.promise);
+    h.profiles = [{ id: 'bot', sessions: [...sessions] }] as unknown as typeof h.profiles;
+    view.rerender(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}><IndexToggle /></BotDmThreadHost>);
+    expect(rows()).toHaveLength(4);
+    await act(async () => refreshed.resolve({ id: 'bot', sessions: sessions.map(row => ({ ...row, unreadCount: 0 })) }));
+    expect(unread()).toEqual([]);
+    expect(rows()[0]).toBe('Read recently');
+    expect(getBotLastReadAtMap()).toEqual({});
   });
 
   function restoredTopic() {

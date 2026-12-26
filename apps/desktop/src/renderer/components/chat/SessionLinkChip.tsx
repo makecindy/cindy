@@ -126,7 +126,9 @@ export function useSessionLinkTarget(href: string) {
         const route = await resolveLocalDmThreadRoute(sessionId, active);
         if (route || !active()) return route;
       }
-      return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
+      return resolveSessionRoute(sessionId, localSession ?? remoteSession, {
+        remote: !!deviceId, ...(messageClientId ? { messageClientId } : {}),
+      });
     };
     await resolveTargetRoute().then((route) => {
       if (!route || !active()) return;

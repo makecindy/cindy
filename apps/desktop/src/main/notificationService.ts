@@ -501,6 +501,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         };
         let teammateBotId: string | undefined;
         let teammateLinkToCanonical: boolean | undefined;
+        let teammateThreadRoot: SessionNotificationPreview['threadRoot'];
         let postDrainPreviewReady = false;
         let replyEventId = signal?.persistedEventId;
         let lateDesktopTarget: { messageClientId?: string } | undefined;
@@ -524,6 +525,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                 if (!finished) {
                   teammateBotId = identity.teammateBotId;
                   teammateLinkToCanonical = identity.linkToTeammate;
+                  teammateThreadRoot = identity.threadRoot;
                   preview = identity;
                   await readAvatar(identity);
                 }
@@ -544,6 +546,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                   };
                   teammateBotId = identity.teammateBotId;
                   teammateLinkToCanonical = identity.linkToTeammate;
+                  teammateThreadRoot = identity.threadRoot;
                   if (identity.teammateAvatar) await readAvatar(identity);
                 }
                 if (!canReadReply()) return;
@@ -558,7 +561,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
                     const current = await readSessionNotificationPreview(sessionId, false, false);
                     if (current.suppress || current.eventId !== replyEventId || !canReadReply()) return;
                   }
-                  lateDesktopTarget.messageClientId = result.reply.clientId;
+                  if (!teammateThreadRoot && !result.threadRoot) lateDesktopTarget.messageClientId = result.reply.clientId;
                   return;
                 }
                 preview = result;
@@ -612,6 +615,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
         const fallbackBody = teammate && kind === 'done' ? getTeammateNotificationFallback() : undefined;
         const mobileTeammateBotId = preview?.teammateBotId ?? teammateBotId;
         const mobileLinkToTeammate = preview?.linkToTeammate ?? teammateLinkToCanonical;
+        const mobileThreadRoot = preview?.threadRoot ?? teammateThreadRoot;
         const inflightPartner = pendingAlert
           ? inflightCrossWindowPartner(desktopKey, pendingAlert)
           : undefined;
@@ -629,7 +633,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
             const desktopEvent = {
               sessionId, title: notificationTitle, kind, teammate, markAttention, avatarJpeg,
               deviceId: payload.remoteDeviceId,
-              messageClientId: preview?.reply?.clientId,
+              messageClientId: mobileThreadRoot ? undefined : preview?.reply?.clientId,
               body: teammate ? notificationPreview(detail ?? '', 240, getNotificationImageLabel()) || fallbackBody : undefined,
             };
             const accepted = showDesktopSessionEvent(getWindow, desktopEvent);
@@ -682,6 +686,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
               ...(mobileTeammateBotId ? { teammateBotId: mobileTeammateBotId } : {}),
               ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
               ...(mobileLinkToTeammate === false ? { linkToTeammate: false } : {}),
+              ...(mobileThreadRoot ? { threadRoot: mobileThreadRoot } : {}),
               ...(markAttention ? {} : { muteExempt: true }),
               ...(payload.remoteDeviceId ? { remoteDeviceId: payload.remoteDeviceId } : {}),
             });

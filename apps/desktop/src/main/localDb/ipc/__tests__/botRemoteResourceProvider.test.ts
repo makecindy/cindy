@@ -15,13 +15,14 @@ vi.mock('../../../maker-ipc/botReadStateStore.js', () => ({
   readBotReadPosition: (key: string) => readState.positions[key] ?? null,
 }));
 
-const db = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
+const db = vi.hoisted(() => ({ resolveTopicRead: vi.fn(async (_id: string, at: number) => Math.min(at, 400)), get: vi.fn(), list: vi.fn(), update: vi.fn(), current: true, client: null as any }));
 vi.mock('../../client/current.js', () => ({ getDbClient: () => db.client }));
 vi.mock('../../../maker-ipc/workingStatus.js', () => ({ getWorkingStatusCopy: activity.copy }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: () => ({}), isDataOwnerBroadcastScopeCurrent: () => db.current }));
 vi.mock('../bots.js', () => ({
   getBotRemoteResourceSource: db.get,
   listBotRemoteResourceSources: db.list,
+  resolveBotTopicReadAt: db.resolveTopicRead,
   updateBotProfile: db.update,
 }));
 
@@ -196,8 +197,10 @@ it('reads a private-chat topic on its own position, only for the teammate\'s own
     resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' }, input,
   });
   await expect(read({ at: 300, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 300 });
-  const future = await read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' }) as unknown as { lastReadAt: number };
-  expect(future.lastReadAt).toBeLessThanOrEqual(Date.now());
+  await expect(read({ at: Date.now() + 86_400_000, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  await expect(read({ at: 200, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
+  db.resolveTopicRead.mockResolvedValueOnce(0);
+  await expect(read({ at: 900, threadSessionId: 'topic-1' })).resolves.toEqual({ effects: [], lastReadAt: 400 });
   for (const threadSessionId of ['topic-gone', 'topic-2', 'session-9', 'missing'])
     await expect(read({ at: 300, threadSessionId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(read({ at: 300, threadSessionId: 'bad id' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
