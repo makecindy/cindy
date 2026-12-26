@@ -188,26 +188,26 @@ export async function requestHostLocalMode(
 export async function authorizeHostLocalMode(
   client: HostClient, action: 'enter-local' | 'exit-local',
   window: { id: string; signal: AbortSignal; assertCurrent(): void },
-  source: { mode: string; dataOwnerId: string | null; ownerGeneration: number }, stream?: string,
+  source: { mode: string; dataOwnerId: string | null; ownerGeneration: number }, stream?: string, wireId = window.id,
 ) {
   const instance = client.instanceId;
   if (!instance) throw createIpcError('PRECONDITION_FAILED', 'Host instance is required');
   window.assertCurrent();
   const reply = await client.request('/api/auth/' + action, {
-    window: window.id, source: { mode: source.mode, dataOwnerId: source.dataOwnerId, ownerGeneration: source.ownerGeneration },
+    window: wireId, source: { mode: source.mode, dataOwnerId: source.dataOwnerId, ownerGeneration: source.ownerGeneration },
     ...(stream ? { stream } : {}),
   }, window.signal) as { instance?: unknown; document?: unknown; ticket?: unknown } | null;
   window.signal.throwIfAborted();
   window.assertCurrent();
-  if (reply?.instance !== instance || reply.document !== window.id || typeof reply.ticket !== 'string')
+  if (reply?.instance !== instance || reply.document !== wireId || typeof reply.ticket !== 'string')
     throw createIpcError('PRECONDITION_FAILED', 'Local mode ticket changed');
   const id = reply.ticket;
   return {
     id, instance, document: window.id,
     async assertCommitted() {
-      const receipt = await client.request('/api/auth/' + action, { committed: id, window: window.id }, window.signal) as
+      const receipt = await client.request('/api/auth/' + action, { committed: id, window: wireId }, window.signal) as
         { instance?: unknown; document?: unknown; committed?: unknown } | null;
-      if (receipt?.instance !== instance || receipt.document !== window.id || receipt.committed !== true)
+      if (receipt?.instance !== instance || receipt.document !== wireId || receipt.committed !== true)
         throw createIpcError('RESULT_UNKNOWN', 'Local mode result could not be confirmed');
     },
   };
@@ -215,7 +215,7 @@ export async function authorizeHostLocalMode(
 
 export function hostLocalModeAuthorizer(
   client: HostClient,
-  openWindow?: (document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string } | null>,
+  openWindow?: (document: { id: string; signal: AbortSignal }) => Promise<{ instance: string; stream: string; wireId?: string } | null>,
 ) {
   return async (
     window: { id: string; signal: AbortSignal; assertCurrent(): void }, _instance: string, action: 'enter-local' | 'exit-local',
@@ -224,7 +224,7 @@ export function hostLocalModeAuthorizer(
     const opened = source.dataOwnerId ? await openWindow?.(window) : null;
     if (source.dataOwnerId && opened?.instance !== client.instanceId)
       throw createIpcError('PRECONDITION_FAILED', 'Host local mode unavailable');
-    return authorizeHostLocalMode(client, action, window, source, opened?.stream);
+    return authorizeHostLocalMode(client, action, window, source, opened?.stream, opened?.wireId);
   };
 }
 

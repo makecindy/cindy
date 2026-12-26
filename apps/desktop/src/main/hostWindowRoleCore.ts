@@ -274,7 +274,8 @@ export function createHostWindowRoles(source: WindowSource) {
     }
     if (!target) return;
     target.check();
-    if (target.id !== documentId || expectedDocumentId !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
+    if (target.id !== expectedDocumentId || (documentId !== expectedDocumentId && !UUID_V7_RE.test(documentId)) ||
+        stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
         !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
     const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
     const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;
