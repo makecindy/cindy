@@ -350,7 +350,6 @@ async function doRefresh(providerId: string, oauth: OAuthProviderDescriptor): Pr
   if (!tok.access_token) return;
   const current = readBlob(providerId);
   if (current !== fresh) {
-    // 宽限期内两次续期都可能成功。仅允许原请求的新轮换令牌覆盖同一登录同步的那份凭据。
     const flight = refreshInFlight.get(providerId);
     if (flight?.blob !== fresh || flight.synced !== current
       || !tok.refresh_token || tok.refresh_token === refreshToken || tok.refresh_token === current?.refresh_token) return;
