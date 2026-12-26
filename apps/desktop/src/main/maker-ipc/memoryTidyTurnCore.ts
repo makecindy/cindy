@@ -1,15 +1,55 @@
 import { randomUUID } from 'node:crypto';
 import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
+import type { GlobalMemoryTidyExecutionResult, TidyFailureReason } from './globalMemoryTidy.js';
 import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
+
+export interface TidyRouteCandidate {
+  agentKind: EngineKind;
+  model: string;
+  providerId?: string;
+}
 
 export interface TidyTurnResources {
   getMaker(): Pick<Maker, 'createSession' | 'closeSession'> | null;
-  resolveRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null>;
+  resolveRoutes(): Promise<readonly TidyRouteCandidate[]>;
   hide(sessionId: string): Promise<unknown>;
   archive(sessionId: string): Promise<unknown>;
   warn(message: string, fields: Record<string, unknown>): void;
   assertCurrent?(): void;
   assertCleanupCurrent(): void;
+}
+
+interface PoolLimitedFailure {
+  route: TidyRouteCandidate;
+  resetAtMs?: number;
+  otherAccountSignedOut: boolean;
+}
+
+function sanitizePoolLimitField(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const clean = value.replace(/[\r\n]+/g, ' ').trim();
+  return clean ? clean.slice(0, 128) : undefined;
+}
+
+function formatPoolLimitedOutput(failure: PoolLimitedFailure): string {
+  const providerId = sanitizePoolLimitField(failure.route.providerId);
+  const model = sanitizePoolLimitField(failure.route.model);
+  return '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model'
+    + (failure.resetAtMs !== undefined ? '\nresetAtMs=' + failure.resetAtMs : '')
+    + (failure.otherAccountSignedOut ? '\notherAccountSignedOut=true' : '')
+    + (providerId ? '\nproviderId=' + providerId : '')
+    + (model ? '\nmodel=' + model : '');
+}
+
+function pickEarlierPoolLimit(
+  best: PoolLimitedFailure | null,
+  next: PoolLimitedFailure,
+): PoolLimitedFailure {
+  if (!best) return next;
+  if (next.resetAtMs !== undefined && (best.resetAtMs === undefined || next.resetAtMs < best.resetAtMs)) {
+    return next;
+  }
+  return best;
 }
 
 const TIDY_TURN_MIN_TIMEOUT_MS = 6 * 60 * 1000;
@@ -21,48 +61,70 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
-}): Promise<{ ok: boolean; output: string; sessionId?: string }> {
+}): Promise<GlobalMemoryTidyExecutionResult> {
   const maker = resources.getMaker();
   if (!maker) {
-    return { ok: false, output: 'Maker runtime is not ready' };
+    return { ok: false, output: 'Maker runtime is not ready', reason: 'not-ready' };
   }
-  const route = await resources.resolveRoute();
-  if (!route) {
-    return { ok: false, output: 'No available model configured for memory tidy' };
+  const routes = await resources.resolveRoutes();
+  if (routes.length === 0) {
+    return { ok: false, output: 'No available model configured for memory tidy', reason: 'no-model' };
   }
 
-  const ephemeralId = `global-memory-tidy-${randomUUID()}`;
-  resources.assertCurrent?.();
-  const sessionOptions: Parameters<Maker['createSession']>[0] = {
-    id: ephemeralId,
-    agentKind: route.agentKind,
-    model: route.model,
-    providerId: route.providerId,
-    workingDir: input.workingDir,
-    workspaceKind: 'dialogue',
-    extraDirs: input.extraDirs,
-    writableDirs: input.writableDirs,
-    permissionMode: 'auto',
-    makerMemoryEnabled: false,
-    makerMemorySwitchOwned: true,
-    title: 'Global Memory & Skill Tidy',
-  };
-  let session: Session;
-  try {
-    session = resources.assertCurrent
-      ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
-      : await maker.createSession(sessionOptions);
-  } catch (error) {
-    const parsed = parseAgentErrorCode(error instanceof Error ? error.message : String(error));
-    if (parsed?.code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED') throw error;
+  let session: Session | null = null;
+  let bestPoolLimit: PoolLimitedFailure | null = null;
+  for (let i = 0; i < routes.length; i++) {
+    const route = routes[i]!;
     resources.assertCurrent?.();
-    const reset = parseSubscriptionResetAtMs(parsed.fallback);
-    const signedOut = parsed.fallback.split('\n').includes('otherAccountSignedOut=true');
+    const ephemeralId = `global-memory-tidy-${randomUUID()}`;
+    const sessionOptions: Parameters<Maker['createSession']>[0] = {
+      id: ephemeralId,
+      agentKind: route.agentKind,
+      model: route.model,
+      providerId: route.providerId,
+      workingDir: input.workingDir,
+      workspaceKind: 'dialogue',
+      extraDirs: input.extraDirs,
+      writableDirs: input.writableDirs,
+      permissionMode: 'auto',
+      makerMemoryEnabled: false,
+      makerMemorySwitchOwned: true,
+      title: 'Global Memory & Skill Tidy',
+    };
+    try {
+      session = resources.assertCurrent
+        ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
+        : await maker.createSession(sessionOptions);
+      break;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const parsed = parseAgentErrorCode(message);
+      if (bestPoolLimit && (parsed?.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' || message === 'No subscription account is available')) {
+        resources.assertCurrent?.();
+        continue;
+      }
+      if (parsed?.code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED') throw error;
+      resources.assertCurrent?.();
+      const resetAtMs = parseSubscriptionResetAtMs(parsed.fallback);
+      const otherAccountSignedOut = parsed.fallback.split('\n').includes('otherAccountSignedOut=true');
+      bestPoolLimit = pickEarlierPoolLimit(bestPoolLimit, { route, resetAtMs, otherAccountSignedOut });
+      if (i + 1 < routes.length) {
+        resources.warn('global tidy candidate hit subscription pool limit; trying next candidate', {
+          agentKind: route.agentKind,
+          providerId: route.providerId ?? null,
+          model: route.model,
+          nextAgentKind: routes[i + 1]!.agentKind,
+          nextProviderId: routes[i + 1]!.providerId ?? null,
+          nextModel: routes[i + 1]!.model,
+        });
+      }
+    }
+  }
+  if (!session) {
     return {
       ok: false,
-      output: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model'
-        + (reset !== undefined ? '\nresetAtMs=' + reset : '')
-        + (signedOut ? '\notherAccountSignedOut=true' : ''),
+      reason: 'usage-limited',
+      output: formatPoolLimitedOutput(bestPoolLimit!),
     };
   }
   try {
@@ -75,6 +137,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   let finalText = '';
   let streamedText = '';
   let terminalError: string | null = null;
+  let terminalReason: TidyFailureReason | undefined;
   let settled = false;
   let resolveTurn!: () => void;
   const turnFinished = new Promise<void>((resolve) => {
@@ -113,6 +176,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
       terminalError = typeof data?.message === 'string' && data.message.trim()
         ? data.message.trim()
         : 'Tidy turn failed';
+      if (parseAgentErrorCode(terminalError)?.code === 'SUBSCRIPTION_POOL_MODEL_LIMITED') terminalReason = 'usage-limited';
       finish();
     }
   });
@@ -125,6 +189,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   try {
     timer = setTimeout(() => {
       terminalError = 'Global memory tidy timed out';
+      terminalReason = 'timeout';
       void session.abort().catch(() => {});
       finish();
     }, turnTimeoutMs);
@@ -139,7 +204,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     await turnFinished;
 
     if (terminalError) {
-      return { ok: false, output: terminalError, sessionId: session.id };
+      return { ok: false, output: terminalError, ...(terminalReason && { reason: terminalReason }), sessionId: session.id };
     }
     return { ok: true, output: (finalText || streamedText).trim(), sessionId: session.id };
   } catch (error) {
@@ -147,6 +212,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     return {
       ok: false,
       output: error instanceof Error ? error.message : String(error),
+      ...(terminalReason && { reason: terminalReason }),
       sessionId: session.id,
     };
   } finally {

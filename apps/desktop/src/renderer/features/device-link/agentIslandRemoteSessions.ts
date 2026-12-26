@@ -16,7 +16,7 @@ import {
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
 import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import type { Session } from '@/lib/ccAgent.types';
-import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { useRemoteProjectSessions } from './remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -54,7 +54,7 @@ export function buildAgentIslandRemoteSessionInputs(
   const companionSessionIds = new Set(inputs.map((input) => input.sessionId));
   for (const session of selectVisibleSessions([], remoteSessions, selection)) {
     const deviceId = session.deviceLinkDeviceId;
-    if (session.status === 'archived' || isOrcaWorkerSession(session) || session.orcaLeadSessionId) continue;
+    if (session.status === 'archived' || !isTaskListSession(session) || session.orcaLeadSessionId) continue;
     const status = session.deviceLinkConnectionStatus;
     if (!deviceId || status === 'disconnected' || status === 'connecting') continue;
     if (companionSessionIds.has(session.id)) continue;
@@ -115,7 +115,7 @@ export function buildAgentIslandSidebarVisibilityInput(
   const seen = new Set<string>();
   for (const session of localSessions) {
     if (knownSessionIds.length >= AGENT_ISLAND_SIDEBAR_VISIBILITY_MAX_SESSIONS) break;
-    if (session.status !== 'active' || isOrcaWorkerSession(session)) continue;
+    if (session.status !== 'active' || !isTaskListSession(session)) continue;
     if (seen.has(session.id)) continue;
     seen.add(session.id);
     knownSessionIds.push(session.id);

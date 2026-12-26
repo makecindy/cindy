@@ -101,6 +101,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
 });
 
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();
@@ -1053,6 +1071,8 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
@@ -1108,6 +1128,7 @@ describe('translateErrorNotification', () => {
     { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
     { message: '{"code":"user_model_access_denied"}' },
     { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
   ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(
@@ -1255,6 +1276,22 @@ describe('translateErrorNotification', () => {
       expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE|EOF/);
     },
   );
+
+  it('preserves a structured payment-required status without forwarding upstream details', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({
+      threadId: 'thread-1', turnId: 'turn-1', willRetry: false,
+      error: { message: '{"code":"400"}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never,
+        additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE' },
+    }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: {
+      message: '{"code":"400"} (HTTP 402)', errorStatus: 402,
+      codexErrorInfo: 'responseTooManyFailedAttempts', isTerminal: true, willRetry: false,
+    } })]);
+    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+  });
 
   it.each([undefined, null, 200, 401, 403, 429, 529, 502.5, '502', NaN])(
     'does not invent gateway diagnostics for an absent or other status: %s', status => {

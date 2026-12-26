@@ -1,6 +1,7 @@
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
+import { isScopedPeer } from '@cindy/device-link';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { throwIpcError } from '../../utils/ipcValidate.js';
@@ -17,6 +18,7 @@ import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
+import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
@@ -25,6 +27,7 @@ import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBasel
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
+import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
@@ -131,6 +134,9 @@ const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEn
 export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinator, options: {
   readAll: () => SavedUsageLimitWait[];
   validate: () => Promise<boolean>;
+  isEligible?: (sessionId: string, options?: { accountSwitch?: boolean }) => Promise<boolean>;
+  restore?: (sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean,
+    minuteLimit: boolean, accountSwitch: boolean) => boolean;
 }) {
   const bindings = {
     agentInputCoordinatorHolder: coordinator,
@@ -140,9 +146,10 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     usageLimitRecoveryStore: { readAll: options.readAll, take: async () => true },
     activeOwnerScopeKey: () => 'owner',
     isSavedUsageLimitWaitValid: options.validate,
-    isUsageLimitAutoResumeEligible: async () => true,
+    isUsageLimitAutoResumeEligible: options.isEligible ?? (async () => true),
     forgetSavedUsageLimitWait: () => {},
-    usageLimitAutoResume: { restore: () => true },
+    parseGeminiInputRateLimit,
+    usageLimitAutoResume: { restore: options.restore ?? (() => true) },
   };
   return new Function(...Object.keys(bindings), compiledQuotaRestore)(...Object.values(bindings)) as
     (sid: string) => Promise<void>;
@@ -353,7 +360,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
   wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
-  getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
+  getInputSessionRow?: () => Promise<Partial<SessionRowSnapshot> & { clearedAt: number | null }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
   codexImageRoute?: CodexImageRoute;
@@ -400,6 +407,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
       sharedTask: options.sharedTask?.capture,
     } : null,
     parseOrcaRemoteLead,
+    isScopedPeer,
     isMobileControllerInvoke: () => mobile,
     readDeviceLinkInvokeSourceDevice: () => mobile
       ? { deviceId: 'phone', name: 'Phone', platform: 'android' }

@@ -7,9 +7,19 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { createHostIpcDocumentPolicy, findHostIpcEntry, HOST_IPC_CALLER_DOCUMENT_HEADER, hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostIpcProxy, registerHostIpcProxies } from '../../host-ipc-proxy.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, recordClientDirectorySelection, takeClientDirectorySelections } from '../writableDirectoryPickerGrant.js';
-import { captureClientWritablePick, recordClientWritablePick } from '../clientWritableDirectoryPickCore.js';
+import { authorizeRecentWritablePick, captureClientWritablePick, recordClientWritablePick } from '../clientWritableDirectoryPickCore.js';
 
 const owner = { dataOwnerId: 'account', ownerGeneration: 3, canEnterApp: true };
+const recentGrantWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'writable-directory:recent-grant'
+      ? { ...actual.createLogger(scope), warn: recentGrantWarn }
+      : actual.createLogger(scope),
+  };
+});
 const legacyLifetime = createHostIpcDocumentPolicy([]);
 const entry: HostIpcEntry = { channel: 'maker:set-writable-dirs', contractVersion: 1, access: 'write',
   audience: ['local'], sender: 'trusted-app-renderer', params: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], result: { type: 'boolean' } };
@@ -348,4 +358,92 @@ it('a connected native window forwards only the directory its own picker recorde
   }
   expect(() => captureClientWritablePick({ ...window(), instance: undefined }, 'task')).toThrow(/PRECONDITION_FAILED/);
   expect(() => captureClientWritablePick({ ...window(), document: undefined }, 'task')).toThrow(/PRECONDITION_FAILED/);
+});
+
+it('records a recent-project selection as the original window receipt for the connection', async () => {
+  const dir = (await directory()).replace(/\\/g, '/');
+  const other = (await directory()).replace(/\\/g, '/');
+  const registered = findHostIpcEntry('maker:set-writable-dirs');
+  const calls: { writableSelections?: { sessionId: string; root: { path: string } }[] }[] = [];
+  const stream = { id: 'stream', instance: 'host', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+    signal: new AbortController().signal };
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner,
+    applyAuthState() {}, modelConnection: () => stream,
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+        entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
+      calls.push(body);
+      return Response.json({ ok: true, result: body.args[1] });
+    },
+  });
+  const emitter = new EventEmitter();
+  const sender = emitter as unknown as IpcMainInvokeEvent['sender'];
+  const event = { sender } as IpcMainInvokeEvent;
+  type Register = Parameters<typeof registerHostIpcProxies>[0];
+  let track!: Parameters<NonNullable<Register['trackWebContents']>>[0];
+  let invoke!: Parameters<Register['ipcMain']['handle']>[1];
+  registerHostIpcProxies({ proxy, entries: [registered!], trackWebContents: fn => { track = fn; },
+    ipcMain: { removeHandler() {}, handle(_, fn) { invoke = fn; } },
+    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {}, 'trusted-main-window-main-frame'() {} } });
+  onTestFinished(() => { emitter.emit('destroyed'); });
+  const view = { owner: { ...owner }, instance: 'host' as string | undefined, boundaryPending: false };
+  const window = () => ({ ...view, document: track(sender) });
+  await authorizeRecentWritablePick({
+    scopeId: 'task', directory: dir, senderId: 7, isRecentProject: async () => true,
+    client: { current: window, listRecentProjects: async () => [dir] },
+  });
+  await invoke(event, 'task', [dir]);
+  expect(calls.at(-1)?.writableSelections?.map(item => [item.sessionId, item.root.path])).toEqual([['task', dir]]);
+  await expect(authorizeRecentWritablePick({
+    scopeId: 'task', directory: dir, senderId: 7, isRecentProject: async () => true,
+    client: { current: window, listRecentProjects: async () => [other] },
+  })).rejects.toMatchObject({ code: 'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED' });
+  await invoke(event, 'task', [dir]);
+  expect(calls.at(-1)?.writableSelections).toEqual([]);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const pending = authorizeRecentWritablePick({
+    scopeId: 'task', directory: dir, senderId: 7, isRecentProject: async () => true,
+    client: { current: window, async listRecentProjects() { started.resolve(); await release.promise; return [dir]; } },
+  });
+  await started.promise;
+  view.owner = { ...owner, ownerGeneration: owner.ownerGeneration + 1 };
+  release.resolve();
+  await expect(pending).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  Object.assign(view, { owner: { ...owner } });
+  await invoke(event, 'task', [dir]);
+  expect(calls.at(-1)?.writableSelections).toEqual([]);
+});
+
+it('logs controlled diagnostics without full paths when recent project capture fails', async () => {
+  recentGrantWarn.mockClear();
+  const baseDir = await directory();
+  const missing = path.join(baseDir, 'missing-project').replace(/\\/g, '/');
+  const controller = new AbortController();
+  onTestFinished(() => controller.abort());
+  const current = () => ({
+    document: { id: 'doc', signal: controller.signal },
+    owner: { ...owner },
+    instance: 'host',
+    boundaryPending: false,
+  });
+  await expect(authorizeRecentWritablePick({
+    scopeId: 'task',
+    directory: missing,
+    senderId: 7,
+    isRecentProject: async () => true,
+    client: { current, listRecentProjects: async () => [missing] },
+  })).rejects.toMatchObject({ code: 'WRITABLE_DIRECTORY_UNAVAILABLE' });
+  expect(recentGrantWarn).toHaveBeenCalledTimes(1);
+  expect(recentGrantWarn).toHaveBeenCalledWith('recent writable directory capture failed', {
+    stage: 'capture_project_root',
+    code: 'ENOENT',
+    syscall: 'lstat',
+    errorName: 'Error',
+  });
+  expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(missing);
+  expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(baseDir);
 });

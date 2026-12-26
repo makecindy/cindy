@@ -1219,8 +1219,8 @@ async function createCombinedRegistrationFixture(context: TestContext) {
   };
 }
 
-test('combined 50-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
-  assert.equal(COMBINED_ENTRIES.length, 50);
+test('combined 51-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 4 + Feishu 2 with single listener and controlled main-process QR', async t => {
+  assert.equal(COMBINED_ENTRIES.length, 51);
   const f = await createCombinedRegistrationFixture(t);
   const ctrl = await f.openControlWindow();
   const desktop = await f.openDesktopClient();
@@ -2492,8 +2492,13 @@ test('real production factories: attached Desktop drains local writers before Ho
   assert.equal(chosen.canceled, false);
   assert.equal(chosen.state?.workingDir, normalizeWorkingDirForStorage(chosenDir));
 
+  const deliveredBeforeCancel = winA.delivered.length;
   const wxCancel = await winA.invoke<{ ok: true }>('wechatBot:cancel-authorization', []);
   assert.deepEqual(wxCancel, { ok: true });
+  await waitUntil(() => winA.delivered.slice(deliveredBeforeCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
   assert.equal(f.wechatAuthDelivery.size(), 0);
 
   const wxAuth2 = await winA.invoke<{ started: true }>('wechatBot:authorize', []);
@@ -2541,6 +2546,53 @@ test('real production factories: WeChat re-authorization through the Host refres
   assert.equal(state.bound, true);
   assert.equal(f.state.regionalWechatLive, 1);
   assert.equal(f.state.maxWechat, 1);
+});
+
+test('real production factories: WeChat cancel after bound re-auth, authorizing-window close, and same-window re-authorize broadcast expected state', async t => {
+  const f = await createProductionFactoryFixture(t, { withPublicKey: true });
+  const winA = f.createWindow('A');
+  const winB = f.createWindow('B');
+  await winB.invoke('wechatBot:get-state', []);
+
+  f.state.wechatConfirmReady = false;
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 2);
+  const beforeReauth = winA.delivered.length;
+  assert.deepEqual(await winA.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 3);
+  assert.equal(f.wechatAuthDelivery.size(), 1);
+  assert.equal(
+    winA.delivered.slice(beforeReauth).some(
+      d => d.channel === 'wechatBot:state-changed'
+        && (d.payload as { phase?: string }).phase === 'disconnected',
+    ),
+    false,
+  );
+
+  const beforeCloseB = winB.delivered.length;
+  winA.retire();
+  await waitUntil(() => winB.delivered.slice(beforeCloseB).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'disconnected',
+  ));
+  assert.equal(f.wechatAuthDelivery.size(), 0);
+
+  const winC = f.createWindow('C');
+  assert.deepEqual(await winC.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 4);
+  f.confirmWechat();
+  await waitUntil(() => f.state.regionalWechatLive === 1 && f.wechatAuthDelivery.size() === 0);
+
+  f.state.wechatConfirmReady = false;
+  assert.deepEqual(await winC.invoke('wechatBot:authorize', []), { started: true });
+  await waitUntil(() => f.openedWechatUrls.length === 5);
+  const beforeBoundCancel = winC.delivered.length;
+  assert.deepEqual(await winC.invoke('wechatBot:cancel-authorization', []), { ok: true });
+  await waitUntil(() => winC.delivered.slice(beforeBoundCancel).some(
+    d => d.channel === 'wechatBot:state-changed'
+      && (d.payload as { phase?: string }).phase === 'connected',
+  ));
+  assert.equal(f.wechatAuthDelivery.size(), 0);
 });
 
 test('real production factories: pure hold + auto-recovery, SSE disconnect fencing, and cross-owner switch succeed under slow fs', async t => {

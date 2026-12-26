@@ -382,6 +382,30 @@ it('renders and selects remote/shared plugin engine companion routes', async () 
   });
 });
 
+it('refreshes only local plugin engines when the picker opens', async () => {
+  h.pluginEngines = [{
+    key: 'dsh:dsh',
+    providerId: 'acp-plugin:dsh:dsh',
+    ghostId: 'dsh',
+    harnessId: 'dsh',
+    name: 'DeepSeek Harness',
+    availability: { state: 'available' },
+    models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+  }];
+  await act(async () => root.render(createElement(CompanionModelPicker, {
+    visible: true,
+    deviceId: 'remote-mac',
+    onClose() {},
+    onClosed() {},
+    onSelect: vi.fn(() => true),
+  })));
+  h.refreshLocal.mockClear();
+  h.refreshRemote.mockClear();
+  await act(async () => h.picker.unified.pluginEngines.onOpen());
+  expect(h.refreshLocal).toHaveBeenCalledTimes(1);
+  expect(h.refreshRemote).not.toHaveBeenCalled();
+});
+
 it('passes sourceRoutesPayload and attaches expanded source route in CompanionModelPicker and CompanionModelChain', async () => {
   const { setMobileAuthOwner, __testing: authOwnerTesting } = await import('@/auth/authOwnerGeneration');
   const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');

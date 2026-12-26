@@ -7,7 +7,7 @@ import { copyDigest } from '../../../../desktop/src/main/task-migration/copyRece
 import type { MigrationRecord } from '../../../../desktop/src/main/task-migration/journal.js';
 import type { RepositoryProof } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
-import { readRestoredBindings } from './taskBindingsCore.js';
+import { readRestoredBindings, type GoalBeforeStop } from './taskBindingsCore.js';
 import { taskPeerRefusal } from './taskCopyWindowCore.js';
 import { abortedUpload, peerExpiresParts, withCopyCleanup, type PendingCopy } from './taskCopyCleanupCore.js';
 import { captureTaskSnapshot } from './taskSnapshotCore.js';
@@ -15,7 +15,7 @@ import type { TaskWait } from './taskWaitingCore.js';
 
 export type OutgoingCopy = Extract<MigrationRecord, { kind: 'outgoing' }> & {
   peerCopyDigest?: string; peerMove?: string; peerWait?: TaskWait; peerWaitError?: string;
-  peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string;
+  peerGit?: RepositoryProof; peerImages?: string[]; peerBindings?: string; goalBeforeStop?: GoalBeforeStop;
 };
 export type CopyProgress = NonNullable<TaskMigrationView['progress']>;
 type Guard = (() => void) & { assertDeliveryCurrent?(): void };
