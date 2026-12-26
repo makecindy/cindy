@@ -1,4 +1,5 @@
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
@@ -853,6 +854,7 @@ export interface AskUserDraft {
 
 export interface PendingPlanReview {
   submitting?: boolean;
+  annotations?: PlanAnnotation[];
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -18839,6 +18841,11 @@ function submitPlanReviewDecision(
   })));
 }
 
+function setPlanReviewAnnotations(sessionId: string, requestId: string, annotations: PlanAnnotation[]): void {
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, annotations } } : s);
+}
+
 function updatePendingPlanReviewContent(
   sessionId: string,
   requestId: string,
@@ -19539,6 +19546,7 @@ export const makerChatStore = {
   respondToPluginSetup,
   respondToPlanReview,
   cancelPlanReview,
+  setPlanReviewAnnotations,
   updatePendingPlanReviewContent,
   setFastMode,
   resetFastMode,

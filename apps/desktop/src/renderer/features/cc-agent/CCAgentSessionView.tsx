@@ -2012,6 +2012,7 @@ function CCAgentSessionContent({
     askUserDraft,
     setAskUserDraft,
     pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     planViewerState,
@@ -7829,6 +7830,7 @@ function CCAgentSessionContent({
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
                     pending={pendingPlanReview}
+                    onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
                     workingDir={session?.workingDir ?? ''}
                     lastExpandedState={lastExpandedPlanViewerState}

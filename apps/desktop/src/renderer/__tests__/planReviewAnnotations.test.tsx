@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { createElement, useMemo, useState } from 'react';
+import { createElement, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -92,13 +92,14 @@ function PlanReviewHarness({
   onCancel?: (requestId: string) => void;
 }) {
   const [viewerState, setViewerState] = useState<PlanViewerState>('expanded');
-  const pending = useMemo<PendingPlanReview>(
-    () => ({ requestId, plan, planFilePath: '/repo/plan.md' }),
-    [requestId, plan],
-  );
+  const [draft, setDraft] = useState<Pick<PendingPlanReview, 'requestId' | 'annotations'>>();
   return (
     <PlanReviewCards
-      pending={pending}
+      pending={{
+        requestId, plan, planFilePath: '/repo/plan.md',
+        annotations: draft?.requestId === requestId ? draft.annotations : undefined,
+      }}
+      onAnnotationsChange={(id, annotations) => setDraft({ requestId: id, annotations })}
       viewerState={viewerState}
       workingDir="/repo"
       lastExpandedState="expanded"
