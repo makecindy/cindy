@@ -51,5 +51,7 @@ export function resetCollaborationSettings(): CollaborationSettings {
 
 export const __testing = { normalize };
 
-export const collaborationPortableSettings = portableOverrideSettings(store);
+export const collaborationPortableSettings = portableOverrideSettings(store, {
+  optionalKeys: ['remoteWorkerModel'],
+});
 export function getCollaborationSettingsStore() { return store; }
