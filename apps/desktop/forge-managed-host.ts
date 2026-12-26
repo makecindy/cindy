@@ -145,6 +145,9 @@ export async function verifyDesktopReleasePin(bundle: Buffer | DesktopMainBundle
         if (chunkLaunches.length) {
           requirePin(!selected);
           selected = { ...parsed, launches: chunkLaunches };
+        } else {
+          const shim = requireShimSpecifiers(ts, parsed.source);
+          if (shim) requirePin(localChunkSpecifiers(shim).length === 0);
         }
       }
       requirePin(selected);

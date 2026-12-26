@@ -464,6 +464,12 @@ test('split main entry wrapper resolves local chunks for bundling and offline pr
   fs.rmSync(f.installed, { recursive: true, force: true });
   const badChunk = mainChunk.replace(commit, 'b'.repeat(40));
   const invalidCases: Record<string, Record<string, string>> = {
+    'chained sibling alongside valid launch': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': '"use strict";require("./nested.js");',
+      'nested.js': badChunk,
+      'index-fixture.js': mainChunk,
+    },
     'wrong commit in split chunk': {
       'index.js': wrapper,
       'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
