@@ -246,3 +246,20 @@ it('supports zero-arity route predicates without Function.length ambiguity', () 
   expect(probes).toEqual(expect.arrayContaining(vpn));
   expect(check).toHaveBeenCalledWith('100.100.0.1');
 });
+
+it.each(['CloudflareWARP', 'nordlynx', 'office'])('tries a point-to-point CGNAT peer on %s before the first round fills', interfaceName => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '192.168.1.10', interfaceName: 'en0', netmask: '/24' },
+    { address: '100.96.0.2', interfaceName, netmask: '255.255.255.255' },
+  ] });
+  const peer = target('100.96.0.9');
+  const candidates = normalizeCandidates([
+    { ...peer, interfaceName },
+    target('203.0.113.5'), target('2001:db8::1'), target('2001:db8::2'),
+    { ...target('192.168.50.5'), interfaceName: 'en0' },
+    { ...target('172.17.0.1'), interfaceName: 'docker0' },
+  ], false);
+  router.setCandidates(new CandidateExchange().start(candidates));
+  expect(probes).toHaveLength(4);
+  expect(probes[0]).toEqual(peer);
+});

@@ -1,5 +1,5 @@
 import {
-  isPrivateCandidateAddress, isVirtualBridgeInterfaceName, isVpnCandidate, isVpnInterfaceName,
+  isPrivateCandidateAddress, isVirtualBridgeInterfaceName, isVpnCandidate,
   type DirectConnectBlocker,
   type PathPreference,
   type PeerPathMetrics,
@@ -88,7 +88,7 @@ export interface LocalNetworkInfo {
   hasRoute?: (address: string) => boolean;
 }
 
-interface ParsedSubnet { address: bigint; mask: bigint; v6: boolean; vpnInterface: boolean }
+interface ParsedSubnet { address: bigint; mask: bigint; v6: boolean }
 interface ParsedRoute { network: bigint; mask: bigint; v6: boolean }
 interface ParsedLocalNetwork {
   subnets: ParsedSubnet[];
@@ -179,7 +179,7 @@ function parseLocalSubnet(item: LocalInterfaceAddress | string): ParsedSubnet | 
   if (address === null) return null;
   const mask = parseSubnetMask(item.netmask, v6);
   if (mask === null) return null;
-  return { address, mask, v6, vpnInterface: interfaceName !== '' && isVpnInterfaceName(interfaceName) };
+  return { address, mask, v6 };
 }
 
 function parseRoute(value: string): ParsedRoute | null {
@@ -238,9 +238,9 @@ function matchesVpnInterface(address: string, subnets: readonly ParsedSubnet[]):
   const v6 = address.includes(':');
   const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
   if (parsed === null) return false;
+  // Point-to-point tunnels can have arbitrary names and no shared subnet bits.
   return subnets.some((subnet) =>
-    subnet.vpnInterface
-    && subnet.v6 === v6
+    subnet.v6 === v6
     && isHostMask(subnet.mask, v6)
     && inExplicitVpnSpace(subnet.address, v6)
     && inExplicitVpnSpace(parsed, v6),

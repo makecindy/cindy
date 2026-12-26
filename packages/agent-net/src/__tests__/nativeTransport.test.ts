@@ -6665,3 +6665,34 @@ it.each(['0.0.0.0', '10.147.20.2'])('uses the local subnet for first probes when
     interfaces.mockRestore();
   }
 });
+
+it.each([true, false])('prioritizes host-mask VPN peers on a custom interface (path routing %s)', async pathRouting => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '100.96.0.2', interfaceName: 'office', netmask: '/32' },
+      { address: 'fd7a:115c:a1e0::2', interfaceName: 'office', netmask: '/128' },
+    ],
+    candidates: ['203.0.113.5', '2001:db8::1', '2001:db8::2', '192.168.50.5', '100.96.0.9', 'fd7a:115c:a1e0::9']
+      .map(address => ({ address, port: 42000 })),
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.slice(0, 2).map(item => item.address)).toEqual(['100.96.0.9', 'fd7a:115c:a1e0::9']);
+  } finally { await run.close(); }
+});
+
+it('includes a custom /32 interface in the first CoreTransport probes', async () => {
+  const interfaces = vi.spyOn(os, 'networkInterfaces').mockReturnValue({
+    office: [{ address: '100.96.0.2', family: 'IPv4', netmask: '255.255.255.255', internal: false, cidr: '100.96.0.2/32', mac: '00:00:00:00:00:00' }],
+  });
+  try {
+    const probed = await firstCoreProbes({ bindAddress: '0.0.0.0' }, [
+      '100.96.0.9', '203.0.113.5', '2001:db8::1', '2001:db8::2', '192.168.50.5', '172.17.0.1',
+    ]);
+    expect(probed).toHaveLength(4);
+    expect(probed[0]).toBe('100.96.0.9');
+  } finally {
+    interfaces.mockRestore();
+  }
+});
