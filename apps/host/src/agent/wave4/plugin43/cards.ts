@@ -185,7 +185,7 @@ export function createPluginCards(ports: PluginCardPorts) {
       const flight = flights.get(key);
       if (!flight || key === call || flight.spawn !== call) continue;
       const pending = tracker.view(key);
-      if (pending?.clickId === flight.click && !pending.label && valid(flight.write)) flight.resolve(true);
+      if (pending?.clickId === flight.click && isGhostCardPendingLocking(pending) && valid(flight.write)) flight.resolve(true);
     }
     tracker.cardUpdated(call, html);
   }

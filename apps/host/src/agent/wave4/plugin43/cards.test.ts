@@ -267,9 +267,22 @@ test('reopen persisted card, share pending, account once on ACK and finish on up
   assert.equal(f.timers.size, 0);
 });
 
-for (const scenario of ['original', 'timeout', 'stale', 'hold', 'labeled']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
+test('a matching result card confirms a slow labeled action without an ACK', async t => {
   const f = await fixture(t), win = await f.window();
-  if (scenario !== 'labeled') await f.save('<button data-ghost-action="go">Go</button>');
+  const action = win.call(), { spawnCallId } = await f.wait(action);
+  assert.notEqual(spawnCallId, 'call');
+  f.tick(4000);
+  assert.match(JSON.stringify((await win.snapshot()).result), /slow/);
+  f.api.updated(id, f.state.run, spawnCallId, '<p>Result</p>');
+  assert.deepEqual((await action).result, { ok: true });
+  assert.equal(f.state.used, 0);
+  assert.equal(f.state.activities, 0);
+  assert.equal(f.timers.size, 0);
+});
+
+for (const scenario of ['original', 'timeout', 'stale', 'hold']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
+  const f = await fixture(t), win = await f.window();
+  await f.save('<button data-ghost-action="go">Go</button>');
   const action = win.call(), { spawnCallId } = await f.wait(action);
   assert.notEqual(spawnCallId, 'call');
   if (scenario === 'hold') f.hold();
