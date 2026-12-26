@@ -189,3 +189,44 @@ it('getConfigFingerprint stays stable for identical config and changes on URL, h
   expect(tokenChanged).not.toBe(baseA);
   expect(headerChanged).not.toBe(baseA);
 });
+
+it('getConfigFingerprint changes when a recreated registration has a new generation', () => {
+  const full: CustomMcpConfig = {
+    id: 'mytools',
+    name: 'My Tools',
+    transport: 'http',
+    url: 'https://example.com/mcp',
+    headers: {},
+  };
+  let generation = 1;
+  const provider = new CustomMcpProvider(full, () => null, undefined, 1, undefined, () => generation);
+  const before = provider.getConfigFingerprint(ctx);
+  generation = 2;
+  expect(provider.getConfigFingerprint(ctx)).not.toBe(before);
+});
+
+it('appServerConfig resolves oauth from the live config', () => {
+  const initial: CustomMcpConfig = {
+    id: 'mytools',
+    name: 'My Tools',
+    transport: 'http',
+    url: 'https://example.com/mcp',
+    headers: {},
+  };
+  const edited: CustomMcpConfig = { ...initial, url: 'https://example.com/v2' };
+  let live = initial;
+  const oauthA = { read: () => 'a' } as never;
+  const oauthB = { read: () => 'b' } as never;
+  const provider = new CustomMcpProvider(
+    initial,
+    () => null,
+    undefined,
+    1,
+    () => live,
+    () => 1,
+    (config) => (config.url === edited.url ? oauthB : oauthA),
+  );
+  expect(provider.appServerConfig().oauth).toBe(oauthA);
+  live = edited;
+  expect(provider.appServerConfig()).toMatchObject({ url: edited.url, oauth: oauthB });
+});
