@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { catalogModelIdentity } from '../catalogModelIdentity.js';
-import { isGeminiModel, matchAllowedModelId, recognizedModelFamily, stripFlattenedVendor } from '../modelIdentityRules.js';
+import { isGeminiModel, matchAllowedModelId, recognizedModelFamily, sameModelKey, stripFlattenedVendor } from '../modelIdentityRules.js';
+
+describe('Alibaba model identity', () => {
+  it('preserves the vendor alias for flattened IDs, policy matching, and usage attribution', () => {
+    expect(stripFlattenedVendor('alibaba-qwen3-max')).toBe('qwen3-max');
+    expect(sameModelKey('alibaba/cosyvoice-v3.5-plus')).toBe('cosyvoice-v3.5-plus');
+    expect(matchAllowedModelId('qwen3-max', new Set(['alibaba/qwen3-max']))).toBe('alibaba/qwen3-max');
+    expect(catalogModelIdentity().resolver.familyOf('alibaba')).toBe('qwen');
+  });
+});
 
 describe('matchAllowedModelId', () => {
   it('matches hyphenated Claude usage ids against dotted policy ids and the reverse', () => {

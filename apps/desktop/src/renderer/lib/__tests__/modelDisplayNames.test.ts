@@ -38,6 +38,15 @@ describe('localized model display names', () => {
     expect(localizedBrandName(modelBrand({ id: 'stepfun/step-3.7-flash' })!, t)).toBe('阶跃星辰');
     expect(localizedBrandName(modelBrand({ id: 'new-maker/new-model' })!, t)).toBe('new-maker');
   });
+  it('searches Alibaba media by its manufacturer and keeps Qwen search for Qwen models', () => {
+    const t = i18n.getFixedT('zh-CN');
+    const voice = { id: 'alibaba/cosyvoice-v3.5-plus', name: 'CosyVoice v3.5 Plus' };
+    const qwen = { id: 'alibaba/qwen3-max', name: 'Qwen3 Max' };
+    expect(localizedBrandName(modelBrand(voice)!, t)).toBe('阿里巴巴');
+    expect(matchesModelName(voice, '阿里巴巴', t)).toBe(true);
+    expect(matchesModelName(voice, 'Qwen', t)).toBe(false);
+    expect(matchesModelName(qwen, 'Qwen', t)).toBe(true);
+  });
   it('shows a model-group Auto by its server name, grouped like the preset Auto rather than under an "auto" vendor', () => {
     expect(modelBrand({ id: 'auto/grp_123' })).toBeUndefined();
     expect(modelBrand({ id: 'auto' })).toBeUndefined();
