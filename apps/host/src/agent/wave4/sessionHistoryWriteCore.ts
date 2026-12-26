@@ -63,6 +63,10 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     if (document !== call.document || call.signal.aborted) return false;
     try { call.assertCurrent(); return true; } catch { return false; }
   };
+  const transportOf = (call: SessionHistoryWriteCall) => (document: string) => {
+    if (document !== call.document || call.request.signal.aborted) return false;
+    try { call.request.assertCallerAuthorized?.(); return true; } catch { return false; }
+  };
   const navigation: HistoryNavigationPublisher = {
     admitsCommitFor: snapshot => snapshot === getCurrentDbClientSnapshot() && !!ports.engine(),
     clearTaskCaches(id) {
@@ -194,6 +198,6 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
       async readSession(id) { return (ports.executor() ?? unsupported()).readSession(id); },
       contextRecovery: () => ports.contextRecovery(),
     });
-    return navigate[channel](args, ctx, isDocumentCurrent);
+    return navigate[channel](args, ctx, isDocumentCurrent, transportOf(call));
   };
 }
