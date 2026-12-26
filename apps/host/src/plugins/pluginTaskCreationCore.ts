@@ -38,7 +38,7 @@ export interface HostPluginTaskExecutionPorts {
     bind(hooks: HostPluginTaskLifecycleHooks): () => void;
     onSilentStopSettled?(id: string, settled: (sessionId: string, reason: string) => void): () => void;
   };
-  sessionCreated(id: string): void;
+  sessionCreated(id: string, hidden?: boolean): void;
   sessionPatched?(id: string, patch: Record<string, unknown>): void;
   defaultRoute?: HostPluginTaskDefaultRoutePorts;
   scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
@@ -187,7 +187,7 @@ export function preparePluginTaskCreation(input: {
         if (target && opened.projectDir) {
           void touchRecentWorkdir(opened.projectDir, opened.createdAt, process.platform, client, assertCurrent).catch(() => false);
         }
-        if (!request.hidden) execution.sessionCreated(taskId);
+        execution.sessionCreated(taskId, request.hidden);
       },
     });
     const result = await service.create(pluginId, request, target && { ...target, assertCurrent: () => check(target.taskId) });
