@@ -15,7 +15,13 @@ const {
   switchAccount,
 } = vi.hoisted(() => ({
   authState: {
-    user: { name: 'Cindy user', avatar: null } as { name: string; avatar: string | null } | null,
+    user: null as {
+      name: string;
+      avatar: string | null;
+      membershipKind?: 'personal' | 'org';
+      orgName?: string | null;
+      orgLogoUrl?: string | null;
+    } | null,
     mode: 'cloud' as 'cloud' | 'local',
     dataOwnerId: 'owner-a' as string | null,
     isCanary: false,
@@ -116,7 +122,7 @@ beforeEach(() => {
   confirm.mockReset().mockResolvedValue(true);
   runningSnapshot.clear();
   navigate.mockReset();
-  authState.user = { name: 'Cindy user', avatar: null };
+  authState.user = { name: 'Cindy user', avatar: null, membershipKind: 'personal', orgName: null, orgLogoUrl: null };
   authState.mode = 'cloud';
   authState.dataOwnerId = 'owner-a';
   listAccounts.mockReset().mockResolvedValue({
@@ -185,6 +191,72 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('UserInfoSection mobile download entry', () => {
+  it.each([
+    ['expanded', false],
+    ['collapsed', true],
+  ])('distinguishes a shared member avatar after switching to an organization in the %s sidebar', async (_label, isCollapsed) => {
+    const avatar = 'https://example.com/shared.png';
+    const orgLogoUrl = 'https://example.com/company-logo.png';
+    const account = {
+      accountKey: 'org', displayName: 'Cindy user', email: 'org@example.com', avatarUrl: avatar,
+      kind: 'org' as const, orgName: 'Example Corp', orgLogoUrl, isCurrent: true,
+    };
+    const accounts = {
+      mutationAllowed: true,
+      accounts: [
+        account,
+        { ...account, accountKey: 'personal', kind: 'personal' as const, orgName: null, orgLogoUrl: null, isCurrent: false },
+      ],
+    };
+    listAccounts.mockResolvedValue(accounts);
+    syncAccounts.mockResolvedValue(accounts);
+    authState.user = { name: 'Cindy user', avatar, membershipKind: 'personal' };
+    const { rerender } = render(<UserInfoSection isCollapsed={isCollapsed} />);
+    const trigger = screen.getByRole('button', { name: 'sidebar.user.moreLabel' });
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe(avatar);
+    expect(trigger.querySelector('[title="Example Corp"]')).toBeNull();
+
+    authState.dataOwnerId = 'owner-org';
+    authState.user = { name: 'Cindy user', avatar, membershipKind: 'org', orgName: 'Example Corp', orgLogoUrl };
+    rerender(<UserInfoSection isCollapsed={isCollapsed} />);
+    expect(trigger.querySelector('img[alt="Cindy user"]')?.getAttribute('src')).toBe(avatar);
+    expect(trigger.querySelector('[title="Example Corp"] img')?.getAttribute('src')).toBe(orgLogoUrl);
+    if (!isCollapsed) expect(trigger.textContent).toContain('Example Corp');
+
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    expect(await screen.findByText('sidebar.accountSwitcher.current')).toBeTruthy();
+    expect(trigger.querySelector('img[alt="Cindy user"]')?.getAttribute('src')).toBe(avatar);
+    expect(trigger.querySelector('[title="Example Corp"] img')?.getAttribute('src')).toBe(orgLogoUrl);
+  });
+
+  it('keeps a distinct member avatar when the logo fails and restores the personal avatar and initial', () => {
+    const avatar = 'https://example.com/member.png';
+    const orgLogoUrl = 'https://example.com/company-logo.png';
+    authState.user = { name: 'Cindy user', avatar, membershipKind: 'org', orgName: 'Example Corp', orgLogoUrl };
+    const { rerender } = render(<UserInfoSection isCollapsed={false} />);
+    const trigger = screen.getByRole('button', { name: 'sidebar.user.moreLabel' });
+    const logo = trigger.querySelector('[title="Example Corp"] img');
+    expect(logo?.getAttribute('src')).toBe(orgLogoUrl);
+    fireEvent.error(logo!);
+    expect(trigger.querySelector('[title="Example Corp"] img')).toBeNull();
+    expect(trigger.querySelector('[title="Example Corp"] svg')).toBeTruthy();
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe(avatar);
+
+    authState.user = { name: 'Cindy user', avatar: 'https://example.com/personal.png', membershipKind: 'personal' };
+    rerender(<UserInfoSection isCollapsed={false} />);
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe('https://example.com/personal.png');
+    expect(trigger.querySelector('[title="Example Corp"]')).toBeNull();
+    fireEvent.error(trigger.querySelector('img')!);
+    expect(trigger.querySelector('img')).toBeNull();
+    expect(screen.getByText('C')).toBeTruthy();
+
+    authState.user = { name: 'Cindy user', avatar, membershipKind: 'org', orgName: 'Example Corp', orgLogoUrl: null };
+    rerender(<UserInfoSection isCollapsed={false} />);
+    expect(trigger.querySelector('img')?.getAttribute('src')).toBe(avatar);
+    expect(trigger.querySelector('[title="Example Corp"] img')).toBeNull();
+    expect(trigger.querySelector('[title="Example Corp"] svg')).toBeTruthy();
+  });
+
   it('shows the Beta label beside the expanded app version when the channel is enabled', () => {
     betaChannelState.enableBeta = true;
     render(<UserInfoSection isCollapsed={false} />);
