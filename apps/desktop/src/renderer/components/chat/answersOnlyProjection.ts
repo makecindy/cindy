@@ -26,6 +26,7 @@ const MINIMAL_ALLOWED_SYSTEM_CARDS = new Set<NonNullable<ChatMessage['systemCard
   'compact',
   'cmd',
   'review',
+  'voice-call',
 ]);
 
 function isOwnerPluginRelay(message: ChatMessage): boolean {
@@ -45,6 +46,10 @@ function isExplicitLocalResultCard(message: ChatMessage): boolean {
   return message.isLocalSystemCard === true
     && message.systemCardType !== undefined
     && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType);
+}
+
+function isUserStartedReviewCard(message: ChatMessage): boolean {
+  return message.role === 'assistant' && message.systemCardType === 'review';
 }
 
 function isActionableLearnCard(message: ChatMessage): boolean {
@@ -230,8 +235,9 @@ export function projectAnswersOnly(
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
     const personalDelivery = groupDelivery || explicitDelivery;
     const explicitLocalCard = isExplicitLocalResultCard(message);
+    const userStartedReviewCard = isUserStartedReviewCard(message);
     const revealedMessage = revealed?.has(message.clientId) === true;
-    const inputVisibility = explicitLocalCard || personalDelivery
+    const inputVisibility = explicitLocalCard || userStartedReviewCard || personalDelivery
       ? 'personal'
       : message.replyToClientId
         ? visibleByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn ? 'personal' : 'hidden')
@@ -240,7 +246,7 @@ export function projectAnswersOnly(
     const inherited = inputVisibility === 'inherited';
     const receipt = revealedMessage
       ? false
-      : explicitLocalCard || personalDelivery
+      : explicitLocalCard || userStartedReviewCard || personalDelivery
         ? false
         : message.replyToClientId
           ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
@@ -348,7 +354,8 @@ export function projectDensityStandard(
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
     const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
     const personal = revealed?.has(message.clientId) === true
-      || groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
+      || groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || isUserStartedReviewCard(message)
+      || (message.replyToClientId
         ? personalByInput.get(message.replyToClientId) ?? (inputLoaded && personalTurn)
         : personalTurn);
     if (!personal) {

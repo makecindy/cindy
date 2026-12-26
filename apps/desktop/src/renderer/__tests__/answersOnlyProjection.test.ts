@@ -844,6 +844,43 @@ describe('seventh-round codex review findings', () => {
   });
 });
 
+describe('fifteenth-round codex review findings', () => {
+  it('retains user-started review cards after machine activity in both densities', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const running = row('review-running', 'assistant', {
+      systemCardType: 'review',
+      systemCardData: { status: 'running', result: '' },
+    });
+    const completed = row('review-completed', 'assistant', {
+      systemCardType: 'review',
+      systemCardData: { status: 'completed', result: 'No findings.' },
+    });
+    const items: RenderItem[] = [internal, receipt, running, completed];
+    expect(projectAnswersOnly(items, false)).toEqual([running, completed]);
+    expect(projectDensityStandard(items, false)).toEqual([running, completed]);
+  });
+
+  it('retains completed voice-call transcripts in minimal density', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const voiceCard = row('voice-call:call-1', 'assistant', {
+      systemCardType: 'voice-call',
+      systemCardData: {
+        record: {
+          version: 1,
+          callId: 'call-1',
+          startedAt: 1,
+          endedAt: 2,
+          turns: [{ id: 'turn-1', role: 'user', text: 'What changed?', createdAt: 1, complete: true }],
+          handoffs: [],
+        },
+      },
+    });
+    const items: RenderItem[] = [voiceCard];
+    expect(projectAnswersOnly(items, false)).toEqual([voiceCard]);
+    expect(projectDensityStandard(items, false)).toEqual([voiceCard]);
+  });
+});
+
 describe('fourteenth-round codex review findings', () => {
   it('preserves unphased rich-answer deliveries before a later tool and summary in minimal density', () => {
     const body = '```cindy-ui\n' + JSON.stringify({ seq: 1, op: 'create', id: 'heading', kind: 'heading', props: { text: 'Result' } }) + '\n';
