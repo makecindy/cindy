@@ -1364,6 +1364,49 @@ describe('runSessionCreateAndEnqueue', () => {
     });
   });
 
+  it('localizes the first route note with the mobile request uiLanguage', async () => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',
+      route: { agentKind: 'codex', providerId: 'work', model: 'astra', agentDeviceId: 'desk-2' },
+      why: 'autoBalance', quota: null, trace: [],
+    };
+    const dispatchedNotes: unknown[] = [];
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText: {
+        t: i18n.t,
+        locale: i18n.getResolvedMainLocale,
+        locationName: (id, locale) => id === 'desk-2'
+          ? locale === 'zh-CN' ? '工作室' : 'Studio'
+          : locale === 'zh-CN' ? '未知设备' : 'Unknown',
+      },
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: async () => null,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+      async dispatchLocal(channel, args) {
+        if (channel === 'model-groups:resolve') return modelGroupResolveResultForRemote(result);
+        if (channel === 'model-groups:route-note') {
+          dispatchedNotes.push(sanitizeModelGroupRouteNote((args[0] as { note: unknown }).note));
+        }
+        if (channel === 'maker:create-session') {
+          const opts = args[0] as { id: string };
+          return { sessionId: opts.id, session: { id: opts.id, status: 'active' } };
+        }
+        if (channel === 'maker:input:enqueue') return { sessionId: String(args[0]) };
+        return {};
+      },
+    });
+    await runSessionCreateAndEnqueue(baseRequest({
+      firstMessage: { ...baseRequest().firstMessage, uiLanguage: 'zh-CN' },
+      modelRoute: { routeId: 'daily' },
+    }), ports);
+    await vi.waitFor(() => expect(dispatchedNotes).toHaveLength(1));
+    expect(dispatchedNotes[0]).toMatchObject({
+      modelName: 'Astra · Work · 工作室 · Codex',
+      reason: i18n.t('modelGroups.why.autoBalance', 'zh-CN'),
+    });
+  });
+
   it('does not announce a fallback or a route whose owner changed during enqueue', async () => {
     let current = true;
     const ports = makePorts({
