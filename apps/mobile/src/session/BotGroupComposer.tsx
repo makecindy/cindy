@@ -532,7 +532,7 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
+      if (!showTopicTitleControls && !keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
         inputRef.current?.blur();
         setFocused(false);
         Keyboard.dismiss();
