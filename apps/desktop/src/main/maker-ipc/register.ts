@@ -3304,7 +3304,7 @@ export function hasSavedOrActiveUsageLimitWait(sessionId: string): boolean {
 let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = null;
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
 let startupOrcaWorkerContinuationHolder:
-  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
+  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>) => Promise<boolean>)
   | null = null;
 let captureStartupOrcaLeadAuthority: ((leadSessionId: string) => Promise<() => Promise<void>>) | null = null;
 type StartupWorkerRouteReachability = (agentDeviceId: string | null, leadSessionId: string) => Promise<boolean>;
@@ -3553,7 +3553,7 @@ async function resumeStartupInterruptedSessionNow(
   isWorkerProviderReachable: StartupWorkerRouteReachability,
   isAttemptCurrent: () => boolean = () => true,
   assertWaitingLeadCurrent?: () => Promise<void>,
-  onWorkerEnqueued?: () => void,
+  workerRunner?: StartupInterruptedAutoResumeRunner,
 ): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -3582,15 +3582,29 @@ async function resumeStartupInterruptedSessionNow(
   if (row.orcaRole === 'worker') {
     const continueWorker = startupOrcaWorkerContinuationHolder;
     if (!continueWorker || !isCurrent()) return false;
+    let check = workerRunner?.pendingImageCheck(sessionId);
+    while (check) {
+      await check;
+      if (!isCurrent()) return false;
+      check = workerRunner?.pendingImageCheck(sessionId);
+    }
     return continueWorker(sessionId, async () => {
       if (assertWaitingLeadCurrent) await assertWaitingLeadCurrent();
       if (!isAttemptCurrent() || !isOwnerCurrent() || isAppSessionBoundaryPending()
         || coordinator.getLastUserActionAt(sessionId) !== null) {
         throw new Error('Startup continuation was superseded');
       }
-    }, (item) => {
+    }, async (item) => {
+      // A new image may arrive while Orca is preparing the continuation.
+      let pending = workerRunner?.pendingImageCheck(sessionId);
+      while (pending) {
+        await pending;
+        if (!isCurrent()) return false;
+        await assertWaitingLeadCurrent?.();
+        pending = workerRunner?.pendingImageCheck(sessionId);
+      }
       if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
-      onWorkerEnqueued?.();
+      workerRunner?.noteWorkerEnqueued(sessionId);
       noteDispatchStarting(item.clientId);
       return true;
     });
@@ -3617,6 +3631,11 @@ async function resumeStartupInterruptedSessionNow(
 
 function cancelCoveredStartupContinuation(sessionId: string): void {
   if (activeStartupAutoResumeRunner?.isCovering(sessionId)) activeStartupAutoResumeRunner.cancelSession(sessionId);
+}
+
+function holdStartupImageCheck(sessionId: string): (() => void) | undefined {
+  if (startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return;
+  return activeStartupAutoResumeRunner?.holdWorkerForImageCheck(sessionId);
 }
 
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
@@ -3708,7 +3727,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       resumeStartupInterruptedSessionNow(
         sessionId, isReachable, () => runner.isCovering(sessionId) && (isAttemptCurrent?.() ?? true),
         leadAuthorities.get(sessionId)?.assertCurrent,
-        () => runner.noteWorkerEnqueued(sessionId),
+        runner,
       )),
     onNetworkWaiting: (sessionId) => {
       void listInterruptedPendingRows({ sessionId }).then(([row]) => {
@@ -28018,14 +28037,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
-      if (!deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
+      const userInput = !isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind);
+      const checkImage = !deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
-            typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
-        await assertLocalCodexImageInput(sid, parsed.createOpts);
-        assertCurrentInputGeneration();
-      }
-      if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        noteStartupUserInput(sid, parsed.text, parsed.clientId);
+            typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
+      const release = checkImage && userInput ? holdStartupImageCheck(sid) : undefined;
+      try {
+        if (checkImage) {
+          await assertLocalCodexImageInput(sid, parsed.createOpts);
+          assertCurrentInputGeneration();
+        }
+        if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
+      } finally {
+        release?.();
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
@@ -28348,14 +28372,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const steeringStoredQueueItem =
         steerOpts?.removeFromQueue === true &&
         inputCoordinator.hasPendingQueueItem(sid, parsed.clientId);
-      if (!deviceLinkInvoke && !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
+      const userInput = !steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind);
+      const checkImage = !deviceLinkInvoke && !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
-            typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
-        await assertLocalCodexImageInput(sid, parsed.createOpts);
-        assertCurrentInputGeneration();
-      }
-      if (!steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        noteStartupUserInput(sid, parsed.text, parsed.clientId);
+            typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
+      const release = checkImage && userInput ? holdStartupImageCheck(sid) : undefined;
+      try {
+        if (checkImage) {
+          await assertLocalCodexImageInput(sid, parsed.createOpts);
+          assertCurrentInputGeneration();
+        }
+        if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
+      } finally {
+        release?.();
       }
       const materialized = steeringStoredQueueItem
         ? {

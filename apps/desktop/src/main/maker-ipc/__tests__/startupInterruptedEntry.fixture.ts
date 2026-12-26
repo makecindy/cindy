@@ -11,6 +11,7 @@ interface StartupInterruptedEntry {
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
   readActivity(): Promise<StartupInterruptedActivity>;
+  holdStartupImageCheck(id: string): (() => void) | undefined;
   noteStartupUserInput(id: string, text: string, clientId?: unknown): void;
 }
 
@@ -38,7 +39,7 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
       + source.slice(activityStart, activityEnd).replace('export async function ', 'async function ')
       + 'return {readActivity: readStartupInterruptedActivity, online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
       + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner,'
-      + 'noteStartupUserInput};',
+      + 'holdStartupImageCheck, noteStartupUserInput};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   const ports = {

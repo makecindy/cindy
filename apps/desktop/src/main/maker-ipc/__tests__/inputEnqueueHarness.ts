@@ -390,6 +390,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
   remote?: boolean;
   mobile?: boolean;
   codexImageRoute?: CodexImageRoute;
+  holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
 } = {}) {
   const { remote = true, mobile = false } = options;
@@ -425,6 +426,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
@@ -458,6 +460,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
   wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
@@ -530,6 +533,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
