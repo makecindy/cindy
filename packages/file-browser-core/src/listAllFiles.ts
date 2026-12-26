@@ -70,7 +70,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       const paths = (pending + chunk).split('\0');
       pending = paths.pop()!;
       for (const raw of paths) {
-        const normalized = raw.replace(/\\/g, '/');
+        const normalized = process.platform === 'win32' ? raw.replace(/\\/g, '/') : raw;
         const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
         if (!clean) continue;
         if (files.length >= cap) {
