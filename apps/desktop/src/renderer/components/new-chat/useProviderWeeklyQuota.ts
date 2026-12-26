@@ -1,3 +1,4 @@
+import { currentCloudosUsage, isCloudosProvider, type CloudosUsageSnapshot } from '../../../shared/cloudosUsage';
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
@@ -242,10 +243,11 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-coding' | 'bailian-personal' | 'qianfan-personal' | 'zhipu-coding-plan' | 'command-code' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'cloudos' | 'stepfun-plan' | 'mimo-token-plan' | 'copilot' | 'bailian-coding' | 'bailian-personal' | 'qianfan-personal' | 'zhipu-coding-plan' | 'command-code' | null;
   bailianCoding?: BailianCodingUsageSnapshot | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
+  cloudos?: CloudosUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   copilot?: CopilotUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
@@ -297,7 +299,8 @@ export function useProviderUsageSnapshots(
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isQianfanPersonalProviderView(provider, agent))
     : undefined;
   const qianfanUsage = useProviderAccountUsage(qianfanAgent ? provider : undefined, qianfanAgent);
-  const existingSource = ownsPlanQuota && isStepFunPlanProvider(provider)
+  const existingSource = ownsPlanQuota && isCloudosProvider(provider) ? 'cloudos'
+    : ownsPlanQuota && isStepFunPlanProvider(provider)
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
       ? 'mimo-token-plan'
@@ -339,9 +342,10 @@ export function useProviderUsageSnapshots(
     const route = provider.routing[agent];
     return route && !route.disabled && !commandCodeAgents.includes(agent);
   });
-  const mixedPlanAgents = useMemo(() => qianfanAgent && source
+  const mixedPlanAgents = useMemo(() => source && (qianfanAgent || source === 'cloudos')
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => {
         if (isQianfanPersonalProviderView(provider, agent)) return false;
+        if (source === 'cloudos') return isCloudosProvider(provider, agent);
         if (isRoutingQuotaPlan(source)) return routingPlanReaders[source](provider, agent);
         if (source === 'bailian-personal') return isBailianPersonalProviderView(provider, agent);
         if (source === 'bailian-coding') return isBailianCodingProviderView(provider, agent);
@@ -349,7 +353,7 @@ export function useProviderUsageSnapshots(
       })
     : [], [provider, qianfanAgent, source]);
   const accountUsage = useProviderAccountUsage(
-    source === 'copilot' || source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
+    source === 'copilot' || source === 'kimi' || source === 'opencode-go' || source === 'cloudos' || source === 'stepfun-plan' || source === 'mimo-token-plan' ||
       source === 'bailian-personal' || source === 'bailian-coding' || source === 'command-code' || readZhipuQuota ? provider : undefined,
     mixedPlanAgents[0] ?? mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
@@ -390,6 +394,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'bailian-coding-quota' ? accountUsage.result.snapshot : null,
     kimi: source === 'kimi' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'kimi-coding-quota' ? accountUsage.result.snapshot : null,
+    cloudos: source === 'cloudos' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'cloudos-quota' ? accountUsage.result.snapshot : null,
     stepFunPlan: source === 'stepfun-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     copilot: source === 'copilot' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
@@ -419,7 +425,7 @@ export function useProviderWeeklyQuota(
   return useWeeklyQuotaFromSnapshots(useProviderUsageSnapshots(provider, scope));
 }
 
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, cloudos, stepFunPlan, mimoTokenPlan, copilot, bailianPersonal, bailianCoding, zhipuCodingPlan, commandCode }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   useEffect(() => {
     if (!source) return;
@@ -461,6 +467,10 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
   if (source === 'bailian-coding') {
     const window = limitingBailianCodingWindow(bailianCoding, nowMs);
     return window ? { usedPercent: 100 * (1 - window.remaining / window.total), resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000, planAllowance: true } : null;
+  }
+  if (source === 'cloudos') {
+    const current = currentCloudosUsage(cloudos, nowMs);
+    return current ? { usedPercent: current.usedPercent, resetsAt: current.resetsAt / 1000, planAllowance: true } : null;
   }
   if (source === 'mimo-token-plan') {
     const current = currentMimoTokenPlanSnapshot(mimoTokenPlan, nowMs);

@@ -13592,6 +13592,7 @@
     "usageTitle": "사용량 상세",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "잔액 사용량",
+    "dailyQuota": "일일 할당량",
     "dailyLabel": "일일 소프트 한도",
     "monthlyLabel": "월간 할당량",
     "speedLabel": "속도",

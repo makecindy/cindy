@@ -923,6 +923,31 @@ describe('collectMenubarInputs', () => {
     }
   });
 
+  it('keeps CloudOS daily quota on the local display and out of routing and mobile widgets', async () => {
+    const cloud = provider({
+      id: 'cloud', source: 'user', auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://gemini-api.cloudos.com/v1', authStrategy: 'api-key-header' } },
+    });
+    const resetsAt = NOW + 60_000;
+    const read = vi.fn(async (): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false,
+      snapshot: { kind: 'cloudos-quota', usedPercent: 39, fetchedAt: NOW, resetsAt },
+    }));
+    const inputs = deps({ listProviders: async () => [cloud], readPlanUsage: read });
+    const collected = await collectMenubarInputs(inputs);
+    expect(read).toHaveBeenCalledExactlyOnceWith('cloud', 'pi');
+    expect(collected.routing?.subscriptions.some(source => source.id === cloud.id)).toBe(false);
+    const view = await panel(inputs, 'en', collected);
+    expect(view.sources.find(source => source.id === cloud.id)).toMatchObject({ value: '61', resetsAtMs: resetsAt });
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null, undefined, 'mobile', collected.sources))
+      .toMatchObject({ sources: [], updatedAtMs: null });
+    for (const [stale, reset] of [[true, resetsAt], [false, NOW]] as const) {
+      read.mockResolvedValueOnce({ status: 'ready', stale,
+        snapshot: { kind: 'cloudos-quota', usedPercent: 39, fetchedAt: NOW, resetsAt: reset } });
+      expect((await collectMenubarInputs(inputs)).sources.some(s => s.kind === 'subscription' && s.family === 'cloudos')).toBe(false);
+    }
+  });
+
   it('projects the current local Qianfan allowance to the overview and desktop widget without a reset', async () => {
     const personal = provider({
       id: 'qianfan-personal', source: 'user', auth: { method: 'apiKey' },

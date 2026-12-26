@@ -13639,6 +13639,7 @@
     "usageTitle": "Detail penggunaan",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "Pemakaian saldo",
+    "dailyQuota": "Kuota harian",
     "dailyLabel": "Batas lunak harian",
     "monthlyLabel": "Kuota bulanan",
     "speedLabel": "Kecepatan",

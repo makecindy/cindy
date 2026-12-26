@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { githubCopilotOAuth, providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage.js';
+import { currentCloudosUsage, parseCloudosUsage, cloudosUsageEndpoint } from '../../../shared/cloudosUsage.js';
 import { COPILOT_USAGE_ENDPOINT, currentCopilotUsage, parseCopilotUsage } from '../../../shared/copilotUsage.js';
 
 import {
@@ -596,6 +597,89 @@ describe('readProviderAccountUsage', () => {
     expect(await readProviderAccountUsage({ providerId: 'a' })).toEqual(aResult);
     expect(await readProviderAccountUsage({ providerId: 'b' })).toEqual(b);
     expect(requests).toHaveLength(2);
+  });
+
+  it.each(['cloudos.com', 'beta.cloudos.com'])('binds CloudOS usage to the matching gateway and credential on %s', async domain => {
+    const gateway = 'https://gemini-api.' + domain;
+    const auth = 'https://gemini.' + domain + '/api/store/coding-auth/cindy';
+    const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
+    const oauth = { flow: 'device-code' as const, clientId: 'cloudos-cindy', scopes: '',
+      tokenUrl: auth + '/token', deviceAuthorizationUrl: auth + '/device' };
+    setAccountUsageProviderReader(id => mkProvider({ id,
+      auth: id === 'pi' ? { method: 'apiKey' } : { method: 'oauth', oauth: id === 'mismatch'
+        ? { ...oauth, tokenUrl: 'https://invalid.example/token' } : oauth },
+      routing: id === 'pi' ? { pi: route(gateway + '/v1') }
+        : { codex: route(gateway + '/v1'), 'claude-code': route(gateway), pi: route(gateway + '.invalid/v1') },
+    }));
+    const prepare = vi.fn(async () => {});
+    setAccountUsageOAuthReader(() => 'test-access', prepare);
+    setAccountUsageKeyReader(() => 'test-static');
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => jsonRes({
+      plan: 'coding_plan', reset_window_hours: 24, daily_used_pct: 31.5, resets_at: new Date(nowMs + 3600000).toISOString(),
+      seat_code: 'discard',
+    }));
+    setAccountUsageFetch(fetch);
+    expect(resolveProviderAccountUsage('mismatch', 'codex')).toBeNull();
+    expect(resolveProviderAccountUsage('cloud', 'pi')).toBeNull();
+    expect(await readProviderAccountUsage({ providerId: 'cloud' }, undefined, false)).toEqual({ status: 'unsupported' });
+    expect(fetch).not.toHaveBeenCalled();
+    for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+      const result = await readProviderAccountUsage({ providerId: agent === 'pi' ? 'pi' : 'cloud', agent });
+      expect(result.status === 'ready' && result.snapshot).toEqual({
+        kind: 'cloudos-quota', usedPercent: 31.5, resetsAt: nowMs + 3600000, fetchedAt: nowMs,
+      });
+      expect(fetch).toHaveBeenLastCalledWith(gateway + '/v1/usage', expect.objectContaining({
+        headers: { Authorization: agent === 'pi' ? 'Bearer test-static' : 'Bearer test-access', Accept: 'application/json' }, redirect: 'error',
+      }));
+    }
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects untrusted CloudOS routes, non-plan responses and invalid daily windows', () => {
+    for (const upstream of ['http://gemini-api.cloudos.com', 'https://other.example/v1',
+      'https://gemini-api.cloudos.com/v1/models', 'https://gemini-api.cloudos.com/v1?key=fixture',
+      'https://user@gemini-api.cloudos.com/v1', 'https://gemini-api.cloudos.com:8443']) {
+      expect(cloudosUsageEndpoint(upstream)).toBeNull();
+    }
+    const quota = { plan: 'coding_plan', reset_window_hours: 24, daily_used_pct: 100,
+      resets_at: new Date(nowMs + 60_000).toISOString() };
+    expect(parseCloudosUsage(quota, nowMs).usedPercent).toBe(100);
+    for (const override of [{ plan: 'api' }, { daily_used_pct: -1 }, { daily_used_pct: 101 },
+      { daily_used_pct: '30' }, { reset_window_hours: 168 }, { resets_at: new Date(nowMs).toISOString() }]) {
+      expect(() => parseCloudosUsage({ ...quota, ...override }, nowMs)).toThrow();
+    }
+  });
+
+  it('invalidates CloudOS quota on key changes, daily reset and rejected credentials', async () => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: {
+      pi: { upstream: 'https://gemini-api.cloudos.com/v1', authStrategy: 'api-key-header' },
+    } }));
+    let key = 'fixture-first';
+    setAccountUsageKeyReader(() => key);
+    const quota = (used: number) => jsonRes({ plan: 'coding_plan', reset_window_hours: 24,
+      daily_used_pct: used, resets_at: new Date(nowMs + 10_000).toISOString() });
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => quota(77))
+      .mockImplementationOnce(async () => quota(21))
+      .mockImplementationOnce(async () => quota(0))
+      .mockImplementationOnce(async () => new Response(null, { status: 401 }));
+    setAccountUsageFetch(fetch);
+    const read = (forceRefresh = false) => readProviderAccountUsage({ providerId: 'cloud', agent: 'pi', forceRefresh });
+    expect(await read()).toMatchObject({ status: 'ready', snapshot: { usedPercent: 77 } });
+    key = 'fixture-second';
+    expect(await read()).toMatchObject({ status: 'ready', snapshot: { usedPercent: 21 } });
+    nowMs += 10_000;
+    const duringCooldown = await read();
+    expect(duringCooldown.status === 'ready' && duringCooldown.snapshot.kind === 'cloudos-quota'
+      && currentCloudosUsage(duringCooldown.snapshot, nowMs)).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    nowMs += 5_000;
+    expect(await read()).toMatchObject({ status: 'ready', snapshot: { usedPercent: 0 } });
+    nowMs += 15_000;
+    expect(await read(true)).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(await read()).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {

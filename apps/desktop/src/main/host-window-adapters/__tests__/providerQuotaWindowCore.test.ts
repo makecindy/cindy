@@ -84,6 +84,26 @@ afterEach(() => {
   service.resetProviderAccountUsageForTest();
 });
 
+it('projects only daily CloudOS quota fields to the calling window', async () => {
+  const f = fixture();
+  f.catalog.cloud = provider('cloud', 'https://gemini-api.cloudos.com/v1');
+  f.active.services = service;
+  service.setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'A', generation: 1 }));
+  service.setAccountUsageProviderReader(id => f.catalog[id]);
+  service.setAccountUsageKeyReader(() => 'synthetic-local-only');
+  const resetsAt = Date.now() + 3600000;
+  service.setAccountUsageFetch(async () => new Response(JSON.stringify({
+    plan: 'coding_plan', daily_used_pct: 23, resets_at: new Date(resetsAt).toISOString(),
+    reset_window_hours: 24, seat_code: 'private-fixture', today: { total_tokens: 12345 },
+  })));
+  const partition = createProviderPartition(f.core.quota);
+  const result = await partition.usage(f.scope, { providerId: 'cloud', agent: 'codex' });
+  expect(result).toEqual({ status: 'ready', stale: false, agent: 'codex',
+    snapshot: { kind: 'cloudos-quota', usedPercent: 23, fetchedAt: expect.any(Number), resetsAt } });
+  expect(result[PROVIDER_QUOTA_REF]).toBeUndefined();
+  f.silent();
+});
+
 it('runs the original usage service for all three sources and keeps account keys local', async () => {
   const f = fixture();
   f.active.services = service;

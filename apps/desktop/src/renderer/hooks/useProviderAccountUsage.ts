@@ -1,3 +1,4 @@
+import { isCloudosProvider } from '../../shared/cloudosUsage';
 import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
 import { isVercelGatewayProvider } from '../../shared/vercelGatewayUsage';
 import { localDeviceControl, useLocalControlEpoch } from '../features/device-link/localDeviceControl';
@@ -129,6 +130,7 @@ export function useProviderAccountUsage(
   const controlKey = controlledRemote ? controlEpoch : undefined;
   const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || bailianCoding);
   const structuredQuota = kimi || opencodeGo;
+  const cloudos = !reader && !deviceId && isCloudosProvider(provider, agent);
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
@@ -139,7 +141,7 @@ export function useProviderAccountUsage(
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
-    (copilot || structuredQuota
+    (cloudos || copilot || structuredQuota
       || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || vercel || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
@@ -175,7 +177,7 @@ export function useProviderAccountUsage(
   const watchDeepSeek = supported && !deviceId && !reader
     && (usageKind === undefined || usageKind === 'deepseek-balance')
     && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
-  const watchProviderChanges = copilot || minimax || vercel || structuredQuota || stepFun || mimo || bailian || qianfan
+  const watchProviderChanges = cloudos || copilot || minimax || vercel || structuredQuota || stepFun || mimo || bailian || qianfan
     || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({

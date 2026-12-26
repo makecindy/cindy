@@ -279,6 +279,27 @@ const opencodeGoReady: ProviderAccountUsageResult = {
   status: 'ready', stale: false, snapshot: { kind: 'opencode-go-quota', fetchedAt: 10,
     windows: [{ id: 'weekly', usedPercent: 35, limited: false, resetsAt: null }] },
 };
+it('drops the local CloudOS quota when switching to a remote or shared device', async () => {
+  const cloud = { ...provider, id: 'cloudos-local', source: 'user', connected: true,
+    routing: { pi: { upstream: 'https://gemini-api.cloudos.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const invoke = vi.fn();
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  fetchUsage.mockResolvedValue({ status: 'ready', stale: false,
+    snapshot: { kind: 'cloudos-quota', fetchedAt: Date.now(), usedPercent: 41, resetsAt: Date.now() + 3600000 } });
+  const hook = renderHook(({ device }: { device: string | null }) => useProviderAccountUsage(cloud, 'pi', device),
+    { initialProps: { device: null as string | null } });
+  await act(async () => {});
+  expect(hook.result.current.result).toMatchObject({ status: 'ready', snapshot: { usedPercent: 41 } });
+  for (const device of ['mac-b', 'share:guest']) {
+    hook.rerender({ device });
+    expect(hook.result.current).toMatchObject({ supported: false, result: null });
+    await act(async () => { vi.advanceTimersByTime(120_000); });
+  }
+  expect(fetchUsage).toHaveBeenCalledOnce();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('reads only the selected remote Kimi account and rejects malformed remote quota', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(kimiReady).mockResolvedValueOnce({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: 10, windows: [{ id: 'limit_5h', usedPercent: 'bad' }] } });
   Object.assign(window.electronAPI, { deviceLink: { invoke } });

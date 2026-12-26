@@ -13592,6 +13592,7 @@
     "usageTitle": "用量明细",
     "gatewayTitle": "Cindy AI Gateway",
     "balanceLabel": "余额用量",
+    "dailyQuota": "每日配额",
     "dailyLabel": "每日软限额",
     "monthlyLabel": "月度配额",
     "speedLabel": "速度",

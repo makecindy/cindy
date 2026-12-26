@@ -1,3 +1,4 @@
+import { currentCloudosUsage, isCloudosProvider } from '../../../shared/cloudosUsage';
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { buildCopilotUsageCard, buildDeepSeekUsageCard, formatDeepSeekBalanceAmount } from '../status/usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
@@ -169,7 +170,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, cloudos, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true, zhipuPerRuntime: true, readCommandCode: false },
@@ -186,14 +187,14 @@ function SourceUsageProvider({
       : [];
     if (!source && !qianfanAgents.length && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, cloudos, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent,
       copilotAgents: PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCopilotUsageProvider(provider, agent)),
       qianfanAgents,
       bailianPersonalAgents: local ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isBailianPersonalProviderView(provider, agent)) : [],
       commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
     });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent, provider, local, claudeCodeQuota, codexQuota, piQuota]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, cloudos, stepFunPlan, mimoTokenPlan, copilot, qianfanPersonal, bailianPersonal, bailianCoding, zhipuByAgent, provider, local, claudeCodeQuota, codexQuota, piQuota]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -251,6 +252,7 @@ export function ModelSourceUsageProvider({
           addReader(balanceTarget);
         }
         const source = providerWeeklyQuotaSource(provider);
+        const cloudos = isCloudosProvider(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
         const copilot = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCopilotUsageProvider(provider);
@@ -259,9 +261,9 @@ export function ModelSourceUsageProvider({
         const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) &&
           (isBailianPersonalProviderView(provider) || isBailianCodingProviderView(provider));
         const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !qianfan && !bailian && !zhipu && !commandCode)
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !cloudos && !stepFun && !mimo && !qianfan && !bailian && !zhipu && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !cloudos && !stepFun && !mimo && !copilot && !qianfan && !bailian && !zhipu && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -363,6 +365,12 @@ function modelSourceQuota(
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })) ?? [],
     };
+  }
+  if (usage.source === 'cloudos') {
+    const current = currentCloudosUsage(usage.cloudos, nowMs);
+    return { plan: 'CloudOS Coding Plan', windows: current ? [{
+      labelKey: 'quotaCard.dailyQuota', usedPercent: current.usedPercent, resetsAt: current.resetsAt / 1000,
+    }] : [] };
   }
   if (usage.source === 'mimo-token-plan') {
     const current = currentMimoTokenPlanSnapshot(usage.mimoTokenPlan, nowMs);

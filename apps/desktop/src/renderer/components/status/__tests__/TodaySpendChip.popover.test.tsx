@@ -421,6 +421,30 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   expect(within(card).queryByText('等待额度数据')).toBeNull();
 });
 
+it.each(['cc', 'codex', 'pi'] as const)('shows daily CloudOS allowance for %s', async vendorKey => {
+  const agent = vendorKey === 'cc' ? 'claude-code' : vendorKey;
+  const portal = 'https://gemini.cloudos.com/api/store/coding-auth/cindy';
+  const providerId = vendorKey === 'pi' ? 'cloudos-coding-plan-pi' : 'cloudos-coding-plan';
+  mocks.providers = [{
+    id: providerId, source: 'user', connected: true,
+    auth: vendorKey === 'pi' ? { method: 'apiKey' } : { method: 'oauth', oauth: {
+      flow: 'device-code', clientId: 'cloudos-cindy', scopes: '',
+      tokenUrl: portal + '/token', deviceAuthorizationUrl: portal + '/device',
+    } },
+    routing: { [agent]: { upstream: 'https://gemini-api.cloudos.com' + (vendorKey === 'cc' ? '' : '/v1'), authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready', stale: false,
+    snapshot: { kind: 'cloudos-quota', usedPercent: 39, fetchedAt: Date.now(), resetsAt: Date.now() + 3600000 },
+  });
+  render(<TodaySpendChip vendorKey={vendorKey} providerId={providerId} sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).toContain('61%');
+  const { card } = openCardFromHover();
+  expect(card.textContent).toContain('CloudOS Coding Plan');
+  expect(card.textContent).toContain('61%');
+});
+
 it('ticks the Step Plan expiry on the closed chip and labels it separately from a real reset', async () => {
   mocks.providers = [{
     id: 'stepfun-plan',
