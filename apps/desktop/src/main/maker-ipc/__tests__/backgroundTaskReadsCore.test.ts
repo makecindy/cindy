@@ -11,6 +11,12 @@ import {
   readOutputTailForSession, readWorkflowProgressForTask, type BackgroundTaskReadSources,
 } from '../backgroundTaskReadsCore.js';
 
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  const homedir = () => process.env.HOME || actual.homedir();
+  return { ...actual, homedir, default: { ...actual, homedir } };
+});
+
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
