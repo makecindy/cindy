@@ -61,6 +61,7 @@ import { useComposerPendingImagePreview } from './useComposerPendingImagePreview
 import { ContextSheet, ContextSheetGroup, ContextSheetRow } from './ContextSheet';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from './ContextSheetMediaSelection';
 import { RecentPhotosStrip } from './ContextSheetMediaViews';
+import { OriginalImageToggleRow } from './OriginalImageToggleRow';
 import { ComposerAttachmentPreview } from './ComposerAttachmentPreview';
 import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileComposerInputRow';
 import { CompanionFadeIn } from './CompanionEntering';
@@ -847,6 +848,7 @@ export function BotGroupComposer({
         <ContextSheetRow dismissBeforePress
           icon={<Folder color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
           label={t('session.common.file')} onPress={() => void tray.addDocument()} testID="botGroup.contextSheetFileRow" />
+        <OriginalImageToggleRow testID="botGroup.contextSheetOriginalImageRow" />
       </ContextSheetGroup> : null}
     </ContextSheet>
     {pendingImagePreview.host}

@@ -3,6 +3,8 @@ import { i18n } from '@/i18n';
 import { extractRemoteFileExt } from '@/session/attachments';
 import type { MobileAttachmentUploadCandidate } from '@/session/mobileAttachmentUpload';
 import {
+  MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY,
+  MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
   planMobileImageLongEdgeResize,
   type MobileImageResizeTarget,
 } from '@/session/mobileImagePreprocess';
@@ -20,17 +22,21 @@ export type MobileImageAttachmentCandidate = MobileAttachmentUploadCandidate & {
   uri: string;
   width?: number | null;
   height?: number | null;
+  skipPreprocess?: boolean;
+  alreadySnapshotted?: boolean;
   resolve?: (signal?: AbortSignal) => Promise<{
     uri: string;
     name: string;
     mimeType: string;
     size: number;
     skipPreprocess?: boolean;
+    alreadySnapshotted?: boolean;
   }>;
 };
 
 export interface MobileImageJpegConversionOptions {
   resize?: MobileImageResizeTarget | null;
+  compress?: number;
 }
 
 export type MobileImageJpegConverter = (
@@ -40,11 +46,11 @@ export type MobileImageJpegConverter = (
 
 export interface BuildMobileImageAttachmentCandidateDeps {
   convertToJpeg?: MobileImageJpegConverter;
+  original?: boolean;
 }
 
 const WHITELISTED_IMAGE_EXTS = new Set(['.jpeg', '.jpg', '.png', '.gif', '.webp']);
 const HEIC_MIME_TYPES = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
-const IMAGE_JPEG_COMPRESS = 0.9;
 
 export function buildMobileImageAttachmentCandidate(
   asset: MobileImagePickerAssetLike,
@@ -56,6 +62,7 @@ export function buildMobileImageAttachmentCandidate(
   const mimeType = normalizeImageMimeType(asset.mimeType, uri);
   const name = normalizeImageFileName(asset.fileName, uri, mimeType, index);
   const size = Number(asset.fileSize ?? 0);
+  const original = deps.original === true;
   const candidate: MobileImageAttachmentCandidate = {
     uri,
     name,
@@ -63,19 +70,30 @@ export function buildMobileImageAttachmentCandidate(
     mimeType,
     width: asset.width,
     height: asset.height,
+    ...(original ? { skipPreprocess: true } : {}),
   };
   if (!needsJpegConversion(name, mimeType)) return candidate;
   const convert = deps.convertToJpeg ?? convertMobileImageToJpegNative;
-  const resize = planMobileImageLongEdgeResize(asset.width, asset.height);
+  const resize = original ? null : planMobileImageLongEdgeResize(asset.width, asset.height);
   return {
     ...candidate,
-    resolve: async (signal) => ({
-      uri: await runMobileImageWork(uri, signal, () => resize ? convert(uri, { resize }) : convert(uri)),
-      name: replaceImageFileExt(name, 'jpg'),
-      mimeType: 'image/jpeg',
-      size: 0,
-      skipPreprocess: true,
-    }),
+    resolve: async (signal) => {
+      const convertedUri = await runMobileImageWork(uri, signal, () => (
+        original
+          ? convert(uri, { compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY })
+          : resize
+            ? convert(uri, { resize })
+            : convert(uri)
+      ));
+      return {
+        uri: convertedUri,
+        name: replaceImageFileExt(name, 'jpg'),
+        mimeType: 'image/jpeg',
+        size: 0,
+        skipPreprocess: true,
+        ...(convertedUri !== uri ? { alreadySnapshotted: true } : {}),
+      };
+    },
   };
 }
 
@@ -95,7 +113,10 @@ export async function convertMobileImageToJpegNative(
     if (options?.resize) context.resize(options.resize);
     const image = await context.renderAsync();
     try {
-      const saved = await image.saveAsync({ compress: IMAGE_JPEG_COMPRESS, format: SaveFormat.JPEG });
+      const saved = await image.saveAsync({
+        compress: options?.compress ?? MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+        format: SaveFormat.JPEG,
+      });
       return saved.uri;
     } finally {
       image.release();

@@ -6,7 +6,11 @@ import {
   convertMobileImageToJpegNative,
   needsJpegConversion,
 } from '@/session/mobileImageAttachment';
-import { MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE } from '@/session/mobileImagePreprocess';
+import {
+  MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY,
+  MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
+  MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE,
+} from '@/session/mobileImagePreprocess';
 import { createMobileLocalAttachmentUploadController } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
@@ -97,6 +101,7 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       mimeType: 'image/jpeg',
       size: 0,
       skipPreprocess: true,
+      alreadySnapshotted: true,
     });
     expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_0001.HEIF');
   });
@@ -114,6 +119,7 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       mimeType: 'image/jpeg',
       size: 0,
       skipPreprocess: true,
+      alreadySnapshotted: true,
     });
   });
 
@@ -137,6 +143,7 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       mimeType: 'image/jpeg',
       size: 0,
       skipPreprocess: true,
+      alreadySnapshotted: true,
     });
     expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/IMG_4032.HEIC', { resize: expectedResize });
   });
@@ -222,15 +229,55 @@ describe('buildMobileImageAttachmentCandidate · HEIC / HEIF 归一(#3889)', () 
       resize: { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE },
     })).resolves.toBe('file:///tmp/out.jpg');
     expect(withResize.resize).toHaveBeenCalledWith({ height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE });
-    expect(withResize.saveAsync).toHaveBeenCalledWith({ compress: 0.9, format: 'jpeg' });
+    expect(withResize.saveAsync).toHaveBeenCalledWith({ compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY, format: 'jpeg' });
     expect(withResize.imageRelease).toHaveBeenCalledOnce();
     expect(withResize.contextRelease).toHaveBeenCalledOnce();
 
     const withoutResize = makeHandle();
     await expect(convertMobileImageToJpegNative('file:///tmp/b.heic')).resolves.toBe('file:///tmp/out.jpg');
     expect(withoutResize.resize).not.toHaveBeenCalled();
+    expect(withoutResize.saveAsync).toHaveBeenCalledWith({ compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY, format: 'jpeg' });
     expect(withoutResize.imageRelease).toHaveBeenCalledOnce();
     expect(withoutResize.contextRelease).toHaveBeenCalledOnce();
+
+    const highQuality = makeHandle();
+    await expect(convertMobileImageToJpegNative('file:///tmp/c.heic', { compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY })).resolves.toBe('file:///tmp/out.jpg');
+    expect(highQuality.resize).not.toHaveBeenCalled();
+    expect(highQuality.saveAsync).toHaveBeenCalledWith({ compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY, format: 'jpeg' });
+  });
+
+  it('原图模式:白名单图直接 skipPreprocess;超长边 HEIC 不缩边且以 0.95 质量转 JPEG', async () => {
+    const pngCandidate = buildMobileImageAttachmentCandidate({
+      uri: 'file:///photos/big.png',
+      fileName: 'big.png',
+      fileSize: 5_000_000,
+      mimeType: 'image/png',
+      width: 3000,
+      height: 2000,
+    }, 0, { original: true });
+    expect(pngCandidate).toMatchObject({ skipPreprocess: true });
+    expect(pngCandidate.resolve).toBeUndefined();
+
+    const convertToJpeg = vi.fn().mockResolvedValue('file:///cache/original.jpg');
+    const heicCandidate = buildMobileImageAttachmentCandidate({
+      uri: 'file:///photos/IMG_4032.HEIC',
+      fileName: 'IMG_4032.HEIC',
+      fileSize: 4_200_000,
+      mimeType: 'image/heic',
+      width: 4032,
+      height: 3024,
+    }, 0, { convertToJpeg, original: true });
+    await expect(heicCandidate.resolve!()).resolves.toEqual({
+      uri: 'file:///cache/original.jpg',
+      name: 'IMG_4032.jpg',
+      mimeType: 'image/jpeg',
+      size: 0,
+      skipPreprocess: true,
+      alreadySnapshotted: true,
+    });
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///photos/IMG_4032.HEIC', {
+      compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY,
+    });
   });
 
   it('未知扩展名(如 .tiff)同样归一;无扩展名但 MIME 为 jpeg 的 ph:// 资产不转', () => {

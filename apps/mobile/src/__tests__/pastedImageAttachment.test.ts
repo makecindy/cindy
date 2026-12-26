@@ -47,6 +47,12 @@ describe('resolvePastedImageAsset', () => {
     expect(asset).toEqual({ uri: 'file:///tmp/converted.jpg', fileName: 'pasted-image-2.jpg', mimeType: 'image/jpeg' });
   });
 
+  it('原图模式粘贴 HEIC 使用 0.95 高质量转 JPEG', async () => {
+    const convertToJpeg = vi.fn().mockResolvedValue('file:///tmp/converted-orig.jpg');
+    await resolvePastedImageAsset('file:///tmp/photo.heic', 0, { convertToJpeg, original: true });
+    expect(convertToJpeg).toHaveBeenCalledWith('file:///tmp/photo.heic', { compress: 0.95 });
+  });
+
   it('解析结果可直接喂 buildMobileImageAttachmentCandidate:name 采用友好名、mime 推断正确', async () => {
     const asset = await resolvePastedImageAsset('file:///tmp/8F3A-UUID.png', 0, {});
     const candidate = buildMobileImageAttachmentCandidate({ fileName: asset.fileName, uri: asset.uri }, 0);

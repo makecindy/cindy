@@ -1,6 +1,10 @@
 import { runMobileImageWork } from './mobileImageWorkQueue';
 import { extractRemoteFileExt } from '@/session/attachments';
-import { convertMobileImageToJpegNative } from '@/session/mobileImageAttachment';
+import {
+  convertMobileImageToJpegNative,
+  type MobileImageJpegConversionOptions,
+} from '@/session/mobileImageAttachment';
+import { MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY } from '@/session/mobileImagePreprocess';
 
 export const COMPOSER_PASTED_IMAGE_FILE_PREFIX = 'cindy-composer-paste-';
 
@@ -26,7 +30,10 @@ export function mimeTypeForPastedImageExt(ext: PastedImageExt): string {
   return 'image/jpeg';
 }
 
-export type PastedImageJpegConverter = (uri: string) => Promise<string>;
+export type PastedImageJpegConverter = (
+  uri: string,
+  options?: MobileImageJpegConversionOptions,
+) => Promise<string>;
 
 export function classifyPastedImageUri(uri: string): PastedImageClassification {
   const ext = extractRemoteFileExt(basenameFromUri(uri)).replace(/^\./, '');
@@ -47,7 +54,7 @@ export function isComposerPastedImageUri(uri: string): boolean {
 export async function resolvePastedImageAsset(
   uri: string,
   index: number,
-  deps: { convertToJpeg?: PastedImageJpegConverter; signal?: AbortSignal } = {},
+  deps: { convertToJpeg?: PastedImageJpegConverter; original?: boolean; signal?: AbortSignal } = {},
 ): Promise<PastedImageAsset> {
   const classified = classifyPastedImageUri(uri);
   if (!classified.needsJpegConversion) {
@@ -58,8 +65,13 @@ export async function resolvePastedImageAsset(
     };
   }
   const convert = deps.convertToJpeg ?? convertMobileImageToJpegNative;
+  const convertedUri = await runMobileImageWork(uri, deps.signal, () => (
+    deps.original
+      ? convert(uri, { compress: MOBILE_IMAGE_ORIGINAL_JPEG_QUALITY })
+      : convert(uri)
+  ));
   return {
-    uri: await runMobileImageWork(uri, deps.signal, () => convert(uri)),
+    uri: convertedUri,
     fileName: buildPastedImageFileName(index, 'jpg'),
     mimeType: 'image/jpeg',
   };
