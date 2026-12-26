@@ -94,7 +94,7 @@ type PendingActionPrompt =
       count: number;
       unpushedCount: number;
       residualCount: number;
-      bytes: number;
+      size: string;
     }
   | {
       kind: 'unpushed-one';
@@ -391,6 +391,10 @@ function DefaultArchiveBinder({ currentSessionId, onReady }: DefaultArchiveBinde
   return null;
 }
 
+function formatReclaimableSize(model: WorktreeStorageViewModel): string {
+  return formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableItems.some(item => item.approximate));
+}
+
 interface PopoverBodyProps {
   model: WorktreeStorageViewModel;
   aliasRepo: string | null;
@@ -433,6 +437,7 @@ function WorktreeStoragePopoverBody({
   onClose,
 }: PopoverBodyProps) {
   const { t } = useTranslation();
+  const reclaimableSize = formatReclaimableSize(model);
   const missingSizeLabel = isMeasuring ? t('ccAgent.worktreeStorage.measuring') : t('ccAgent.worktreeStorage.notMeasured');
 
   const reclaimableUnpushedCount = useMemo(
@@ -914,7 +919,7 @@ function WorktreeStoragePopoverBody({
                 </span>
               </span>
               <span className="shrink-0 text-11 font-medium tabular-nums text-[var(--text-primary)]">
-                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? formatMeasuredWorktreeBytes(model.reclaimableBytes, model.reclaimableItems.some(item => item.approximate)) : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured')}
+                {model.reclaimableItems.some(item => item.candidate.sizeBytes !== undefined) ? reclaimableSize : model.reclaimableItems.length > 0 ? missingSizeLabel : t('ccAgent.worktreeStorage.notMeasured')}
               </span>
             </button>
           </div>
@@ -1253,7 +1258,7 @@ function WorktreeStoragePopoverBody({
                 count: model.reclaimableItems.length,
                 unpushedCount: reclaimableUnpushedCount,
                 residualCount: reclaimableResidualCount,
-                bytes: model.reclaimableBytes,
+                size: reclaimableSize,
               });
             }}
             className={cn(
@@ -1267,7 +1272,7 @@ function WorktreeStoragePopoverBody({
               {isCleaningAll
                 ? t('ccAgent.worktreeStorage.cleaning')
                 : t('ccAgent.worktreeStorage.batchSafeSummary', {
-                    size: formatWorktreeStorageBytes(model.reclaimableBytes),
+                    size: reclaimableSize,
                   })}
             </span>
             <span className="inline-flex size-6 shrink-0 items-center justify-center">
@@ -1382,28 +1387,28 @@ function WorktreeStoragePopoverBody({
                       : pendingPrompt.residualCount > 0 && pendingPrompt.residualCount === pendingPrompt.count
                         ? t('ccAgent.worktreeStorage.confirmResidualBatchDesc', {
                             count: pendingPrompt.count,
-                            size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                            size: pendingPrompt.size,
                           })
                         : pendingPrompt.residualCount > 0
                           ? t('ccAgent.worktreeStorage.confirmMixedResidualBatchDesc', {
                               count: pendingPrompt.count,
                               residualCount: pendingPrompt.residualCount,
-                              size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                              size: pendingPrompt.size,
                             })
                           : pendingPrompt.unpushedCount === 0
                             ? t('ccAgent.worktreeStorage.confirmSafeBatchDesc', {
                                 count: pendingPrompt.count,
-                                size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                size: pendingPrompt.size,
                               })
                             : pendingPrompt.unpushedCount === pendingPrompt.count
                               ? t('ccAgent.worktreeStorage.confirmUnpushedBatch', {
                                   count: pendingPrompt.count,
-                                  size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                  size: pendingPrompt.size,
                                 })
                               : t('ccAgent.worktreeStorage.confirmMixedBatchDesc', {
                                   count: pendingPrompt.count,
                                   unpushedCount: pendingPrompt.unpushedCount,
-                                  size: formatWorktreeStorageBytes(pendingPrompt.bytes),
+                                  size: pendingPrompt.size,
                                 })
           }
           content={
@@ -1862,6 +1867,7 @@ export function WorktreeStorageChip({
     return null;
   }
 
+  const reclaimableSize = formatReclaimableSize(model);
   const tooltipLines: string[] = [];
   if (isCleaning) {
     tooltipLines.push(t('ccAgent.worktreeStorage.cleaning'));
@@ -1870,11 +1876,11 @@ export function WorktreeStorageChip({
     tooltipLines.push(
       isWorktreeSession && model.currentItem
         ? t('ccAgent.worktreeStorage.tipCurrent', {
-            size: formatWorktreeStorageBytes(primaryBytes),
+            size: formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate),
           })
         : t('ccAgent.worktreeStorage.tipProjectTotal', {
             count: model.inUseItems.length,
-            size: formatWorktreeStorageBytes(primaryBytes),
+            size: formatMeasuredWorktreeBytes(primaryBytes, primaryApproximate),
           }),
     );
   }
@@ -1882,7 +1888,7 @@ export function WorktreeStorageChip({
     tooltipLines.push(
       t('ccAgent.worktreeStorage.tipReclaimable', {
         count: model.reclaimableItems.length,
-        size: formatWorktreeStorageBytes(model.reclaimableBytes),
+        size: reclaimableSize,
       }),
     );
   }
@@ -2113,7 +2119,7 @@ export function WorktreeStorageChip({
                       <Trash2 size={11.5} strokeWidth={1.9} aria-hidden className="shrink-0" />
                       <span>
                         {t('ccAgent.worktreeStorage.footerReclaimable', {
-                          size: formatWorktreeStorageBytes(model.reclaimableBytes),
+                          size: reclaimableSize,
                         })}
                       </span>
                     </span>
