@@ -38,7 +38,7 @@ export function hostSetupExecutionSources(s: HostSkillSources, skills: {
   managedRoots(): readonly string[];
   prepare?(): Promise<void> | undefined;
 }, network: SetupSkillNetwork = hostSetupSkillNetwork(s.skillhubMarketFetch)): SetupHostExecutionSources {
-  async function scanSkills(requireComplete = false) {
+  async function scanSkills(requireComplete = true) {
     const maker = skills.maker() ?? unsupported();
     await joinSharedSkillPreparation(skills.prepare && (async () => { await skills.prepare?.(); }), 'setup-migration');
     const scanned = await runWithManagedSkillsRequestScope(() => scanAllSkills({ projects: [], requireComplete }, maker, skills.managedRoots(),

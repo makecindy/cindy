@@ -444,12 +444,17 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     }
     await joinSharedSkillPreparation(options.prepareSharedSkills, 'setup-migration');
     const result = await scanAllSkills(
-      { projects: [] },
+      { projects: [], requireComplete: true },
       options.getMaker(),
       options.getManagedSkillRoots(),
       options.getBuiltInSkills(),
       projectSkillList,
     );
+    if (result.sources?.some(
+      source => source.scope === 'global' && source.kind === 'skill' && source.status.state === 'error',
+    )) {
+      throw Object.assign(new Error('Desktop skill scan failed'), { code: 'SKILL_SCAN_FAILED' });
+    }
     return result.skills;
   };
   const globalSkills = async (requireUnique?: string) => setupGlobalSkills(await scanSkills(), requireUnique);

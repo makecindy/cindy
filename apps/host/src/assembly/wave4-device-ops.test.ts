@@ -3007,6 +3007,19 @@ test('setup preview cannot offer a Skill on failed discovery or missing negotiat
   assert.equal(f.effects.desktopScans, 0);
 });
 
+test('setup apply refuses a Host Skill change when the Host scan fails during handoff', async t => {
+  const f = await hostExecution(t, 'host', { market: true });
+  await f.installElsewhere('notes', 'market');
+  f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: false }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(states(plan), [['skill:notes', 'ready']]);
+  const downloads = f.effects.downloads;
+  f.effects.beforeScan = async () => { throw Error('discovery unavailable'); };
+  await assert.rejects(f.a.apply({ planId: plan.planId, keys: ['skill:notes'], approvedPluginKeys: [] }));
+  assert.equal(f.effects.downloads, downloads);
+  assert.equal(f.effects.host, 0);
+});
+
 test('setup preview cannot deliver a Host scan across an account change', async t => {
   const f = await hostExecution(t, 'host', { liveOwner: true });
   f.effects.beforeScan = async () => { f.switchOwner('synthetic-b'); };
