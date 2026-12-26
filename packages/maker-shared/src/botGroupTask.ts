@@ -437,51 +437,75 @@ function plainReplyLine(input: string): string {
     parts.push(token);
   }
   parts.push(input.slice(cursor));
-  const open = new Map<string, number>();
-  const close = (marker: string) => {
-    const depth = open.get(marker) ?? 0;
-    if (depth > 1) open.set(marker, depth - 1);
-    else open.delete(marker);
-  };
-  let openedUntil = -1;
-  let textStart = 0;
-  return parts.join('')
-    .replace(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+/gi, (token, index: number, line: string) => {
-      for (const { 0: marker, index: offset } of line.slice(textStart, index).matchAll(/\*\*|__|~~|[*_]/g)) {
-        const at = textStart + offset;
-        if (open.has(marker) && at > 0 && at !== openedUntil && !/\s/.test(line[at - 1]!)) close(marker);
-        else if (isMarkdownWrapOpenBoundary(line[at - 1]) && /\S/.test(line.charAt(at + marker.length))) {
-          open.set(marker, (open.get(marker) ?? 0) + 1);
-          openedUntil = at + marker.length;
-        }
-      }
-      let end = token.length;
-      while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
-      if (open.size) {
-        for (const run of token.matchAll(/[*_~]+/g)) {
-          const next = run.index + run[0].length;
-          if (/[\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
-            && [...open.keys()].some((marker) => run[0].endsWith(marker))) {
-            end = next;
-            break;
-          }
-        }
-      }
-      const suffixStart = end;
-      for (const marker of open.keys()) {
-        while (open.has(marker) && token.endsWith(marker, end)) {
-          close(marker);
-          end -= marker.length;
-        }
-      }
-      textStart = index + suffixStart;
-      if (end < suffixStart) return keep(token.slice(0, end)) + token.slice(end);
-      return keep(token);
-    })
+  return protectReplyUrls(parts.join(''), keep)
     .replace(/(\*\*|__|~~)/g, '')
     .replace(/(^|[\s(（【《「『“‘—–…])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’—–…\u3040-\u30ff\u3400-\u9fff])/g, '$1$2')
     .replaceAll(linkBoundary, '')
     .replace(/`(\d+)`/g, (_, index) => literals[Number(index)]);
+}
+
+function protectReplyUrls(line: string, keep: (text: string) => string): string {
+  const output: string[] = [];
+  const open = new Map<string, number[]>();
+  const close = (marker: string): boolean => {
+    const positions = open.get(marker);
+    if (!positions?.length) return false;
+    output[positions.pop()!] = '';
+    if (!positions.length) open.delete(marker);
+    return true;
+  };
+  let openedUntil = -1;
+  let textStart = 0;
+  for (const { 0: token, index } of line.matchAll(/https?:\/\/(?:(?!https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+/gi)) {
+    const start = textStart;
+    for (const { 0: run, index: offset } of line.slice(start, index).matchAll(/\*+|_+|~~/g)) {
+      const at = start + offset;
+      output.push(line.slice(textStart, at));
+      textStart = at + run.length;
+      const before = line.charAt(at - 1);
+      const after = String.fromCodePoint(line.codePointAt(textStart)!);
+      const boundary = isMarkdownWrapOpenBoundary(before);
+      const canOpen = boundary
+        ? /\S/.test(after)
+        : run[0] === '*' && !/[\s\p{P}\p{S}]/u.test(after);
+      const insideWord = !boundary && !isMarkdownWrapOpenBoundary(after);
+      const canClose = /\S/.test(before) && !(run[0] === '_' && insideWord);
+      for (let i = 0; i < run.length; i += 2) {
+        const marker = run.slice(i, i + 2);
+        if (canClose && at + i !== openedUntil && close(marker)) continue;
+        if (canOpen) {
+          const positions = open.get(marker) ?? [];
+          positions.push(output.length);
+          open.set(marker, positions);
+          output.push(marker);
+          openedUntil = at + i + marker.length;
+        } else {
+          output.push(marker === '~~' ? marker : keep(marker));
+        }
+      }
+    }
+    output.push(line.slice(textStart, index));
+    let end = token.length;
+    while (end > 0 && '.,;:!?)]'.includes(token.charAt(end - 1))) end--;
+    if (open.size) {
+      for (const run of token.matchAll(/[*_~]+/g)) {
+        const next = run.index + run[0].length;
+        if (/[\u3040-\u30ff\u3400-\u9fff]/.test(token.charAt(next))
+          && [...open.keys()].some((marker) => run[0].endsWith(marker))) {
+          end = next;
+          break;
+        }
+      }
+    }
+    const suffixStart = end;
+    for (const marker of open.keys()) {
+      while (token.endsWith(marker, end) && close(marker)) end -= marker.length;
+    }
+    output.push(keep(token.slice(0, end)));
+    textStart = index + suffixStart;
+  }
+  output.push(line.slice(textStart));
+  return output.join('');
 }
 
 export function botGroupLiveTaskReplyLine(reply: string): string {

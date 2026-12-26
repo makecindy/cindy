@@ -342,6 +342,47 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(left + ' [docs](d) ' + right)).toBe(left + ' docs ' + right);
   });
 
+  it.each([
+    ['See**PR https://a.test/42**', 'SeePR https://a.test/42'],
+    ['See*PR https://a.test/42*', 'SeePR https://a.test/42'],
+    ['v2**PR https://a.test/x__y**!', 'v2PR https://a.test/x__y!'],
+    ['See**https://a.test/42**.', 'Seehttps://a.test/42.'],
+    ['See***PR https://a.test/42***', 'SeePR https://a.test/42'],
+    ['See**PR https://a.test/42**[docs](ref)', 'SeePR https://a.test/42docs'],
+    ['See**PR https://a.test/a__b**—done', 'SeePR https://a.test/a__b—done'],
+    ['See**PR https://a.test/42**后续', 'SeePR https://a.test/42后续'],
+    ['See**PR https://a.test/a https://b.test/b**', 'SeePR https://a.test/a https://b.test/b'],
+    ['See**PR https://a.test/?q=*draft*&p=1**', 'SeePR https://a.test/?q=*draft*&p=1'],
+    ['See**PR** https://a.test/42**', 'SeePR https://a.test/42**'],
+    ['See*PR* https://a.test/42*', 'SeePR https://a.test/42*'],
+    ['See**(PR) https://a.test/42**', 'See**(PR) https://a.test/42**'],
+    ['See** PR https://a.test/42**', 'See** PR https://a.test/42**'],
+    ['See ** PR https://a.test/42**', 'See ** PR https://a.test/42**'],
+    ['See**PR [docs](guide) https://a.test/42**', 'SeePR docs https://a.test/42'],
+    ['See**🙂 PR https://a.test/42**', 'See**🙂 PR https://a.test/42**'],
+    ['See https://a.test/42**', 'See https://a.test/42**'],
+  ])('tracks intraword asterisk emphasis ending at a URL (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    ['See__PR https://a.test/42__', 'See__PR https://a.test/42__'],
+    ['See_PR https://a.test/42_', 'See_PR https://a.test/42_'],
+    ['v2__PR https://a.test/a__b__!', 'v2__PR https://a.test/a__b__!'],
+    ['See__https://a.test/42__', 'See__https://a.test/42__'],
+    ['See __PR https://a.test/42__', 'See PR https://a.test/42'],
+    ['See _PR https://a.test/42_', 'See PR https://a.test/42'],
+    ['See (__PR https://a.test/42__)', 'See (PR https://a.test/42)'],
+    ['__Read a__b at https://a.test/x__', 'Read a__b at https://a.test/x'],
+    ['See**PR https://a.test/path__**', 'SeePR https://a.test/path__'],
+    ['See__PR__ https://a.test/a__b__', 'See__PR__ https://a.test/a__b__'],
+    ['See __ PR https://a.test/42__', 'See __ PR https://a.test/42__'],
+    ['See___PR https://a.test/42___', 'See___PR https://a.test/42___'],
+    ['See https://a.test/path__', 'See https://a.test/path__'],
+  ])('keeps intraword underscores literal while tracking URL emphasis (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it('keeps the text after a long link touching a bold URL', () => {
     const reply = '**Created https://a.test/x**[docs](' + 'guide/'.repeat(20) + 'index) **ready**';
     expect(botGroupLiveTaskReplyLine(reply)).toBe('Created https://a.test/xdocs ready');
