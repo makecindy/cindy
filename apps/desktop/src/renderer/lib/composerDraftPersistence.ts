@@ -323,7 +323,7 @@ export function writePersistedRemoteComposerDraft(
   ownerScopedKey: string,
   snapshot: PersistedRemoteComposerDraftSnapshot,
   preserveExistingOnFailure = false,
-  confirmation?: { revision: number; localUpdatedAt: number },
+  confirmation?: { revision: number; localUpdatedAt?: number },
 ): boolean {
   const store = storage();
   if (!store) return false;
@@ -347,10 +347,16 @@ export function writePersistedRemoteComposerDraft(
             current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
             currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
+          const newerThanConfirmed = (updatedAt: number) =>
+            confirmation.localUpdatedAt === undefined || updatedAt > confirmation.localUpdatedAt;
+          const dropsPendingRemoval =
+            currentRemovedAttachmentIds.some((id) => !nextRemovedAttachmentIds.includes(id)) &&
+            !snapshot.pendingClear;
           if (
             current.revision > confirmation.revision ||
-            ((current.dirtyText && current.updatedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent) ||
-            ((current.pendingClear && current.pendingClear.clearedAt > confirmation.localUpdatedAt) && !sameSnapshotIntent)
+            (current.dirtyText && newerThanConfirmed(current.updatedAt) && !sameSnapshotIntent) ||
+            (current.pendingClear && newerThanConfirmed(current.pendingClear.clearedAt) && !sameSnapshotIntent) ||
+            (dropsPendingRemoval && !sameSnapshotIntent)
           ) {
             return false;
           }
