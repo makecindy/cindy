@@ -8894,6 +8894,8 @@ interface SkillUsageSourceBreakdown {
 interface SkillUsageAgentBreakdown {
   claude: number;
   codex: number;
+  pi?: number;
+  acp?: number;
 }
 
 interface SkillUsageReadObservation {
@@ -8963,7 +8965,7 @@ interface SkillUsageEvidenceIndex {
   rawLineNo: number;
   sessionId: string;
   sdkSessionId: string;
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   skillName: string;
   skillPath: string | null;
   skillDocumentHash: string | null;

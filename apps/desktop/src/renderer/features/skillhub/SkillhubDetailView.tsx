@@ -287,6 +287,14 @@ function SkillUsagePanel({
           label={t('skillhub.detail.usageDiagnosisCodex')}
           value={t('skillhub.detail.usageCount', { count: breakdown.codex })}
         />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPi')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.pi ?? 0 })}
+        />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPluginEngine')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.acp ?? 0 })}
+        />
       </div>
     </SkillUsageTooltipFrame>
   );

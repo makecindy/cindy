@@ -18,7 +18,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionState.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, skillUsageExposures, skillUsageSources } from '../../../desktop/src/main/localDb/schema.ts';
+import { messages, sessions, skillUsageExposures, skillUsageSources } from '../../../desktop/src/main/localDb/schema.ts';
 import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { GhostInstallReceiptStore, createGhostInstallReceipt, hashApprovedSkillContent } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { runGhostSnapshotWorkerRequest } from '../../../desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts';
@@ -65,7 +65,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   const dbFile = path.join(profile, 'usage.sqlite');
   const seedDb = new Database(dbFile);
   seedDb.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
-  for (const table of [sessions, skillUsageExposures, skillUsageSources]) {
+  for (const table of [messages, sessions, skillUsageExposures, skillUsageSources]) {
     seedDb.exec('CREATE TABLE ' + getTableName(table) + ' (' + Object.values(getTableColumns(table))
       .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
   }
