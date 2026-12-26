@@ -520,6 +520,46 @@ const routed = (route: Extract<ModelGroupResolveResult, { outcome: 'routed' }>['
 });
 const popover = { ...request, allowRemote: true, pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } };
 
+it('offers task effort only when the executing host supports it and keeps the requested tier on reselect', async () => {
+  render(<PluginModelPickerHost />);
+  const initial = { agentKind: 'codex' as const, providerId: 'a', model: 'demo', effort: 'high', fastMode: false, modelGroup: 'pr-follow' };
+  await openPicker({ ...request, initial });
+  expect(document.querySelector('[data-model-group-row-effort]')).toBeNull();
+  act(() => dismiss({ requestId: request.requestId }));
+  resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'codex', providerId: 'b', model: 'demo', effort: 'medium' }));
+  await openPicker({ ...popover, requestId: 'next', supportsRouteTaskEffort: true, initial: { ...initial, routeTaskEffort: 'xhigh' } });
+  const row = document.querySelector('[data-model-group="route:pr-follow"]')!;
+  expect(row.querySelector('[data-model-group-row-effort]')?.textContent).toBe(zh.effortLevels.xhigh);
+  await act(async () => { fireEvent.click(row); });
+  expect(resolveGroup).toHaveBeenCalledExactlyOnceWith(
+    { type: 'route', id: 'pr-follow' }, { effort: 'xhigh', taskEffort: true }, undefined,
+  );
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('next', {
+    ...initial, providerId: 'b', effort: 'medium', routeTaskEffort: 'xhigh',
+  });
+});
+
+it('chooses a task effort directly on a route and drops it when the dialog switches routes', async () => {
+  render(<PluginModelPickerHost />);
+  const source = { agentKind: 'codex' as const, providerId: 'a', model: 'demo', effort: 'high' };
+  resolveGroup.mockResolvedValue(routed(source));
+  await openPicker({ ...request, supportsRouteTaskEffort: true });
+  const button = document.querySelector('[data-model-group="route:pr-follow"] [data-model-group-row-effort]')!;
+  fireEvent.click(button);
+  const slider = await screen.findByRole('slider');
+  await act(async () => { fireEvent.keyDown(slider, { key: 'ArrowRight' }); });
+  expect(resolveGroup).toHaveBeenCalledExactlyOnceWith(
+    { type: 'route', id: 'pr-follow' }, { effort: 'high', taskEffort: true }, { agentDeviceId: null },
+  );
+  expect(resolve).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByText('MR跟进')); });
+  expect(resolveGroup).toHaveBeenLastCalledWith({ type: 'route', id: 'mr-follow' }, undefined, { agentDeviceId: null });
+  fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    ...source, fastMode: false, modelGroup: 'mr-follow',
+  }));
+});
+
 it('returns a smart route chosen in the popover with its picked source instead of cancelling', async () => {
   let finishRoute!: (value: ModelGroupResolveResult) => void;
   resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));

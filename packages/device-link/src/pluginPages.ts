@@ -280,6 +280,7 @@ export interface PluginPagePoll {
 export interface PluginModelSelection {
   agentDeviceId?: string;
   modelGroup?: string;
+  routeTaskEffort?: string;
   agentKind: 'cc' | 'codex' | 'pi' | 'acp';
   providerId: string;
   model: string;
@@ -295,15 +296,18 @@ export function isPluginModelSelection(value: unknown): value is PluginModelSele
   const acpValid = v.agentKind !== 'acp' || (
     typeof v.providerId === 'string' && v.providerId.startsWith('acp-plugin:') && v.fastMode === false
   );
-  return Object.keys(v).every(key => ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup'].includes(key)) &&
+  return Object.keys(v).every(key => ['agentKind', 'providerId', 'model', 'effort', 'fastMode', 'agentDeviceId', 'modelGroup', 'routeTaskEffort'].includes(key)) &&
     (v.agentDeviceId === undefined || text('agentDeviceId', 128)) &&
     (v.modelGroup === undefined || text('modelGroup', 128)) &&
+    (v.routeTaskEffort === undefined || (v.modelGroup !== undefined && typeof v.routeTaskEffort === 'string' &&
+      ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(v.routeTaskEffort))) &&
     ['cc', 'codex', 'pi', 'acp'].includes(String(v.agentKind)) && acpValid && text('providerId', 128) && text('model', 256) &&
     typeof v.effort === 'string' && v.effort.length <= 32 &&
     (typeof v.fastMode === 'boolean' || v.fastMode === 'ultrafast');
 }
 
 export interface PluginModelPickerRequest {
+  supportsRouteTaskEffort?: true;
   allowRemote?: boolean;
   requestId: string;
   ghostId: string;

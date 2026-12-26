@@ -11,6 +11,9 @@ import { cn } from '@/lib/utils';
 import {
   MODEL_GROUP_EFFORTS,
   modelGroupRouteEffort,
+  modelGroupUniformEffort,
+  sanitizeModelGroupRouteEffort,
+  type ModelGroupRoute,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
@@ -60,7 +63,42 @@ export interface ModelGroupsPickerProps {
   listMembers?: boolean;
   onManage?(routeId?: string): void;
   devices?: readonly ModelGroupsPickerDevice[];
+  rowTaskEffort?: {
+    value?: string;
+    onPick(selection: ModelGroupSelection, effort: string | null): Promise<boolean>;
+  };
   taskEffort?: { value: string | null; onChange(effort: string | null): void };
+}
+
+export function draftModelGroupEffort(
+  t: TFunction,
+  route: ModelGroupRoute,
+  value: string | null | undefined,
+  onChange: (effort: string | null) => void | boolean | Promise<void | boolean>,
+): ModelGroupQuickEffortConfig {
+  const routeDefault = modelGroupRouteEffort(route) as Effort;
+  const hasSourceOverrides = modelGroupUniformEffort(route) !== routeDefault;
+  const override = sanitizeModelGroupRouteEffort(value);
+  const effort = override ?? routeDefault;
+  const labelOf = (level: Effort) => t(`effortLevels.${level}`, { defaultValue: level });
+  return {
+    label: labelOf(effort),
+    title: t('newChat.modelSelector.unified.routeTaskEffort', { name: route.name }),
+    efforts: MODEL_GROUP_EFFORTS,
+    effort,
+    recommended: routeDefault,
+    recommendedLabel: t('modelGroups.picker.routeDefault'),
+    canCommitCurrent: hasSourceOverrides && override === null,
+    ...(hasSourceOverrides && override !== null ? {
+      resetAction: {
+        label: t('modelGroups.settings.sourceEffortFollow'),
+        onClick: () => onChange(null),
+      },
+    } : {}),
+    labelOf,
+    onEffortChange: (level) => onChange(level === routeDefault && !hasSourceOverrides ? null : level),
+    hint: t('modelGroups.picker.draftEffortHint'),
+  };
 }
 
 export { MODEL_GROUP_EFFORTS };
@@ -148,7 +186,7 @@ export function ModelGroupsPickerSection({
   variant = 'rail',
   deviceId,
   hideSectionTitle = false,
-  activeEffort = null,
+  activeEffort: selectedEffort = null,
   overlayClassName,
   favoritesOverride,
 }: {
@@ -219,6 +257,17 @@ export function ModelGroupsPickerSection({
     if (!picker.detachDisabled && picker.onDetach) void applyChoice(picker.onDetach, detachGeneration);
   };
   const showManagedBanner = !device && (variant === 'rail' || variant === 'all') && !!picker.managedMeta && !!picker.onDetach;
+  const control = !deviceId && picker.rowTaskEffort;
+  const rowEfforts = new Map<string, ModelGroupQuickEffortConfig>();
+  if (control) {
+    for (const route of picker.config.routes) {
+      if (route.hidden || route.parent) continue;
+      const selection = { type: 'route' as const, id: route.id };
+      const value = isModelGroupSelected(picker.active, selection) ? control.value : undefined;
+      rowEfforts.set(`:${route.id}`, draftModelGroupEffort(t, route, value, (level) => control.onPick(selection, level)));
+    }
+  }
+  const activeEffort = quickEffort.active ? rowEfforts.get(quickEffort.active.key) ?? selectedEffort : selectedEffort;
   const activeEffortCanOpen = !!activeEffort && activeEffort.efforts.length >= 2;
   useEffect(() => {
     if (!activeEffortCanOpen) quickEffort.close();
@@ -265,7 +314,8 @@ export function ModelGroupsPickerSection({
           {group.rows.map((row) => {
             const rowKey = `${row.selection.deviceId ?? ''}:${row.selection.id}`;
             const selected = isModelGroupSelected(picker.active, row.selection);
-            const showRowQuickEffort = selected && !row.parent && activeEffortCanOpen;
+            const rowEffort = rowEfforts.get(rowKey) ?? (selected ? selectedEffort : null);
+            const showRowQuickEffort = !row.parent && !!rowEffort && rowEffort.efforts.length >= 2;
             const rowQuickOpen = showRowQuickEffort && quickEffort.isOpen(rowKey);
             const rowSubtitle = showRowQuickEffort ? row.hintWithoutEffort : row.hint;
             const favorite = starEnabled && favorites.includes(row.selection.id);
@@ -325,19 +375,19 @@ export function ModelGroupsPickerSection({
                     >
                       <Star size={14} fill={favorite ? 'currentColor' : 'none'} aria-hidden />
                     </button>}
-                    {showRowQuickEffort && activeEffort && (
+                    {showRowQuickEffort && rowEffort && (
                       <RowQuickConfigButton
                         open={rowQuickOpen}
-                        title={activeEffort.title}
-                        aria-label={`${t('newChat.modelSelector.effortLabel')} · ${activeEffort.title}`}
+                        title={rowEffort.title}
+                        aria-label={`${t('newChat.modelSelector.effortLabel')} · ${rowEffort.title}`}
                         data-model-group-row-effort
-                        disabled={activeEffort.disabled}
+                        disabled={rowEffort.disabled}
                         effortScrub={{
-                          efforts: activeEffort.efforts,
-                          effort: activeEffort.effort,
-                          recommended: activeEffort.recommended,
-                          canCommitCurrent: activeEffort.canCommitCurrent,
-                          onEffortChange: activeEffort.onEffortChange,
+                          efforts: rowEffort.efforts,
+                          effort: rowEffort.effort,
+                          recommended: rowEffort.recommended,
+                          canCommitCurrent: rowEffort.canCommitCurrent,
+                          onEffortChange: rowEffort.onEffortChange,
                           onScrubStart: (element, initialPos) => quickEffort.openForScrub(rowKey, element, initialPos),
                           onScrubMove: quickEffort.updateScrubPos,
                           onScrubEnd: (outcome) => quickEffort.endScrub(rowKey, outcome),
@@ -349,9 +399,9 @@ export function ModelGroupsPickerSection({
                       >
                         {({ displayEffort }) => (
                           <span className="truncate">
-                            {displayEffort !== null && displayEffort !== activeEffort.effort
-                              ? activeEffort.labelOf(displayEffort)
-                              : activeEffort.label}
+                            {displayEffort !== null && displayEffort !== rowEffort.effort
+                              ? rowEffort.labelOf(displayEffort)
+                              : rowEffort.label}
                           </span>
                         )}
                       </RowQuickConfigButton>

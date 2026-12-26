@@ -84,7 +84,21 @@ function CardPicker({ inDialog }: { inDialog: boolean }) {
 }
 
 void mountPage({
-  host: {
+  host: (ctx) => ({
+    modelGroups: {
+      get: async () => ({
+        routes: ctx.case.endsWith('route-effort') ? [{
+          id: 'writing', name: 'Writing', strategy: 'order', effort: 'medium',
+          candidates: [{ agentKind: 'codex', providerId: 'example', model: 'demo', effort: 'low' }],
+        }] : [],
+      }),
+      resolve: async ({ context }: { context?: { taskEffort?: boolean; effort?: string } }) => ({
+        outcome: 'routed', groupName: 'Writing', modelName: 'Demo Model', sourceName: 'Example Provider',
+        route: { agentKind: 'codex', providerId: 'example', model: 'demo', effort: context?.taskEffort ? context.effort : 'low' },
+        why: 'order', quota: null, trace: [],
+      }),
+      set: forbid('modelGroups.set'),
+    },
     safeStorageRead: async () => null,
     deviceLink: {
       listDevices: async () => [],
@@ -109,7 +123,7 @@ void mountPage({
       setModel: forbid('maker.setModel'),
       createSession: forbid('maker.createSession'),
     },
-  },
+  }),
   render: (ctx) =>
     ctx.case.startsWith('card-') ? (
       <CardPicker inDialog={ctx.case === 'card-dialog-config'} />
@@ -123,6 +137,7 @@ void mountPage({
         })}
         <PluginModelPickerPopover
           request={{
+            supportsRouteTaskEffort: true,
             requestId: 'page-fixture',
             ghostId: 'example-plugin',
             ghostName: 'Example Plugin',
@@ -144,17 +159,23 @@ void mountPage({
               fastMode: false,
             },
           }}
-          onAnswer={async () => ({ handled: true, accepted: false })}
+          onAnswer={async (route) => {
+            if (!ctx.case.endsWith('route-effort')) return { handled: true, accepted: false };
+            Object.assign(window, { pickedPluginRoute: route });
+            return { handled: true, accepted: true };
+          }}
         />
       </>
     ) : (
       <PluginModelPickerDialog
         request={{
+          supportsRouteTaskEffort: true,
           requestId: 'fixture',
           ghostId: 'example-plugin',
           ghostName: 'Example Plugin',
           expiresAt: Date.now() + 90_000,
           initial: {
+            ...(ctx.case === 'route-effort' ? { modelGroup: 'writing' } : {}),
             agentKind: 'codex',
             providerId: 'example',
             model: 'demo',
