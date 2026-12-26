@@ -18,6 +18,7 @@ import {
 } from './boundScheduleRouting.js';
 import type { ModelGroupInnerQuota } from './pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
+import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { clearModelGroupAlignments, readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
 import { augmentRouteWithSameAccountRemoteFailovers, type SourceCatalogAccount } from './sourceRoutes.js';
 import { modelGroupCustomProviderDeletionVersion, modelGroupSourceStatus, readModelGroupCustomProviderDeletions, type ModelGroupSourceIdentity, type ModelGroupSourceStatusQuery, type ModelGroupPluginSourceView } from './sourceStatus.js';
@@ -572,7 +573,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   ) {
     let result: Awaited<ReturnType<typeof resolver.resolve>>;
     try {
-      result = await resolver.resolve({
+      result = await resolveModelGroupWithRemoteRecheck({ resolver, refreshAutoModelGroupRoutes }, {
         selection: { type: 'route', id: groupId },
         dryRun: options.dryRun,
         ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),

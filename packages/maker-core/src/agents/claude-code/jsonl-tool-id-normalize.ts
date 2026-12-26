@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
@@ -31,6 +32,7 @@ interface ToolBlockDescriptor {
   blockIndex: number;
   kind: 'tool_use' | 'tool_result';
   id: string;
+  resultSignature?: string;
 }
 
 interface ToolBlockLineSummary {
@@ -47,15 +49,15 @@ interface ResolvedToolIdTarget {
   deduped: boolean;
 }
 
-interface OpenToolCall extends ResolvedToolIdTarget {
+interface OpenToolCall extends AssistantCallRecord {
   originalId: string;
-  batch: number;
   parentKey?: string;
   assistantUuid?: string;
 }
 
 interface AssistantCallRecord extends ResolvedToolIdTarget {
   batch: number;
+  resultSignatures?: Set<string>;
 }
 
 interface RecordedUserResultGroup {
@@ -121,6 +123,15 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function toolResultSignature(block: JsonObject): string {
+  const content = block.content;
+  const encoded = typeof content === 'string' ? content : JSON.stringify(content ?? null);
+  const hash = createHash('sha256');
+  hash.update(block.is_error === true ? '1\0' : '0\0');
+  hash.update(encoded);
+  return hash.digest('hex');
+}
+
 function parentKeyOf(entry: JsonObject): string | undefined {
   return nonEmptyString(entry.parent_tool_use_id) ?? nonEmptyString(entry.parentUuid);
 }
@@ -173,7 +184,12 @@ function collectLineMetadata(
         extractedBlocks.push({ blockIndex, kind: 'tool_use', id: block.id });
       } else if (isToolResultBlock(block)) {
         usedIds.add(block.tool_use_id);
-        extractedBlocks.push({ blockIndex, kind: 'tool_result', id: block.tool_use_id });
+        extractedBlocks.push({
+          blockIndex,
+          kind: 'tool_result',
+          id: block.tool_use_id,
+          resultSignature: toolResultSignature(block),
+        });
       }
     }
     if (extractedBlocks.length > 0) {
@@ -245,7 +261,7 @@ function planToolIdNormalization(
   const callsByAssistantUuid = new Map<string, Map<string, AssistantCallRecord[]>>();
   const resolvedUserResults = new Map<string, RecordedUserResultGroup>();
   let lastAssistantBatch = -1;
-  const firstFinalByOriginal = new Map<string, string>();
+  const firstCallByOriginal = new Map<string, AssistantCallRecord>();
   const occurrenceByOriginal = new Map<string, Array<{ line: number; finalId: string }>>();
 
   for (const line of toolBlockLines) {
@@ -291,7 +307,6 @@ function planToolIdNormalization(
         if (blockChanged) {
           blockEdits.push({ blockIndex: block.blockIndex, field: 'id', value: finalId });
         }
-        if (!firstFinalByOriginal.has(originalId)) firstFinalByOriginal.set(originalId, finalId);
         let occ = occurrenceByOriginal.get(originalId);
         if (!occ) {
           occ = [];
@@ -303,14 +318,16 @@ function planToolIdNormalization(
           stack = [];
           openCalls.set(originalId, stack);
         }
-        stack.push({
+        const call: OpenToolCall = {
           originalId,
           finalId,
           deduped: isDeduped,
           batch: index,
           parentKey: line.parentKey,
           assistantUuid: line.uuid,
-        });
+        };
+        if (n === 1) firstCallByOriginal.set(originalId, call);
+        stack.push(call);
         if (line.uuid !== undefined) {
           let byOriginal = callsByAssistantUuid.get(line.uuid);
           if (!byOriginal) {
@@ -322,7 +339,7 @@ function planToolIdNormalization(
             records = [];
             byOriginal.set(originalId, records);
           }
-          records.push({ finalId, deduped: isDeduped, batch: index });
+          records.push(call);
         }
       } else if (role === 'user' && block.kind === 'tool_result') {
         const originalId = block.id;
@@ -330,6 +347,8 @@ function planToolIdNormalization(
         const sourceCalls = sourceAssistantUuid !== undefined
           ? callsByAssistantUuid.get(sourceAssistantUuid)?.get(originalId)
           : undefined;
+        const signature = block.resultSignature;
+        let record: AssistantCallRecord | undefined;
         let resolved: ResolvedToolIdTarget | undefined;
         if (sourceAssistantUuid !== undefined && sourceCalls && sourceCalls.length > 0) {
           const sourceBatch = sourceCalls[0].batch;
@@ -345,21 +364,35 @@ function planToolIdNormalization(
           );
           if (usedReplay && replayed) {
             resolved = replayed.entries[ordinal];
+            record = sourceCalls.find((c) => c.finalId === resolved?.finalId);
           } else {
             const stack = openCalls.get(originalId);
-            const matched = stack?.find(
-              (c) => c.assistantUuid === sourceAssistantUuid && c.batch === sourceBatch,
-            );
+            let matched: OpenToolCall | undefined;
+            if (countInLine === sourceCalls.length) {
+              record = sourceCalls[ordinal];
+              matched = stack?.find(
+                (c) => c.assistantUuid === sourceAssistantUuid
+                  && c.batch === sourceBatch
+                  && c.finalId === record?.finalId,
+              );
+            } else {
+              matched = stack?.find(
+                (c) => c.assistantUuid === sourceAssistantUuid && c.batch === sourceBatch,
+              );
+              if (matched) {
+                const matchedId = matched.finalId;
+                record = sourceCalls.find((c) => c.finalId === matchedId);
+              } else if (signature !== undefined) {
+                record = sourceCalls.find((c) => c.resultSignatures?.has(signature));
+              }
+            }
             if (matched && stack) {
               stack.splice(stack.indexOf(matched), 1);
-              resolved = { finalId: matched.finalId, deduped: matched.deduped };
-            } else if (sourceCalls.length === 1) {
-              resolved = sourceCalls[0];
-            } else if (countInLine === sourceCalls.length) {
-              resolved = sourceCalls[ordinal];
-            } else {
-              resolved = sourceCalls[0];
             }
+            if (!record) {
+              record = sourceCalls[0];
+            }
+            resolved = { finalId: record.finalId, deduped: record.deduped };
             if (replayKey !== undefined) {
               if (!lineRecordedByOriginal) lineRecordedByOriginal = new Map();
               let recorded = lineRecordedByOriginal.get(originalId);
@@ -390,14 +423,12 @@ function planToolIdNormalization(
               stack.splice(stack.indexOf(matched), 1);
             }
           }
-          if (matched) {
-            resolved = { finalId: matched.finalId, deduped: matched.deduped };
-          } else {
-            const firstFinal = firstFinalByOriginal.get(originalId);
-            if (firstFinal !== undefined) {
-              resolved = { finalId: firstFinal, deduped: false };
-            }
-          }
+          record = matched ?? firstCallByOriginal.get(originalId);
+          resolved = record;
+        }
+        if (signature !== undefined && record) {
+          if (!record.resultSignatures) record.resultSignatures = new Set();
+          record.resultSignatures.add(signature);
         }
         if (resolved !== undefined) {
           if (resolved.finalId !== originalId) {
