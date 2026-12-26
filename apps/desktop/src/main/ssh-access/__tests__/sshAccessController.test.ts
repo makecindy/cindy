@@ -591,6 +591,23 @@ describe('SSH access controller: reaching a device whose addresses do not answer
     expect(w.invokes.slice(calls).map((request) => request.action)).toEqual(['status']);
   });
 
+  it('returns to LAN after same-revision reconnects away from home and back', async () => {
+    w.reachableHosts = ['10.0.0.5'];
+    await startReady();
+    expect(hostSpec()?.hostname).toBe('10.0.0.5');
+
+    w.reachableHosts = [];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()?.hostname).toBe('127.0.0.1');
+
+    w.reachableHosts = ['10.0.0.5'];
+    target.peerOnline(w.self);
+    await flush();
+    expect(hostSpec()).toMatchObject({ hostname: '10.0.0.5', port: 22 });
+    expect(w.tunnelPorts.size).toBe(0);
+  });
+
   it('goes back to a direct address once one answers and stops listening for the tunnel', async () => {
     w.reachableHosts = [];
     await startReady();

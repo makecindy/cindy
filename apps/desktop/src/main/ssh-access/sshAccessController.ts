@@ -139,6 +139,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   const running = new Map<string, Promise<void>>();
   const pending = new Map<string, Trigger>();
   const retries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
+  const tunnelCandidates = new Map<string, { hosts: string[]; port: number }>();
   const lastAnnounce = new Map<string, SshAccessAnnounce>();
   const controlOff = new Set<string>();
   const keyRepairs = new Set<string>();
@@ -167,6 +168,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     pending.clear();
     clearRetries();
     lastAnnounce.clear();
+    tunnelCandidates.clear();
     controlOff.clear();
     keyRepairs.clear();
     versions.clear();
@@ -428,6 +430,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         ? { user: endpoint.user, port: await ports.tunnels.ensure(deviceId, previous), hostname: SSH_DEVICE_TUNNEL_HOSTNAME, hostKeys: [...endpoint.hostKeys], transport: 'tunnel' }
         : null;
     assertCurrent(captured);
+    if (facts?.transport === 'tunnel') {
+      tunnelCandidates.set(deviceId, { hosts: candidates.map(({ host }) => host), port: endpoint.port });
+    } else {
+      tunnelCandidates.delete(deviceId);
+    }
     const ready = { status: 'ready' as const, blocked: null, revision: status.revision, enrolledFingerprint: key.fingerprint, endpoint: facts, needsUpdateVersion: null };
     if (!placing || !facts) {
       await patchTarget(captured, deviceId, () => ready, true);
@@ -595,9 +602,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
       && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) && !hasFakeIpDirectEndpoint(target)) {
       const endpoint = target.endpoint;
-      const reachable = endpoint?.transport !== 'direct' || await ports.probeAddress(endpoint.hostname, endpoint.port);
+      const candidates = tunnelCandidates.get(deviceId);
+      const reuse = endpoint?.transport === 'direct'
+        ? await ports.probeAddress(endpoint.hostname, endpoint.port)
+        : candidates && !(await Promise.all(candidates.hosts.map((host) => ports.probeAddress(host, candidates.port)))).some(Boolean);
       assertCurrent(captured);
-      if (reachable) {
+      if (reuse) {
         if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
         return;
       }
@@ -720,6 +730,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       controlOff.clear();
       keyRepairs.clear();
       lastAnnounce.clear();
+      tunnelCandidates.clear();
       keyReady = null;
     },
     receiveAnnounce(deviceId: string, payload: unknown): void {
