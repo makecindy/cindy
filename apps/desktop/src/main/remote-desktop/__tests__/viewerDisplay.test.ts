@@ -668,6 +668,74 @@ describe('viewer-sized desktop ownership', () => {
     expect(taken.display).toEqual(remaining);
   });
 
+  it.each([false, true])(
+    'keeps same-peer reconnect and takeover working on a dual-display host with multiDisplay while viewer display is active (source unplugged: %s)',
+    async (unplugged) => {
+      const f = fixture();
+      const source = { id: '1', name: 'Main', width: 1920, height: 1080 };
+      const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+      let mirrored = false;
+      f.deps.multiDisplay = true;
+      f.deps.windowDisplay = {
+        switchInput: vi.fn(async () => true),
+        moveHere: vi.fn(async () => false),
+        notify: vi.fn(),
+      };
+      f.deps.capabilities = async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'darwin',
+        displays: mirrored
+          ? [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining]
+          : [source, remaining],
+      });
+      vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+        mirrored = true;
+        return { id: '2', name: 'Viewer', width, height };
+      });
+      vi.mocked(f.handle.restore!).mockImplementation(async () => {
+        mirrored = false;
+        f.deps.capabilities = async () => ({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'darwin',
+          displays: unplugged ? [remaining] : [source, remaining],
+        });
+        return unplugged ? remaining : source;
+      });
+      const { lease } = await f.start();
+      await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+
+      const advertised = (await f.host.request('phone', { op: 'capabilities' })) as {
+        displays: Array<{ id: string }>;
+        multiDisplay?: boolean;
+        windowDisplay?: boolean;
+      };
+      expect(advertised.displays[0]).toEqual(remaining);
+      expect(advertised.displays).toContainEqual(source);
+      expect(advertised.multiDisplay).toBeUndefined();
+      expect(advertised.windowDisplay).toBeUndefined();
+
+      await expect(
+        f.host.request('phone', {
+          op: 'start',
+          displayId: advertised.displays[0]!.id,
+          ...(advertised.multiDisplay ? { multiDisplay: true } : {}),
+        }),
+      ).rejects.toThrow('DESKTOP_BUSY');
+
+      const taken = (await f.host.request('phone', {
+        op: 'start',
+        displayId: advertised.displays[0]!.id,
+        takeover: true,
+        ...(advertised.multiDisplay ? { multiDisplay: true } : {}),
+      })) as RemoteDesktopLease;
+      expect(taken.display).toEqual(remaining);
+    },
+  );
+
   it('keeps the source display advertised and takeover-capable while the viewer display is active', async () => {
     const f = fixture();
     let mirrored = false;

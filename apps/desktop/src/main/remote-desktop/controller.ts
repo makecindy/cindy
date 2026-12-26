@@ -1689,10 +1689,11 @@ export class RemoteDesktopController {
       if (!this.authenticationCurrent(peer, session))
         throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
-      const publicDisplays = caps.displays.filter(
+      const enumeratedDisplays = caps.displays.filter(
         (display) =>
           display.id !== viewerDisplay?.displayId && display.id !== this.viewerDisplay?.displayId,
       );
+      const publicDisplays = [...enumeratedDisplays];
       if (
         caps.enabled &&
         viewerDisplay &&
@@ -1720,8 +1721,8 @@ export class RemoteDesktopController {
         autoControl: caps.canControl === true,
         ...(editableClick ? { editableClick: true } : {}),
         ...(this.deps.switchInputSource && caps.canControl ? { switchInputSource: true } : {}),
-        ...(this.deps.windowDisplay && caps.canControl && publicDisplays.length > 1 ? { windowDisplay: true } : {}),
-        ...(this.deps.multiDisplay && caps.enabled && publicDisplays.length > 1 ? { multiDisplay: true } : {}),
+        ...(this.deps.windowDisplay && caps.canControl && enumeratedDisplays.length > 1 ? { windowDisplay: true } : {}),
+        ...(this.deps.multiDisplay && caps.enabled && enumeratedDisplays.length > 1 ? { multiDisplay: true } : {}),
         resolutionRestore: Boolean(
           caps.displayModes && this.deps.resolution && this.deps.displayModes,
         ),
