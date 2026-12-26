@@ -355,4 +355,26 @@ describe('side chat panel lifecycle', () => {
     expect(getSessionAttentionKind('child')).toBeUndefined();
     clearSessionAttention('child', { intent: 'explicit' });
   });
+
+  it('requests completion dismissal only for the viewed local side-chat when unheld', () => {
+    const clearIpc = vi.fn().mockResolvedValue(undefined);
+    Object.assign(window.electronAPI, { notificationClearSessionAttention: clearIpc });
+    addSessionAttention('child', 'done');
+    addSessionAttention('other', 'done');
+    clearIpc.mockClear();
+
+    render(<SideChatTabBody state={{ sessionId: 'child', deviceId: null }} ctx={ctx} active />);
+    expect(clearIpc).toHaveBeenCalledExactlyOnceWith('child', 'passive', undefined, {
+      dismissReadCompletions: true,
+    });
+    expect(getSessionAttentionKind('other')).toBe('done');
+
+    clearIpc.mockClear();
+    act(() => {
+      markSessionUnread('child');
+    });
+    expect(clearIpc).not.toHaveBeenCalled();
+    clearSessionAttention('child', { intent: 'explicit' });
+    clearSessionAttention('other', { intent: 'explicit' });
+  });
 });

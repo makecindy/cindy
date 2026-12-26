@@ -1336,4 +1336,41 @@ describe('clearSystemSessionAttention dismissReadCompletions opt-in', () => {
     window.dispatchEvent(new Event('focus'));
     expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('exp-focus', 'explicit');
   });
+
+  it('forwards dismissReadCompletions through clearSessionAttention only for unheld local sessions', () => {
+    addSessionAttention('local-view', 'done');
+    ipcClearMock.mockClear();
+    expect(clearSessionAttention('local-view', { intent: 'passive', dismissReadCompletions: true })).toBe(true);
+    expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('local-view', 'passive', undefined, {
+      dismissReadCompletions: true,
+    });
+
+    addSessionAttention('local-view', 'done');
+    ipcClearMock.mockClear();
+    expect(clearSessionAttention('local-view', { intent: 'passive' })).toBe(true);
+    expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('local-view', 'passive');
+
+    remoteProjectsStore.setDeviceSessions('dev-dismiss', 'Remote', [
+      { id: 'remote-idx', title: 'Remote', updatedAt: 1 } as never,
+    ]);
+    addSessionAttention('remote-idx', 'done');
+    ipcClearMock.mockClear();
+    expect(clearSessionAttention('remote-idx', { intent: 'passive', dismissReadCompletions: true })).toBe(true);
+    expect(ipcClearMock).toHaveBeenCalledExactlyOnceWith('remote-idx', 'passive');
+
+    ipcClearMock.mockClear();
+    expect(clearSessionAttention('local-view', {
+      intent: 'passive',
+      deviceId: 'dev-dismiss',
+      dismissReadCompletions: true,
+    })).toBe(false);
+    expect(ipcClearMock).not.toHaveBeenCalled();
+
+    const leaveView = registerActiveViewedSession('held-view');
+    markSessionUnread('held-view');
+    ipcClearMock.mockClear();
+    expect(clearSessionAttention('held-view', { intent: 'passive', dismissReadCompletions: true })).toBe(false);
+    expect(ipcClearMock).not.toHaveBeenCalled();
+    leaveView();
+  });
 });

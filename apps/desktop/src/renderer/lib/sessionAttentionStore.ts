@@ -688,8 +688,9 @@ function clearSystemAttention(
   sessionId: string,
   intent: AttentionClearIntent,
   deviceId?: string | null,
+  options?: { dismissReadCompletions?: boolean },
 ): void {
-  clearSystemSessionAttention(sessionId, intent, deviceId);
+  clearSystemSessionAttention(sessionId, intent, deviceId, options);
 }
 
 export function subscribeSessionAttention(listener: () => void): () => void {
@@ -973,6 +974,7 @@ export function clearSessionAttention(
     intent?: AttentionClearIntent;
     deviceId?: string | null;
     releaseManualHold?: boolean;
+    dismissReadCompletions?: boolean;
   } = {},
 ): boolean {
   const intent = options.intent ?? 'passive';
@@ -1006,7 +1008,12 @@ export function clearSessionAttention(
   if (removed) emit();
   if (removed || intent === 'explicit') persistDoneState([sessionId]);
   if (removed || intent === 'explicit') {
-    clearSystemAttention(sessionId, intent);
+    clearSystemAttention(
+      sessionId,
+      intent,
+      undefined,
+      options.dismissReadCompletions ? { dismissReadCompletions: true } : undefined,
+    );
   }
   return removed;
 }

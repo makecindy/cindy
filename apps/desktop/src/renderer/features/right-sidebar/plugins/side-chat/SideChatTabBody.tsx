@@ -107,7 +107,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
       return;
     }
     if (sideChatAttentionKind !== 'done') return;
-    clearSessionAttention(childId, { intent: 'passive' });
+    clearSessionAttention(childId, { intent: 'passive', dismissReadCompletions: true });
   }, [childId, sideChatAttentionKind, sideChatRemoteActivity, state.deviceId, viewVisible]);
   const readChild = useCallback(async (id: string) => (state.deviceId
     ? await window.electronAPI.deviceLink.invoke(state.deviceId, 'local-db:sessions:get', [id])

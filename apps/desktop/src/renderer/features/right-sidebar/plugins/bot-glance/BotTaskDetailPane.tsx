@@ -59,6 +59,7 @@ import { SessionSnoozeAction, useSessionSnooze } from '@/features/cc-agent/sideb
 import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useWindowVisible } from '@/hooks/useWindowVisible';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import {
@@ -164,6 +165,7 @@ export function BotTaskDetailPane({
     effectiveDeviceId && (!localDeviceId || effectiveDeviceId !== localDeviceId),
   );
   const viewedDeviceId = isRemoteHost ? effectiveDeviceId : undefined;
+  const windowVisible = useWindowVisible(viewVisible);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId, viewedDeviceId);
   const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
@@ -218,12 +220,13 @@ export function BotTaskDetailPane({
 
   useEffect(() => {
     if (!viewVisible || !selectedTaskId) return;
+    if (!isRemoteHost && !windowVisible) return;
     if (status === 'awaiting' || status === 'error' || status === 'running') return;
     if (selectedAttentionKind !== 'done' && taskItem?.attention !== 'done') return;
-    if (
-      !clearSessionAttention(selectedTaskId, { intent: 'passive', deviceId: viewedDeviceId }) &&
-      isRemoteHost
-    ) {
+    const clearOptions = isRemoteHost
+      ? { intent: 'passive' as const, deviceId: viewedDeviceId }
+      : { intent: 'passive' as const, dismissReadCompletions: true };
+    if (!clearSessionAttention(selectedTaskId, clearOptions) && isRemoteHost) {
       clearSystemSessionAttention(selectedTaskId, 'passive', viewedDeviceId);
     }
   }, [
@@ -234,6 +237,7 @@ export function BotTaskDetailPane({
     taskItem?.attention,
     viewVisible,
     viewedDeviceId,
+    windowVisible,
   ]);
 
   useEffect(() => {
