@@ -58,6 +58,7 @@ interface FixtureState {
   stream?: string;
   selection?: () => void;
   decision?: (destination?: string) => boolean | Promise<boolean>;
+  approvals?: Array<{ providerId: string; action: 'create' | 'update' | 'replace-key'; destination?: string; interrupt?: true; displayName?: string }>;
   committed?: () => void;
   beforeWrite?: () => void;
   open?: (url: string) => void;
@@ -287,9 +288,10 @@ async function fixture(t: TestContext) {
         return { canceled: false, filePaths: [file] };
       } },
       async openAuthorization(url) { state.open?.(url); },
-      async approve(_window, { destination }) {
+      async approve(_window, approval) {
         state.grants++;
-        return state.decision?.(destination) ?? true;
+        state.approvals?.push(approval);
+        return state.decision?.(approval.destination) ?? true;
       },
     });
     function openWindow(kind: string) {
@@ -419,10 +421,15 @@ test('custom import uses the shared settings writer for creation and approved ke
   await fs.writeFile(f.file, PROVIDER_IMPORT_EXAMPLE_JSON.replace('REPLACE_WITH_YOUR_API_KEY', 'changed-fixture'));
   const next = await a.send<string>(pick);
   assert.equal((await a.send(preview, [next, providerId])).action, 'update');
+  f.state.approvals = [];
   f.state.decision = () => false;
   await assert.rejects(a.send(confirm, [next, providerId]), { code: 'MUTATION_CANCELLED' });
   f.state.decision = () => true;
   assert.equal((await a.send(confirm, [next, providerId])).ok, true);
+  assert.equal(f.state.approvals.length, 2);
+  for (const approval of f.state.approvals) {
+    assert.deepEqual(approval, { providerId, action: 'update', displayName: 'Example AI' });
+  }
   assert.deepEqual((await views()).map(row => row.id), [providerId]);
   assert.equal(f.state.changes, 2);
 });

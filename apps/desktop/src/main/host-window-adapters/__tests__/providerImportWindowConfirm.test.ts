@@ -27,7 +27,10 @@ vi.mock('../../i18n.desktop.js', () => ({
 }));
 
 import type { confirmInWindow } from '../../mainConfirmation.js';
-import { invokeProviderImport } from '../../provider-import/providerImportWindowCore.js';
+import {
+  invokeProviderImport,
+  observeProviderImportChannel,
+} from '../../provider-import/providerImportWindowCore.js';
 import { installProviderImportDialog } from '../providerImport.desktop.js';
 
 function makeEvent(): IpcMainInvokeEvent {
@@ -78,6 +81,271 @@ describe('providerImport window confirmation flow', () => {
         expect(options.confirmVariant).toBeUndefined();
       }
     }
+  });
+
+  it('uses preview display name for update and preserves it across cancel and interrupt retry', async () => {
+    const confirm = vi.fn<typeof confirmInWindow>(async () => false);
+    installProviderImportDialog(confirm);
+    const event = makeEvent();
+    const doc = { id: 'doc-update', signal: new AbortController().signal };
+
+    await observeProviderImportChannel(
+      doc,
+      'maker:provider:import:preview',
+      ['draft-update', 'example-ai-08558eef'],
+      async () => ({
+        importId: 'draft-update',
+        kind: 'custom',
+        name: 'Draft File Name',
+        existingProviderName: 'Example AI',
+        providerId: 'example-ai-08558eef',
+        action: 'update',
+      }),
+    );
+
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-update', 'example-ai-08558eef'],
+        async () => ({ ticket: 't-update-1', providerId: 'example-ai-08558eef', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+
+    const firstOptions = confirm.mock.calls.at(-1)![1];
+    const expectedMessage = state.mainI18n!
+      .t('settings.providers.import.action.update')
+      .replace('{{name}}', () => 'Example AI');
+    expect(firstOptions.title).toBe(expectedMessage);
+    expect(firstOptions.message).toBe(expectedMessage);
+    expect(firstOptions.detail).toBe('Example AI');
+    expect(firstOptions.confirmText).toBe(state.mainI18n!.t('settings.providers.import.update'));
+    expect(firstOptions.confirmVariant).toBeUndefined();
+
+    confirm.mockResolvedValueOnce(true);
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ ticket: 't-update-2', providerId: 'example-ai-08558eef', action: 'update' })
+      .mockResolvedValueOnce({
+        ok: false,
+        confirmationRequired: 'codex-image-generation-reload',
+        busyCount: 1,
+      });
+    await expect(
+      invokeProviderImport(event, doc, 'maker:provider:import:confirm', ['draft-update', 'example-ai-08558eef'], call),
+    ).resolves.toEqual({
+      ok: false,
+      confirmationRequired: 'codex-image-generation-reload',
+      busyCount: 1,
+    });
+
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-update', 'example-ai-08558eef', true],
+        async () => ({ ticket: 't-update-3', providerId: 'example-ai-08558eef', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+
+    const interruptOptions = confirm.mock.calls.at(-1)![1];
+    expect(interruptOptions.title).toBe(expectedMessage);
+    expect(interruptOptions.message).toBe(expectedMessage);
+    expect(interruptOptions.detail).toBe(
+      `Example AI\n\n${state.mainI18n!.t('settings.providers.custom.imageGenerationReload.description')}`,
+    );
+    expect(interruptOptions.confirmText).toBe(
+      state.mainI18n!.t('settings.providers.custom.imageGenerationReload.interrupt'),
+    );
+    expect(interruptOptions.confirmVariant).toBe('destructive');
+  });
+
+  it('clears cached preview display name on cancel, local-edit, success, and target mismatch', async () => {
+    const confirm = vi.fn<typeof confirmInWindow>(async () => false);
+    installProviderImportDialog(confirm);
+    const event = makeEvent();
+    const doc = { id: 'doc-clear', signal: new AbortController().signal };
+
+    await observeProviderImportChannel(
+      doc,
+      'maker:provider:import:preview',
+      ['draft-clear', 'conn-a'],
+      async () => ({
+        importId: 'draft-clear',
+        kind: 'custom',
+        name: 'Draft Name',
+        existingProviderName: 'Alpha AI',
+        providerId: 'conn-a',
+        action: 'update',
+      }),
+    );
+
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-clear', 'conn-b'],
+        async () => ({ ticket: 't-mismatch', providerId: 'conn-a', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+    expect(confirm.mock.calls.at(-1)![1].detail).toBe('conn-a');
+
+    await observeProviderImportChannel(doc, 'maker:provider:import:local-edit', ['draft-clear', {}], async () => ({}));
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-clear', 'conn-a'],
+        async () => ({ ticket: 't-after-edit', providerId: 'conn-a', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+    expect(confirm.mock.calls.at(-1)![1].detail).toBe('conn-a');
+
+    await observeProviderImportChannel(
+      doc,
+      'maker:provider:import:preview',
+      ['draft-clear', 'conn-a'],
+      async () => ({
+        importId: 'draft-clear',
+        kind: 'custom',
+        name: 'Draft Name',
+        existingProviderName: 'Alpha AI',
+        providerId: 'conn-a',
+        action: 'update',
+      }),
+    );
+    await observeProviderImportChannel(doc, 'maker:provider:import:cancel', ['draft-clear'], async () => ({ ok: true }));
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-clear', 'conn-a'],
+        async () => ({ ticket: 't-after-cancel', providerId: 'conn-a', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+    expect(confirm.mock.calls.at(-1)![1].detail).toBe('conn-a');
+
+    await observeProviderImportChannel(
+      doc,
+      'maker:provider:import:preview',
+      ['draft-clear', 'conn-a'],
+      async () => ({
+        importId: 'draft-clear',
+        kind: 'custom',
+        name: 'Draft Name',
+        existingProviderName: 'Alpha AI',
+        providerId: 'conn-a',
+        action: 'update',
+      }),
+    );
+    confirm.mockResolvedValueOnce(true);
+    const succeed = vi
+      .fn()
+      .mockResolvedValueOnce({ ticket: 't-ok', providerId: 'conn-a', action: 'update' })
+      .mockResolvedValueOnce({ ok: true, providerId: 'conn-a', authMethod: 'apiKey' });
+    await expect(
+      invokeProviderImport(event, doc, 'maker:provider:import:confirm', ['draft-clear', 'conn-a'], succeed),
+    ).resolves.toEqual({ ok: true, providerId: 'conn-a', authMethod: 'apiKey' });
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-clear', 'conn-a'],
+        async () => ({ ticket: 't-after-ok', providerId: 'conn-a', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+    expect(confirm.mock.calls.at(-1)![1].detail).toBe('conn-a');
+  });
+
+  it('ignores out-of-order preview responses for the same draft', async () => {
+    const confirm = vi.fn<typeof confirmInWindow>(async () => false);
+    installProviderImportDialog(confirm);
+    const event = makeEvent();
+    const doc = { id: 'doc-race', signal: new AbortController().signal };
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+
+    const p1 = observeProviderImportChannel(doc, 'maker:provider:import:preview', ['draft-race', 'conn-a'], () => first.promise);
+    const p2 = observeProviderImportChannel(doc, 'maker:provider:import:preview', ['draft-race', 'conn-b'], () => second.promise);
+    second.resolve({
+      importId: 'draft-race',
+      kind: 'custom',
+      name: 'Second',
+      existingProviderName: 'Beta AI',
+      providerId: 'conn-b',
+      action: 'update',
+    });
+    await p2;
+    first.resolve({
+      importId: 'draft-race',
+      kind: 'custom',
+      name: 'First',
+      existingProviderName: 'Alpha AI',
+      providerId: 'conn-a',
+      action: 'update',
+    });
+    await p1;
+
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-race', 'conn-b'],
+        async () => ({ ticket: 't-race', providerId: 'conn-b', action: 'update' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+    expect(confirm.mock.calls.at(-1)![1].detail).toBe('Beta AI');
+  });
+
+  it('uses preview display name for create interrupt confirmation', async () => {
+    const confirm = vi.fn<typeof confirmInWindow>(async () => false);
+    installProviderImportDialog(confirm);
+    const event = makeEvent();
+    const doc = { id: 'doc-create', signal: new AbortController().signal };
+
+    await observeProviderImportChannel(
+      doc,
+      'maker:provider:import:preview',
+      ['draft-create', null],
+      async () => ({
+        importId: 'draft-create',
+        kind: 'custom',
+        name: 'Example AI',
+        providerId: 'example-ai-08558eef',
+        action: 'create',
+      }),
+    );
+
+    await expect(
+      invokeProviderImport(
+        event,
+        doc,
+        'maker:provider:import:confirm',
+        ['draft-create', undefined, true],
+        async () => ({ ticket: 't-create', providerId: 'example-ai-08558eef', action: 'create' }),
+      ),
+    ).rejects.toThrow(/Import not confirmed/);
+
+    const options = confirm.mock.calls.at(-1)![1];
+    const expectedMessage = state.mainI18n!
+      .t('settings.providers.import.action.create')
+      .replace('{{name}}', () => 'Example AI');
+    expect(options.title).toBe(expectedMessage);
+    expect(options.message).toBe(expectedMessage);
+    expect(options.detail).toBe(
+      `Example AI\n\n${state.mainI18n!.t('settings.providers.custom.imageGenerationReload.description')}`,
+    );
+    expect(options.confirmText).toBe(
+      state.mainI18n!.t('settings.providers.custom.imageGenerationReload.interrupt'),
+    );
+    expect(options.confirmVariant).toBe('destructive');
   });
 
   it.each(['create', 'update'] as const)(
