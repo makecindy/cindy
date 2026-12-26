@@ -22,14 +22,14 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
     const file = path.join(root, 'shared.txt');
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    const entries = new Map<number, string>();
+    const entries = new Map<bigint, string>();
     const readAcl = async () => native
       ? execFileSync(get, ['-cnE', file], { encoding: 'utf8' }).trim()
-      : entries.get((await fs.stat(file)).ino);
+      : entries.get((await fs.stat(file, { bigint: true })).ino);
     try {
       await fs.writeFile(file, 'old');
       await fs.chmod(file, 0o660);
-      const before = await fs.stat(file);
+      const before = await fs.stat(file, { bigint: true });
       if (native) {
         execFileSync(set, ['-n', '--set=' + acl.replaceAll('\n', ','), file]);
       } else {
@@ -38,7 +38,7 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
         vi.spyOn(childProcess, 'execFile').mockImplementation(((bin: string, args: string[], callback: (error: null, stdout: string) => void) => {
           const target = args.at(-1)!;
           const fd = Number(target.split('/').at(-1));
-          const ino = target === file ? before.ino : fstatSync(fd).ino;
+          const ino = target === file ? before.ino : fstatSync(fd, { bigint: true }).ino;
           if (bin === set && scenario !== 'failed ACL verification') {
             fchmodSync(fd, 0o660);
             entries.set(ino, args.at(-2)!.slice('--set='.length).replaceAll(',', '\n'));
@@ -53,7 +53,7 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
           const handle = await open(...args);
           if (String(args[0]).endsWith('.xdt-tmp')) {
             const stat = handle.stat.bind(handle);
-            handle.stat = (async (options: never) => Object.assign(await stat(options), { gid: before.gid + 1 })) as never;
+            handle.stat = (async (options: never) => Object.assign(await stat(options), { gid: Number(before.gid) + 1 })) as never;
             handle.chown = async () => { throw new Error('EPERM'); };
           }
           return handle;
@@ -68,9 +68,9 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       const success = scenario === 'save';
       if (success) await save;
       else await expect(save).rejects.toThrow(/FILE_ACCESS_ACL/);
-      const after = await fs.stat(file);
+      const after = await fs.stat(file, { bigint: true });
       expect(after.ino === before.ino).toBe(!success);
-      expect([after.uid, after.gid, after.mode & 0o777]).toEqual([before.uid, before.gid, 0o660]);
+      expect([after.uid, after.gid, Number(after.mode) & 0o777]).toEqual([before.uid, before.gid, 0o660]);
       expect(await fs.readFile(file, 'utf8')).toBe(success ? 'new' : 'old');
       expect(await readAcl()).toBe(acl);
       expect(await fs.readdir(root)).toEqual(['shared.txt']);
