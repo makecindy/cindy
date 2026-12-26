@@ -543,7 +543,7 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   let terminalError: AgentEvent | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let rejectTermination!: (cause: Error) => void;
-  const termination = new Promise<void>((_, reject) => { rejectTermination = reject; });
+  const termination = new Promise<never>((_, reject) => { rejectTermination = reject; });
   const terminate = (signal: NodeJS.Signals) => {
     if (terminationSignal) return;
     terminationSignal = signal;
@@ -554,23 +554,27 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   onSigint = () => terminate('SIGINT');
   process.on('SIGTERM', onSigterm);
   process.on('SIGINT', onSigint);
-  const projectContext = await readProjectContext(absoluteWorkingDir, profile.projectContext);
-  const resolvedTurns = await resolveTurns(turns.length > 0 ? turns : [task], absoluteWorkingDir, profile.inputPolicy);
-  const piProjectTrust = profile.agentBackend === 'pi' && profile.piProjectSkills?.enabled
-    ? await resolvePiProjectTrust(absoluteWorkingDir, profile.piProjectSkills)
-    : null;
-  const piProjectResources: PiProjectWorkspaceResources | null = profile.agentBackend === 'pi'
-    ? await inspectPiProjectWorkspaceResources(absoluteWorkingDir)
-    : null;
-  const piSkillDenials = piProjectResources
-    ? piProjectSkillDenials(piProjectResources, piProjectTrust?.discovered.skills ?? [])
-    : [];
   const stateDir = path.resolve(process.env.CINDY_HEADLESS_STATE_DIR ?? path.join(absoluteOutputDir, 'state'));
+  let projectContext: Awaited<ReturnType<typeof readProjectContext>> | undefined;
+  let piProjectTrust: PiProjectTrustSnapshot = null;
+  let piProjectResources: PiProjectWorkspaceResources | null = null;
+  let piSkillDenials: readonly string[] = [];
+  let preparing = true;
+  const prepare = <T>(step: Promise<T>) => Promise.race([step, termination]);
   try {
-    await mkdir(stateDir, { recursive: true });
-    await access(profile.agentBinaryPath);
+    projectContext = await prepare(readProjectContext(absoluteWorkingDir, profile.projectContext));
+    const resolvedTurns = await prepare(resolveTurns(turns.length > 0 ? turns : [task], absoluteWorkingDir, profile.inputPolicy));
+    if (profile.agentBackend === 'pi') {
+      if (profile.piProjectSkills?.enabled) piProjectTrust = await prepare(resolvePiProjectTrust(absoluteWorkingDir, profile.piProjectSkills));
+      piProjectResources = await prepare(inspectPiProjectWorkspaceResources(absoluteWorkingDir));
+      piSkillDenials = piProjectSkillDenials(piProjectResources, piProjectTrust?.discovered.skills ?? []);
+    }
+    preparing = false;
+    await prepare(mkdir(stateDir, { recursive: true }));
+    await prepare(access(profile.agentBinaryPath));
     runtime = createHeadlessMaker(resolved, stateDir, absoluteWorkingDir, piProjectTrust, piSkillDenials);
     session = await runtime.maker.createSession({ agentKind: profile.agentBackend, workingDir: absoluteWorkingDir, model: profile.model.requestedId, providerId: profile.model.provider, effort: profile.model.effort, permissionMode: profile.permissionMode, makerMemoryEnabled: profile.makerMemory, userPrompt: projectContext.content, vendorOptions: { onStderrLine: (line: string) => { void appendFile(path.join(absoluteOutputDir, 'stderr.log'), `${line}\n`, 'utf8'); } }, id: `headless-${Date.now()}` });
+    if (terminationSignal) await termination;
     let resolveTerminal: (() => void) | undefined;
     let terminal = Promise.resolve();
     let activeTurnAttemptToken: number | undefined;
@@ -594,7 +598,9 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
       if (terminalError) break;
     }
   } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    if (preparing && !terminationSignal) throw cause;
+    projectContext ??= await readProjectContext(absoluteWorkingDir, false);
+    error = terminationSignal ? `HEADLESS_TERMINATED_${terminationSignal}` : cause instanceof Error ? cause.message : String(cause);
     deadlineKilled = error === 'HEADLESS_DEADLINE_EXCEEDED';
     if (deadlineKilled) timeoutReachedAtMs = Date.now() - startedAt;
     if ((deadlineKilled || terminationSignal) && session) {
