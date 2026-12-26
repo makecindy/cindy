@@ -311,11 +311,22 @@ function useLocalModelGroups(enabled: boolean, options: { includeHidden?: boolea
       release();
     };
   }, [enabled, ownerState]);
+  const retry = useCallback(() => {
+    if (!enabled) return;
+    const reqOwner = ownerState;
+    setFailedReadOwner(null);
+    void refreshModelGroups().then((result) => {
+      if (result === 'failed' && isDataOwnerGenerationCurrent(reqOwner) && !isCachedCurrent()) {
+        setFailedReadOwner(reqOwner);
+      }
+    });
+  }, [enabled, ownerState]);
   const loaded = !!cached && cached.owner === ownerState.dataOwnerId && cached.generation === ownerState.generation;
   return {
     config: enabled ? config : MODEL_GROUPS_DEFAULTS,
     loaded,
     loadFailed: enabled && !loaded && failedReadOwner === ownerState,
+    retry,
   };
 }
 
