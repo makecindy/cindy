@@ -229,6 +229,7 @@ type StopCompletionWaiter = {
 };
 
 export type UseVoiceInputOptions = {
+  getContextHotwords?: () => string[];
   onSamples?: (pcm: ArrayBuffer) => void;
   textTarget?: VoiceInputTextTarget;
   onMicrophonePermissionRequired?: (error: string) => void | Promise<void>;
@@ -2065,6 +2066,7 @@ export function useVoiceInput(
       recordingId,
       sourceLanguage: voiceInputSettings.language,
       refinementEnabled: voiceInputSettings.refinementEnabled,
+      contextHotwords: voiceInputSettings.refinementEnabled ? optionsRef.current?.getContextHotwords?.() : undefined,
       refinementContext: voiceInputSettings.refinementEnabled ? buildRefinementContext() : undefined,
       refinementCacheScope: VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
     };
@@ -2506,6 +2508,7 @@ export function useVoiceInput(
         recordingId,
         sourceLanguage: voiceInputSettings.language,
         refinementEnabled: voiceInputSettings.refinementEnabled,
+        contextHotwords: voiceInputSettings.refinementEnabled ? optionsRef.current?.getContextHotwords?.() : undefined,
         refinementContext: voiceInputSettings.refinementEnabled ? buildRefinementContext() : undefined,
         refinementCacheScope: VOICE_INPUT_REFINEMENT_CACHE_SCOPE,
       };

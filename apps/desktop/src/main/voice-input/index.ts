@@ -143,6 +143,7 @@ import {
   toDictionaryLearningCandidateState,
   toDictionaryLearningEntryState,
 } from '../../shared/voiceInputData.js';
+import { validateVoiceContextHotwords } from '../../shared/voiceInputContextHotwords.js';
 import {
   buildLiteLlmRealtimeWebSocketUrl,
   DEFAULT_VOICE_INPUT_PROVIDER_KIND,
@@ -315,6 +316,7 @@ type VoiceInputSystemPermissions = {
 };
 
 type StartPayload = {
+  contextHotwords?: string[];
   recordingId?: string;
   sourceLanguage?: string;
   refinementEnabled?: boolean;
@@ -1192,10 +1194,11 @@ async function prewarmVoiceInputRefiner(profiles: readonly VoiceInputRefinerProf
   await Promise.all(warmups);
 }
 
-function readCurrentAsrRecognitionHints(): AsrRecognitionHints | undefined {
+function readCurrentAsrRecognitionHints(contextHotwords?: string[]): AsrRecognitionHints | undefined {
   const settings = voiceInputDataStore.getSettings?.();
   const history = voiceInputDataStore.getHistory?.(6) ?? [];
   const hints = buildAsrRecognitionHints({
+    contextHotwords,
     dictionaryEntries: settings?.dictionaryEntries,
     recentHistory: history.map((entry) => entry.text),
     recentHistoryOrder: 'newest-first',
@@ -1381,6 +1384,7 @@ export function discardManagedVoiceInputPressPrewarm(reason = 'discarded'): void
 }
 
 async function prewarmManagedVoiceInputOnPress(options?: {
+  contextHotwords?: string[];
   sourceLanguage?: string;
   refinementEnabled?: boolean;
 }): Promise<void> {
@@ -1405,7 +1409,10 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return;
   if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
-  const asrChainKey = startableAsrChain.join(',');
+  const contextHotwords = canRefine && storedSettings.refinementEnabled !== false
+    ? validateVoiceContextHotwords(options?.contextHotwords, storedSettings.dictionaryEntries)
+    : [];
+  const asrChainKey = JSON.stringify([startableAsrChain, contextHotwords]);
   if (
     pendingPressPrewarm
     && !pendingPressPrewarm.failed
@@ -1431,7 +1438,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
       if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) {
         throw new Error('Voice input account changed during press prewarm.');
       }
-      return createVoiceInputProvider(kind, asrLanguageHint, voiceContext);
+      return createVoiceInputProvider(kind, asrLanguageHint, voiceContext, contextHotwords);
     },
   })), {
     hedgeDelayMs: null,
@@ -1528,6 +1535,7 @@ function claimManagedVoiceInputPressPrewarm(criteria: {
 export async function prewarmVoiceInputProvider(options?: {
   sourceLanguage?: string;
   refinementEnabled?: boolean;
+  contextHotwords?: string[];
   pressTriggered?: boolean;
 }): Promise<void> {
   const offlineMode = resolveOfflineVoiceInputMode();
@@ -1809,8 +1817,7 @@ function createDesktopHybridSherpaProvider(language: string | undefined): AsrPro
   });
 }
 
-function resolveOfflineVoiceInputMode(): 'off' | 'fallback' | 'always' {
-  const settings = voiceInputDataStore.getSettings();
+function resolveOfflineVoiceInputMode(settings = voiceInputDataStore.getSettings()): 'off' | 'fallback' | 'always' {
   if (!settings.offlineAsrEnabled || !getLocalAsrService().isReady()) return 'off';
   return settings.offlineAsrAlwaysLocal ? 'always' : 'fallback';
 }
@@ -2207,6 +2214,7 @@ async function createVoiceInputProvider(
   provider: VoiceInputProviderKind,
   sourceLanguage: string | undefined,
   voiceContext?: CindyVoiceRunContext,
+  contextHotwords?: string[],
 ): Promise<AsrProvider> {
   const profile = getVoiceInputAsrProfile(provider);
   if (profile.mode === 'local-offline') {
@@ -2243,7 +2251,7 @@ async function createVoiceInputProvider(
       recognitionHints,
     ));
   }
-  const recognitionHints = readCurrentAsrRecognitionHints();
+  const recognitionHints = readCurrentAsrRecognitionHints(voiceContext ? contextHotwords : undefined);
   if (profile.mode === 'realtime-websocket') {
     const realtimeConfig = profile.realtime;
     if (!realtimeConfig) throw new Error(`Voice input provider ${provider} is missing realtime config.`);
@@ -2481,11 +2489,12 @@ export function registerVoiceInputIpc(): void {
 
   ipcMain.handle(
     'voice-input:press-prewarm',
-    async (event, payload?: { sourceLanguage?: string; refinementEnabled?: boolean }): Promise<{ ok: true }> => {
+    async (event, payload?: Pick<StartPayload, 'sourceLanguage' | 'refinementEnabled' | 'contextHotwords'>): Promise<{ ok: true }> => {
       assertTrustedAppRendererEvent(event);
       void prewarmVoiceInputProvider({
         sourceLanguage: typeof payload?.sourceLanguage === 'string' ? payload.sourceLanguage : undefined,
         refinementEnabled: typeof payload?.refinementEnabled === 'boolean' ? payload.refinementEnabled : undefined,
+        contextHotwords: isGlobalVoiceInputOverlaySender(event.sender) ? undefined : payload?.contextHotwords,
         pressTriggered: true,
       });
       return { ok: true };
@@ -2765,7 +2774,8 @@ export function registerVoiceInputIpc(): void {
       };
     }
     const useCindyVoiceService = !isVoiceInputByokMode();
-    const offlineMode = resolveOfflineVoiceInputMode();
+    const settings = voiceInputDataStore.getSettings();
+    const offlineMode = resolveOfflineVoiceInputMode(settings);
     const alwaysLocal = offlineMode === 'always';
     const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     const [
@@ -2804,7 +2814,7 @@ export function registerVoiceInputIpc(): void {
     const asrLanguageHint = resolveAsrLanguageHint(payload?.sourceLanguage);
     const refineSourceLanguage = resolveRefineSourceLanguage(payload?.sourceLanguage);
     const localeContext = resolveDesktopSpeechLocaleContext(
-      payload?.sourceLanguage ?? voiceInputDataStore.getSettings().language,
+      payload?.sourceLanguage ?? settings.language,
     );
     const refinementContext = normalizeRefinementContext(payload?.refinementContext, refineSourceLanguage);
     if (shouldRefine) {
@@ -2836,12 +2846,15 @@ export function registerVoiceInputIpc(): void {
         error: useCindyVoiceService ? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE : (readiness.error ?? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE),
       };
     }
+    const contextHotwords = isInlineSender && useCindyVoiceService && shouldRefine && settings.refinementEnabled !== false
+      ? validateVoiceContextHotwords(payload?.contextHotwords, settings.dictionaryEntries)
+      : [];
     const claimedPrewarm = useCindyVoiceService && !alwaysLocal && isCindyVoiceServiceReady()
       ? claimManagedVoiceInputPressPrewarm({
           ownerScopeKey,
           asrLanguageHint,
           canRefine,
-          asrChainKey: asrChain.join(','),
+          asrChainKey: JSON.stringify([asrChain, contextHotwords]),
         })
       : (discardManagedVoiceInputPressPrewarm('byok_or_unready'), null);
     const voiceContext = claimedPrewarm?.voiceContext
@@ -2864,7 +2877,7 @@ export function registerVoiceInputIpc(): void {
             if (!voiceContext && isAsrProfileRouteDisabled(getVoiceInputAsrProfile(kind))) {
               throw new Error('voice ASR provider disabled in settings');
             }
-            return createVoiceInputProvider(kind, asrLanguageHint, voiceContext);
+            return createVoiceInputProvider(kind, asrLanguageHint, voiceContext, contextHotwords);
           },
         })), {
           hedgeDelayMs: voiceContext ? null : undefined,
