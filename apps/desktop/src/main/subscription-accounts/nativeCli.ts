@@ -10,7 +10,7 @@ import {
   reportCodexExternalConfigOverrideOnce,
 } from '../maker-host/codexConfigIsolationCore.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { codexAccountDisplayKey, codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../maker-host/codex-auth-identity.js';
@@ -385,13 +385,47 @@ export function codexAccountRpc(
 const CODEX_RPC_RETRY_DELAY_MS = 150;
 const CODEX_ACCOUNT_EXIT_GRACE_MS = 1_500;
 const CODEX_ACCOUNT_KILL_CONFIRM_MS = 500;
+const CODEX_ACCOUNT_TASKKILL_TIMEOUT_MS = 5_000;
+const CODEX_ACCOUNT_RPC_BASE_ARGS = ['app-server', '--disable', 'plugins', '--disable', 'remote_plugin'] as const;
 let warnedAboutUnconfirmedExit = false;
 
+function hasCodexChildExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function terminateCodexRpcProcess(
+  child: ChildProcessWithoutNullStreams,
+  canFallback: () => boolean = () => true,
+): void {
+  if (hasCodexChildExited(child)) return;
+  const fallbackKill = () => {
+    if (hasCodexChildExited(child) || !canFallback()) return;
+    try { child.kill(); } catch { }
+  };
+  if (process.platform === 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+    try {
+      const killer = execFile(
+        'taskkill',
+        ['/PID', String(child.pid), '/T', '/F'],
+        { windowsHide: true, timeout: CODEX_ACCOUNT_TASKKILL_TIMEOUT_MS },
+        (error) => {
+          if (error) fallbackKill();
+        },
+      );
+      killer.unref?.();
+      return;
+    } catch {
+    }
+  }
+  fallbackKill();
+}
+
 function closeWindowsAccountProbe(child: ChildProcessWithoutNullStreams): void {
-  const exited = () => child.exitCode !== null || child.signalCode !== null;
-  if (exited()) return;
+  if (hasCodexChildExited(child)) return;
+  let finalized = false;
   const releaseUnconfirmedProbe = () => {
-    if (exited()) return;
+    if (finalized || hasCodexChildExited(child)) return;
+    finalized = true;
     child.stdin.destroy();
     child.stdout.destroy();
     child.stderr.destroy();
@@ -402,13 +436,16 @@ function closeWindowsAccountProbe(child: ChildProcessWithoutNullStreams): void {
     }
   };
   let timer = setTimeout(() => {
-    if (exited()) return;
+    if (finalized || hasCodexChildExited(child)) return;
     timer = setTimeout(releaseUnconfirmedProbe, CODEX_ACCOUNT_KILL_CONFIRM_MS);
     timer.unref();
-    try { child.kill(); } catch { }
+    terminateCodexRpcProcess(child, () => !finalized);
   }, CODEX_ACCOUNT_EXIT_GRACE_MS);
   timer.unref();
-  const cancelFallback = () => clearTimeout(timer);
+  const cancelFallback = () => {
+    finalized = true;
+    clearTimeout(timer);
+  };
   child.once('exit', cancelFallback);
   child.once('close', cancelFallback);
   child.stdout.once('error', () => child.stdout.destroy());
@@ -468,9 +505,10 @@ async function runCodexAccountRpcOnce(
   attempt: number,
   willRetryOnClose: boolean,
 ): Promise<unknown[]> {
-  const args = ['app-server'];
+  const args: string[] = [...CODEX_ACCOUNT_RPC_BASE_ARGS];
   const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
     || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
+  const readOnly = isRetryableCodexAccountRpc(requests);
   const overrides = inspectCodexConfigExternalOverridesSync(directory, {
     userDataDir: getUserDataDir(),
     diagnosticScope: 'subscription-native-cli',
@@ -480,9 +518,6 @@ async function runCodexAccountRpcOnce(
     desktopMakerLogger.warn(message, fields);
   });
   args.push(...buildOfficialCodexConfigOverrideArgs(overrides));
-  if (accountOnly) {
-    args.push('--disable', 'plugins', '--disable', 'remote_plugin');
-  }
   let isolatedCatalog: CodexModelCatalog | undefined;
   const isolatedModelList = overrides.hasExternalOverride
     && requests.some(request => request.method === 'model/list');
@@ -520,8 +555,8 @@ async function runCodexAccountRpcOnce(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (!error && accountOnly && process.platform === 'win32') closeWindowsAccountProbe(child);
-      else child.kill();
+      if (!error && readOnly && process.platform === 'win32') closeWindowsAccountProbe(child);
+      else terminateCodexRpcProcess(child);
       if (error) reject(error);
       else resolve(results);
     };

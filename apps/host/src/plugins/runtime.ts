@@ -78,6 +78,7 @@ import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import type { HostPluginObserveDeviceLink } from './pluginObserveRemoteStatusCore.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import {
   availableGhostsIn,
@@ -156,6 +157,7 @@ import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
+import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -183,6 +185,8 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
+  pipeInteractions?: HostPluginPipeInteractions;
+  deviceLink?(): HostPluginObserveDeviceLink | null;
   pluginWindowPrompts?: HostPluginWindowPrompts & {
     readonly windowOpens?: HostPluginWindowOpens;
     readonly pickDialogs?: HostPluginPickDialogs;
@@ -831,6 +835,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     execution: () => taskExecution,
     taskControls: () => options.taskControls,
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
+    ...(options.deviceLink ? { observeDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
     ownerRoot: () => root(),
@@ -845,6 +850,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (error instanceof Error && error.message === 'PLUGIN_PAGE_UNAVAILABLE') return false;
         throw error;
       }
+    },
+    interactions: () => options.pipeInteractions,
+    confirmCompanionAllow: (id, prompt, isCurrent) => {
+      if (!options.pluginWindowPrompts?.confirmCompanionAllow) throw Object.assign(new Error('HOST_NOT_READY'), { code: 'HOST_NOT_READY' });
+      return options.pluginWindowPrompts.confirmCompanionAllow(id, prompt, isCurrent);
     },
     pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
@@ -1179,6 +1189,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
+    readonly isSessionCardActionBusy?: (sessionId: string) => boolean = cardDelivery.sessionBusy;
     override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       if (options.maintenance?.closed) {
         return { ok: false as const, errorCode: 'PRECONDITION_FAILED', message: maintenanceRetryMessage };
@@ -1982,7 +1993,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (logicalPart !== id) await forgeInstall.revokeAutoConsent(logicalPart, revokeCheck);
         } catch { log.warn('plugin forge auto consent cleanup unavailable'); }
       }
-      try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(check); }
+      try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(stage5?.assertMutationCurrent ?? check); }
       catch { log.warn('ghost update history unavailable'); }
       if (result.ghost.namespaceState === 'unconfirmed') {
         check();

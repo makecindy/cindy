@@ -252,10 +252,11 @@ export function registerMessageIpc(
     const historyDelta = context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
       ? parseHistoryViewDeltaOptions(opts) : null;
     const lazyDetails = (opts as { lazyDetails?: unknown } | null)?.lazyDetails === true;
+    const retryPending = !isDeviceLinkInvoke() && (opts as { retryPending?: unknown } | null)?.retryPending === true;
     let shape: HistoryPageShape | undefined;
     const page = await historyView.page(sid, before == null ? undefined : requireString(before, 'before'),
       lazyDetails,
-      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : {}).catch((error) => {
+      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : { retryPending }).catch((error) => {
       if (isHistoryViewUnavailable(error)) context?.historyView?.disable();
       throw error;
     });
@@ -691,11 +692,19 @@ export async function getMessageDeletionTarget(
   );
   const visibleUser = and(
     eq(messages.sessionId, sessionId),
-    eq(messages.role, 'user'),
-    isNull(messages.rewindAt),
     afterClear,
+    or(
+      and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
+      and(
+        eq(messages.role, 'message_tombstone'),
+        sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.deleteEvidence') END = 1`,
+        sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.head') END = 1`,
+      ),
+    ),
   );
   type UserBoundaryRow = {
+    id: string;
+    role: string;
     createdAt: number;
     rowid: number;
     agentMeta: string | null;
@@ -708,6 +717,8 @@ export async function getMessageDeletionTarget(
     while (cursor) {
       const candidates = await db
         .select({
+          id: messages.id,
+          role: messages.role,
           createdAt: messages.createdAt,
           rowid: messageRowid,
           agentMeta: messages.agentMeta,
@@ -721,7 +732,9 @@ export async function getMessageDeletionTarget(
         )
         .limit(MESSAGE_DELETION_USER_BOUNDARY_PAGE_SIZE);
       const boundary = candidates.find(
-        (candidate) => !isHiddenContinuationUserMessage(candidate.agentMeta, candidate.content),
+        (candidate) => candidate.role === 'message_tombstone'
+          ? isDeletedUserHeadTombstone(candidate.id, candidate.agentMeta)
+          : !isHiddenContinuationUserMessage(candidate.agentMeta, candidate.content),
       );
       if (boundary) return boundary;
       const last = candidates.at(-1);
@@ -1343,6 +1356,23 @@ function readMessageText(content: string): string {
 
 function isHiddenContinuationUserMessage(agentMeta: string | null, content: string): boolean {
   return isAutoResumeUserMessage(agentMeta) || isSyntheticTriggerText(readMessageText(content));
+}
+
+function isDeletedUserHeadTombstone(id: string, agentMeta: string | null): boolean {
+  if (!agentMeta) return false;
+  let meta: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(agentMeta);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    meta = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  return meta.deleteEvidence === 1
+    && meta.messageId === id
+    && meta.head === true
+    && meta.round === id
+    && (meta.tool === null || (typeof meta.tool === 'string' && /^[a-f0-9]{64}$/.test(meta.tool)));
 }
 
 

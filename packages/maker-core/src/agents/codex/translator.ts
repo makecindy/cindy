@@ -15,7 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
-import { unwrapCindyCallTool } from './cindy-call-tool.js';
+import { unwrapProgressiveCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -857,11 +857,7 @@ function hasExplicitModelAccessDenial(text: string): boolean {
   }
 }
 
-function isExplicitCodexModelAccessDenied(
-  error: CodexErrorInput | null | undefined,
-  status: number | undefined,
-): boolean {
-  if (status !== 403) return false;
+function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefined): boolean {
   const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
   const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
   return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
@@ -872,6 +868,7 @@ export function classifyCodexError(
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
   observedUpstreamServerError = false,
   observedRequestBudgetExceeded = false,
+  terminal = false,
 ): ClassifiedCodexError {
   if (observedRequestBudgetExceeded) {
     const message = 'This request exceeds the available budget.';
@@ -901,7 +898,7 @@ export function classifyCodexError(
     const unsupportedChatgptModel = previousCompactionModelRejection ? null : extractChatgptUnsupportedModel(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : isExplicitCodexModelAccessDenied(error, errorStatus)
+      : isExplicitCodexModelAccessDenied(error)
         ? CODEX_MODEL_ACCESS_DENIED_MESSAGE
         : isThirdPartyRoutePrefixedModel(unsupportedChatgptModel)
           ? CODEX_CHATGPT_ROUTE_MODEL_UNAVAILABLE_MESSAGE
@@ -920,6 +917,14 @@ export function classifyCodexError(
         ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       },
     };
+  }
+  if (terminal === true && error?.codexErrorInfo === 'other'
+    && (error.additionalDetails == null || error.additionalDetails === '')
+    && error.message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.') {
+    const reason = 'codex-unrecoverable-tool-call';
+    const message = error.message;
+    return { message, errorInfoTag: 'other', usageLimit: false, isCapacityError: false, reason,
+      data: { message, codexErrorInfo: 'other', reason } };
   }
   const rawMessage = error?.message ?? 'codex error';
   const hasMissingBearer = /\bMissing bearer\b/i.test(rawMessage);
@@ -997,7 +1002,7 @@ export function translateErrorNotification(
   ctx: CodexTranslateContext,
 ): void {
   const classified = classifyCodexError(params.error, ctx.previousCompactionModelRejection, !params.willRetry && ctx.observedUpstreamServerError,
-    !params.willRetry && ctx.observedRequestBudgetExceeded);
+    !params.willRetry && ctx.observedRequestBudgetExceeded, params.willRetry === false);
   const safeMessage = classified.message;
   const errorStatus = classified.errorStatus;
   const isCapacityError = classified.isCapacityError;
@@ -1901,8 +1906,8 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
-  const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
   const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {

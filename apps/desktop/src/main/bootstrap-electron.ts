@@ -552,6 +552,7 @@ import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
   openTaskDirectoryInEditor,
+  resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -760,6 +761,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
@@ -779,7 +781,7 @@ import {
 } from './voice-input/powerReleaseNotifier';
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
-import { startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
@@ -1411,7 +1413,7 @@ import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
-  configuredEngineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
+  configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
@@ -4436,6 +4438,15 @@ if (!hostClientMode) {
   );
 }
 
+function syncEngineRootProcessMarkers(): void {
+  try {
+    registerEngineRootMarkers(engineRoot());
+  } catch {
+    registerEngineRootMarkers('');
+  }
+}
+
+syncEngineRootProcessMarkers();
 void reapHistoricalClaudeOrphans().catch((err: unknown) => {
   createLogger('claude-orphan-reaper').warn('initial reap threw', { error: String(err) });
 });
@@ -7321,7 +7332,7 @@ const registerIpcHandlers = () => {
         setWindowDesktopBlur(senderWindow, payload.desktopBlur ?? null);
       }
     }
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
       writeWindowThemeSnapshot(
         payload.mode,
         payload.isDark,
@@ -8971,6 +8982,7 @@ const registerIpcHandlers = () => {
         if (directory === undefined) continue;
         try {
           selectInitialEngineRoot(directory);
+          syncEngineRootProcessMarkers();
           break;
         } catch {
           console.warn('Initial managed engine directory unavailable');
@@ -10464,12 +10476,33 @@ const registerIpcHandlers = () => {
     }),
   );
 
+  async function chatFileRevealTarget(event: Electron.IpcMainInvokeEvent, input: unknown) {
+    assertTrustedAppRendererEvent(event);
+    const filePath = requireString(input, 'filePath');
+    const generation = getActiveAppSession().generation;
+    if (isAppSessionBoundaryPending()) return null;
+    const target = await resolveChatFileForReveal(
+      filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
+    );
+    return !isAppSessionBoundaryPending() && generation === getActiveAppSession().generation ? target : null;
+  }
+
+  ipcMain.handle('shell:can-reveal-chat-file', async (event, input: unknown) =>
+    (await chatFileRevealTarget(event, input)) !== null,
+  );
+
   ipcMain.handle(
     'shell:show-item-in-folder',
     async (
-      _event: Electron.IpcMainInvokeEvent,
-      params: { url?: string; filePath?: string },
+      event: Electron.IpcMainInvokeEvent,
+      params: { url?: string; filePath?: string; chatFile?: boolean },
     ): Promise<{ success: boolean; error?: string }> => {
+      if (params?.chatFile === true) {
+        const target = await chatFileRevealTarget(event, params.filePath);
+        if (!target) return { success: false };
+        shell.showItemInFolder(target);
+        return { success: true };
+      }
       try {
         let absPath: string | null = null;
         let allowPercentFallback = false;
@@ -12490,6 +12523,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }
 }
 
+onQuit('completed-unread-handoff', handOffCompletedUnread, 'sync');
 onQuit(
   'plugin-market-periodic-sync',
   () => {
