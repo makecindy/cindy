@@ -68,7 +68,10 @@ export default {
       await page.locator('[data-bot-group-message-id="m200"]').waitFor();
       assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
       await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-render-item-key="m299"]').scrollIntoViewIfNeeded();
       await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await timeline.evaluate(el => { el.scrollTop -= 617; });
+      await checkReadingPosition(page, timeline, ui);
       await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
       await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
       assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));
@@ -85,6 +88,8 @@ export default {
       assert.ok(position.at > 0 && position.remaining > 800, 'unread position should be between pages of older and newer messages');
       assert.ok(Math.abs(position.top) <= 2, 'NEW should be at the top of the first viewport');
       await ui.capture('unread-entry');
+      await timeline.evaluate(el => { el.scrollTop += 813; });
+      await checkReadingPosition(page, timeline, ui);
       return;
     }
     if (ui.data.shortGrowth) {
@@ -568,4 +573,22 @@ async function checkShortUpGrowth(page, ui, timeline, heading) {
   await page.evaluate(async () => { for (let i = 0; i < 24; i++) await new Promise(requestAnimationFrame); });
   assert.equal(await timeline.evaluate(el => el.scrollTop), 0, 'explicit short-list process inspection must still suppress following');
   await ui.capture('short-inspection-preserved');
+}
+
+async function checkReadingPosition(page, timeline, ui) {
+  const position = () => timeline.evaluate(el => {
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll('[data-bot-group-message-id]')].find(item => item.getBoundingClientRect().bottom > top);
+    return { id: row.dataset.botGroupMessageId, offset: Math.round(row.getBoundingClientRect().top - top) };
+  });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const before = await position();
+  await ui.capture('before-session');
+  await page.getByTestId('leave-group').evaluate(el => el.click());
+  await page.getByTestId('return-group').click();
+  await timeline.waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const after = await position();
+  await ui.capture('after-session');
+  assert.deepEqual(after, before, 'returning to a partially read group should restore the same message and offset');
 }

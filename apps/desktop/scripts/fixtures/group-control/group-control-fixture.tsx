@@ -3,7 +3,7 @@ import answerVideo from '../../../src/renderer/assets/wallpapers/cindy-window.mp
 import answerAudio from '../../../native/agent-island/sounds/startup-chime.mp3?url';
 import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { useEffect, useRef } from 'react';
-import { Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { AppFrame, ctx, forbid, mountPage, subscription } from '../../ui-page/harness';
 import type { BotGroupSummary } from '../../../src/shared/botGroupChat';
@@ -862,7 +862,11 @@ void mountPage({
           <BotGroupComposer groupId="fixture-group" draftKey="fixture-reply" mode="thread"
             members={[]} running={false} sendReply={forbid('sendReply')} />
         </div> : <Routes>
-          <Route path="/bots/groups/:groupId" element={<BotGroupChatView />} />
+          <Route path="/bots/groups/:groupId" element={<>
+            {data.entryReadSequence ? <Link hidden data-testid="leave-group" to="/session/fixture" /> : null}
+            <BotGroupChatView />
+          </>} />
+          <Route path="/session/fixture" element={<Link data-testid="return-group" to="/bots/groups/fixture-group">Group</Link>} />
         </Routes>}
       </div>
     );
