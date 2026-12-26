@@ -4913,7 +4913,6 @@ export function createTurnRunner(
     const message = movedNotice ?? (unsupportedCopy
       ? (typeof unsupportedCopy === 'function' ? unsupportedCopy(rejectedMode) : unsupportedCopy)
       : dispatchFailureNotice(reason));
-    // The rejected send will not emit done. Stop must settle this turn until error handling dequeues it.
     turn.overloadRetryPending = true;
     if (
       turn.queueMode === 'internal'
