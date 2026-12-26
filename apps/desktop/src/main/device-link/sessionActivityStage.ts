@@ -18,8 +18,6 @@ export interface SessionActivityItem {
 export class SessionActivityPushStage {
   private readonly pending = new Map<string, SessionActivityItem>();
   private readonly visibilityRetries = new WeakMap<SessionActivityItem, number>();
-  // Updates keep a session's send position, so capacity eviction must go by
-  // last-update order instead of map order, or a fresh state could be dropped.
   private readonly enqueuedAt = new WeakMap<SessionActivityItem, number>();
   private enqueueSeq = 0;
   private readonly pacer: PushStagePacer;
