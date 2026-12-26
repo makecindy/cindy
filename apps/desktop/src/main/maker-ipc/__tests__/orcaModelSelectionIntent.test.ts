@@ -906,15 +906,18 @@ describe('Orca model-only picker intent admission', () => {
       const check = new Function('internalOptions', 'isDeviceLinkInvoke',
         'confirmedContextWindow', 'targetContextWindow', 'finalPiWindow',
         'modelSelectionOrigin', 'ownerWindowRebuild', 'localWindowRebuild', 'unattendedWindowRebuild',
-        'verifiedPiWindow', `return ${expression};`);
+        'verifiedPiWindow', 'recoveringMissingCustomConnection', `return ${expression};`);
       const applying = { source: 'user', applyingUserSelectionOnSend: true };
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false)).toBe(confirmed === 200000);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, 200000)).toBe(true);
-      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, null))
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, false, false, undefined, false)).toBe(confirmed === 200000);
+      expect(check(applying, () => false, undefined, 200000, 200000, undefined, false, false, false, undefined, true)).toBe(false);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, 200000, false)).toBe(true);
+      expect(check(applying, () => true, confirmed, 200000, 200000, 'owner', true, false, false, null, false))
         .toBe(!expression.includes('finalPiWindow'));
-      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false)).toBe(false);
-      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false)).toBe(true);
-      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true)).toBe(true);
+      expect(check(applying, () => false, confirmed, 200000, 200000, 'scoped', false, false, false, undefined, true)).toBe(false);
+      expect(check(applying, () => false, confirmed, 200000, 200000, undefined, false, true, false, undefined, false)).toBe(true);
+      expect(check({ source: 'agent' }, () => false, undefined, 200000, 200000, undefined, false, true, true, undefined, false)).toBe(true);
+      expect(check({ source: 'fallback' }, () => false, undefined, 200000, 200000, undefined, false, true, false, undefined, true))
+        .toBe(!expression.includes('finalPiWindow'));
     }
   });
 

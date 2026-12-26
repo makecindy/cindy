@@ -245,6 +245,7 @@ import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
+  PiByomModelAbsentError,
   PiByomRouteAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
@@ -6904,7 +6905,7 @@ describe("Pi provider-aware model routing", () => {
       }),
     ).rejects.toMatchObject({
       message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
-      cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+      cause: expect.any(PiByomModelAbsentError),
     });
     expect(captured.args).toEqual([]);
   });

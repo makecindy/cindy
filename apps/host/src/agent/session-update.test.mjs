@@ -55,7 +55,7 @@ import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { Maker, PiByomModelAbsentError, PiByomRouteAbsentError } from '@cindy/maker-core';
 import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
 import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
@@ -744,6 +744,89 @@ test('deleted custom provider: Node Host recovers explicit user switch on cold P
     error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
   );
   assert.equal((await f.row(blockedId)).providerId, storedId);
+
+  const renamedProviderId = 'host-renamed-model-conn';
+  const renamedModelId = '百炼-deepseek-v4.1-flash-1214';
+  const oldModelId = 'deepseek-v4.1-flash-1214';
+  await createCustomProvider({
+    id: renamedProviderId,
+    name: 'Renamed Model Provider',
+    runtimes: { pi: { baseUrl: 'https://renamed.example.invalid/v1', models: [{ id: renamedModelId, name: renamedModelId }] } },
+  });
+  providerViews.push({
+    id: renamedProviderId,
+    name: 'Renamed Model Provider',
+    source: 'user',
+    connected: true,
+    agents: ['pi'],
+    routing: { pi: {} },
+    models: {
+      pi: [{
+        id: renamedModelId,
+        name: renamedModelId,
+        contextWindow: 100_000,
+        contextWindowVerified: true,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-completions',
+      }],
+    },
+  });
+  const renamedTaskId = 'host-pi-renamed-model';
+  await f.task(renamedTaskId, { agentKind: 'pi', model: oldModelId, contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: renamedProviderId,
+    sdkSessionId: 'pi-native-renamed-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, renamedTaskId));
+  setSessionProvider(renamedTaskId, renamedProviderId);
+  const renamedSelection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id: renamedTaskId, agentKind: 'pi', model: oldModelId }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      pid === renamedProviderId && modelId === renamedModelId ? 100_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          throw new PiByomModelAbsentError(renamedProviderId, oldModelId, 'model absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+  await renamedSelection.setModel(renamedTaskId, renamedModelId, renamedProviderId, undefined, undefined);
+  await renamedSelection.applyPendingAgentSwitch(renamedTaskId, { bootstrapAfterSwitch: false });
+  const renamedUpdated = await f.row(renamedTaskId);
+  assert.equal(renamedUpdated.providerId, renamedProviderId);
+  assert.equal(renamedUpdated.model, renamedModelId);
+  assert.equal(renamedUpdated.sdkSessionId, null);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {

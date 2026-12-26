@@ -629,6 +629,38 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it.each([
+    [
+      '400: {"message":"unknown provider for model deepseek-v4.1-flash-1214","type":"invalid_request_error","code":"model_not_found","param":"model"}',
+      400,
+      'model_unavailable',
+    ],
+    [
+      '404: {"error":{"message":"model missing","type":"invalid_request_error","code":"model_not_found"}}',
+      404,
+      'model_unavailable',
+    ],
+    [
+      '400: {"message":"Too many input tokens","type":"context_length_exceeded","code":"model_not_found"}',
+      400,
+      'context-overflow',
+    ],
+  ])('classifies raw custom-provider model_not_found envelope (%s)', (rawError, expectedStatus, expectedReason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-completions', content: [], stopReason: 'error',
+      errorMessage: rawError,
+      usage: { input: 0, output: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: expectedStatus, reason: expectedReason, isTerminal: true });
+    disposePiTranslateContext(ctx);
+  });
+
   it('surfaces a terminal provider error after Pi settles instead of staying in Working', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
