@@ -240,7 +240,7 @@ function openEntry(directory: Directory, entries: Map<string, IdleFile>, key: st
 
 export async function openVideoRangeCache(
   source: string, version: string | undefined, size: number, promote: (uri: string) => Promise<boolean>,
-  prefix: DownloadPrefix,
+  prefix: DownloadPrefix, existingOnly = false,
 ): Promise<VideoRangeCache | undefined> {
   if (!validFileVersion(version) || !Number.isSafeInteger(size) || size < 1 || size > FILE_PEER_MAX_BYTES) return;
   try {
@@ -249,6 +249,7 @@ export async function openVideoRangeCache(
     let entry = active.get(key);
     if (!entry) {
       const { directory, entries } = rangeDirectory();
+      if (existingOnly && !entries.has(key)) return;
       entry = openEntry(directory, entries, key, size, promote, prefix);
       active.set(key, entry);
     }
