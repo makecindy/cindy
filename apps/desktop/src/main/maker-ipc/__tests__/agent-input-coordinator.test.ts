@@ -31,6 +31,7 @@ import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry 
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
 import { materializeQueuedOssAttachmentsDeferred, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
+import { QueuedAttachmentOwnershipRegistry } from '../queuedAttachmentOwnership';
 import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
 import { rewriteOutboundMedia } from '../../device-link/outboundMedia.js';
 import { withSharedTaskMedia } from '../../device-link/sharedTaskMediaContext.js';
@@ -15143,6 +15144,102 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(activateCurrentOwner).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
     expect(markDurable).toHaveBeenCalledWith('ipc-auto-oss-target', 'ipc-auto-oss', 'owner-1');
     expect(discardOwner).not.toHaveBeenCalled();
+  });
+
+  it('INPUT_ENQUEUE autoSteer reports an overlapping duplicate before activating its attachment owner', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(23);
+    const sid = 'ipc-auto-overlap-owner';
+    const clientId = 'ipc-auto-overlap';
+    const registry = new QueuedAttachmentOwnershipRegistry();
+    const cleanups = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const cleanupBefore = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const cleanupAfter = [vi.fn(), vi.fn()];
+    const bothArrived = deferred<void>();
+    let materializeCount = 0;
+    const materialize = vi.fn(async (_sid: string, queued: AgentInputQueuedMessage) => {
+      const index = materializeCount;
+      materializeCount += 1;
+      if (materializeCount === 2) bothArrived.resolve();
+      await bothArrived.promise;
+      const localUrl = `xdt-image://cache/auto-overlap-${index}.png`;
+      const localPath = `/tmp/cindy/auto-overlap-${index}.png`;
+      return {
+        item: {
+          ...queued,
+          files: [{
+            id: `img-${index}`,
+            name: 'auto-overlap.png',
+            ext: '.png',
+            category: 'image' as const,
+            path: localPath,
+            url: localUrl,
+            mimeType: 'image/png',
+            size: 12,
+            pathOrigin: 'desktop-host' as const,
+          }],
+          persistedContent: JSON.stringify({
+            text: queued.text,
+            images: [{ url: localUrl, originalName: 'auto-overlap.png', mimeType: 'image/png' }],
+            files: [],
+          }),
+        },
+        cleanupAfterAcceptance: cleanupAfter[index],
+        cleanupBeforeAcceptance: cleanupBefore[index],
+        cleanupLocalMaterialization: cleanups[index],
+        materializedParts: [{ refs: [localUrl, localPath], cleanup: cleanups[index] }],
+      };
+    });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: false,
+      materializeQueuedOssAttachmentsDeferred: materialize,
+      registerQueuedAttachmentOwnership: (targetSid, targetClientId, cleanupLocal, options) =>
+        registry.register(targetSid, targetClientId, cleanupLocal, {
+          cleanupAfterDurable: options.cleanupAfterDurable,
+          parts: options.parts as NonNullable<Parameters<QueuedAttachmentOwnershipRegistry['register']>[3]>['parts'],
+        }),
+      discardSpecificQueuedAttachmentOwnership: (targetSid, targetClientId, ownerId) =>
+        registry.discardSpecific(targetSid, targetClientId, ownerId),
+      queuedAttachmentOwnership: registry,
+    });
+    const steerGate = deferred<void>();
+    h.steerToAgent.mockImplementation(async () => {
+      await steerGate.promise;
+    });
+    const item = makeItem(clientId, 'overlapping auto input');
+    item.files = [{
+      id: 'img-oss',
+      name: 'auto-overlap.png',
+      ext: '.png',
+      category: 'image',
+      path: 'oss://bucket/attachments/auto-overlap.png',
+      url: 'oss://bucket/attachments/auto-overlap.png',
+      mimeType: 'image/png',
+      size: 12,
+    }];
+
+    const original = enqueue({}, sid, item, { autoSteer: true });
+    const duplicate = enqueue({}, sid, { ...item }, { autoSteer: true });
+    await vi.waitFor(() => expect(h.steerToAgent).toHaveBeenCalledTimes(1));
+    expect(materialize).toHaveBeenCalledTimes(2);
+    const duplicateProjection = await duplicate;
+    await flush();
+
+    expect(duplicateProjection.pendingQueue).toEqual([]);
+    expect(cleanupBefore[1]).toHaveBeenCalledOnce();
+    expect(cleanupBefore[0]).not.toHaveBeenCalled();
+
+    steerGate.resolve();
+    await original;
+    await flush();
+
+    expect(registry.getCurrentOwnerId(sid, clientId)).toBe(`${clientId}:1`);
+    await registry.settleDurable(sid, clientId);
+    expect(cleanups[0]).not.toHaveBeenCalled();
+    expect(cleanupAfter[0]).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])('auto-steer steers through an input write pause only when the caller holds it (allow %s)', async allow => {

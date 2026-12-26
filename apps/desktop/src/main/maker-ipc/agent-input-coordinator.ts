@@ -2591,6 +2591,14 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), delivery: 'queued' };
     }
     if (!hasStoppedQueue()) {
+      if (this.isDuplicateEnqueueClientId(state, item.clientId)) {
+        log.info('auto-steer ignored: duplicate clientId (control-side resend)', {
+          sessionId,
+          clientId: item.clientId,
+        });
+        onDuplicate();
+        return { projection: this.getProjection(sessionId), delivery: 'steered' };
+      }
       const observed = await this.steerObserved(sessionId, item, {
         touchUserSend: true,
         fallbackToTurn: false,
