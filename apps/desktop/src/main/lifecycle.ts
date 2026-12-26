@@ -11,6 +11,7 @@ import {
   disableDevTerminalMirror,
   flushMainLogSync,
   isBrokenStdioError,
+  isMacConnectAddressUnavailable,
   isTransientNetworkError,
 } from './logger';
 import {
@@ -47,9 +48,9 @@ export interface TransientNetworkErrorTipPayload {
   port?: number;
 }
 
-function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException): void {
+function broadcastTransientNetworkErrorTip(err: NodeJS.ErrnoException | TransientNetworkErrorTipPayload): void {
   try {
-    const e = err as unknown as Record<string, unknown>;
+    const e: Partial<TransientNetworkErrorTipPayload> = err;
     const payload: TransientNetworkErrorTipPayload = {
       code: err.code ?? 'UNKNOWN',
     };
@@ -1032,6 +1033,10 @@ export function installQuitHandler(timeoutMs = 2000): void {
         brokenStdioWarningLogged = true;
         log.warn('disabled dev terminal log mirror after broken stdio', err);
       }
+      return;
+    }
+    if (isMacConnectAddressUnavailable(err)) {
+      broadcastTransientNetworkErrorTip({ code: 'EADDRNOTAVAIL' });
       return;
     }
     if (isTransientNetworkError(err)) {
