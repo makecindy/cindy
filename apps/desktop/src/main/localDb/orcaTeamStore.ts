@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type Database from 'better-sqlite3';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 import { createOrcaTeamRosterNotes } from '../maker-ipc/orcaTeamRosterNote.js';
-import { and, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
@@ -15,7 +15,7 @@ import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
-import { projectSessionRuntimeFields } from './mapper.js';
+import { projectSessionRuntimeFields, safeParseStringArray } from './mapper.js';
 import { getDbClient, getCurrentDbClientSnapshot, onCurrentDbClientInstalled, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { botProfiles, botSessionLinks, orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
@@ -570,6 +570,68 @@ export async function updateWorkerIdentity(input: {
     if (isWorkerLabelConstraintError(error)) return { ok: false, errorCode: 'DUPLICATE_LABEL' };
     throw error;
   }
+}
+
+export async function readVerifiedOrcaWorkerTarget(
+  owner: CurrentDbClientSnapshot,
+  leadSessionId: string,
+  targetRef: string,
+  getLiveSession?: (sessionId: string) => {
+    getStatus(): string;
+    stablePermissionModeState: { mode: string | null; generation: number } | null;
+  } | undefined,
+): Promise<{
+  sameTeam: true;
+  workingDir: string;
+  writableRoots: string[];
+  permissionMode: string;
+  revision: string;
+} | null> {
+  const rows = await owner.client.drizzle
+    .select({
+      teamId: orcaTeams.id,
+      workerId: orcaWorkers.id,
+      sessionId: orcaWorkers.sessionId,
+      executionDeviceId: orcaWorkers.executionDeviceId,
+      remoteSessionId: orcaWorkers.remoteSessionId,
+      workingDir: sessions.workingDir,
+      writableDirs: sessions.writableDirs,
+      permissionMode: sessions.permissionMode,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+    .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+    .where(and(
+      eq(orcaTeams.leadSessionId, leadSessionId),
+      eq(orcaTeams.status, 'active'),
+      eq(sessions.status, 'active'),
+      or(eq(orcaWorkers.id, targetRef), eq(orcaWorkers.sessionId, targetRef)),
+    ))
+    .limit(2);
+  if (rows.length !== 1) return null;
+  const row = rows[0]!;
+  if (row.sessionId === leadSessionId || row.executionDeviceId || row.remoteSessionId || row.remoteHostId) {
+    return null;
+  }
+  const workingDir = typeof row.workingDir === 'string' ? row.workingDir.trim() : '';
+  if (!workingDir) return null;
+  const live = getLiveSession?.(row.sessionId);
+  let permissionMode: string = row.permissionMode;
+  if (live && live.getStatus() === 'active') {
+    const stable = live.stablePermissionModeState;
+    if (!stable?.mode) return null;
+    permissionMode = stable.mode;
+  }
+  const writableDirs = safeParseStringArray(row.writableDirs).map(dir => dir.trim()).filter(Boolean);
+  const writableRoots = [...new Set([workingDir, ...writableDirs])];
+  return {
+    sameTeam: true,
+    workingDir,
+    writableRoots,
+    permissionMode,
+    revision: JSON.stringify([owner.clientEpoch, row.teamId, row.workerId, row.sessionId, workingDir, writableRoots, permissionMode]),
+  };
 }
 
 export async function listWorkersByLead(
