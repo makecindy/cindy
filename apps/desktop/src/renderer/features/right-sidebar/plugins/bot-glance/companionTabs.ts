@@ -8,6 +8,7 @@ export interface CompanionPluginTab {
   contributionId: string;
   viewId: string;
   label: string;
+  visible: boolean;
   icon?: string;
   input?: Record<string, unknown>;
   ghost: InstalledGhost;
@@ -33,6 +34,7 @@ export function companionTabs(ghosts: readonly InstalledGhost[]): CompanionPlugi
         contributionId: item.id,
         viewId: item.view,
         label: item.title.trim(),
+        visible: item.visible ?? true,
         icon: item.icon,
         ...(item.arguments ? { input: item.arguments } : {}),
         ghost,

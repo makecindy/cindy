@@ -14,6 +14,7 @@ import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessi
 import * as sessionService from '@/lib/sessionService';
 import * as roster from '@/cindy-brain/useInstalledGhosts';
 import * as pluginUi from '@/cindy-brain/PluginUiView';
+import * as pluginControls from '@/cindy-brain/pluginUiControls';
 import * as runtime from '@/cindy-brain/runtimeStates';
 import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskInboxClock } from '@/features/cc-agent/sidebar/useInboxUnread';
@@ -1596,6 +1597,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
   }
 
   it.each(['crashed', 'fused'])('reloads the selected companion plugin when its runtime is %s', (state) => {
+    const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([]);
     const instanceKey = '_ns__local__test-ext';
     const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
       [companionHostGhost(instanceKey, 'test-ext')] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
@@ -1621,11 +1623,52 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       vi.unstubAllGlobals();
       installed.mockRestore();
       status.mockRestore();
+      controls.mockRestore();
+      pluginView.mockRestore();
+    }
+  });
+
+  it('tracks hidden companion entries by installation and session even while their views are unmounted', () => {
+    const instanceKey = '_ns__local__test-ext';
+    const ghost = companionHostGhost(instanceKey, 'test-ext');
+    Object.assign(ghost.manifest.mcpApps.host.contributions[0], { visible: false });
+    const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
+      [ghost] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
+    );
+    const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([]);
+    const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(() => <div data-testid="extension-view" />);
+    try {
+      const panel = () => <BotGlanceTabBody
+        state={{ botId: 'one', activeSubTab: 'plugin:_ns__local__test-ext:a' }}
+        ctx={ctx}
+      />;
+      const view = render(panel());
+      const tab = () => screen.queryByTestId('bot-glance-subtab-plugin:_ns__local__test-ext:a');
+      expect(tab()).toBeNull();
+      expect(pluginView).not.toHaveBeenCalled();
+      expect(controls).toHaveBeenLastCalledWith([
+        { instanceId: instanceKey, id: 'a', sessionId: ctx.sessionId },
+        { instanceId: instanceKey, id: 'b', sessionId: ctx.sessionId },
+      ], true);
+      controls.mockReturnValue([{ visible: true }, { visible: false }]);
+      view.rerender(panel());
+      expect(tab()?.getAttribute('aria-selected')).toBe('true');
+      expect(screen.getByTestId('extension-view')).toBeTruthy();
+      expect(screen.queryByTestId('bot-glance-subtab-plugin:_ns__local__test-ext:b')).toBeNull();
+      controls.mockReturnValue([{ visible: false }]);
+      view.rerender(panel());
+      expect(tab()).toBeNull();
+      expect(screen.queryByTestId('extension-view')).toBeNull();
+      expect(screen.getByTestId('bot-glance-subtab-overview').tabIndex).toBe(0);
+    } finally {
+      controls.mockRestore();
+      installed.mockRestore();
       pluginView.mockRestore();
     }
   });
 
   it('embeds approved companion.tab views after overview, guards companion context, shows remote notice, and falls back when disabled', () => {
+    const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([]);
     const ghost = companionHostGhost(undefined, 'test-ext', true, true);
     const installed = vi.spyOn(roster, 'useInstalledGhosts').mockReturnValue(
       [ghost] as unknown as ReturnType<typeof roster.useInstalledGhosts>,
@@ -1661,6 +1704,12 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(screen.queryByTestId('bot-glance-subtab-plugin:test-ext:a')).toBeNull();
       expect(screen.getByTestId('companion-plugin-tab-unavailable').textContent)
         .toBe('bots.glance.pluginTabLocalOnly:Studio Mac');
+      const overview = screen.getByTestId('bot-glance-subtab-overview');
+      expect(within(screen.getByTestId('bot-glance-subtabs')).getAllByRole('tab').filter(tab => tab.tabIndex === 0))
+        .toEqual([overview]);
+      fireEvent.keyDown(overview, { key: 'ArrowRight' });
+      expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ activeSubTab: 'channels' }));
+      expect(controls).toHaveBeenLastCalledWith([], false);
       view.rerender(panel('two', 'session2'));
       expect(screen.getByTestId('extension-view')).toBeTruthy();
       installed.mockReturnValue([{ ...ghost, enabled: false }] as unknown as ReturnType<typeof roster.useInstalledGhosts>);
@@ -1672,6 +1721,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(screen.queryByTestId('extension-view')).toBeNull();
       expect(screen.getByTestId('bot-glance-subtab-overview').getAttribute('aria-selected')).toBe('true');
     } finally {
+      controls.mockRestore();
       installed.mockRestore();
       pluginView.mockRestore();
     }

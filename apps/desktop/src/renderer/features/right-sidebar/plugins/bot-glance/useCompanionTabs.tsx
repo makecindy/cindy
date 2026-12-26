@@ -2,6 +2,7 @@ import { Activity, Blocks, Network } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GhostPanelError } from '@/cindy-brain/ghostPanelBody';
+import { usePluginUiControlStates } from '@/cindy-brain/pluginUiControls';
 import { PluginUiView } from '@/cindy-brain/PluginUiView';
 import { useGhostRuntimeState } from '@/cindy-brain/runtimeStates';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
@@ -69,25 +70,29 @@ export function useCompanionTabs(
 ) {
   const ghosts = useInstalledGhosts();
   const local = !!bot.id && !bot.deviceId && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
+  const candidates = useMemo(() => local ? companionTabs(ghosts) : [], [local, ghosts]);
+  const interests = useMemo(() => candidates.map(tab => ({
+    instanceId: installedGhostStoragePart(tab.ghost),
+    id: tab.contributionId,
+    sessionId: ctx.sessionId,
+  })), [candidates, ctx.sessionId]);
+  const states = usePluginUiControlStates(interests, local);
   const tabs = useMemo(
-    () =>
-      local
-        ? companionTabs(ghosts).map((tab) => {
-            const Icon = (tab.icon && icons[tab.icon]) || Blocks;
-            return { ...tab, icon: <Icon size={13} aria-hidden /> };
-          })
-        : [],
-    [local, ghosts],
+    () => candidates.filter((tab, index) => states[index]?.visible ?? tab.visible).map(tab => {
+      const Icon = (tab.icon && icons[tab.icon]) || Blocks;
+      return { ...tab, icon: <Icon size={13} aria-hidden /> };
+    }),
+    [candidates, states],
   );
+  const selected = tabs.find((tab) => tab.id === requested);
+  const activeSubTab = requested.startsWith('plugin:') && !selected ? 'overview' : requested;
   if (!local && requested.startsWith('plugin:')) {
     return {
       tabs,
-      activeSubTab: requested,
+      activeSubTab,
       body: <RemoteCompanionTabUnavailable deviceName={bot.deviceName} />,
     };
   }
-  const selected = tabs.find((tab) => tab.id === requested);
-  const activeSubTab = requested.startsWith('plugin:') && !selected ? 'overview' : requested;
   if (!selected) return { tabs, activeSubTab, body: null };
 
   const body = (
