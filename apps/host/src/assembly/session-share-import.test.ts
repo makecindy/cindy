@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -140,7 +140,10 @@ async function fixture(context: TestContext) {
     layout, agentGraph: null, hostLog: { warn() {}, info() {}, error() {}, debug() {} } };
   const wired = wireSessionShareImport(services as never);
   t.after(() => { wired.sessionShareImport.close(); wired.sessionShareExport.close(); });
+  const mismatches: string[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
+    log: (event: { channel: string; detail?: string }) => { if (event.detail) mismatches.push(`${event.channel} ${event.detail}`); },
     assertWritable: authority.assertWritable, bindings: sessionShareImport.bind(wired as never) });
   const token = randomUUID();
   const server = createHostServer({ token, instanceId, ipcRoute: route, events, requiresNativeOwnerEvent, isOwnerReady: () => true,
@@ -213,7 +216,8 @@ async function fixture(context: TestContext) {
       doc, direct, calls, frame, contents,
       inspect: (input?: object) => adapter('inspect', input) as Promise<{ draftId: string; encrypted: boolean; preview?: unknown }>,
       commit: (input: object) => adapter('commit', input) as Promise<{ sessionId: string }>,
-      export: (input: object) => adapter('export', input) as Promise<{ status: string; filePath?: string; mediaMissing?: number; missingTranscripts?: string[] }>,
+      export: (input: object) => adapter('export', input) as Promise<{ status: string; filePath?: string; mediaMissing?: number; missingTranscripts?: string[];
+        mediaBytes?: number; limitBytes?: number }>,
       reloadedCommit: (input: object) => adapter('commit', input, randomUUID()),
       win,
       async grant(draftId: string, directory = project, id = doc) {
@@ -520,6 +524,20 @@ test('a task exports to a folder the file system does not allow to be held open'
   try { assert.equal((await a.export({ sessionId })).status, 'ok'); }
   finally { await chmod(folder, 0o700); }
   assert.ok(readFileSync(f.dialog.save).length > 0);
+});
+
+test('a task too large to export reports its size to the window and writes nothing', async t => {
+  const f = await fixture(t);
+  const a = await f.window();
+  const sessionId = await imported(f, a);
+  const attachment = files(f.profile).find(name => readFileSync(name).equals(Buffer.from('imported-attachment-bytes')));
+  assert.ok(attachment);
+  await truncate(attachment, 300 * 1024 * 1024);
+  f.db.prepare('UPDATE messages SET content = ? WHERE session_id = ?').run(JSON.stringify(`xdt-file://local/?path=${encodeURIComponent(attachment)}`), sessionId);
+  f.dialog.save = path.join(f.root, 'inbox', 'large.cshare');
+  const done = await a.export({ sessionId });
+  assert.deepEqual([done.status, done.mediaBytes, done.limitBytes], ['oversize', 300 * 1024 * 1024, 256 * 1024 * 1024]);
+  assert.equal(existsSync(f.dialog.save), false);
 });
 
 test('an export without its original window choice writes nothing', async t => {

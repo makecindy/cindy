@@ -913,6 +913,7 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
     const tmpPath = `${target}.${randomBytes(8).toString('hex')}.tmp`;
     const output = await fsp.open(tmpPath, 'wx', 0o600);
     let staged: BigIntStats | undefined;
+    let kept = false;
     try {
       try {
         staged = await output.stat({ bigint: true });
@@ -920,11 +921,13 @@ export function createSessionShareExporter(ports: SessionShareExportPorts) {
         await output.writeFile(fileBytes);
       } finally {
         staged = await output.stat({ bigint: true }).catch(() => staged);
+        try { kept = !!staged && sameEntry(tmpPath, staged); } catch { kept = false; }
+        if (!kept) await output.truncate(0).catch(() => undefined);
         await output.close();
       }
       external?.check();
       check();
-      if (!staged || !sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
+      if (!kept || !staged || !sameEntry(tmpPath, staged)) throw codedError('PRECONDITION_FAILED', 'Export file changed');
       if (pin) await replacePinnedSibling(tmpPath, target, staged.ino, true);
       else await fsp.rename(tmpPath, target);
     } finally {

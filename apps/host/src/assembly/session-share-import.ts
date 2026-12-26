@@ -16,6 +16,13 @@ export const sessionShareImport = {
   family: 'session-share-import',
   ports: { sessionShareImport: 'lazy', sessionShareExport: 'lazy' },
   resultFields: {
+    'local-db:session-share:export': {
+      'result|0': { ticket: 'required', fileName: 'required' },
+      'result|1': { status: 'required', unpackedBytes: 'required', filePath: 'required', fidelity: 'required',
+        missingTranscripts: 'required', mediaMissing: 'required', mediaDropped: 'required', orcaWorkers: 'required' },
+      'result|2': { status: 'required', totalBytes: 'required', mediaBytes: 'required', limitBytes: 'required', messagesBytes: 'required',
+        transcriptBytes: 'required', transcriptFileBytes: 'required', externalTranscriptBytes: 'required' },
+    },
     'local-db:session-share:inspect': {
       'result|0': { ticket: 'required' },
       'result|1': { draftId: 'required', encrypted: 'required', preview: 'optional' },
