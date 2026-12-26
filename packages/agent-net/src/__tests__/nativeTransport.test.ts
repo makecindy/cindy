@@ -6720,7 +6720,6 @@ it.each([true, false])('does not delay tail probes when utun jitter triggers ref
       }
     };
     record();
-    // 场景一：第 12 秒只刷新一次，检查第 9、13 个候选首次被探时间不被推迟
     for (let t = 1; t <= 120; t++) {
       if (t === 12) run.transport.refreshLocalCandidates();
       await vi.advanceTimersByTimeAsync(1_000);

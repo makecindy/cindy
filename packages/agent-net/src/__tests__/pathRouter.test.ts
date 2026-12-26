@@ -274,7 +274,6 @@ it('preserves reprobe progress across repeated rerankCandidates calls with uncha
     router.setCandidates([...vpn, ...pubs]);
     expect(probes).toHaveLength(4);
 
-    // 顺序不变（仅无关 utun 地址变化）：4 轮内探满 16 个且不重复
     for (let round = 1; round < 4; round++) {
       interfaces = [
         { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
@@ -286,7 +285,6 @@ it('preserves reprobe progress across repeated rerankCandidates calls with uncha
     expect(probes).toHaveLength(16);
     expect(new Set(probes.map(p => `${p.address}:${p.port}`)).size).toBe(16);
 
-    // 顺序反复翻转（wg0 反复增删）：4 轮内同样探满 16 个且不重复
     probes.length = 0;
     router.setCandidates([...vpn, ...pubs]);
     for (let round = 1; round < 4; round++) {
@@ -316,18 +314,15 @@ it('prioritizes newly reachable unprobed candidate on rerank without re-probing 
     expect(firstRound).toEqual(pubs.slice(0, 4));
     probes.length = 0;
 
-    // 新增 wg0 让 vpn 从尾部升到首位，rerank 本身不触发探测
     interfaces = [...interfaces, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
     router.rerankCandidates();
     expect(probes).toEqual([]);
 
-    // 下一轮优先探新可达的 vpn，且不重复首轮已探过的 4 个
     router.probeCandidates();
     expect(probes).toHaveLength(4);
     expect(probes[0]).toEqual(vpn);
     for (const prev of firstRound) expect(probes).not.toContainEqual(prev);
 
-    // 再次切换让已探过的 vpn 跌落再升回，不会在同一周期内被重复探到
     interfaces = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
     router.rerankCandidates();
     interfaces = [...interfaces, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
