@@ -4310,8 +4310,12 @@ export const remoteSessionStore = {
     homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
   },
 
-  flushHomeList(): void {
-    if (homeListPublishTimer !== null) publishHomeList();
+  flushHomeList(): boolean {
+    if (homeListPublishTimer === null
+      && publishedHomeSessions === homeSessions
+      && publishedHomeStatusVersion === homeStatusVersion) return false;
+    publishHomeList();
+    return true;
   },
 
   setPendingTitlePreview(sessionId: string, title: string): void {
