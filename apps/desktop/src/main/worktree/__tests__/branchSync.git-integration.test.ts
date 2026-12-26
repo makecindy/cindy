@@ -381,6 +381,86 @@ it('keeps an ignored file when the remote starts tracking its path', async () =>
   expect(fs.readFileSync(path.join(f.repo, 'config.json'), 'utf8')).toBe('private local config');
 });
 
+function checkoutBeforeRemoteChange(scenario: string, name: string) {
+  const upstream = path.join(root, 'upstream-' + scenario);
+  const repo = path.join(root, 'checkout-' + scenario);
+  fs.mkdirSync(upstream);
+  git(upstream, 'init', '-b', 'main');
+  commit(upstream, name, 'sample');
+  git(root, 'clone', upstream, repo);
+  git(repo, 'config', 'user.name', 'Cindy Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  commit(upstream, 'README.md', 'unrelated change');
+  git(repo, 'fetch', 'origin');
+  return repo;
+}
+
+it.each(['untrack', 'rename', 'leading-space', 'no-copy'] as const)(
+  'checks locally removed files still tracked upstream before automatic rebase: %s',
+  async scenario => {
+    const name = scenario === 'leading-space' ? ' settings.json' : 'settings.json';
+    const repo = checkoutBeforeRemoteChange(scenario, name);
+    if (scenario === 'rename') git(repo, 'mv', name, 'settings.sample.json');
+    else if (scenario !== 'no-copy') git(repo, 'rm', '--cached', name);
+    else git(repo, 'rm', name);
+    commit(repo, '.gitignore', name + '\n');
+    const local = path.join(repo, name);
+    if (scenario !== 'no-copy') fs.writeFileSync(local, 'private configuration');
+    const req = { baseRepo: repo, branch: 'main' };
+    const original = git(repo, 'rev-parse', 'HEAD');
+    const status = await readBranchSyncStatus(req, { readOnly: true });
+    expect(status).toMatchObject({ blocked: 'diverged', ahead: 1, behind: 1, dirtyFiles: 0 });
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (scenario === 'no-copy') {
+      expect(status.divergedConflict).toBe(false);
+      expect(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+      expect(fs.existsSync(local)).toBe(false);
+    } else {
+      expect.soft(status.divergedConflict).toBe(true);
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(original);
+      expect(fs.existsSync(local) && fs.readFileSync(local, 'utf8')).toBe('private configuration');
+    }
+  },
+  30_000,
+);
+
+it.each(['tracked-only', 'ignored-child', 'literal-directory'] as const)(
+  'checks directory replacements before automatic rebase: %s',
+  async scenario => {
+    const name = scenario === 'literal-directory' ? 'settings[1].json' : 'settings.json';
+    const repo = checkoutBeforeRemoteChange(scenario, name);
+    git(repo, 'rm', '--', name);
+    fs.mkdirSync(path.join(repo, name));
+    const tracked = path.join(name, 'public.txt');
+    const hidden = scenario === 'ignored-child' ? path.join(name, 'hidden.txt') : 'settings1.json';
+    if (scenario !== 'tracked-only') {
+      fs.writeFileSync(path.join(repo, '.gitignore'), hidden.split(path.sep).join('/') + '\n');
+      git(repo, 'add', '.gitignore');
+      fs.writeFileSync(path.join(repo, hidden), 'private local');
+    }
+    commit(repo, tracked, 'tracked local');
+    const req = { baseRepo: repo, branch: 'main' };
+    const original = git(repo, 'rev-parse', 'HEAD');
+    const blocked = scenario === 'ignored-child';
+    for (const readOnly of [true, false]) {
+      expect.soft(await readBranchSyncStatus(req, { readOnly })).toMatchObject({
+        blocked: 'diverged', ahead: 1, behind: 1, dirtyFiles: 0, divergedConflict: blocked,
+      });
+    }
+    const result = await syncBranch({ ...req, strategy: 'rebase' });
+    if (blocked) {
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(original);
+    } else {
+      expect.soft(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+    }
+    expect(fs.readFileSync(path.join(repo, tracked), 'utf8')).toBe('tracked local');
+    if (scenario !== 'tracked-only') expect(fs.readFileSync(path.join(repo, hidden), 'utf8')).toBe('private local');
+  },
+  30_000,
+);
+
 it('refuses automatic rebase of local merge commits', async () => {
   const f = fixture();
   git(f.repo, 'checkout', '-b', 'side');
@@ -431,3 +511,57 @@ it('auto fast-forwards clean default branch after merge and skips dirty or ahead
   });
   expect(git(repo, 'rev-parse', 'HEAD')).toBe(aheadSha);
 });
+
+it('protects an ignored file with a case-only upstream name difference', async ({ skip }) => {
+  const probe = path.join(root, 'case-probe');
+  fs.writeFileSync(probe, '');
+  if (!fs.existsSync(path.join(root, 'CASE-PROBE'))) skip();
+  const { repo, req, advance } = fixture();
+  const head = commit(repo, '.gitignore', 'config.json\n');
+  const local = path.join(repo, 'config.json');
+  fs.writeFileSync(local, 'local settings');
+  advance('Config.json');
+  const result = await syncBranch({ ...req, strategy: 'rebase' });
+  expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+  expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+  expect(fs.readFileSync(local, 'utf8')).toBe('local settings');
+});
+
+it.each(['move 201 files', 'ignored ancestor file'] as const)(
+  'checks paths below a locally removed directory: %s',
+  async scenario => {
+    const moving = scenario === 'move 201 files';
+    const upstream = path.join(root, 'source-' + scenario);
+    const repo = path.join(root, 'local-' + scenario);
+    fs.mkdirSync(path.join(upstream, 'old'), { recursive: true });
+    git(upstream, 'init', '-b', 'main');
+    const files = Array.from({ length: moving ? 201 : 1 }, (_, i) => 'file-' + i);
+    for (const file of files) fs.writeFileSync(path.join(upstream, 'old', file), file);
+    git(upstream, 'add', 'old');
+    git(upstream, 'commit', '-m', 'initial directory');
+    git(root, 'clone', upstream, repo);
+    git(repo, 'config', 'user.name', 'Cindy Test');
+    git(repo, 'config', 'user.email', 'test@example.invalid');
+    if (moving) {
+      git(repo, 'mv', 'old', 'new');
+      git(repo, 'commit', '-m', 'move directory');
+    } else {
+      git(repo, 'rm', '-r', 'old');
+      commit(repo, '.gitignore', '/old\n');
+      fs.writeFileSync(path.join(repo, 'old'), 'local settings');
+    }
+    const head = git(repo, 'rev-parse', 'HEAD');
+    commit(upstream, 'README.md', 'remote change');
+    const result = await syncBranch({ baseRepo: repo, branch: 'main', strategy: 'rebase' });
+    if (moving) {
+      expect.soft(result).toMatchObject({ updated: 1, syncedMode: 'rebase' });
+      expect(files.map(file => fs.readFileSync(path.join(repo, 'new', file), 'utf8'))).toEqual(files);
+      expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe('remote change');
+    } else {
+      expect.soft(result).toMatchObject({ updated: 0, status: { blocked: 'diverged', divergedConflict: true } });
+      expect.soft(git(repo, 'rev-parse', 'HEAD')).toBe(head);
+      const local = path.join(repo, 'old');
+      expect(fs.existsSync(local) && fs.readFileSync(local, 'utf8')).toBe('local settings');
+    }
+  },
+);

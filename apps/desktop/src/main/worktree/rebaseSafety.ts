@@ -3,6 +3,21 @@ import { lstat } from 'node:fs/promises';
 
 type GitRead = (...args: string[]) => Promise<string>;
 
+const MAX_CANDIDATE_PATHS = 200;
+
+async function occupiedPath(checkoutPath: string, file: string): Promise<string | null> {
+  for (let current = file; current !== '.'; current = path.posix.dirname(current)) {
+    try {
+      const stat = await lstat(path.join(checkoutPath, current));
+      return current === file || !stat.isDirectory() ? current : null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+  }
+  return null;
+}
+
 export async function isSafeAutomaticRebase(
   checkoutPath: string,
   localRef: string,
@@ -13,32 +28,22 @@ export async function isSafeAutomaticRebase(
     const base = (await git('merge-base', localRef, remoteRef)).trim();
     if (!base) return false;
     if ((await git('rev-list', '--min-parents=2', `${base}..${localRef}`)).trim()) return false;
-    const added = (
-      await git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', base, remoteRef)
-    )
-      .split('\0')
-      .filter(Boolean);
-    if (added.length > 200) return false;
-    const existing = (
-      await Promise.all(
-        added.map(async (file) => {
-          try {
-            await lstat(path.join(checkoutPath, file));
-            return file;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-            throw error;
-          }
-        }),
-      )
-    ).filter((file): file is string => file !== null);
+    const addedSince = (ref: string) =>
+      git('diff', '--no-renames', '--diff-filter=A', '--name-only', '-z', ref, remoteRef);
+    const [remoteAdditions, absentLocally] = await Promise.all([addedSince(base), addedSince(localRef)]);
+    const split = (paths: string) => paths.split('\0').filter(Boolean);
+    const added = split(remoteAdditions);
+    if (added.length > MAX_CANDIDATE_PATHS) return false;
+    const candidates = [...new Set([...added, ...split(absentLocally)])];
+    const occupied = await Promise.all(candidates.map(file => occupiedPath(checkoutPath, file)));
+    const existing = [...new Set(occupied.filter((file): file is string => file !== null))];
+    if (existing.length > MAX_CANDIDATE_PATHS) return false;
     if (existing.length === 0) return true;
-    try {
-      return !(await git('check-ignore', '--no-index', '-z', '--', ...existing));
-    } catch (error) {
-      if ((error as { exitCode?: number }).exitCode === 1) return true;
-      throw error;
-    }
+    const ignored = await git(
+      'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
+      ...existing.map(file => `:(literal,icase)${file}`),
+    );
+    return ignored.length === 0;
   } catch {
     return false;
   }

@@ -315,7 +315,8 @@ async function readBranchSyncStatusWithin(
       preflightDivergedMergeTree(baseRepo, localRef, status.remoteRef!, options),
       status.checkoutPath ? hasGitOperationInProgressWith(git, status.checkoutPath) : Promise.resolve(false),
       status.checkoutPath
-        ? isSafeAutomaticRebase(status.checkoutPath, localRef, status.remoteRef!, (...args) => git.text(status.checkoutPath!, ...args))
+        ? isSafeAutomaticRebase(status.checkoutPath, localRef, status.remoteRef!, async (...args) =>
+            (await git.run(args, status.checkoutPath!)).stdout)
         : Promise.resolve(false),
     ]);
     return {
