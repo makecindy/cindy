@@ -6,6 +6,8 @@ import { hostDraftModelGroupFromDefaults, type NewSessionAgentKind, type NewSess
 export interface NewSessionHostDefaults {
   deviceId: string;
   byAgent: Partial<Record<NewSessionAgentKind, NewSessionRuntime | null>>;
+  permissionModeByAgent?: Partial<Record<NewSessionAgentKind, string>>;
+  selectedAgentKind?: NewSessionAgentKind;
   selectedModelGroup?: { type: 'route'; id: string } | null;
 }
 
@@ -38,12 +40,24 @@ export function getNewSessionHostDefaults(deviceId: string): NewSessionHostDefau
   const cached = cache.get(deviceId);
   const saved = getColdStartValue('defaults', deviceId, { allowRetainedDisplay: true });
   if (!saved) return cached ?? null;
-  const { selectedModelGroup, ...byAgent } = saved;
+  const { selectedModelGroup, selectedAgentKind, permissionModeByAgent, ...byAgent } = saved;
   if (cached && (selectedModelGroup === undefined || cached.selectedModelGroup !== undefined)
+    && (selectedAgentKind === undefined || cached.selectedAgentKind !== undefined)
+    && (permissionModeByAgent === undefined || cached.permissionModeByAgent !== undefined)
     && Object.keys(byAgent).every(agent => Object.hasOwn(cached.byAgent, agent))) return cached;
-  const merged = {
+  const mergedPermissions = {
+    ...(permissionModeByAgent as Partial<Record<NewSessionAgentKind, string>> | undefined),
+    ...cached?.permissionModeByAgent,
+  };
+  const merged: NewSessionHostDefaults = {
     deviceId,
     byAgent: { ...byAgent, ...cached?.byAgent },
+    ...(Object.keys(mergedPermissions).length > 0 ? { permissionModeByAgent: mergedPermissions } : {}),
+    ...(selectedAgentKind !== undefined
+      ? { selectedAgentKind }
+      : cached?.selectedAgentKind !== undefined
+        ? { selectedAgentKind: cached.selectedAgentKind }
+        : {}),
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
     ...(cached?.selectedModelGroup !== undefined ? { selectedModelGroup: cached.selectedModelGroup } : {}),
   };
@@ -64,21 +78,40 @@ export function cacheNewSessionHostDefaults(
       }
     }
   }
+  const permissionModeByAgent = {
+    ...saved?.permissionModeByAgent,
+    ...next.permissionModeByAgent,
+  };
+  if (current && current !== expected && current.permissionModeByAgent) {
+    for (const agent of Object.keys(current.permissionModeByAgent) as NewSessionAgentKind[]) {
+      if (current.permissionModeByAgent[agent] !== expected?.permissionModeByAgent?.[agent]) {
+        permissionModeByAgent[agent] = current.permissionModeByAgent[agent];
+      }
+    }
+  }
   const modelGroupChangedDuringRead = current && current !== expected
     && current.selectedModelGroup !== undefined
     && current.selectedModelGroup !== expected?.selectedModelGroup;
+  const selectedAgentKind = next.selectedAgentKind !== undefined
+    ? next.selectedAgentKind
+    : saved?.selectedAgentKind;
   const selectedModelGroup = modelGroupChangedDuringRead
     ? current.selectedModelGroup
     : next.selectedModelGroup !== undefined
       ? next.selectedModelGroup
       : saved?.selectedModelGroup;
+  const hasPermissions = Object.keys(permissionModeByAgent).length > 0;
   const merged: NewSessionHostDefaults = {
     ...next,
     byAgent,
+    ...(hasPermissions ? { permissionModeByAgent } : {}),
+    ...(selectedAgentKind !== undefined ? { selectedAgentKind } : {}),
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   };
   putColdStartValue('defaults', next.deviceId, {
     ...byAgent,
+    ...(hasPermissions ? { permissionModeByAgent } : {}),
+    ...(selectedAgentKind !== undefined ? { selectedAgentKind } : {}),
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   });
   cache.set(next.deviceId, merged);
@@ -97,6 +130,8 @@ export function rememberNewSessionHostRuntime(
   cacheNewSessionHostDefaults({
     deviceId,
     byAgent: { ...current?.byAgent, [runtime.agentKind]: runtime },
+    ...(current?.permissionModeByAgent ? { permissionModeByAgent: current.permissionModeByAgent } : {}),
+    ...(current?.selectedAgentKind ? { selectedAgentKind: current.selectedAgentKind } : {}),
     ...(selectedModelGroup !== undefined ? { selectedModelGroup } : {}),
   }, current);
   void flushColdStartCache();
@@ -108,14 +143,20 @@ export function rememberNewSessionHostModelGroup(
 ): void {
   const current = getNewSessionHostDefaults(deviceId);
   const byAgent = current?.byAgent ?? {};
+  const permissionModeByAgent = current?.permissionModeByAgent;
+  const selectedAgentKind = current?.selectedAgentKind;
   putColdStartValue('defaults', deviceId, {
     ...byAgent,
+    ...(permissionModeByAgent ? { permissionModeByAgent } : {}),
+    ...(selectedAgentKind ? { selectedAgentKind } : {}),
     selectedModelGroup: selection,
   });
   void flushColdStartCache();
   cache.set(deviceId, {
     deviceId,
     byAgent,
+    ...(permissionModeByAgent ? { permissionModeByAgent } : {}),
+    ...(selectedAgentKind ? { selectedAgentKind } : {}),
     selectedModelGroup: selection,
   });
 }

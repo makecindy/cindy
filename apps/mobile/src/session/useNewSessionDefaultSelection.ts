@@ -24,6 +24,16 @@ function hostDefaultSignatureFor(
   ]);
 }
 
+function hostPermissionModeFor(
+  defaults: NewSessionHostDefaults | null,
+  deviceId: string,
+  agentKind: NewSessionAgentKind,
+): string | undefined {
+  return deviceId && defaults?.deviceId === deviceId
+    ? defaults.permissionModeByAgent?.[agentKind]
+    : undefined;
+}
+
 type PendingStoredRestoreConfirmation = {
   key: string;
   step: 'agent' | 'full';
@@ -108,7 +118,11 @@ export function useNewSessionDefaultSelection({
   const pendingStoredRestoreRef = useRef<PendingStoredRestoreConfirmation | null>(null);
   const pendingAutoDefaultRef = useRef<PendingAutoDefaultConfirmation | null>(null);
 
-  const preferredStoredAgentKind = newSessionPreferences?.agentKind;
+  const hostSelectedAgentKind =
+    selectedDeviceId && hostDraftDefaults?.deviceId === selectedDeviceId
+      ? hostDraftDefaults.selectedAgentKind
+      : undefined;
+  const preferredStoredAgentKind = hostSelectedAgentKind ?? newSessionPreferences?.agentKind;
   const storedHostDefaultsSettled = !!preferredStoredAgentKind
     && hostDraftDefaults?.deviceId === selectedDeviceId
     && preferredStoredAgentKind in hostDraftDefaults.byAgent;
@@ -150,7 +164,7 @@ export function useNewSessionDefaultSelection({
   }, [appliedPermissionMemoryRef, autoDefaultDeviceRef]);
 
   useEffect(() => {
-    const storedAgentKind = newSessionPreferences?.agentKind;
+    const storedAgentKind = preferredStoredAgentKind;
     const cancelPendingStoredRestore = () => {
       const pending = pendingStoredRestoreRef.current;
       if (!pending || pending.settled) return;
@@ -255,7 +269,15 @@ export function useNewSessionDefaultSelection({
         ?? newSessionPreferences?.permissionModeByAgent[storedAgentKind];
       return preferred ? resolvePermissionModeForNewSessionAgent(storedAgentKind, preferred) : undefined;
     })();
+    const hostStoredPermissionMode = hostPermissionModeFor(
+      hostDraftDefaultsRef.current,
+      selectedDeviceId,
+      storedAgentKind,
+    );
+    const hasRememberedPermission =
+      hostStoredPermissionMode !== undefined || storedPermissionMode !== undefined;
     const nextPermissionMode =
+      hostStoredPermissionMode ??
       storedPermissionMode ??
       defaultPermissionModeForNewSessionAgent(storedAgentKind);
     const confirmKey = JSON.stringify([
@@ -263,7 +285,7 @@ export function useNewSessionDefaultSelection({
       storedAgentKind,
       draft.permissionMode,
       nextPermissionMode,
-      storedPermissionMode !== undefined,
+      hasRememberedPermission,
     ]);
     if (activePending && !activePending.settled && activePending.key === confirmKey) {
       const upgradedRestoreState: StoredAgentRestoreState = {
@@ -305,7 +327,7 @@ export function useNewSessionDefaultSelection({
     void (async () => {
       try {
         const confirmed = await confirmFullAccessChange(draft.permissionMode, nextPermissionMode, {
-          restoringRememberedChoice: storedPermissionMode !== undefined,
+          restoringRememberedChoice: hasRememberedPermission,
         });
         if (pendingStoredRestoreRef.current === pendingEntry) {
           pendingStoredRestoreRef.current = null;
@@ -348,6 +370,7 @@ export function useNewSessionDefaultSelection({
     deviceProviders.modelVisibilityOverrides,
     storedDefaultSignature,
     storedHostDefaultsSettled,
+    preferredStoredAgentKind,
     newSessionPreferences,
     newSessionPreferences?.agentKind,
     newSessionPreferencesLoaded,
@@ -358,26 +381,44 @@ export function useNewSessionDefaultSelection({
 
   useEffect(() => {
     if (!newSessionPreferencesLoaded || appliedPermissionMemoryRef.current) return;
+    if (newSessionPreferences?.agentKind) {
+      appliedPermissionMemoryRef.current = true;
+      return;
+    }
+    if (!selectedDeviceId || !hostDefaultsSettled) return;
     appliedPermissionMemoryRef.current = true;
-    if (newSessionPreferences?.agentKind) return;
     const rawRemembered =
       newSessionPreferences?.lastPermissionMode ?? newSessionPreferences?.permissionModeByAgent[draft.agentKind];
     const remembered = rawRemembered
       ? resolvePermissionModeForNewSessionAgent(draft.agentKind, rawRemembered)
       : undefined;
-    if (!remembered || remembered === draft.permissionMode) return;
+    const hostPermissionMode = hostPermissionModeFor(
+      hostDraftDefaultsRef.current,
+      selectedDeviceId,
+      draft.agentKind,
+    );
+    const nextPermissionMode = hostPermissionMode ?? remembered;
+    if (!nextPermissionMode || nextPermissionMode === draft.permissionMode) return;
     let cancelled = false;
     const seqAtTrigger = runtimeActionSeqRef.current;
-    void confirmFullAccessChange(draft.permissionMode, remembered, {
+    void confirmFullAccessChange(draft.permissionMode, nextPermissionMode, {
       restoringRememberedChoice: true,
     }).then((confirmed) => {
       if (cancelled || !confirmed || seqAtTrigger !== runtimeActionSeqRef.current) return;
-      setDraft((current) => ({ ...current, permissionMode: remembered }));
+      setDraft((current) => ({ ...current, permissionMode: nextPermissionMode }));
     });
     return () => {
       cancelled = true;
     };
-  }, [draft.agentKind, draft.permissionMode, newSessionPreferences, newSessionPreferencesLoaded]);
+  }, [
+    draft.agentKind,
+    draft.permissionMode,
+    hostDraftDefaults,
+    hostDefaultsSettled,
+    newSessionPreferences,
+    newSessionPreferencesLoaded,
+    selectedDeviceId,
+  ]);
 
   useEffect(() => {
     const activePending = pendingAutoDefaultRef.current;
@@ -443,9 +484,17 @@ export function useNewSessionDefaultSelection({
     const storedPermissionMode = rawStoredPermissionMode
       ? resolvePermissionModeForNewSessionAgent(nextAgentKind, rawStoredPermissionMode)
       : undefined;
-    const nextPermissionMode = appliedPermissionMemoryRef.current
+    const hostDefaultPermissionMode = hostPermissionModeFor(
+      hostDraftDefaultsRef.current,
+      selectedDeviceId,
+      nextAgentKind,
+    );
+    const hasRememberedPermission =
+      hostDefaultPermissionMode !== undefined || storedPermissionMode !== undefined;
+    const permissionManagedByMemory = appliedPermissionMemoryRef.current;
+    const nextPermissionMode = permissionManagedByMemory
       ? draft.permissionMode
-      : storedPermissionMode ?? defaultPermissionModeForNewSessionAgent(nextAgentKind);
+      : hostDefaultPermissionMode ?? storedPermissionMode ?? defaultPermissionModeForNewSessionAgent(nextAgentKind);
     const confirmKey = JSON.stringify([
       result.appliedDeviceId,
       nextAgentKind,
@@ -456,7 +505,7 @@ export function useNewSessionDefaultSelection({
       result.patch.effort ?? null,
       draft.permissionMode,
       nextPermissionMode,
-      storedPermissionMode !== undefined,
+      hasRememberedPermission,
     ]);
     if (activePending && !activePending.settled && activePending.key === confirmKey) {
       return;
@@ -476,7 +525,7 @@ export function useNewSessionDefaultSelection({
     };
     pendingAutoDefaultRef.current = pendingEntry;
     void confirmFullAccessChange(draft.permissionMode, nextPermissionMode, {
-      restoringRememberedChoice: storedPermissionMode !== undefined,
+      restoringRememberedChoice: hasRememberedPermission,
     }).then((confirmed) => {
       if (pendingAutoDefaultRef.current === pendingEntry) {
         pendingAutoDefaultRef.current = null;
@@ -503,7 +552,9 @@ export function useNewSessionDefaultSelection({
           ...current,
           ...result.patch,
           ...(comboChanged ? { fastMode: false } : {}),
-          permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
+          ...(permissionManagedByMemory
+            ? {}
+            : { permissionMode: confirmed ? nextPermissionMode : current.permissionMode }),
         };
       });
     }, () => {
