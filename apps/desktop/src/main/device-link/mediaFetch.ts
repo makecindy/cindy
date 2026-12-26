@@ -236,7 +236,7 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     mimeType = materialized.mime;
   } else {
     ({ absPath, mimeType } = resolveLocalMedia(url));
-    if (!isPathMedia && mimeType?.startsWith('image/')) {
+    if (!isPathMedia) {
       try {
         const source = await stat(absPath);
         if (!source.isFile()) throw new Error('[MEDIA_SOURCE_MISSING] Media source is not a file');
