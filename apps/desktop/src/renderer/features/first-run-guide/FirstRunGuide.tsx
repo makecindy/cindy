@@ -198,9 +198,11 @@ function FirstRunGuideBody({
   );
   const step = steps?.[index] ?? null;
   const stepRef = useRef(step);
+  const activeJobRef = useRef(activeJob);
   useEffect(() => {
     stepRef.current = step;
-  }, [step]);
+    activeJobRef.current = activeJob;
+  }, [step, activeJob]);
 
   useEffect(() => {
     const resumed = wasParkedRef.current && !parked;
@@ -208,7 +210,7 @@ function FirstRunGuideBody({
     if (!resumed || stepRef.current !== 'import') return;
     const controller = new AbortController();
     const sessionImportApi = window.electronAPI?.localDb?.sessionImport;
-    void loadImportJob({ signal: controller.signal }).catch(() => undefined);
+    void loadImportJob({ signal: controller.signal, restoreLatest: activeJobRef.current === null }).catch(() => undefined);
     void sessionImportApi?.scan?.({ force: true }).then((result) => {
       if (controller.signal.aborted || !result) return;
       setScan(result);
