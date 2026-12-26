@@ -70,6 +70,37 @@ function createHarness() {
   };
 }
 
+describe('model fallback row ownership', () => {
+  it.each(['accepted', 'early terminal'] as const)('takes only matching replacement details once (%s)', timing => {
+    const { book, persisted } = createHarness();
+    book.beginAttempt('s', 1);
+    book.stashSuppressedError('s', { message: 'HTTP 403 sk-syntheticexample' }, 1);
+    book.noteModelGroupSwitch('s', 1, { fromModel: 'A', toModel: 'B' });
+    book.bindSuppressedErrorToClient('s', 1, 'b');
+    book.markReplacementDispatching('s', 'b');
+    if (timing === 'accepted') expect(book.discardSuppressedErrorForRetry('s', 'b')).toBe(true);
+    expect(book.takeModelFallbackDetails('s', 'a', 'old', 1)).toBeUndefined();
+    expect(book.takeModelFallbackDetails('s', 'b', 'old', 0)).toBeUndefined();
+    expect(book.takeModelFallbackDetails('s', 'b', 'HTTP 400 sk-syntheticexample', 1))
+      .toBe('A: HTTP 403 [REDACTED_KEY]\n\nB: HTTP 400 [REDACTED_KEY]');
+    expect(book.discardReplacementProvenByProviderEvent('s')).toBe(false);
+    expect(book.takeModelFallbackDetails('s', 'b', 'HTTP 400', 1)).toBeUndefined();
+    expect(persisted).toEqual([]);
+  });
+
+  it('drops old model details after new input even if the old terminal arrives late', () => {
+    const { book } = createHarness();
+    book.beginAttempt('s', 1);
+    book.stashSuppressedError('s', { message: 'HTTP 403' }, 1);
+    book.noteModelGroupSwitch('s', 1, { fromModel: 'A', toModel: 'B' });
+    book.bindSuppressedErrorToClient('s', 1, 'b');
+    book.discardSuppressedErrorForRetry('s', 'b');
+    book.supersedeUnclaimedErrorForUserIntervention('s');
+    expect(book.takeModelFallbackDetails('s', 'new', 'HTTP 400')).toBeUndefined();
+    expect(book.takeModelFallbackDetails('s', 'b', 'HTTP 400', 1)).toBeUndefined();
+  });
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
 });

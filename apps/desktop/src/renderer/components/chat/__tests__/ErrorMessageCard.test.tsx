@@ -151,12 +151,30 @@ describe('ErrorMessageCard', () => {
     await act(async () => finish());
   });
 
-  it('does not add retry to failures whose recovery is not a retry', () => {
-    const onRetry = vi.fn(async () => undefined);
-    render(createElement(ErrorMessageCard, { message: 'OpenAI API error (400): invalid_prompt', onRetry }));
-    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+  it('keeps model failure details and retry together on a dismissed error', async () => {
+    const details = 'Primary: HTTP 403\n\nBackup: fetch failed: ECONNRESET';
+    const onRetry = vi.fn(async () => {});
+    render(<ErrorMessageCard message="fetch failed: ECONNRESET" modelFallbackDetails={details} onRetry={onRetry} />);
+
+    expect(screen.queryByText(/Primary: HTTP 403/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(/Primary: HTTP 403/).textContent).toContain('Backup: fetch failed: ECONNRESET');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
+
+  it.each([undefined, 'Primary: fetch failed\n\nBackup: OpenAI API error (400): invalid_prompt'])(
+    'does not add retry to failures whose recovery is not a retry (%s)', modelFallbackDetails => {
+      const onRetry = vi.fn(async () => undefined);
+      render(<ErrorMessageCard message="OpenAI API error (400): invalid_prompt" modelFallbackDetails={modelFallbackDetails} onRetry={onRetry} />);
+      expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+      if (modelFallbackDetails) {
+        fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+        expect(screen.getByText(/Primary: fetch failed/).textContent).toContain('Backup: OpenAI API error (400)');
+      }
+      expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+    },
+  );
 
   it('localizes tool-loop terminal errors without exposing the internal category', () => {
     render(

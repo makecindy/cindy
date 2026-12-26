@@ -119,7 +119,7 @@ export interface MessagePersistencePorts {
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
+  | 'message' | 'reason' | 'sdkError' | 'modelFallbackDetails' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId' | 'providerId' | 'usageResetAt' | 'actionRequired'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -3382,6 +3382,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
     if (outputLimit) content.outputLimit = outputLimit satisfies OutputLimitDetails;
+    if (typeof data?.modelFallbackDetails === 'string' && data.modelFallbackDetails) {
+      content.modelFallbackDetails = redactSensitiveText(data.modelFallbackDetails);
+    }
     if (data?.reason === 'acp-usage-limit') {
       return { ...content, ...readAcpUsageLimitAttribution(data) };
     }

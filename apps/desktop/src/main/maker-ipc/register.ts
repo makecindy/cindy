@@ -522,7 +522,7 @@ import { createTurnModelAttribution } from './turnModelAttribution.js';
 import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
 import { DESKTOP_SLEEP_WORK_GATE, REMOTE_AGENT_WAKE_GATE, holdSleepDecision, isLocalSleepExecution, isSleepWorkHeld, observeSleepDecision } from '../sleepAware.js';
-import { createAutoResumeRuntime } from './autoResumeRuntime.js';
+import { createAutoResumeRuntime, forwardAutoResumeAbandon } from './autoResumeRuntime.js';
 import { createSessionRuntimeFallback } from './sessionRuntimeFallback.js';
 import { handleDesktopSilentStopTurnEnd } from './silentStopTurnEnd.desktop.js';
 import { settleSilentStopDoneWithPorts, type SilentStopSettleReason } from './silentStopSettle.js';
@@ -4630,8 +4630,7 @@ const {
     markOutcome: (sessionId, clientId, outcome) => {
       void markAutoResumeOutcome(sessionId, clientId, outcome);
     },
-    abandonTakeover: (sessionId, message, attemptToken, persistId) =>
-      agentInputCoordinatorHolder?.abandonAutoResume(sessionId, message, attemptToken, persistId),
+    abandonTakeover: forwardAutoResumeAbandon(() => agentInputCoordinatorHolder),
     onAutoResumeFailed: (sessionId, attemptToken) => {
       failPendingSchedulerAutoResume(sessionId, attemptToken);
       reconcileHeldTurnEndForAutoResume(sessionId);

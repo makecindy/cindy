@@ -190,6 +190,7 @@ interface UseCCAgentChatReturn {
   errorCanContinue?: boolean;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  modelFallbackDetails?: string;
   liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -958,6 +959,7 @@ export function useCCAgentChat(
     errorCanContinue: lightState.errorCanContinue,
     errorInstanceId: lightState.errorInstanceId,
     errorPersistId: lightState.errorPersistId,
+    modelFallbackDetails: lightState.modelFallbackDetails,
     liveErrorPersistedRow: lightState.liveErrorPersistedRow,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,

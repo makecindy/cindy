@@ -27,6 +27,12 @@ export interface AutoResumeRuntimePorts {
   settleProviderGroupContinuation: (sessionId: string, dispatched: boolean, restoredRecovery?: boolean) => void;
 }
 
+export function forwardAutoResumeAbandon(
+  current: () => { abandonAutoResume: AutoResumeBookkeepingDeps['abandonTakeover'] } | null,
+): AutoResumeBookkeepingDeps['abandonTakeover'] {
+  return (...args) => current()?.abandonAutoResume(...args);
+}
+
 export function createAutoResumeRuntime(ports: AutoResumeRuntimePorts) {
   const silentStopAutoResumeGuard = new SilentStopAutoResumeGuard({
     isEnabled: ports.isSilentStopAutoResumeEnabled,

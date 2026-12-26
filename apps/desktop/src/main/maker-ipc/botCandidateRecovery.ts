@@ -413,6 +413,7 @@ export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: M
 
 export interface RuntimeFallbackResult<T> {
   session: T | null;
+  modelGroupTransition?: { fromModel: string; toModel: string };
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   sourceSwitch?: { from: string; to: string };
 }

@@ -226,11 +226,14 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       }
       let groupLabels = usingGroup ? group?.labels : undefined;
       let groupStep = usingGroup ? group : null;
-      const switchedResult = (session: RuntimeSession | null, selected: FallbackRouteProfile): RuntimeFallbackResult<RuntimeSession> => {
+      const switchedResult = (session: RuntimeSession | null, selected: FallbackRouteProfile, effectiveModel = selected.model): RuntimeFallbackResult<RuntimeSession> => {
         const from = profiles.effective.model || profiles.effective.agentKind;
         const to = selected.model || selected.agentKind;
         const sourceSwitch = groupLabels ?? { from, to };
-        return { session, outcome: 'switched', sourceSwitch };
+        return {
+          session, outcome: 'switched', sourceSwitch,
+          ...(groupStep?.candidate && effectiveModel ? { modelGroupTransition: { fromModel: from, toModel: effectiveModel } } : {}),
+        };
       };
       if (!botFallback.isBot && !group) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
@@ -660,7 +663,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           toModel: selected.model,
           applied: !result.superseded,
         });
-        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession, selected);
+        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession, selected, result.deferred ? '' : result.effectiveModelId ?? selected.model);
       }
       return { session: runtimeSession, outcome: 'exhausted' };
     } catch (error) {

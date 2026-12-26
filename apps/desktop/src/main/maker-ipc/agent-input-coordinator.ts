@@ -829,7 +829,7 @@ interface SessionInputState {
   } | null;
   errorReason: string | null;
   errorInstanceId?: string;
-  errorPersistBinding: { message: string; persistId: string } | null;
+  errorPersistBinding: { message: string; persistId: string; modelFallbackDetails?: string } | null;
   errorCanContinue: boolean;
   toolLoop: AgentInputToolLoopDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -5512,7 +5512,7 @@ export class AgentInputCoordinator {
     sessionId: string,
     persistId: string,
     message: string,
-    opts?: { emit?: boolean },
+    opts?: { emit?: boolean; modelFallbackDetails?: string },
   ): void {
     const state = this.states.get(sessionId);
     if (!persistId || !message || !state?.error) return;
@@ -5522,8 +5522,9 @@ export class AgentInputCoordinator {
     const changed =
       state.errorPersistBinding?.persistId !== persistId ||
       state.errorPersistBinding?.message !== state.error;
-    state.errorPersistBinding = { message: state.error, persistId };
-    if (opts?.emit && changed) this.emit(sessionId);
+    if (!changed && !opts?.modelFallbackDetails) return;
+    state.errorPersistBinding = { message: state.error, persistId, modelFallbackDetails: opts?.modelFallbackDetails };
+    if (opts?.emit) this.emit(sessionId);
   }
 
   reclaimDiscardedSteers(sessionId: string, messageUuids: readonly string[]): void {
@@ -6365,7 +6366,11 @@ export class AgentInputCoordinator {
       error,
       ...(turnError && state.errorInstanceId ? { errorInstanceId: state.errorInstanceId } : {}),
       ...(turnError && state.errorPersistBinding?.message === turnError
-        ? { errorPersistId: state.errorPersistBinding.persistId }
+        ? {
+            errorPersistId: state.errorPersistBinding.persistId,
+            ...(state.errorPersistBinding.modelFallbackDetails
+              ? { modelFallbackDetails: state.errorPersistBinding.modelFallbackDetails } : {}),
+          }
         : {}),
       ...(turnError && state.errorCanContinue ? { errorCanContinue: true } : {}),
       ...(tailRecovery ? { tailRecovery } : {}),
@@ -11393,7 +11398,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string, modelFallbackDetails?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -11432,7 +11437,7 @@ export class AgentInputCoordinator {
     ) {
       this.setActiveTurnRecovery(state, state.recovery.item, { persistedFailure: true });
       if (canBindPersistId) {
-        state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+        state.errorPersistBinding = { message: state.error!, persistId: persistId!, modelFallbackDetails };
       }
       this.markPendingExternalTerminalDone(sessionId, state);
       this.emit(sessionId);
@@ -11445,7 +11450,7 @@ export class AgentInputCoordinator {
         state.errorPersistBinding?.message !== state.error),
     );
     if (boundPersistId) {
-      state.errorPersistBinding = { message: state.error!, persistId: persistId! };
+      state.errorPersistBinding = { message: state.error!, persistId: persistId!, modelFallbackDetails };
     }
     if (!cancelledPrepared && (hadPendingTakeover || surfacedMessage || boundPersistId)) this.emit(sessionId);
   }

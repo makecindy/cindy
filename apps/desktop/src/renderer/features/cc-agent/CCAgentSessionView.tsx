@@ -1986,6 +1986,7 @@ function CCAgentSessionContent({
     errorCanContinue,
     errorInstanceId,
     errorPersistId,
+    modelFallbackDetails,
     liveErrorPersistedRow,
     disposedErrorPersistId,
     credentialSwitchWait,
@@ -7050,6 +7051,7 @@ function CCAgentSessionContent({
                   reconnectHandoff={errorTailMsg?.reconnectHandoff}
                   toolLoop={errorTailMsg?.toolLoop}
                   outputLimit={errorTailMsg?.outputLimit}
+                  modelFallbackDetails={errorTailMsg?.modelFallbackDetails}
                   actionRequired={errorTailMsg?.actionRequired}
                   onContinue={handleErrorTailContinue}
                   onCompactAndRecover={handleTailCompactAndRecover}
@@ -7134,6 +7136,7 @@ function CCAgentSessionContent({
                 reconnectHandoff={reconnectHandoff}
                 toolLoop={toolLoop}
                 outputLimit={outputLimit}
+                modelFallbackDetails={modelFallbackDetails}
                 actionRequired={actionRequired}
                 isRecoverable={errorIsRecoverable}
                 retryText={errorRetryText}

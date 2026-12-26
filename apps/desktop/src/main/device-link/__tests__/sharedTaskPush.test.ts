@@ -444,6 +444,95 @@ describe('shared task guests never see the owner private message sources', () =>
     expect(results.get('r2').result[0].agentMeta.origin).toEqual(privateOrigin);
     expect(results.get('r3').result.pendingQueue[0].origin).toEqual({ kind: 'session', senderSessionId: '', displayText: 'please review' });
   });
+
+  const fallbackDetails = '1. owner-primary-provider (HTTP 403)\n2. owner-backup-provider (HTTP 429)';
+  const errorContent = {
+    message: 'Rate limit exceeded',
+    errorPersistId: 'err-1',
+    modelFallbackDetails: fallbackDetails,
+  };
+
+  it('redacts modelFallbackDetails from error history rows with object content for guests only', () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const row = { clientId: 'e-obj', sessionId: 'task-a', role: 'error', content: errorContent };
+    __testing.sendInvokeResultSafe(transport as never, guestA, 'g-obj', { ok: true, result: [row] }, 'local-db:messages:list', ['task-a']);
+    __testing.sendInvokeResultSafe(transport as never, 'own-task', 'o-obj', { ok: true, result: [row] }, 'local-db:messages:list', ['task-a']);
+    const results = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+    expect(results.get('g-obj').result[0].content).toEqual({ message: 'Rate limit exceeded', errorPersistId: 'err-1' });
+    expect(JSON.stringify(results.get('g-obj'))).not.toMatch(/modelFallbackDetails|owner-primary-provider|owner-backup-provider/);
+    expect(results.get('o-obj').result[0].content).toEqual(errorContent);
+  });
+
+  it('redacts modelFallbackDetails from error history rows with JSON string content for guests only', () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    const serialized = JSON.stringify(errorContent);
+    const row = { clientId: 'e-str', sessionId: 'task-a', role: 'error', content: serialized };
+    __testing.sendInvokeResultSafe(transport as never, guestA, 'g-str', { ok: true, result: [row] }, 'local-db:messages:list', ['task-a']);
+    __testing.sendInvokeResultSafe(transport as never, 'own-task', 'o-str', { ok: true, result: [row] }, 'local-db:messages:list', ['task-a']);
+    const results = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+    expect(typeof results.get('g-str').result[0].content).toBe('string');
+    expect(JSON.parse(results.get('g-str').result[0].content)).toEqual({ message: 'Rate limit exceeded', errorPersistId: 'err-1' });
+    expect(JSON.stringify(results.get('g-str'))).not.toMatch(/modelFallbackDetails|owner-primary-provider|owner-backup-provider/);
+    expect(results.get('o-str').result[0].content).toBe(serialized);
+  });
+
+  it('redacts modelFallbackDetails from new error message pushes for guests only', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+    const errorRow = { clientId: 'e-push', sessionId: 'task-a', role: 'error', content: errorContent };
+    __testing.forwardPush('local-db:messages:created', { sessionId: 'task-a', message: errorRow });
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = new Map(transport.sendPush.mock.calls.map((call) => [call[0], call[2]]));
+    expect(sent.get(guestA).message.content).toEqual({ message: 'Rate limit exceeded', errorPersistId: 'err-1' });
+    expect(JSON.stringify(sent.get(guestA))).not.toMatch(/modelFallbackDetails|owner-primary-provider|owner-backup-provider/);
+    expect(sent.get('own-task').message.content).toEqual(errorContent);
+  });
+
+  it('redacts modelFallbackDetails from live input projections (push and read) for guests only', async () => {
+    const transport = client();
+    __testing.setActiveClient(transport as never);
+    subscriptions.subscribe(guestA, ['session:task-a']);
+    subscriptions.subscribe('own-task', ['session:task-a']);
+    const projection = {
+      sessionId: 'task-a',
+      error: 'Rate limit exceeded',
+      errorPersistId: 'err-1',
+      modelFallbackDetails: fallbackDetails,
+      pendingQueue: [],
+    };
+    __testing.forwardPush('maker:input:projection', projection);
+    await vi.advanceTimersByTimeAsync(300);
+    const sent = new Map(transport.sendPush.mock.calls.map((call) => [call[0], call[2]]));
+    expect(sent.get(guestA)).toEqual({ sessionId: 'task-a', error: 'Rate limit exceeded', errorPersistId: 'err-1', pendingQueue: [] });
+    expect(JSON.stringify(sent.get(guestA))).not.toMatch(/modelFallbackDetails|owner-primary-provider|owner-backup-provider/);
+    expect(sent.get('own-task')).toEqual(projection);
+
+    __testing.sendInvokeResultSafe(transport as never, guestA, 'g-proj', { ok: true, result: projection }, 'maker:input:get-projection', ['task-a']);
+    __testing.sendInvokeResultSafe(transport as never, 'own-task', 'o-proj', { ok: true, result: projection }, 'maker:input:get-projection', ['task-a']);
+    const results = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+    expect(results.get('g-proj').result).toEqual({ sessionId: 'task-a', error: 'Rate limit exceeded', errorPersistId: 'err-1', pendingQueue: [] });
+    expect(results.get('o-proj').result).toEqual(projection);
+  });
+
+  it.each(['enqueue', 'steer', 'stop', 'resume', 'remove', 'update-text', 'update-content', 'set-expanded', 'set-edit-lock'])(
+    'redacts modelFallbackDetails from the projection answered by maker:input:%s for guests only',
+    (action) => {
+      const transport = client();
+      __testing.setActiveClient(transport as never);
+      const visible = { sessionId: 'task-a', error: 'Rate limit exceeded', accepted: true, pendingQueue: [] };
+      const projection = { ...visible, modelFallbackDetails: fallbackDetails };
+      const channel = `maker:input:${action}`;
+      __testing.sendInvokeResultSafe(transport as never, guestA, 'g-act', { ok: true, result: projection }, channel, ['task-a']);
+      __testing.sendInvokeResultSafe(transport as never, 'own-task', 'o-act', { ok: true, result: projection }, channel, ['task-a']);
+      const results = new Map(transport.sendInvokeResult.mock.calls.map((call) => [call[1], call[2]]));
+      expect(results.get('g-act').result).toEqual(visible);
+      expect(results.get('o-act').result).toEqual(projection);
+    },
+  );
 });
 
 describe('shared task MCP App data stays at the owner boundary', () => {

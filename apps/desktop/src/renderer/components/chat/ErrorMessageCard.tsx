@@ -58,6 +58,7 @@ export function ErrorMessageCard({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  modelFallbackDetails,
   actionRequired,
   sessionSource,
   canConfigureAutoReview = false,
@@ -81,6 +82,7 @@ export function ErrorMessageCard({
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  modelFallbackDetails?: string;
   actionRequired?: AcpActionRequiredDetails;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
@@ -313,7 +315,7 @@ export function ErrorMessageCard({
       description={isAttachmentAccessDenied ? t('chat.errorBanner.attachmentAccessDeniedRecovery')
         : kind === 'reply-error' && !pluginManagedSignIn && renderProviderErrorExplanation(message, text, t)}
       explain={resolvedExplain}
-      details={showRawToggle ? message : undefined}
+      details={showRawToggle ? modelFallbackDetails ?? message : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
       ) : kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
@@ -333,7 +335,7 @@ export function ErrorMessageCard({
         </Button>
       ) : canConfigureAutoReview && parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
         ? <AutoReviewRecoveryActions /> : undefined}
-      onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: message, reason }) : undefined}
+      onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: modelFallbackDetails ?? message, reason }) : undefined}
       data-testid="error-message-card"
     />
   );

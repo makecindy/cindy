@@ -116,6 +116,7 @@ interface ErrorBannerProps {
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
+  modelFallbackDetails?: string;
   retryText?: string | null;
   onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
   getRecoveryClientId?: () => string | null;
@@ -182,6 +183,7 @@ export function ErrorBanner({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  modelFallbackDetails,
   retryText,
   onRetry,
   getRecoveryClientId,
@@ -1126,10 +1128,14 @@ export function ErrorBanner({
                 : !pluginManagedSignIn && renderProviderErrorExplanation(error, displayError, t)
       }
       explain={!isAttachmentAccessDenied ? explain : undefined}
-      details={!isAttachmentSourceUnavailable && !pluginManagedSignIn && canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined}
+      details={
+        isAttachmentSourceUnavailable || pluginManagedSignIn
+          ? undefined
+          : modelFallbackDetails ?? (canShowErrorDetails && preconditionMessage !== displayError ? preconditionMessage ?? error : undefined)
+      }
       onDiagnose={
         onDiagnose && !pluginManagedSignIn
-          ? () => onDiagnose({ message: displayError, details: error, reason: errorReason })
+          ? () => onDiagnose({ message: displayError, details: modelFallbackDetails ?? error, reason: errorReason })
           : undefined
       }
       onDismiss={onCancel}

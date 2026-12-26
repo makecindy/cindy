@@ -219,6 +219,7 @@ import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { memberWriter, type MemberAccess } from './memberWriteFence.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
+  omitModelFallbackDetailsForSharedGuest,
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
   redactNavRailEntryForSharedGuest,
@@ -5532,6 +5533,10 @@ function sanitizeMessageInvokeResult(
   }
   if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
     const projection = redactInputProjectionForSharedGuest(result.result);
+    return projection === result.result ? result : { ok: true, result: projection };
+  }
+  if (sharedTaskGuest && result.ok && channel?.startsWith('maker:input:')) {
+    const projection = omitModelFallbackDetailsForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
   if (sharedTaskGuest && result.ok && channel === 'local-db:messages:nav-index') {
