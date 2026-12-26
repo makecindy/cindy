@@ -2,6 +2,11 @@ import path from 'node:path';
 import fsp from 'node:fs/promises';
 
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import {
+  copyLegacyDialogueDir,
+  moveLegacyDialogueDir,
+  removeAbandonedDialogueCopies,
+} from './legacyDialogueCopy.js';
 
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -104,14 +109,10 @@ export async function sweepLegacyDialogueWorkingDirs(
       try {
         await fsp.access(p);
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        return code !== 'ENOENT' && code !== 'ENOTDIR';
       }
-    });
-  const copyDir =
-    deps.copyDir ??
-    (async (src: string, dest: string) => {
-      await fsp.cp(src, dest, { recursive: true, force: false, errorOnExist: false });
     });
   const rewriteRow = async (row: LegacySessionRow, healedDir: string): Promise<number> => {
     try {
@@ -137,7 +138,8 @@ export async function sweepLegacyDialogueWorkingDirs(
   ].filter((root, index, roots) => root !== currentRoot && roots.indexOf(root) === index);
   let scanned = 0;
   let rewritten = 0;
-  const needsCopy: Array<{ row: LegacySessionRow; healedDir: string }> = [];
+  let deferred = 0;
+  const needsCopy = new Map<string, { healedDir: string; rows: LegacySessionRow[] }>();
   for (const legacyRoot of legacyRoots) {
     const legacyRootStored = normalizeWorkingDirForStorage(legacyRoot);
     if (!legacyRootStored) continue;
@@ -154,8 +156,11 @@ export async function sweepLegacyDialogueWorkingDirs(
         path.join(currentRoot, match.dayKey, match.sessionIdSegment),
       );
       if (!healedDir) continue;
-      if (!(await pathExists(healedDir)) && (await pathExists(row.working_dir))) {
-        needsCopy.push({ row, healedDir });
+      if (await pathExists(row.working_dir)) {
+        const pending = needsCopy.get(row.working_dir);
+        if (pending) pending.rows.push(row);
+        else needsCopy.set(row.working_dir, { healedDir, rows: [row] });
+        deferred += 1;
         continue;
       }
       rewritten += await rewriteRow(row, healedDir);
@@ -164,36 +169,51 @@ export async function sweepLegacyDialogueWorkingDirs(
   const background = (async () => {
     let copied = 0;
     let bgRewritten = 0;
-    for (const { row, healedDir } of needsCopy) {
+    await removeAbandonedDialogueCopies(currentRoot).catch(() => undefined);
+    for (const [workingDir, { healedDir, rows }] of needsCopy) {
       try {
-        await copyDir(row.working_dir, healedDir);
-        copied += 1;
+        const outcome = await moveLegacyDialogueDir(workingDir, healedDir, {
+          stagingParent: currentRoot,
+          copyDir: deps.copyDir ?? copyLegacyDialogueDir,
+          isTargetInUse: async () => (await deps.db.query(
+            'SELECT id FROM sessions WHERE working_dir = ? LIMIT 1',
+            [healedDir],
+          )).length > 0,
+        });
+        if (outcome === 'kept') {
+          deps.log.warn('dialogue workdir sweep: target has different content, keep legacy path', {
+            sessionIds: rows.map((row) => row.id),
+            workingDir,
+          });
+          continue;
+        }
+        if (outcome === 'copied') copied += 1;
       } catch (err) {
-        deps.log.warn('dialogue workdir sweep: content copy failed, skip row this round', {
-          sessionId: row.id,
-          workingDir: row.working_dir,
+        deps.log.warn('dialogue workdir sweep: content copy failed, skip rows this round', {
+          sessionIds: rows.map((row) => row.id),
+          workingDir,
           error: err instanceof Error ? err.message : String(err),
         });
         continue;
       }
-      bgRewritten += await rewriteRow(row, healedDir);
+      for (const row of rows) bgRewritten += await rewriteRow(row, healedDir);
     }
     if (copied > 0 || bgRewritten > 0) {
       deps.log.info('dialogue workdir sweep: background content moves completed', {
-        deferred: needsCopy.length,
+        deferred,
         copied,
         rewritten: bgRewritten,
       });
     }
     return { copied, rewritten: bgRewritten };
   })();
-  if (rewritten > 0 || needsCopy.length > 0) {
+  if (rewritten > 0 || deferred > 0) {
     deps.log.info('dialogue workdir sweep: legacy paths processed', {
       scanned,
       rewritten,
-      deferred: needsCopy.length,
+      deferred,
       legacyRoots,
     });
   }
-  return { scanned, rewritten, deferred: needsCopy.length, background };
+  return { scanned, rewritten, deferred, background };
 }
