@@ -1,3 +1,4 @@
+import { autoCreationStore } from '../maker-host/autoCreationSettingsCore.js';
 import { desktopCatalogContext } from '../model-groups/catalogDesktop.js';
 import { describeModelCatalog } from '../model-groups/modelCatalog.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
@@ -297,10 +298,12 @@ function getDesktopSendToSessionCreateDeduplicator() {
 }
 
 let desktopSendToSessionCreateBreaker: ReturnType<typeof createSendToSessionCreateBreaker> | null = null;
-function getDesktopSendToSessionCreateBreaker() {
+export function getDesktopSendToSessionCreateBreaker() {
   if (!desktopSendToSessionCreateBreaker) {
     const breakerLogger = createLogger('mcp/cindy_helper:create-breaker');
     desktopSendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+      getHostDailyLimit: () => autoCreationStore.read().hostDaily,
+      getLocalSessionDailyLimit: () => autoCreationStore.read().daily,
       getScopeKey: () => activeOwnerScopeKey(),
       listActiveSessionIds: () => listActiveHandoffSessionIds(),
       readDelegationDepth: (sessionId, maxHops) => {

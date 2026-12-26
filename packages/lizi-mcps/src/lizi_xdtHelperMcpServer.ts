@@ -894,7 +894,7 @@ function createXdtHelperCore(
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
     registerGetTaskDigestTool(registry, historyDeps);
-    registerListDispatchedTasksTool(registry, historyDeps);
+    registerListDispatchedTasksTool(registry, { ...historyDeps, breaker: deps.sendToSessionCreateBreaker });
   }
   if (deps.sessionQueue) {
     const readRuntime = deps.sessionControl?.getSessionRuntime;

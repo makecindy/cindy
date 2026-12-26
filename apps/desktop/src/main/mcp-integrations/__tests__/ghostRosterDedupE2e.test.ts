@@ -84,6 +84,7 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
     authorizedSessionPathStillBound: actual.authorizedSessionPathStillBound,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
     createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS: actual.DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn(() => []),
   };

@@ -22,6 +22,7 @@ export default {
   },
   cases: {
     'model-tokens': { about: 'One analytics switch controls activity and model totals', data: {tab: 'about', cloud: true, modelTokens: true} },
+    'automatic-creation': { about: 'Find both automatic creation limits and inspect usage without a caller', data: { tab: 'general' } },
     'archive-search': { about: 'Searching for auto archive or idle days opens the inline controls inside Storage', data: { tab: 'general', archiveEnabled: true } },
     'archive-legacy': { about: 'The previous Task management link opens Storage and highlights auto archive', data: { tab: 'storage', routeTab: 'task-management' } },
     'visibility-desktop-commit': { about: 'Desktop visibility previews during a real pointer drag and commits once', data: { tab: 'appearance', previewBackground: 'none', visibility: 0.4 } },
@@ -332,6 +333,23 @@ export default {
         assert.equal(opacity, 1, `${tab} must paint at full opacity on its first frame`);
         await ui.capture(`${tab}-first-frame`);
       }
+      return;
+    }
+    if (ui.case === 'automatic-creation') {
+      const search = page.getByRole('combobox', { name: await ui.t('settings.search.ariaLabel') });
+      await search.fill(await ui.t('settings.autoCreation.hostLabel'));
+      await page.locator('[id="settings-search-result-general.autoCreationHost"]').waitFor();
+      await search.fill('send_to_session');
+      await page.locator('[id="settings-search-result-general.autoCreation"]').click();
+      const section = panel.locator('#settings-auto-creation');
+      const limits = section.getByRole('spinbutton');
+      assert.equal(await limits.first().inputValue(), '80');
+      assert.equal(await limits.last().inputValue(), '160');
+      await section.getByText(await ui.t('settings.autoCreation.usage')).click();
+      await section.getByText(await ui.t('settings.autoCreation.empty')).waitFor();
+      assert.equal(await section.getByRole('table').count(), 1);
+      await section.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await ui.capture('automatic-creation');
       return;
     }
     if (ui.case === 'archive-search') {

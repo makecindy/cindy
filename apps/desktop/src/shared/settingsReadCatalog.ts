@@ -334,6 +334,7 @@ export const SETTINGS_READ_EXTERNAL_CATALOG = [
   { id: 'general.newChatDefaultPermission', tab: 'general', control: 'NewChatDefaultPermissionSection', kind: 'external', entry: 'newTask' },
   { id: 'general.defaultNewTaskWorkingDir', tab: 'general', control: 'DefaultNewTaskWorkingDirSection', kind: 'external', entry: 'newTask' },
   { id: 'general.taskEditor', tab: 'general', control: 'TaskEditorSection', kind: 'external', entry: 'taskEditor' },
+  { id: 'general.autoCreation', tab: 'general', control: 'AutoCreationSection', kind: 'external', entry: 'autoCreation' },
   { id: 'general.setupMigration', tab: 'general', control: 'SetupMigrationSection', kind: 'action', entry: 'setupMigration' },
   { id: 'general.firstRunGuide', tab: 'general', control: 'FirstRunGuideSection', kind: 'action', entry: 'help' },
   { id: 'billing.account', tab: 'billing', control: 'BillingSettingsSection', kind: 'external', entry: 'billing' },

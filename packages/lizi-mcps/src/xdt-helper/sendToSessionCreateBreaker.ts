@@ -87,6 +87,8 @@ export interface SendToSessionCreateBreakerLimits {
 }
 
 export interface SendToSessionCreateBreakerOptions {
+  getHostDailyLimit?: () => number;
+  getLocalSessionDailyLimit?: () => number | null;
   getScopeKey?: () => string | null | undefined;
   listActiveSessionIds?: () => Iterable<string>;
   readDelegationDepth?: (sessionId: string, maxHops: number) => Promise<number>;
@@ -109,7 +111,18 @@ export interface SendToSessionCreateBreakerRunInput<TResult extends { ok: boolea
   rejectedResult: (rejection: SendToSessionCreateBreakerRejection) => TResult;
 }
 
+export interface CreationWindow {
+  windowMs: number;
+  current: number;
+  inFlight: number;
+  limit: number | null;
+  remaining: number | null;
+  nextAt: number | null;
+}
+
 export interface SendToSessionCreateBreaker {
+  snapshot(sessionId?: string): { caller: CreationWindow[] | null; host: CreationWindow[] };
+  recentCallers(): string[];
   run<TResult extends { ok: boolean }>(
     input: SendToSessionCreateBreakerRunInput<TResult>,
   ): Promise<TResult>;
@@ -137,7 +150,6 @@ export const DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS = {
 interface CallerBucket {
   timestamps: number[];
   inFlight: number;
-  lastTouchedAt: number;
 }
 
 interface ScopeState {
@@ -190,19 +202,15 @@ function pruneTimestamps(timestamps: number[], cutoff: number): void {
   }
 }
 
-function countWindowEvents(
-  timestamps: readonly number[],
-  windowStart: number,
-): { count: number; oldestAt: number | null } {
+function readWindow(
+  timestamps: readonly number[], inFlight: number, windowMs: number, limit: number | null, now: number,
+): CreationWindow {
   let first = 0;
-  while (first < timestamps.length && timestamps[first]! <= windowStart) {
-    first += 1;
-  }
-  const count = timestamps.length - first;
-  return {
-    count,
-    oldestAt: count > 0 ? timestamps[first]! : null,
-  };
+  while (first < timestamps.length && timestamps[first]! <= now - windowMs) first++;
+  const current = timestamps.length - first + inFlight;
+  const remaining = limit === null ? null : Math.max(0, limit - current);
+  const release = limit === null ? undefined : timestamps[first + Math.max(0, current - limit)];
+  return { windowMs, current, inFlight, limit, remaining, nextAt: release === undefined ? null : release + windowMs };
 }
 
 function formatRetryHint(retryAfterSeconds: number | undefined): string {
@@ -381,7 +389,7 @@ export function createSendToSessionCreateBreaker(
   ): CallerBucket => {
     let bucket = scope.callers.get(callerKey);
     if (!bucket) {
-      bucket = { timestamps: [], inFlight: 0, lastTouchedAt: currentTime };
+      bucket = { timestamps: [], inFlight: 0 };
       scope.callers.set(callerKey, bucket);
       if (scope.callers.size > maxTrackedCallers) {
         for (const [key, entry] of scope.callers) {
@@ -391,22 +399,7 @@ export function createSendToSessionCreateBreaker(
             scope.callers.delete(key);
           }
         }
-        while (scope.callers.size > maxTrackedCallers) {
-          let oldestKey: string | undefined;
-          let oldestTime = Infinity;
-          for (const [key, entry] of scope.callers) {
-            if (key === callerKey || entry.inFlight > 0) continue;
-            if (entry.lastTouchedAt < oldestTime) {
-              oldestTime = entry.lastTouchedAt;
-              oldestKey = key;
-            }
-          }
-          if (oldestKey === undefined) break;
-          scope.callers.delete(oldestKey);
-        }
       }
-    } else {
-      bucket.lastTouchedAt = currentTime;
     }
     return bucket;
   };
@@ -462,24 +455,37 @@ export function createSendToSessionCreateBreaker(
     };
   };
 
-  const checkWindow = (
-    timestamps: readonly number[],
-    inFlight: number,
-    windowMs: number,
-    limit: number,
-    currentTime: number,
-  ): { current: number; retryAfterSeconds: number } | null => {
-    const { count, oldestAt } = countWindowEvents(timestamps, currentTime - windowMs);
-    const current = count + inFlight;
-    if (current < limit) return null;
-    const retryAfterSeconds =
-      count >= limit && oldestAt !== null
-        ? Math.max(1, Math.ceil((oldestAt + windowMs - currentTime) / 1000))
-        : IN_FLIGHT_RETRY_HINT_SECONDS;
-    return { current, retryAfterSeconds };
+  const localDaily = () => options.getLocalSessionDailyLimit ? options.getLocalSessionDailyLimit() : callerDailyLimit;
+  const windows = (scope: ScopeState | undefined, caller: CallerBucket | undefined, daily: number | null, time: number) => {
+    const session = (duration: number, limit: number | null) =>
+      readWindow(caller?.timestamps ?? [], caller?.inFlight ?? 0, duration, limit, time);
+    const host = (duration: number, limit: number) =>
+      readWindow(scope?.hostTimestamps ?? [], scope?.inFlightAll ?? 0, duration, limit, time);
+    return {
+      caller_burst_limit: session(callerBurstWindowMs, callerBurstLimit),
+      host_burst_limit: host(hostBurstWindowMs, hostBurstLimit),
+      caller_hourly_limit: session(callerHourlyWindowMs, callerHourlyLimit),
+      host_hourly_limit: host(hostHourlyWindowMs, hostHourlyLimit),
+      caller_daily_limit: session(callerDailyWindowMs, daily),
+      host_daily_limit: host(hostDailyWindowMs, options.getHostDailyLimit?.() ?? hostDailyLimit),
+    };
   };
 
   return {
+    recentCallers() {
+      const scope = scopes.get(options.getScopeKey?.() ?? '');
+      const start = now() - maxCallerWindowMs;
+      return Array.from(scope?.callers ?? []).flatMap(([key, bucket]) =>
+        key.startsWith('session:') && (bucket.inFlight || bucket.timestamps.some(t => t > start)) ? [key.slice(8)] : []);
+    },
+    snapshot(sessionId) {
+      const scope = scopes.get(options.getScopeKey?.() ?? '');
+      const w = windows(scope, scope?.callers.get(`session:${sessionId}`), localDaily(), now());
+      return {
+        caller: sessionId ? [w.caller_burst_limit, w.caller_hourly_limit, w.caller_daily_limit] : null,
+        host: [w.host_burst_limit, w.host_hourly_limit, w.host_daily_limit],
+      };
+    },
     async run<TResult extends { ok: boolean }>(
       input: SendToSessionCreateBreakerRunInput<TResult>,
     ): Promise<TResult> {
@@ -549,79 +555,18 @@ export function createSendToSessionCreateBreaker(
         }
       }
 
-      const windowChecks: Array<{
-        reason: SendToSessionCreateBreakerReason;
-        timestamps: readonly number[];
-        inFlight: number;
-        windowMs: number;
-        limit: number;
-      }> = [
-        {
-          reason: 'caller_burst_limit',
-          timestamps: caller.timestamps,
-          inFlight: caller.inFlight,
-          windowMs: callerBurstWindowMs,
-          limit: callerBurstLimit,
-        },
-        {
-          reason: 'host_burst_limit',
-          timestamps: scope.hostTimestamps,
-          inFlight: scope.inFlightAll,
-          windowMs: hostBurstWindowMs,
-          limit: hostBurstLimit,
-        },
-        {
-          reason: 'caller_hourly_limit',
-          timestamps: caller.timestamps,
-          inFlight: caller.inFlight,
-          windowMs: callerHourlyWindowMs,
-          limit: callerHourlyLimit,
-        },
-        {
-          reason: 'host_hourly_limit',
-          timestamps: scope.hostTimestamps,
-          inFlight: scope.inFlightAll,
-          windowMs: hostHourlyWindowMs,
-          limit: hostHourlyLimit,
-        },
-        {
-          reason: 'caller_daily_limit',
-          timestamps: caller.timestamps,
-          inFlight: caller.inFlight,
-          windowMs: callerDailyWindowMs,
-          limit: callerDailyLimit,
-        },
-        {
-          reason: 'host_daily_limit',
-          timestamps: scope.hostTimestamps,
-          inFlight: scope.inFlightAll,
-          windowMs: hostDailyWindowMs,
-          limit: hostDailyLimit,
-        },
-      ];
-
-      for (const check of windowChecks) {
-        const hit = checkWindow(
-          check.timestamps,
-          check.inFlight,
-          check.windowMs,
-          check.limit,
-          currentTime,
-        );
-        if (hit) {
-          return input.rejectedResult(
-            buildRejection(
-              scopeKey,
-              input.callerKey,
-              input.isLocalTarget,
-              check.reason,
-              hit.current,
-              check.limit,
-              currentTime,
-              hit.retryAfterSeconds,
-            ),
-          );
-        }
+      const checks = windows(scope, caller, input.isLocalTarget && input.callerSessionId ? localDaily() : callerDailyLimit, currentTime);
+      for (const reason of Object.keys(checks) as Array<keyof typeof checks>) {
+        const hit = checks[reason];
+        if (hit.limit === null || hit.remaining !== 0) continue;
+        const retry = hit.current - hit.inFlight < hit.limit || hit.nextAt === null
+          ? IN_FLIGHT_RETRY_HINT_SECONDS : Math.ceil((hit.nextAt - currentTime) / 1000);
+        const rejection = buildRejection(scopeKey, input.callerKey, input.isLocalTarget, reason,
+          hit.current, hit.limit, currentTime, retry);
+        const estimate = hit.inFlight || hit.nextAt === null
+          ? '有在途请求，恢复时间为估计值，请在请求结束后查看余量。'
+          : '该窗口预计于 ' + new Date(hit.nextAt).toISOString() + ' 恢复名额。';
+        return input.rejectedResult({ ...rejection, message: rejection.message + estimate });
       }
 
       const reservedGeneration = generation;
@@ -640,7 +585,6 @@ export function createSendToSessionCreateBreaker(
           if (reservation?.sessionId !== null && (countsTowardQuota || reservation?.sessionId !== undefined)) {
             const recordedAt = now();
             caller.timestamps.push(recordedAt);
-            caller.lastTouchedAt = recordedAt;
             scope.hostTimestamps.push(recordedAt);
             scope.lastTouchedAt = recordedAt;
           }

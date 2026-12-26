@@ -88,6 +88,7 @@ const DESCRIPTION = [
 ].join('\n');
 
 export interface ListDispatchedTasksToolDeps {
+  breaker?: import('./sendToSessionCreateBreaker.js').SendToSessionCreateBreaker;
   history: XdtHelperHistoryDeps;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
 }
@@ -103,6 +104,7 @@ export function registerListDispatchedTasksTool(
     category: 'history',
     description: DESCRIPTION,
     inputShape: {
+      include_quota: z.boolean().optional().describe('附上本任务及本机同账号的自动新建余量。nextAt 为预计恢复时间（毫秒时间戳），在途时仅供估计，limit 为 null 表示该项关闭。'),
       include_archived: z.boolean().optional().describe('包含已归档的派出任务，默认 false'),
       active_within_minutes: z
         .number()
@@ -118,7 +120,7 @@ export function registerListDispatchedTasksTool(
         .optional()
         .describe('上一页返回的 next_cursor，用于继续查看更早的派出任务'),
     },
-    handler: async ({ include_archived, active_within_minutes, cursor }) => {
+    handler: async ({ include_quota, include_archived, active_within_minutes, cursor }) => {
       const callerContext = deps.getSessionContext?.();
       const callerSessionId = callerContext?.sessionId;
       if (!callerSessionId && callerContext?.hostCaller?.kind === 'plugin') {
@@ -131,8 +133,10 @@ export function registerListDispatchedTasksTool(
       }
       const scope = await resolveHistoryScope(deps.history, deps.getSessionContext, null);
       if (!scope.ok) return errorPayload(scope.errorCode, scope.message);
+      const quota = include_quota && deps.breaker ? { creation_quota: deps.breaker.snapshot(callerSessionId) } : {};
       if (scope.sessionIds !== null && scope.sessionIds.length === 0) {
         return okPayload({
+          ...quota,
           total: 0,
           tasks: [],
           scope_note: '只列本机任务；在其他电脑上新建的派出任务没有列出。',
@@ -165,6 +169,7 @@ export function registerListDispatchedTasksTool(
           ? encodeCursor({ createdAt: lastVisible.activity_at_ms, id: lastVisible.session_id })
           : undefined;
       return okPayload({
+        ...quota,
         total,
         tasks: bounded.tasks,
         ...(hasMore

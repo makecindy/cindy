@@ -74,6 +74,7 @@ import { GitSafetySection } from './GitSafetySection';
 import { HelpAssistantPanel } from './HelpAssistantPanel';
 import { NewChatDefaultPermissionSection } from './NewChatDefaultPermissionSection';
 import { AgentResourceSection } from './AgentResourceSection';
+import { AutoCreationSection } from './AutoCreationSection';
 import { CollaborationSection } from './CollaborationSection';
 import { FirstRunGuideSection } from './FirstRunGuideSection';
 import { SetupMigrationSection } from './SetupMigrationSection';
@@ -703,6 +704,10 @@ function SettingsViewContent() {
                   aria-label={t(generalSettings.collaboration.titleKey)}
                 >
                   <CollaborationSection />
+                </section>
+
+                <section id={generalSettings.autoCreation.targetId} aria-label={t(generalSettings.autoCreation.titleKey)}>
+                  <AutoCreationSection />
                 </section>
 
                 <section id={generalSettings.newChatPermission.targetId}

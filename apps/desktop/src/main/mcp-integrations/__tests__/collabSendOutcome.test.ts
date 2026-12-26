@@ -88,6 +88,7 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
     createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS: actual.DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS,
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
