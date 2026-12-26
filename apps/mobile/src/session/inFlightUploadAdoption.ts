@@ -25,10 +25,11 @@ export function outboxUploadAdoptionPrefix(
 }
 
 export function outboxUploadAdoptionKey(
-  record: Pick<DurableOutboxRecord, 'accountId' | 'deviceId' | 'item'>,
+  record: Pick<DurableOutboxRecord, 'accountId' | 'deviceId' | 'item' | 'uploads'>,
   slot: number,
 ): string {
-  return JSON.stringify([record.accountId, record.deviceId, record.item.sessionId, record.item.clientId, slot]);
+  const retainedFile = record.uploads.find(upload => upload.slot === slot)?.fileName;
+  return JSON.stringify([record.accountId, record.deviceId, record.item.sessionId, record.item.clientId, slot, retainedFile]);
 }
 
 export function registerAdoptedInFlightUpload(
