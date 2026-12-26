@@ -852,6 +852,7 @@ export interface AskUserDraft {
 }
 
 export interface PendingPlanReview {
+  submitting?: boolean;
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -2360,6 +2361,7 @@ function unmarkRemoteOptimisticLocallyRemoved(sessionId: string, clientId: strin
 export type MessageDeliveryMode = 'queue' | 'steer';
 
 export interface AgentSwitchIntentRecord {
+  withdrawalToken?: string;
   preparation?: 'preparing' | 'failed';
   preparationError?: string;
   target: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -17811,6 +17813,12 @@ function hasPendingAskQuestion(state: SessionChatState | undefined, requestId: s
     state.protectedAskUser?.pending.requestId === requestId;
 }
 
+function setPlanReviewSubmitting(sessionId: string, requestId: string, submitting: boolean): void {
+  if (sessions.get(sessionId)?.pendingPlanReview?.requestId !== requestId) return;
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, submitting } } : s);
+}
+
 function submitQuestionDecision(
   sessionId: string,
   requestId: string,
@@ -17823,6 +17831,7 @@ function submitQuestionDecision(
   const key = questionDecisionInFlightKey(sessionId, requestId);
   if (questionDecisionsInFlight.has(key)) return;
   questionDecisionsInFlight.add(key);
+  setPlanReviewSubmitting(sessionId, requestId, true);
   const owner = getDataOwnerGeneration();
   const epoch = _messagesEpoch.get(sessionId) ?? 0;
   const authority = _inputProjectionAuthorityEpoch.get(sessionId) ?? 0;
@@ -17907,6 +17916,7 @@ function submitQuestionDecision(
     } finally {
       if (timer) clearTimeout(timer);
       questionDecisionsInFlight.delete(key);
+      setPlanReviewSubmitting(sessionId, requestId, false);
       if (isSameSession()) onSettled?.();
     }
   })();
@@ -19204,6 +19214,7 @@ function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | n
       : undefined;
   return {
     target: item.targetAgentKind,
+    ...(typeof item.withdrawalToken === 'string' ? { withdrawalToken: item.withdrawalToken } : {}),
     ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
     ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     model: item.model,
@@ -19228,7 +19239,8 @@ function agentSwitchIntentEquals(
     a.fastMode === b.fastMode &&
     a.agentDeviceId === b.agentDeviceId &&
     a.preparation === b.preparation &&
-    a.preparationError === b.preparationError
+    a.preparationError === b.preparationError &&
+    a.withdrawalToken === b.withdrawalToken
   );
 }
 
