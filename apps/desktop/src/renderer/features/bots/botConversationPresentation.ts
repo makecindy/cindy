@@ -1,4 +1,4 @@
-import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow, isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
@@ -298,6 +298,7 @@ export function tailReplyClientIds(messages: readonly ChatMessage[]): ReadonlySe
   let superseded = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
+    if (isSubagentInternalMessage(message)) continue;
     const hiddenBefore = message.hiddenThinkingBefore === true;
     const hiddenAfter = message.hiddenThinkingAfter === true;
     if (message.role === 'user') {
@@ -502,6 +503,7 @@ export function buddyLetterReplyTargets(
   const targets = new Map<string, BuddyLetterReplyTarget>();
   let turnOpener: ChatMessage | null = null;
   for (const message of ordered) {
+    if (isSubagentInternalMessage(message)) continue;
     if (startsNewTurn(message)) {
       turnOpener = message;
       continue;

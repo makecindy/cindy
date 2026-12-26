@@ -1310,6 +1310,43 @@ describe('buddy letter reply capsule targets', () => {
     expect(renamed.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Renamed task' });
   });
 
+  it('ignores subagent inputs when tracking the top-level letter turn opener', () => {
+    const messages = [
+      letter('letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      reply('subagent-answer', 'letter-1', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      reply('answer', 'letter-1'),
+    ];
+    const targets = buddyLetterReplyTargets(messages);
+    expect([...targets.keys()]).toEqual(['answer']);
+    expect(targets.get('answer')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+  });
+
+  it('keeps an existing capsule when loaded subagent details add a subagent input', () => {
+    const messages = [
+      letter('letter-1'),
+      reply('answer', 'letter-1'),
+    ];
+    const previous = buddyLetterReplyTargets(messages);
+    expect(previous.has('answer')).toBe(true);
+    const details = [
+      letter('letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+    ];
+    const targets = buddyLetterReplyTargets(messages, details, previous);
+    expect([...targets.keys()]).toEqual(['answer']);
+    expect(targets.get('answer')).toBe(previous.get('answer'));
+  });
+
+  it('ignores subagent internal rows when marking tail replies', () => {
+    const messages: ChatMessage[] = [
+      reply('early', 'letter-1'),
+      raw('subagent-input', 'user', { parentToolUseId: 'toolu_01J00000000000000000000000' }),
+      raw('late-tool', 'tool_use', { toolUseId: 'toolu_01J00000000000000000000000' }),
+    ];
+    expect(tailReplyClientIds(messages).size).toBe(0);
+  });
+
   it('does not mark replies that still need reply access from the owner', () => {
     const messages = [
       letter('letter-1'),
