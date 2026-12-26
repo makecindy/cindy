@@ -3314,6 +3314,159 @@ it('excludes non-sidebar project sessions and non-ready or shared imports from t
   })).resolves.toMatchObject({ workspaceKind: 'project', projectDir: botTaskDir });
 });
 
+it('keeps a new local task in an existing visible project when only null-project_dir worktree sessions exist', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const createWorktreeCase = async (name: string, worktreeSuffix: string, options?: {
+    imported?: boolean;
+    status?: string;
+    hiddenAt?: number | null;
+    remoteHostId?: string | null;
+    projectDir?: string | null;
+    importSource?: string;
+    importStatus?: string;
+  }) => {
+    const projectDir = `${root}/${name}`;
+    const workingDir = `${projectDir}/${worktreeSuffix}`;
+    await mkdir(workingDir, { recursive: true });
+    const id = `wt-${name}`;
+    db.prepare(`
+      INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, status, hidden_at, remote_host_id, created_at, updated_at)
+      VALUES (?, ?, ?, 'codex', 'project', ?, ?, ?, 1, 1)
+    `).run(id, workingDir, options?.projectDir ?? null, options?.status ?? 'active', options?.hiddenAt ?? null, options?.remoteHostId ?? null);
+    if (options?.imported) {
+      db.prepare(`
+        INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+        VALUES (?, ?, ?, 'handoff', ?, 1, 1)
+      `).run(id, options.importSource ?? 'claude-code', `src-${id}`, options.importStatus ?? 'ready');
+    }
+    return { id, projectDir, workingDir };
+  };
+
+  const importedClaudeWt = await createWorktreeCase('wt-imported-claude', '.claude/worktrees/x', { imported: true });
+  const archivedImportedWt = await createWorktreeCase('wt-archived-imported-claude', '.claude/worktrees/x', {
+    imported: true,
+    status: 'archived',
+  });
+  const plainClaudeWt = await createWorktreeCase('wt-plain-claude', '.claude/worktrees/x');
+  const plainWorktreesWt = await createWorktreeCase('wt-plain-worktrees', '.worktrees/x');
+  const plainCindyWt = await createWorktreeCase('wt-plain-cindy', '.cindy-worktrees/x');
+  const plainLegacyCindyWt = await createWorktreeCase('wt-plain-xdt', '.xdt-worktrees/x');
+  const nestedInWorktree = await createWorktreeCase('wt-nested-inside', '.claude/worktrees/x/sub/dir');
+  const wildcardProject = await createWorktreeCase('wt_like%100', '.worktrees/x');
+  const doubleSlashWt = await createWorktreeCase('wt-double-slash', '.claude/worktrees/x');
+  db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?')
+    .run(`${doubleSlashWt.projectDir}//.claude//worktrees/x`, doubleSlashWt.id);
+
+  for (const item of [
+    importedClaudeWt,
+    archivedImportedWt,
+    plainClaudeWt,
+    plainWorktreesWt,
+    plainCindyWt,
+    plainLegacyCindyWt,
+    nestedInWorktree,
+    wildcardProject,
+    doubleSlashWt,
+  ]) {
+    expect(await readNewTaskWorkspaceKind(item.projectDir)).toBe('project');
+    await expect(invokeCreate({
+      id: `create-${item.id}`,
+      workingDir: item.projectDir,
+      workspaceKind: 'project',
+      agentKind: 'codex',
+      model: 'fixture',
+    })).resolves.toMatchObject({
+      workspaceKind: 'project',
+      workingDir: item.projectDir,
+      projectDir: item.projectDir,
+    });
+    expect(await resolveSessionProject({ callerSessionId: item.id }))
+      .toEqual({ ok: true, projectDir: item.projectDir });
+  }
+
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${importedClaudeWt.projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(importedClaudeWt.projectDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: 'create-hidden-wt-imported',
+    workingDir: importedClaudeWt.projectDir,
+    workspaceKind: 'project',
+    agentKind: 'codex',
+    model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [] }));
+
+  const otherProject = `${root}/wt-other-explicit-project`;
+  await mkdir(otherProject, { recursive: true });
+  const containerOnlyClaude = await createWorktreeCase('wt-only-claude-container', '.claude/worktrees');
+  const containerTrailingSlash = await createWorktreeCase('wt-only-worktrees-slash', '.worktrees');
+  db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?')
+    .run(`${containerTrailingSlash.projectDir}/.worktrees/`, containerTrailingSlash.id);
+  const wrongContainer = await createWorktreeCase('wt-wrong-container', '.worktrees-other/x');
+  const subprojectWt = await createWorktreeCase('wt-subproject', 'apps/sub/.claude/worktrees/x');
+  const explicitOtherProject = await createWorktreeCase('wt-explicit-other', '.worktrees/x', { projectDir: otherProject });
+  const hiddenWt = await createWorktreeCase('wt-hidden-session', '.claude/worktrees/x', { hiddenAt: 1 });
+  const remoteWt = await createWorktreeCase('wt-remote-session', '.claude/worktrees/x', { remoteHostId: 'remote-host' });
+  const failedImportWt = await createWorktreeCase('wt-failed-import', '.claude/worktrees/x', {
+    imported: true,
+    importStatus: 'failed',
+  });
+  const sharedImportWt = await createWorktreeCase('wt-shared-import', '.claude/worktrees/x', {
+    imported: true,
+    importSource: 'shared',
+  });
+  const prefixBase = `${root}/wt-prefix`;
+  await mkdir(prefixBase, { recursive: true });
+  await createWorktreeCase('wt-prefix-sibling', '.worktrees/x');
+  const wildcardSibling = `${root}/wtXlikeY100`;
+  await mkdir(wildcardSibling, { recursive: true });
+  const nestedWtOwner = await createWorktreeCase('wt-nested-owner', '.claude/worktrees/a/.worktrees/b');
+  const nestedWtDir = `${nestedWtOwner.projectDir}/.claude/worktrees/a`;
+
+  for (const dir of [
+    containerOnlyClaude.projectDir,
+    containerTrailingSlash.projectDir,
+    wrongContainer.projectDir,
+    subprojectWt.projectDir,
+    explicitOtherProject.projectDir,
+    hiddenWt.projectDir,
+    remoteWt.projectDir,
+    failedImportWt.projectDir,
+    sharedImportWt.projectDir,
+    prefixBase,
+    wildcardSibling,
+    plainClaudeWt.workingDir,
+    plainWorktreesWt.workingDir,
+    nestedWtDir,
+  ]) {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('dialogue');
+  }
+
+  if (process.platform !== 'win32') {
+    const wrongCaseWt = await createWorktreeCase('wt-wrong-case', '.Worktrees/x');
+    expect(await readNewTaskWorkspaceKind(wrongCaseWt.projectDir)).toBe('dialogue');
+  }
+
+  const winProject = 'C:/École';
+  const winWorkingDir = 'C:\\École\\.CLAUDE\\WORKTREES\\x';
+  db.prepare("UPDATE sessions SET working_dir = ?, project_dir = NULL, workspace_kind = 'project' WHERE id = 'codex-local'")
+    .run(winWorkingDir);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const absolute = vi.spyOn(path, 'isAbsolute').mockImplementation(path.win32.isAbsolute);
+  const existing = vi.spyOn(projectRoot, 'validateExistingLocalProjectDirectory')
+    .mockResolvedValue({ ok: true, workingDir: winProject });
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    expect(await readNewTaskWorkspaceKind(winProject)).toBe('project');
+    expect(await projectForUserTask(winProject)).toEqual({ workspaceKind: 'project', projectDir: winProject });
+    expect(await readNewTaskWorkspaceKind('C:/Ecole')).toBe('dialogue');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    existing.mockRestore();
+    absolute.mockRestore();
+  }
+});
+
 it.each([true, false])('preserves Windows non-ASCII project paths (ready import: %s)', async (imported) => {
   const db = h.sqlite!;
   const directory = 'C:/École';

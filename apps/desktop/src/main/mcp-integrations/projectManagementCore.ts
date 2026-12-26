@@ -135,6 +135,39 @@ async function requireProjectPath(
   return match.path;
 }
 
+const WORKTREE_GROUPING_CONTAINERS: readonly (readonly string[])[] = [
+  ['.cindy-worktrees'],
+  ['.xdt-worktrees'],
+  ['.worktrees'],
+  ['.claude', 'worktrees'],
+];
+
+function normalizedWorkingDirSqlColumn(
+  column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
+  windows: boolean,
+): SQL {
+  if (!windows) return sql`${column}`;
+  const slashed = sql`replace(${column}, ${'\\'}, '/')`;
+  return sql`CASE
+    WHEN substr(${slashed}, 1, 8) = '//?/UNC/' THEN '//' || substr(${slashed}, 9)
+    WHEN substr(${slashed}, 1, 4) = '//?/' THEN substr(${slashed}, 5)
+    ELSE ${slashed}
+  END`;
+}
+
+function worktreeSuffixSqlMatches(suffix: SQL): SQL {
+  const matchContainer = (segments: readonly string[]): SQL => {
+    const [head, ...rest] = segments;
+    const prefix = `${head}/`;
+    const headMatch = sql`substr(${suffix}, 1, ${prefix.length}) = ${prefix}`;
+    const afterHead = sql`ltrim(substr(${suffix}, ${prefix.length + 1}), '/')`;
+    if (rest.length === 0) return sql`(${headMatch} AND ${afterHead} <> '')`;
+    const tailPrefix = `${rest[0]}/`;
+    return sql`(${headMatch} AND substr(${afterHead}, 1, ${tailPrefix.length}) = ${tailPrefix} AND ltrim(substr(${afterHead}, ${tailPrefix.length + 1}), '/') <> '')`;
+  };
+  return or(...WORKTREE_GROUPING_CONTAINERS.map(matchContainer))!;
+}
+
 function workingDirSqlEquals(
   column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
   directory: string,
@@ -146,16 +179,43 @@ function workingDirSqlEquals(
     if (key === '/') return sql`(length(${column}) > 0 AND rtrim(${column}, '/') = '')`;
     return sql`rtrim(${column}, '/') = ${key}`;
   }
-  const slashed = sql`replace(${column}, ${'\\'}, '/')`;
-  const stripped = sql`CASE
-    WHEN substr(${slashed}, 1, 8) = '//?/UNC/' THEN '//' || substr(${slashed}, 9)
-    WHEN substr(${slashed}, 1, 4) = '//?/' THEN substr(${slashed}, 5)
-    ELSE ${slashed}
-  END`;
+  const stripped = normalizedWorkingDirSqlColumn(column, true);
   if (/^[a-z]:\/$/.test(key)) {
     return sql`(lower(rtrim(${stripped}, '/')) = ${key.slice(0, 2)} AND substr(${stripped}, 3, 1) = '/')`;
   }
   return sql`lower(rtrim(${stripped}, '/')) IN (${key}, lower(${normalizeWorkingDirForStorage(directory)}))`;
+}
+
+function workingDirSqlGroupsToProject(
+  column: SQL | typeof sessions.workingDir | typeof sessions.projectDir,
+  directory: string,
+): SQL {
+  const windows = process.platform === 'win32';
+  const normalized = normalizeWorkingDirForStorage(directory);
+  const key = workingDirComparisonKey(directory, { windows });
+  if (normalized === null || key === null) return sql`0 = 1`;
+  if (collapseWorktreeDirForGrouping(normalized) !== normalized) return sql`0 = 1`;
+  const isWin = windows && isWindowsPathLike(key);
+  const target = isWin ? sql`lower(${normalizedWorkingDirSqlColumn(column, true)})` : sql`${column}`;
+  const worktreeAfterPrefix = (prefix: SQL | string, isRoot: boolean): SQL => {
+    const remainder = sql`ltrim(substr(${target}, length(${prefix}) + 1), '/')`;
+    if (isRoot) {
+      return sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND ${worktreeSuffixSqlMatches(remainder)})`;
+    }
+    return sql`(substr(${target}, 1, length(${prefix})) = ${prefix} AND substr(${target}, length(${prefix}) + 1, 1) = '/' AND ${worktreeSuffixSqlMatches(remainder)})`;
+  };
+  let worktreeMatch: SQL;
+  if (!isWin) {
+    worktreeMatch = worktreeAfterPrefix(key, key === '/');
+  } else if (/^[a-z]:\/$/.test(key)) {
+    worktreeMatch = worktreeAfterPrefix(key, true);
+  } else {
+    worktreeMatch = or(
+      worktreeAfterPrefix(key, false),
+      worktreeAfterPrefix(sql`lower(${normalized})`, false),
+    )!;
+  }
+  return or(workingDirSqlEquals(column, directory), worktreeMatch)!;
 }
 
 async function hasImportedProject(context: LocalProjectContext, directory: string) {
@@ -166,8 +226,19 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
     .from(sessions)
     .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
-      workingDirSqlEquals(sessions.workingDir, logical.workingDir),
-      or(isNull(sessions.projectDir), workingDirSqlEquals(sessions.projectDir, logical.workingDir)),
+      or(
+        and(
+          isNull(sessions.projectDir),
+          workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
+        ),
+        and(
+          workingDirSqlEquals(sessions.projectDir, logical.workingDir),
+          or(
+            workingDirSqlEquals(sessions.workingDir, logical.workingDir),
+            workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
+          ),
+        ),
+      ),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
@@ -194,7 +265,13 @@ async function hasVisibleLocalProjectSession(context: LocalProjectContext, direc
     .from(sessions)
     .leftJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
-      workingDirSqlEquals(sql`coalesce(${sessions.projectDir}, ${sessions.workingDir})`, logical.workingDir),
+      or(
+        workingDirSqlEquals(sessions.projectDir, logical.workingDir),
+        and(
+          isNull(sessions.projectDir),
+          workingDirSqlGroupsToProject(sessions.workingDir, logical.workingDir),
+        ),
+      ),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
