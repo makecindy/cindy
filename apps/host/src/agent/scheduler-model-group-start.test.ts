@@ -408,6 +408,7 @@ async function setupHarness(t: test.TestContext, options: {
     modelGroupStart: wrappedModelGroupStart,
     resolveBoundModelGroup: async () => ({ kind: 'missing' as const }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' as const }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({}) },

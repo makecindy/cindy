@@ -112,6 +112,7 @@ async function scheduledRun(t: test.TestContext, { standalone = false, startupFa
     modelGroupStart: { prepare: async () => null, canRoute: async () => false, exists: async () => false },
     resolveBoundModelGroup: async () => ({ kind: 'missing' }),
     commitBoundModelGroupDecision: () => {},
+    remoteSourceName: () => null,
     applyPiModelSelectionUnderLock: async () => ({ status: 'applied' }),
     readAutoReviewHistory: async () => [],
     scriptBroker: { call: async () => ({}) },

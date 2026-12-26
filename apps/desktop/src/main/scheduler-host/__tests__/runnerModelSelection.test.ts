@@ -282,6 +282,7 @@ function createRunnerHarness(
     resolveBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup'];
     commitBoundModelGroupDecision?: ConstructorParameters<typeof MakerScheduleRunner>[0]['commitBoundModelGroupDecision'];
     recoverBoundModelGroup?: ConstructorParameters<typeof MakerScheduleRunner>[0]['recoverBoundModelGroup'];
+    remoteSourceName?: ConstructorParameters<typeof MakerScheduleRunner>[0]['remoteSourceName'];
     schedulerQueue?: ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue'];
     resolvePluginSkillProjection?: ConstructorParameters<typeof MakerScheduleRunner>[0]['resolvePluginSkillProjection'];
     hookEnv?: ConstructorParameters<typeof MakerScheduleRunner>[0]['hookEnv'];
@@ -329,6 +330,7 @@ function createRunnerHarness(
     ...(opts.resolveBoundModelGroup ? { resolveBoundModelGroup: opts.resolveBoundModelGroup } : {}),
     ...(opts.commitBoundModelGroupDecision ? { commitBoundModelGroupDecision: opts.commitBoundModelGroupDecision } : {}),
     ...(opts.recoverBoundModelGroup ? { recoverBoundModelGroup: opts.recoverBoundModelGroup } : {}),
+    ...(opts.remoteSourceName ? { remoteSourceName: opts.remoteSourceName } : {}),
     ...(opts.schedulerQueue ? { schedulerQueue: opts.schedulerQueue } : {}),
     resolvePluginSkillProjection: opts.resolvePluginSkillProjection,
     hookEnv: opts.hookEnv,
@@ -742,6 +744,126 @@ describe('MakerScheduleRunner model selection', () => {
         agentDeviceId: null,
       }));
       expect(commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-bound-1');
+    });
+
+    describe('bound task whose source refuses the run', () => {
+      const REFUSED = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+      const shared = {
+        agentKind: 'cc' as const, model: 'claude-sonnet-5-5', providerId: 'anthropic', agentDeviceId: 'share:refusing',
+      };
+      const mini = {
+        agentKind: 'cc' as const, model: 'claude-sonnet-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini',
+      };
+      type BoundRequest = Parameters<NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>>[0];
+      const setup = (resolveRetry: (request: BoundRequest) => Awaited<ReturnType<NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['resolveBoundModelGroup']>>>) => {
+        const h = createSessionHarness();
+        const row = {
+          status: 'active', source: 'user', agentKind: 'cc', providerId: 'anthropic',
+          model: 'claude-sonnet-5-5', agentDeviceId: 'share:refusing' as string | null,
+        };
+        mocks.getSessionRowSnapshot.mockImplementation(async () => ({ ...row }));
+        const requests: BoundRequest[] = [];
+        const resolveBoundModelGroup = vi.fn(async (request: BoundRequest) => {
+          requests.push(request);
+          return request.retry
+            ? resolveRetry(request)
+            : { kind: 'route' as const, route: shared, decisionId: 'dec-shared' };
+        });
+        const commitBoundModelGroupDecision = vi.fn();
+        const release = vi.fn();
+        const acquire = vi.fn(async (
+          _id: string, _signal?: AbortSignal, selection?: { agentDeviceId?: string | null },
+        ) => {
+          if (selection) row.agentDeviceId = selection.agentDeviceId ?? null;
+          return selection ? { release, selection } : release;
+        });
+        const harness = createRunnerHarness(h, { agentKind: 'claude-code', model: 'claude-sonnet-5-5', workDir: '/work' }, {
+          modelGroupStart: picked(),
+          resolveBoundModelGroup,
+          commitBoundModelGroupDecision,
+          getSession: () => undefined,
+          activeSessions: [],
+          resolveModelSelection: async (choice) => choice,
+          acquirePendingAgentSwitch: acquire as never,
+          remoteSourceName: (id) => id === 'share:refusing' ? 'Shared by Alex' : null,
+        });
+        const schedule = baseSchedule({ modelGroup: 'worker', targetSessionId: h.session.id });
+        return { h, harness, schedule, requests, acquire, release, commitBoundModelGroupDecision };
+      };
+
+      it('moves to the next source in the same run when switching to the refused source fails', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.acquire.mockRejectedValueOnce(new Error(REFUSED));
+
+        const opts = await fireToCompletion(t.harness, t.h, t.schedule);
+
+        expect(t.acquire.mock.calls.map(call => call[2]?.agentDeviceId)).toEqual(['share:refusing', 'mac-mini']);
+        expect(t.requests[1]?.retry).toMatchObject({ failed: shared, accountUnavailable: false, connectionUnreachable: false });
+        expect(t.harness.createSession).toHaveBeenCalledTimes(1);
+        expect(opts).toMatchObject({ agentDeviceId: 'mac-mini', providerId: 'anthropic' });
+        expect(t.commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-mini');
+        expect(t.harness.notifier.notify).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ status: 'failed' }));
+      });
+
+      it('moves to the next source in the same run when opening the task is refused', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.harness.createSession.mockRejectedValueOnce(new Error(REFUSED));
+
+        await fireToCompletion(t.harness, t.h, t.schedule);
+
+        expect(t.harness.createSession.mock.calls.map(call => (call[0] as { agentDeviceId?: string }).agentDeviceId))
+          .toEqual(['share:refusing', 'mac-mini']);
+        expect(t.requests[1]?.retry).toMatchObject({ failed: shared, builtinOnly: true });
+        expect(t.h.send).toHaveBeenCalledTimes(1);
+        expect(t.release).toHaveBeenCalledTimes(2);
+        expect(t.commitBoundModelGroupDecision).toHaveBeenCalledExactlyOnceWith('dec-mini');
+      });
+
+      it.each(['switch', 'open'] as const)('fails once and names the refusing source when nothing else is available (%s)', async (stage) => {
+        const t = setup(() => ({ kind: 'unavailable', groupName: 'Worker', message: 'none left' }));
+        if (stage === 'switch') t.acquire.mockRejectedValue(new Error(REFUSED));
+        else t.harness.createSession.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext()))
+          .rejects.toThrow(`${REFUSED}\nSource: Shared by Alex`);
+
+        expect(t.requests).toHaveLength(2);
+        expect(t.h.send).not.toHaveBeenCalled();
+        expect(t.commitBoundModelGroupDecision).not.toHaveBeenCalled();
+      });
+
+      it('stops when routing keeps offering a source that already failed in this run', async () => {
+        const t = setup(() => ({ kind: 'route', route: shared, decisionId: 'dec-again' }));
+        t.acquire.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+
+        expect(t.acquire).toHaveBeenCalledTimes(1);
+      });
+
+      it('still reports the last refused source for cooling when the attempt limit stops further tries', async () => {
+        const sources = Array.from({ length: 7 }, (_, index) => ({ ...mini, agentDeviceId: `computer-${index}` }));
+        let served = 0;
+        const t = setup(() => ({ kind: 'route', route: sources[served++]!, decisionId: `dec-${served}` }));
+        t.acquire.mockRejectedValue(new Error(REFUSED));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('REMOTE_AGENT_PROVIDER_NOT_ALLOWED');
+
+        expect(t.acquire).toHaveBeenCalledTimes(6);
+        const retries = t.requests.filter(request => request.retry);
+        expect(retries).toHaveLength(6);
+        expect(retries.at(-1)?.retry?.failed.agentDeviceId).toBe('computer-4');
+        expect(retries.at(-1)?.retry?.attemptedKeys.size).toBe(6);
+      });
+
+      it('does not try other sources for an error that is not about the source', async () => {
+        const t = setup(() => ({ kind: 'route', route: mini, decisionId: 'dec-mini' }));
+        t.acquire.mockRejectedValue(new Error('disk is full'));
+
+        await expect(t.harness.runner.fire(t.schedule, createFireContext())).rejects.toThrow('disk is full');
+
+        expect(t.requests).toHaveLength(1);
+      });
     });
 
     it('does not resolve bound modelGroup when preRunHook skips the run', async () => {
