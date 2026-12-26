@@ -1288,7 +1288,9 @@ describe('shadow on the other computer', () => {
     write(path.join(project, 'CLAUDE.md'), `project rules\nsee ${ancestorNote}\n`);
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     write(path.join(outer, 'd0', 'CLAUDE.md'), 'mapped ancestor\n');
+    write(path.join(outer, 'd0', 'CLAUDE.local.md'), 'mapped local rules\n');
     write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+    write(path.join(outer, 'CLAUDE.local.md'), 'container local rules\n');
     write(path.join(outer, 'AGENTS.md'), 'other rules\n');
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
     write(path.join(outer, 'imported.md'), 'container import\n');
@@ -1372,12 +1374,16 @@ describe('shadow on the other computer', () => {
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
     expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.md'), 'utf8')).toBe('mapped ancestor\n');
+    expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.local.md'), 'utf8')).toBe('mapped local rules\n');
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
     const boundaryRules = path.join(up(input.shadowDir, levels), 'CLAUDE.md');
+    const boundaryLocalRules = path.join(up(input.shadowDir, levels), 'CLAUDE.local.md');
     if (active === 'legacy') {
       expect(fs.readFileSync(boundaryRules, 'utf8')).toBe('container ancestor\n');
+      expect(fs.readFileSync(boundaryLocalRules, 'utf8')).toBe('container local rules\n');
     } else {
       expect(fs.existsSync(boundaryRules)).toBe(false);
+      expect(fs.existsSync(boundaryLocalRules)).toBe(false);
     }
     expect(fs.existsSync(path.join(containerDir, 'AGENTS.md'))).toBe(false);
     expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
