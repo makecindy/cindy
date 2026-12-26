@@ -384,7 +384,7 @@ function mapSubscriptionError(error: unknown, action: string, providerId: string
   );
 }
 
-function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
+export function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown): SubscriptionAccountUsage | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   if (provider === 'anthropic') {
     return { claude: raw as ClaudeSubscriptionUsageSnapshot };

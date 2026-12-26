@@ -14,6 +14,7 @@ import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import type { PluginTransferReader } from '../../agent/wave4/plugin43/transfers.js';
 import type { HostAssemblySources } from '../context.js';
+import { wirePluginProviderInfo, type PluginProviderInfoServices } from '../plugin-provider-info.js';
 import type { SharedWiringServices } from './services.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -66,7 +67,7 @@ export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
   | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4' | 'captureDocument' | 'targetedConfirmations'
->, Pick<WorktreesServices, 'plugins'> {
+>, Pick<WorktreesServices, 'plugins'>, PluginProviderInfoServices {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
   readonly layout: ReturnType<typeof hostRuntimeLayout>;
@@ -123,6 +124,7 @@ export function createPluginUiSubscriber(s: PluginUiServices) {
 }
 
 export function wirePlugins(ports: PluginsServices) {
+  wirePluginProviderInfo(ports);
   return {
     pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,

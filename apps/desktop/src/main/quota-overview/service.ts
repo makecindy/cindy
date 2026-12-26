@@ -56,6 +56,7 @@ import {
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { isCreditUsageRateLimited, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 import { observeClaudeAccountUsage, readClaudeAccountUsageRevision, readClaudeAccountUsageSnapshot, triggerClaudeAccountUsageRefresh } from '../usage/claudeAccountUsage.js';
+import { organizationQuotaBalance } from '../usage/organizationAccountUsageCore.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import {
   observePluginEngineCapacityQuota,
@@ -1046,23 +1047,11 @@ export class QuotaOverviewService {
   private async fetchQuota(accountKey: string, force: boolean): Promise<MenubarBalanceReading | null> {
     await triggerClaudeAccountUsageRefresh(force);
     if (this.balanceAccountKey() !== accountKey) return null;
-    const quota = readClaudeAccountUsageSnapshot();
-    if (!quota || !(quota.maxBudget > 0)) return null;
-    const available = Math.max(0, quota.maxBudget - quota.spend);
-    const samples = this.creditSamples.record(`quota:${CURRENT_CINDY_REGION}:${quota.currency}`, available, quota.fetchedAt);
-    const resetsAtMs = quota.budgetResetAt ? Date.parse(quota.budgetResetAt) : NaN;
-    return {
-      available,
-      fullAmount: quota.maxBudget,
-      burnPerDay: estimateDailyBurn(samples, quota.fetchedAt),
-      observedAtMs: quota.fetchedAt,
-      currency: quota.currency,
-      quota: {
-        resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : null,
-        todaySpend: Number.isFinite(quota.todaySpend) ? quota.todaySpend : null,
-        dailyLimitEnabled: quota.dailyLimitEnabled,
-      },
-    };
+    const balance = organizationQuotaBalance(readClaudeAccountUsageSnapshot());
+    if (!balance) return null;
+    const samples = this.creditSamples.record(
+      `quota:${CURRENT_CINDY_REGION}:${balance.currency}`, balance.available, balance.observedAtMs);
+    return { ...balance, burnPerDay: estimateDailyBurn(samples, balance.observedAtMs) };
   }
 
   private async fetchBalance(accountKey: string): Promise<MenubarBalanceReading | null> {

@@ -142,6 +142,7 @@ export interface HostCodexRateLimitsPorts {
 export interface HostUsagePorts {
   readApiKey?(): string | null;
   readClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
+  peekClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
   readClaudeAccountQuotaClear?(): ClaudeQuotaClear | null;
   triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
   readClaudeSubscriptionUsageSnapshot?(
@@ -187,6 +188,7 @@ export type HostUsageAccountResult =
 
 export interface HostUsageService {
   cachedEnterpriseQuota(): ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null;
+  peekEnterpriseQuota(): ClaudeAccountUsageSnapshot | null;
   readApiKeyPresent(): { present: boolean };
   readToday(agentKind: unknown): Promise<AgentTodayUsage>;
   readAccount(agentKind: unknown, providerId?: unknown): Promise<HostUsageAccountResult>;
@@ -502,6 +504,10 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     cachedEnterpriseQuota() {
       assertCurrent();
       return usagePorts?.readClaudeAccountUsageSnapshot?.() ?? usagePorts?.readClaudeAccountQuotaClear?.() ?? null;
+    },
+    peekEnterpriseQuota() {
+      assertCurrent();
+      return usagePorts?.peekClaudeAccountUsageSnapshot?.() ?? null;
     },
     readApiKeyPresent() {
       assertCurrent();
