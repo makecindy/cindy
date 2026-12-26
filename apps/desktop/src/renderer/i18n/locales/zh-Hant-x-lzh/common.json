@@ -12054,6 +12054,9 @@
         "created": "MCP 伺服器已增",
         "updated": "MCP 伺服器已新",
         "deleted": "MCP 伺服器已刪",
+        "tokenReadFailed": "已存令牌不可讀。",
+        "listReadFailed": "MCP 服務之目不可讀，未存，請再試。",
+        "tokenRecoveryFailed": "令牌未存。請核其址，復填令牌。",
         "saveFailed": "存之未成",
         "deleteFailed": "刪之未成"
       },

@@ -12054,6 +12054,9 @@
         "created": "MCP 伺服器已新增",
         "updated": "MCP 伺服器已更新",
         "deleted": "MCP 伺服器已刪除",
+        "tokenReadFailed": "無法讀取已儲存的權杖。",
+        "listReadFailed": "無法讀取 MCP 服務清單，本次未儲存，請重試。",
+        "tokenRecoveryFailed": "權杖未儲存。請確認伺服器位址後重新輸入權杖。",
         "saveFailed": "儲存失敗",
         "deleteFailed": "刪除失敗"
       },

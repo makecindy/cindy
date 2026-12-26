@@ -12118,6 +12118,9 @@
         "created": "MCP-Server hinzugefügt",
         "updated": "MCP-Server aktualisiert",
         "deleted": "MCP-Server gelöscht",
+        "tokenReadFailed": "Das gespeicherte Token konnte nicht gelesen werden.",
+        "listReadFailed": "Die MCP-Serverliste konnte nicht gelesen werden. Änderungen wurden nicht gespeichert. Bitte erneut versuchen.",
+        "tokenRecoveryFailed": "Das Token wurde nicht gespeichert. Prüfen Sie die Serveradresse und geben Sie das Token erneut ein.",
         "saveFailed": "Speichern fehlgeschlagen",
         "deleteFailed": "Löschen fehlgeschlagen"
       },

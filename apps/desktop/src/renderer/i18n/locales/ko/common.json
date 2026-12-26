@@ -12054,6 +12054,9 @@
         "created": "MCP 서버가 추가되었습니다",
         "updated": "MCP 서버가 업데이트되었습니다",
         "deleted": "MCP 서버가 삭제되었습니다",
+        "tokenReadFailed": "저장된 토큰을 읽을 수 없습니다.",
+        "listReadFailed": "MCP 서버 목록을 읽을 수 없습니다. 변경 사항이 저장되지 않았습니다. 다시 시도하세요.",
+        "tokenRecoveryFailed": "토큰이 저장되지 않았습니다. 서버 주소를 확인하고 토큰을 다시 입력하세요.",
         "saveFailed": "저장 실패",
         "deleteFailed": "삭제하지 못했습니다"
       },

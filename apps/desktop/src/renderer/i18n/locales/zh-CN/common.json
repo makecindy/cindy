@@ -12054,6 +12054,9 @@
         "created": "MCP 服务器已添加",
         "updated": "MCP 服务器已更新",
         "deleted": "MCP 服务器已删除",
+        "tokenReadFailed": "无法读取已保存的令牌",
+        "listReadFailed": "无法读取 MCP 服务列表，本次未保存，请重试",
+        "tokenRecoveryFailed": "令牌未保存。请核对服务器地址，重新填写令牌。",
         "saveFailed": "保存失败",
         "deleteFailed": "删除失败"
       },

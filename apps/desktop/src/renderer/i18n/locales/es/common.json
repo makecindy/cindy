@@ -12226,6 +12226,9 @@
         "created": "Servidor MCP agregado",
         "updated": "Servidor MCP actualizado",
         "deleted": "Servidor MCP eliminado",
+        "tokenReadFailed": "No se pudo leer el token guardado.",
+        "listReadFailed": "No se pudo leer la lista de servidores MCP. No se guardaron los cambios. Inténtalo de nuevo.",
+        "tokenRecoveryFailed": "No se guardó el token. Comprueba la dirección del servidor y vuelve a introducirlo.",
         "saveFailed": "No se pudo guardar",
         "deleteFailed": "Error al eliminar"
       },

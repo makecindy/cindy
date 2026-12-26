@@ -12101,6 +12101,9 @@
         "created": "Server MCP ditambahkan",
         "updated": "Server MCP diperbarui",
         "deleted": "Server MCP dihapus",
+        "tokenReadFailed": "Token tersimpan tidak dapat dibaca.",
+        "listReadFailed": "Daftar server MCP tidak dapat dibaca. Perubahan belum disimpan. Coba lagi.",
+        "tokenRecoveryFailed": "Token tidak tersimpan. Periksa alamat server dan masukkan kembali token.",
         "saveFailed": "Gagal menyimpan",
         "deleteFailed": "Gagal menghapus"
       },

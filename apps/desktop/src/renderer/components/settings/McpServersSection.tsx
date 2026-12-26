@@ -341,6 +341,7 @@ export function McpServersSection() {
         <McpServerDialog
           initial={dialog.mode === 'edit' ? dialog.config : undefined}
           existingIds={servers.map((s) => s.id)}
+          onRefresh={refetch}
           onClose={() => setDialog(null)}
           onSaved={() => {
             setDialog(null);

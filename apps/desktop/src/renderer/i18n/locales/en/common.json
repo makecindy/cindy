@@ -12117,6 +12117,9 @@
         "created": "MCP server added",
         "updated": "MCP server updated",
         "deleted": "MCP server deleted",
+        "tokenReadFailed": "Could not read the saved token.",
+        "listReadFailed": "Could not read the MCP server list. Changes were not saved. Try again.",
+        "tokenRecoveryFailed": "The token was not saved. Check the server address and enter the token again.",
         "saveFailed": "Failed to save",
         "deleteFailed": "Failed to delete"
       },

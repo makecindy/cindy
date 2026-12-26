@@ -12054,6 +12054,9 @@
         "created": "MCP サーバーを追加しました",
         "updated": "MCP サーバーを更新しました",
         "deleted": "MCP サーバーを削除しました",
+        "tokenReadFailed": "保存済みのトークンを読み取れませんでした。",
+        "listReadFailed": "MCP サーバー一覧を読み取れませんでした。変更は保存されていません。もう一度お試しください。",
+        "tokenRecoveryFailed": "トークンを保存できませんでした。サーバーのアドレスを確認し、トークンを再入力してください。",
         "saveFailed": "保存に失敗しました",
         "deleteFailed": "削除に失敗しました"
       },

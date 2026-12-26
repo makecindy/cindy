@@ -8272,18 +8272,26 @@ const registerIpcHandlers = () => {
     'safe-storage-read',
     async (event: Electron.IpcMainInvokeEvent, key: string): Promise<string | null> => {
       const strictCustomProviderRead = isCustomProviderRuntimeKeyStorageKey(key);
+      const strictMcpRead = typeof key === 'string' && /^mcp_token_.+/.test(key);
       try {
         assertTrustedAppRendererEvent(event);
         if (!isValidRendererKey(key, 'read')) return null;
         const filepath = resolveSafeStorageFilepath(key);
-        if (!filepath) return null;
+        if (!filepath) {
+          if (strictMcpRead) throwIpcError('INTERNAL', 'MCP credential is unavailable');
+          return null;
+        }
+        if (strictMcpRead && !fs.statSync(filepath, { throwIfNoEntry: false })) return null;
         if (!safeStorage.isEncryptionAvailable()) {
+          if (strictMcpRead) throwIpcError('INTERNAL', 'MCP credential is unavailable');
           if (strictCustomProviderRead) {
             throwIpcError('INTERNAL', 'custom provider credential is unavailable');
           }
           return null;
         }
-        if (!fs.existsSync(filepath)) return null;
+        if (!strictMcpRead) {
+          if (!fs.existsSync(filepath)) return null;
+        }
         const content = fs.readFileSync(filepath, 'utf-8');
         const buffer = Buffer.from(content, 'base64');
         return safeStorage.decryptString(buffer);
@@ -8292,8 +8300,9 @@ const registerIpcHandlers = () => {
           safeStorageReadLog.debug('read denied for untrusted renderer');
         } else {
           safeStorageReadLog.error('read failed', {
-            error: isIpcError(err) ? err.code : err instanceof Error ? err.name : 'unknown',
+            error: strictMcpRead ? 'MCP_READ_FAILED' : isIpcError(err) ? err.code : err instanceof Error ? err.name : 'unknown',
           });
+          if (strictMcpRead) throwIpcError('INTERNAL', 'MCP credential is unreadable');
           if (strictCustomProviderRead) {
             throwIpcError('INTERNAL', 'custom provider credential is unreadable');
           }

@@ -13,6 +13,9 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import {
+  McpTokenRecoveryError,
+  McpListReadError,
+  McpTokenReadError,
   createCustomMcpServer,
   readCustomMcpToken,
   updateCustomMcpServer,
@@ -34,6 +37,7 @@ interface McpServerDialogProps {
   teammate?: boolean;
   existingIds?: string[];
   onSaved: (serverId: string) => void;
+  onRefresh?: () => void;
   onClose: () => void;
   persistence?: McpServerPersistence;
 }
@@ -63,16 +67,21 @@ function uniqueId(name: string, existing: ReadonlySet<string>): string {
   return `${base}-${i}`;
 }
 
-export function McpServerDialog({ initial, proposal, embedded, teammate, existingIds, onSaved, onClose, persistence }: McpServerDialogProps) {
+export function McpServerDialog({ initial, proposal, embedded, teammate, existingIds, onSaved, onRefresh, onClose, persistence }: McpServerDialogProps) {
   const { t } = useTranslation();
   const editing = !!initial;
 
   const [name, setName] = useState(initial?.name ?? proposal?.name ?? '');
   const [transport, setTransport] = useState<McpTransport>(initial?.transport ?? proposal?.transport ?? 'http');
   const [url, setUrl] = useState(initial?.url ?? proposal?.url ?? '');
-  const [storedToken, setStoredToken] = useState<string | null>(null);
+  const [tokenReadFailed, setTokenReadFailed] = useState(false);
+  const [storedToken, setStoredToken] = useState<string | null>();
   const [tokenDraft, setTokenDraft] = useState<string | null>(null);
-  const hasToken = storedToken != null;
+  const [withoutToken, setWithoutToken] = useState(false);
+  const moved = !!initial && !persistence && url.trim() !== initial.url;
+  const hasToken = !moved && storedToken != null;
+  const needsChoice = moved && storedToken !== null && !withoutToken
+    && (!tokenDraft?.trim() || tokenDraft.trim() === storedToken);
   const headerKeyRef = useRef(0);
   const [headers, setHeaders] = useState<HeaderRow[]>(() => {
     const initRows =
@@ -97,18 +106,17 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
   useEffect(() => {
     if (!editing || !initial || persistence) return;
     let cancelled = false;
-    void (async () => {
-      const k = await readCustomMcpToken(initial.id);
-      if (cancelled) return;
-      setStoredToken(k);
-    })();
+    void readCustomMcpToken(initial.id).then(
+      value => { if (!cancelled) setStoredToken(value); },
+      () => { if (!cancelled) setTokenReadFailed(true); },
+    );
     return () => {
       cancelled = true;
     };
   }, [editing, initial, persistence]);
 
   const handleSave = useCallback(async (authorize = false) => {
-    if (savingRef.current) return;
+    if (savingRef.current || needsChoice) return;
     const trimmedName = name.trim();
     const trimmedUrl = url.trim();
     const nextErrors: { name?: string; url?: string } = {};
@@ -135,7 +143,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       if (n) headerMap[n] = h.value.trim();
     }
     const configId =
-      editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
+      initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
@@ -151,9 +159,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
         if (editing) await persistence.update(config);
         else await persistence.create(config);
         toast.success(t(editing ? 'settings.mcp.toast.updated' : 'settings.mcp.toast.created'));
-      } else if (editing) {
-        const clearToken = hasToken && tokenDraft != null && !token.trim();
-        await updateCustomMcpServer(config, token, clearToken);
+      } else if (initial) {
+        const clearToken = moved ? withoutToken : hasToken && tokenDraft != null && !token.trim();
+        await updateCustomMcpServer(config, token, clearToken, initial.url, storedToken);
         toast.success(t('settings.mcp.toast.updated'));
       } else {
         await createCustomMcpServer(config, token);
@@ -167,8 +175,18 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       }
       onSaved(configId);
     } catch (e) {
-      const ipc = extractIpcError(e);
-      toast.error(ipc?.message ?? t('settings.mcp.toast.saveFailed'));
+      if (e instanceof McpTokenReadError) {
+        toast.error(t('settings.mcp.toast.tokenReadFailed'));
+      } else if (e instanceof McpListReadError) {
+        toast.error(t('settings.mcp.toast.listReadFailed'));
+      } else if (e instanceof McpTokenRecoveryError) {
+        onRefresh?.();
+        toast.error(t('settings.mcp.toast.tokenRecoveryFailed'));
+        onClose();
+      } else {
+        const ipc = extractIpcError(e);
+        toast.error(ipc?.message ?? t('settings.agentResource.saveFailed'));
+      }
       savingRef.current = false;
       setSaving(false);
     }
@@ -179,6 +197,12 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
     transport,
     tokenDraft,
     hasToken,
+    needsChoice,
+    moved,
+    withoutToken,
+    onRefresh,
+    onClose,
+    storedToken,
     headers,
     editing,
     initial,
@@ -259,9 +283,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                   <SettingsTextInput
                     {...control}
                     surface="ivory"
+                    data-settings-search-action="Edit the address of this MCP server"
                     value={url}
                     onChange={(value) => {
                       setUrl(value);
+                      setWithoutToken(false);
                       setErrors((prev) => ({ ...prev, url: undefined }));
                     }}
                     placeholder={t('settings.mcp.fields.urlPlaceholder')}
@@ -271,15 +297,23 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
               {persistence ? persistence.credentialsNote : <>
               <McpTokenField
                 id={`${id}-token`}
-                value={tokenDraft ?? storedToken ?? ''}
-                onChange={setTokenDraft}
+                value={tokenDraft ?? (moved ? '' : storedToken) ?? ''}
+                onChange={(value) => { setTokenDraft(value); setWithoutToken(false); }}
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />
-              {!(tokenDraft ?? storedToken)?.trim() && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
+              {tokenReadFailed && <span role="alert">{t('settings.mcp.toast.tokenReadFailed')}</span>}
+              {moved && storedToken !== null && (
+                <Button variant={withoutToken ? 'primary' : 'secondary'} aria-pressed={withoutToken} disabled={saving}
+                  data-settings-search-action="Use the new MCP server address without a token"
+                  onClick={() => { setWithoutToken(!withoutToken); setTokenDraft(null); }}>
+                  {t('settings.providers.custom.authMode.none')}
+                </Button>
+              )}
+              {!(tokenDraft ?? (moved ? null : storedToken))?.trim() && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
                 <Button
                   variant="secondary"
-                  disabled={saving}
+                  disabled={saving || needsChoice}
                   data-settings-search-action="Save the MCP server being edited and start OAuth sign-in"
                   onClick={() => void handleSave(true)}
                 >
@@ -390,7 +424,9 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
             <Button
               variant="primary"
               size="lg"
+              disabled={needsChoice}
               loading={saving}
+              data-settings-search-action="Save the MCP server being edited"
               onClick={() => void handleSave()}
               palette="confirmation"
               className="min-w-[96px]"

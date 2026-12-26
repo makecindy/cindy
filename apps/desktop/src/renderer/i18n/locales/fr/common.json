@@ -12226,6 +12226,9 @@
         "created": "Serveur MCP ajouté",
         "updated": "Serveur MCP mis à jour",
         "deleted": "Serveur MCP supprimé",
+        "tokenReadFailed": "Impossible de lire le jeton enregistré.",
+        "listReadFailed": "Impossible de lire la liste des serveurs MCP. Les modifications n’ont pas été enregistrées. Réessayez.",
+        "tokenRecoveryFailed": "Le jeton n’a pas été enregistré. Vérifiez l’adresse du serveur et saisissez à nouveau le jeton.",
         "saveFailed": "Échec de l'enregistrement",
         "deleteFailed": "Échec de la suppression"
       },
