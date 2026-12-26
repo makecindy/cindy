@@ -913,7 +913,11 @@ test('owner inbound assembly stays dormant with zero production importers and le
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(
     readers.sort(),
-    ['agent/wave4/providerShareOwnerInboundCore.ts', 'assembly/provider-share-owner-inbound.ts'].map(f => path.normalize(f)),
+    [
+      'agent/wave4/providerShareOwnerInboundCore.ts',
+      'agent/wave4/providerShareOwnerInboundJointCore.ts',
+      'assembly/provider-share-owner-inbound.ts',
+    ].map(f => path.normalize(f)),
   );
   for (const file of readers) {
     assert.doesNotMatch(
