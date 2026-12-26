@@ -21,7 +21,8 @@ import { NativePullDownMenu, NativeSwitch } from "@/platform/chrome";
 import ClassicSwipeable from "@/platform/ClassicSwipeable";
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme } from "@/theme";
 import { SheetModal } from "./SheetModal";
-import { SheetSurface } from "./SheetSurface";
+import { SheetSurface, type SheetSurfaceProps } from "./SheetSurface";
+import { usePaneViewport } from "@/platform/AdaptiveWindowContext";
 import { ContextSheetFooterButton } from "./ContextSheet";
 import {
   computeContextSheetSnapHeights,
@@ -72,7 +73,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
       onClosed={p.onClosed}
       onRequestClose={() => { if (!p.busy) (browsing ? p.onBack : p.onClose)(); }}
     >
-      <SheetSurface
+      <SelectionSurface
         key={surfaceEpoch}
         title={title}
         onClose={dismiss}
@@ -95,7 +96,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           ) : undefined
         }
       >
-        {p.page === "device" ? (
+        {(inlineDirectoryAction) => p.page === "device" ? (
           p.devices.map((device) => (
             <NewTaskSelectionRow
               key={device.deviceId}
@@ -221,6 +222,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             >
               {p.path || t("session.new.readingRemoteDir")}
             </Text>
+            {inlineDirectoryAction}
             <NewTaskSelectionRow
               title={t("session.new.parentDir")}
               leading={icon(ArrowUp)}
@@ -309,8 +311,26 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             ))}
           </>
         ) : null}
-      </SheetSurface>
+      </SelectionSurface>
     </SheetModal>
+  );
+}
+
+const MIN_HEIGHT_WITH_PINNED_DIRECTORY_ACTION = 192;
+
+function SelectionSurface({
+  children,
+  footer,
+  ...props
+}: Omit<SheetSurfaceProps, "children"> & {
+  children: (inlineDirectoryAction: React.ReactNode) => React.ReactNode;
+}) {
+  const { height } = usePaneViewport();
+  const inline = height < MIN_HEIGHT_WITH_PINNED_DIRECTORY_ACTION;
+  return (
+    <SheetSurface {...props} footer={inline ? undefined : footer}>
+      {children(inline ? footer : null)}
+    </SheetSurface>
   );
 }
 
