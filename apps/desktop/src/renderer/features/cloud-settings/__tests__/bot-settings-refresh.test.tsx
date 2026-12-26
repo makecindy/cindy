@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagementCommand, ManagementField, ManagementItem } from '../../../../shared/settingsManagement';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
+import { CLOUD_WECHAT_WORKING_DIR_SET } from '../../../../shared/cloudImSettings';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -16,6 +17,22 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 vi.mock('@/components/settings/HookConnectionsSection', async (original) => ({
   ...(await original<typeof import('@/components/settings/HookConnectionsSection')>()),
   HookConnectionsSection: () => null,
+}));
+const directoryPicker = vi.hoisted(() => ({
+  select: null as ((path: string) => void) | null,
+}));
+vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
+  AddRemoteProjectDialog: ({
+    open,
+    onProjectAdded,
+  }: {
+    open: boolean;
+    onProjectAdded?: (added: { kind: 'device-link'; deviceId: string; path: string }) => void;
+  }) => {
+    directoryPicker.select = (path) =>
+      onProjectAdded?.({ kind: 'device-link', deviceId: 'cloud-a', path });
+    return open ? <div data-testid="directory-picker" /> : null;
+  },
 }));
 
 const field = (name: string, kind: ManagementField['kind'] = 'text'): ManagementField => ({
@@ -31,7 +48,7 @@ function page(item: ManagementItem) {
 }
 
 function personalItem(
-  channel: 'wecom' | 'telegram',
+  channel: 'wecom' | 'telegram' | 'wechat',
   status: ManagementItem['status'],
   fields: ManagementField[],
 ): ManagementItem {
@@ -44,7 +61,7 @@ function personalItem(
   });
   return {
     id: `bot:${channel}`,
-    label: channel === 'telegram' ? 'Telegram' : 'WeCom',
+    label: channel === 'telegram' ? 'Telegram' : channel === 'wechat' ? 'WeChat' : 'WeCom',
     group: 'management.personalBots',
     status,
     actions: [
@@ -69,6 +86,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  directoryPicker.select = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(document, 'visibilityState');
@@ -167,6 +185,71 @@ describe('refreshing non-credential bot settings while keeping the credential dr
     expect(await screen.findByDisplayValue('Renamed')).toBeTruthy();
     expect((await screen.findByLabelText<HTMLInputElement>('settings.telegramBot.tokenLabel')).value).toBe('draft-token');
     expect(screen.getByDisplayValue('new soul')).toBeTruthy();
+  });
+
+  it('keeps the WeChat working directory mounted across a refresh while the picker is open', async () => {
+    let workingDir = '/home/cindy/old';
+    let listCalls = 0;
+    let directoryReads = 0;
+    let resolveWrite: ((settings: unknown) => void) | null = null;
+    window.electronAPI = {
+      deviceLink: {
+        invoke: vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+          const request = args[0] as { call: string; args: unknown[] };
+          if (request.call === 'maker:hook-control:get') return { ownerGeneration: 1, result: { hook: {} } };
+          if (request.call === 'wechatBot:get-channel-settings') {
+            directoryReads += 1;
+            return {
+              ownerGeneration: 1,
+              result: { version: 1, workingDir, workingDirAvailable: true },
+            };
+          }
+          if (request.call === CLOUD_WECHAT_WORKING_DIR_SET) {
+            return new Promise((resolve) => {
+              resolveWrite = (settings) => {
+                workingDir = (settings as { workingDir: string }).workingDir;
+                resolve({ ownerGeneration: 1, result: settings });
+              };
+            });
+          }
+          throw new Error(`unexpected ${request.call}`);
+        }),
+      },
+    } as never;
+    const client = createTrialCloudSettingsClient();
+    const original = client.manage;
+    vi.spyOn(client, 'manage').mockImplementation(async (command: ManagementCommand) => {
+      if (command.operation === 'list' && command.section === 'bots') {
+        listCalls += 1;
+        return page(personalItem('wechat', 'connected', [field('botId'), field('secret', 'password')]));
+      }
+      return original(command);
+    });
+    const props = { client, deviceId: 'cloud-a', name: 'Cloud', online: true, active: true };
+    const view = render(<CloudBotAuthorization {...props} refresh={0} />);
+    fireEvent.click(await screen.findByText('settings.wechatBot.title'));
+    expect(await screen.findByText('/home/cindy/old')).toBeTruthy();
+    fireEvent.click(screen.getByTitle('/home/cindy/old').closest('button')!);
+    expect(await screen.findByTestId('directory-picker')).toBeTruthy();
+    expect(directoryPicker.select).not.toBeNull();
+    const beforeList = listCalls;
+    const beforeReads = directoryReads;
+    view.rerender(<CloudBotAuthorization {...props} refresh={1} />);
+    await waitFor(() => expect(listCalls).toBeGreaterThan(beforeList));
+    await waitFor(() => expect(directoryReads).toBeGreaterThan(beforeReads));
+    expect(screen.getByTestId('directory-picker')).toBeTruthy();
+    await act(async () => {
+      directoryPicker.select!('/home/cindy/new');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(resolveWrite).not.toBeNull());
+    expect((screen.getByTitle('/home/cindy/old').closest('button') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      resolveWrite!({ version: 1, workingDir: '/home/cindy/new', workingDirAvailable: true });
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('/home/cindy/new')).toBeTruthy();
+    expect(screen.queryByTestId('directory-picker')).toBeNull();
   });
 
   it('reads the Telegram groups again after the bot connects without a foreground refresh', async () => {

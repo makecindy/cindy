@@ -279,9 +279,10 @@ export function CloudBotAuthorization(
                     workingDirectory={
                       nativeIm ? (
                         <CloudWechatWorkingDirectory
-                          key={`${props.deviceId}:${props.refresh ?? 0}`}
+                          key={props.deviceId}
                           target={native.target}
                           disabled={disabled || !props.active}
+                          refresh={props.refresh ?? 0}
                         />
                       ) : undefined
                     }
