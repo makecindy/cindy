@@ -233,6 +233,16 @@ export function effectiveSourceIdForModel(
   return nativeDefaultSourceId(sources, agent);
 }
 
+export function fallbackSourceIdForCreditsCheck(
+  providers: readonly ProviderView[] | undefined,
+  draft: { providerId?: string | null; model: string; agentKind: AgentKind },
+): string | null {
+  if (draft.providerId) return draft.providerId;
+  if (providers?.length) return effectiveSourceIdForModel([...providers], null, draft.model, draft.agentKind);
+  // 目录尚未就绪时，Codex 仍可通过原生默认来源使用订阅。
+  return draft.agentKind === 'codex' ? 'openai' : null;
+}
+
 function relocatedAutoSourceId(
   views: readonly ProviderView[],
   providerId: string,

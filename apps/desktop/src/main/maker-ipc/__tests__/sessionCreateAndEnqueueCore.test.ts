@@ -232,7 +232,10 @@ describe('runSessionCreateAndEnqueue', () => {
     expect(ports.enqueueInput).not.toHaveBeenCalled();
   });
 
-  it.each(['local', 'remote'])('blocks the same unapproved credits fallback during %s atomic creation', async mode => {
+  it.each([
+    ['local', 'openai'], ['remote', 'openai'],
+    ['local', null], ['remote', undefined],
+  ])('blocks the same unapproved credits fallback during %s atomic creation (provider %s)', async (mode, providerId) => {
     const result: ModelGroupResolveResult = {
       outcome: 'unavailable', groupName: 'Daily',
       creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
@@ -243,7 +246,7 @@ describe('runSessionCreateAndEnqueue', () => {
       resolveModelGroup: async () => ({ ...(mode === 'local' ? result : modelGroupResolveResultForRemote(result)) }),
     });
     await expect(runSessionCreateAndEnqueue(baseRequest({
-      agentKind: 'codex', model: 'gpt-5', providerId: 'openai', modelRoute: { routeId: 'daily', isSourceRoute: true },
+      agentKind: 'codex', model: 'gpt-5', providerId, modelRoute: { routeId: 'daily', isSourceRoute: true },
     }), ports)).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*limited/);
     expect(ports.prepareDeferredSession).not.toHaveBeenCalled();
     expect(ports.enqueueInput).not.toHaveBeenCalled();

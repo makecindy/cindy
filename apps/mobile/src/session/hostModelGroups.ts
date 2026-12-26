@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { stripCodexGatewayWirePrefix } from '@cindy/model-providers/classification';
+import { fallbackSourceIdForCreditsCheck, type ProviderView } from '@cindy/model-providers/registry';
 import { sameModelKey } from '@cindy/model-providers/model-identity';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
@@ -752,12 +753,17 @@ export function useHostModelGroupSwitchOffer(
   return offer;
 }
 
-export function isHostModelGroupFallbackBlocked(result: HostModelGroupResult, draft: NewSessionDraft): boolean {
+export function isHostModelGroupFallbackBlocked(
+  result: HostModelGroupResult,
+  draft: NewSessionDraft,
+  providers?: readonly ProviderView[],
+): boolean {
   if (result.outcome !== 'unavailable') return false;
   if (result.skipped?.some(entry =>
     entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) return true;
-  return !draft.agentDeviceId && !draft.pluginEngine && !!draft.providerId
-    && result.blockedFallbackProviderIds?.includes(draft.providerId) === true;
+  if (draft.agentDeviceId || draft.pluginEngine || !result.blockedFallbackProviderIds?.length) return false;
+  const providerId = fallbackSourceIdForCreditsCheck(providers, draft);
+  return !!providerId && result.blockedFallbackProviderIds.includes(providerId);
 }
 
 export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostModelGroupResult | null): NewSessionDraft {

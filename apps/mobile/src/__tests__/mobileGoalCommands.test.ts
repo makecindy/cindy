@@ -252,10 +252,10 @@ describe('new task /goal page callback', () => {
     expect(harness.bindings.maker.createSession).not.toHaveBeenCalled();
     expect(harness.bindings.setGoalError).not.toHaveBeenLastCalledWith(expect.stringContaining('Try again'));
   });
-  it('blocks a goal when the draft would reuse an excluded credits provider', async () => {
+  it.each(['openai', null])('blocks a goal when the draft would reuse an excluded credits provider (%s)', async providerId => {
     const harness = newHarness('/goal target', (bindings) => {
       Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
-      Object.assign(bindings.draft as object, { agentDeviceId: undefined, agentKind: 'codex', providerId: 'openai', model: 'gpt-5' });
+      Object.assign(bindings.draft as object, { agentDeviceId: undefined, agentKind: 'codex', providerId, model: 'gpt-5' });
       Object.assign(bindings.maker as object, { resolveModelGroup: async () => ({
         outcome: 'unavailable', groupName: 'Daily', blockedFallbackProviderIds: ['openai'],
         trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],

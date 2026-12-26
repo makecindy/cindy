@@ -534,8 +534,12 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(harness.host.createSession).not.toHaveBeenCalled();
   });
 
-  it.each(['openai', 'other', undefined])('checks blocked fallback providers before creation (%s)', async provider => {
+  it.each([
+    ['openai', 'openai'], ['other', 'openai'], [undefined, 'openai'],
+    ['openai', null], ['other', null],
+  ] as const)('checks blocked fallback providers before creation (%s, draft %s)', async (provider, providerId) => {
     const harness = makeMockHarness(makeRecord({
+      draft: makeDraft({ providerId }),
       modelRoute: { routeId: 'route-1', isSourceRoute: true, keptModelName: 'gpt-5', resolved: false },
     }));
     harness.resolveModelGroup.mockResolvedValueOnce(parseHostModelGroupResult({

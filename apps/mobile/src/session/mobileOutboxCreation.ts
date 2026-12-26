@@ -200,7 +200,9 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         resolvedResult = null;
       }
       if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
-      if (resolvedResult && isHostModelGroupFallbackBlocked(resolvedResult, effectiveDraft)) {
+      if (resolvedResult && isHostModelGroupFallbackBlocked(
+        resolvedResult, effectiveDraft, effectiveDraft.providerId ? undefined : getCachedDeviceProviders(currentRecord.deviceId)?.providers,
+      )) {
         throw new OutboxCreationError(
           'model',
           hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),

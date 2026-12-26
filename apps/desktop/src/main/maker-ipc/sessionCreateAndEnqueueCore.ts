@@ -5,7 +5,7 @@ import type {
   CreateSessionAndEnqueueResult,
   CreateSessionAndEnqueueWorktree,
 } from '@cindy/maker-shared/device-link-contract';
-import { connectedProvidersForAgent, type ProviderView } from '@cindy/model-providers/registry';
+import { connectedProvidersForAgent, fallbackSourceIdForCreditsCheck, type ProviderView } from '@cindy/model-providers/registry';
 import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import {
   isBelowReserveUnavailable,
@@ -126,7 +126,7 @@ export interface SessionCreateAndEnqueuePorts {
   checkProviderAuth?(
     agentKind: CreateSessionAndEnqueueRequest['agentKind'],
     draft: CreateSessionAndEnqueueRequest,
-  ): Promise<{ authenticated: boolean; message?: string }>;
+  ): Promise<{ authenticated: boolean; message?: string; providers?: ProviderView[] }>;
   detectWorktreeCwd?(workingDir: string): Promise<WorktreeDetectResult | null>;
   getWorktreeBranchPref?(baseRepo: string): Promise<WorktreeBranchPrefResult | null>;
   beginWorktreeProvisioning?(input: {
@@ -836,13 +836,6 @@ export async function runSessionCreateAndEnqueue(
           formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['belowReserve']),
         );
       }
-      if (resolvedModelRoute && !request.agentDeviceId && !request.remoteHostId && request.agentKind !== 'acp'
-        && isCreditsExcludedFallback(resolvedModelRoute, { providerId: request.providerId ?? null })) {
-        throwIpcError(
-          'MODEL_SELECTION_UNAVAILABLE',
-          formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['limited']),
-        );
-      }
       if (resolvedModelRoute) {
         request = applyResolvedRouteToRequest(request, resolvedModelRoute);
       }
@@ -855,10 +848,19 @@ export async function runSessionCreateAndEnqueue(
         ? asNonEmptyString(request.modelRoute?.routeId)
         : undefined;
 
-    if (!request.agentDeviceId && request.agentKind !== 'acp' && ports.checkProviderAuth) {
-      const verdict = await ports.checkProviderAuth(request.agentKind, request);
+    if (!request.agentDeviceId && request.agentKind !== 'acp') {
+      const verdict = await ports.checkProviderAuth?.(request.agentKind, request);
       ports.assertOwnerCurrent();
-      if (!verdict.authenticated) {
+      if (!request.remoteHostId && resolvedModelRoute?.outcome === 'unavailable'
+        && isCreditsExcludedFallback(resolvedModelRoute, {
+          providerId: fallbackSourceIdForCreditsCheck(verdict?.providers, { ...request, agentKind: request.agentKind }),
+        })) {
+        throwIpcError(
+          'MODEL_SELECTION_UNAVAILABLE',
+          formatUnavailableModelGroup(asNonEmptyString(resolvedModelRoute.groupName) ?? '', ['limited']),
+        );
+      }
+      if (verdict && !verdict.authenticated) {
         throwIpcError('PRECONDITION_FAILED', `[AUTH_REQUIRED] ${verdict.message || 'Authentication required'}`);
       }
     }
@@ -1369,6 +1371,7 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       const connected = connectedProvidersForAgent(providers, agentKind);
       return {
         authenticated: connected.length > 0,
+        providers,
         ...(connected.length === 0 ? { message: `No authenticated provider for ${agentKind}` } : {}),
       };
     },
