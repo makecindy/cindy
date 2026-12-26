@@ -314,11 +314,13 @@ function taskRouteChanges(
     ? labeledSource ?? recordedSource ?? (target.accountId ? undefined : share?.providerLabel ?? description.source)
     : undefined;
   if (sourceChanged && !source) return undefined;
+  const hostEngineChanged = engine?.name && description.provider && pluginEngineHostProviderIdFromProviderId(providerId)
+    && (engineChanged || pluginEngineKeyFromProviderId(providerId) !== pluginEngineKeyFromProviderId(currentProvider.providerId));
   return {
     kind: 'pendingSwitch',
     ...(modelChanged || source ? { modelName } : {}),
     ...(source ? { source } : {}),
-    ...(engineChanged && !source ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
+    ...((engineChanged && !source) || hostEngineChanged ? { agentKind, ...(engine?.name ? { engineName: engine.name } : {}) } : {}),
   };
 }
 

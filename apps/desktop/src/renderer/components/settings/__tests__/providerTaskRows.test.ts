@@ -197,6 +197,25 @@ describe('provider tasks in use', () => {
 
   });
 
+  it.each([
+    task('native'),
+    task('plugin', { agentKind: 'acp' as Session['agentKind'], providerId: 'acp-plugin:example:a@openai' }),
+  ])('names the new ACP engine when switching from $id on the same host', session => {
+    const index = {
+      ...localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self'),
+      engineIdentities: [
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:a', name: 'Engine A', models: [] } },
+        { deviceId: null, engine: { providerId: 'acp-plugin:example:b', name: 'Engine B', models: [] } },
+      ],
+    };
+    const next = resolveProviderTaskNextTurn(session, index, { routes: [] }, {
+      target: 'acp', model: session.model, providerId: 'acp-plugin:example:b@openai',
+    });
+    expect(next).toEqual({
+      kind: 'pendingSwitch', modelName: session.model, source: providers[0], agentKind: 'acp', engineName: 'Engine B',
+    });
+  });
+
   it('names the destination host when the same ACP engine switches providers', () => {
     const engine = { providerId: 'acp-plugin:example:engine', name: 'Example engine', models: [] };
     const index = {
