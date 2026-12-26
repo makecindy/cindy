@@ -166,7 +166,9 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
     await view.refresh();
     const tool: HistoryChatMessage = {
       ...row('next'), role: 'tool_use', toolName: 'exec', toolUseId: 'call', toolInput: null,
-      remoteToolReceipt: { ...nextHistoryCacheReceipt(), workRevision: work.summary.revision },
+      remoteToolReceipt: {
+        ...nextHistoryCacheReceipt(), workRevision: work.summary.revision, readReceipt: view.getSnapshot().readReceipt,
+      },
     };
     const preview = () => buildMessageStreamRenderProjection({
       historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: [tool],
@@ -180,6 +182,48 @@ describe('desktop remote history uses the shared live-to-history handoff', () =>
           lines: [{ kind: 'thinking', key: 'after', text: 'next step' }] } },
       });
       expect(preview()).toEqual([{ kind: 'thinking', key: 'after', text: 'next step' }]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps a remote tool visible when a read started before it finishes with a new work revision', async () => {
+    const items = projectHistoryView([row('user'), {
+      ...row('previous'), role: 'thinking' as const, content: 'previous step', createdAt: '2026-09-08T00:00:02Z',
+    }], true);
+    const work = items.at(-1);
+    if (work?.type !== 'work') throw new Error('Missing work group');
+    work.summary.lines = [{ kind: 'thinking', key: 'previous', text: 'previous step' }];
+    let release: (() => void) | undefined;
+    let served = items;
+    let gate: Promise<void> | undefined;
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => {
+        await gate;
+        return { version: 1, items: served, hasMore: false, nextCursor: null };
+      },
+      details: async () => { throw new Error('Unexpected details read'); },
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    gate = new Promise<void>(resolve => { release = resolve; });
+    const inFlight = view.refresh();
+    const tool: HistoryChatMessage = {
+      ...row('next'), role: 'tool_use', toolName: 'exec', toolUseId: 'call', toolInput: null,
+      remoteToolReceipt: {
+        ...nextHistoryCacheReceipt(), workRevision: work.summary.revision, readReceipt: view.getSnapshot().readReceipt,
+      },
+    };
+    const preview = () => buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: [tool],
+      isSessionStreaming: true, generatedFilesItemCache: new Map(), buildRaw: () => { throw new Error(); },
+    }).items.flatMap(item => item.type === 'work_group' ? item.deferred?.lines ?? [] : []);
+    try {
+      served = [...items.slice(0, -1), { ...work, summary: { ...work.summary, revision: 'older-read' } }];
+      release?.();
+      await inFlight;
+      expect(view.getSnapshot().items.at(-1)).toMatchObject({ summary: { revision: 'older-read' } });
+      expect(preview()).toMatchObject([{ key: 'previous' }, { key: 'next', kind: 'tool', status: 'running' }]);
     } finally {
       view.setActive(false);
     }
