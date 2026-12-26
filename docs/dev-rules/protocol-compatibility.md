@@ -14,6 +14,10 @@
 
 手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
 
+## 通知里的内置头像
+
+`NotifySender.avatar` 可附带 `builtin`（`portrait-<序号>` 或 `blackcat`），由手机换成自带的图。`kind` 和 `value` 始终照常发送：旧手机忽略 `builtin`，新手机遇到没有收录的标识也回退到它们。官方中转会校验通知字段，因此 `builtin` 只随 Agent-Net 加密通知发送，经 Device Link 或常驻后台进程发出前移除。它占用的字节从图片的长度预算里扣除，避免加密通知超限后丢掉头像。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。

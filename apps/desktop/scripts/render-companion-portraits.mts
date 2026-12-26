@@ -79,7 +79,6 @@ const CINDY_COPIES = ['apps/desktop/resources/companion-preset-avatars/cindy.png
 const MOBILE_CINDY_PATH = 'apps/mobile/assets/bot-presets/cindy.webp';
 const MOBILE_PRESET_WEBP = { quality: 85, effort: 6 } as const;
 const FINGERPRINTS_PATH = 'apps/desktop/src/renderer/features/bots/animated-avatar/portraitFingerprints.json';
-const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, MOBILE_CINDY_PATH, FINGERPRINTS_PATH];
 const PORTRAIT_BROWSER_ENV = 'PORTRAIT_BROWSER';
 const WINDOWS_BROWSER_ROOTS: readonly (readonly [string, string | null])[] = [
   ['PROGRAMFILES', 'C:\\Program Files'],
@@ -106,6 +105,13 @@ const USAGE = [
   '  --dry-run  渲染整组图集、预设与指纹表但不写任何文件',
 ].join('\n');
 const PORTRAIT_COUNT = 26;
+const NOTIFICATION_PORTRAIT_SIZE = 192;
+const NOTIFICATION_PORTRAIT_JPEG = { quality: 85 } as const;
+const NOTIFICATION_PORTRAIT_PATHS = Array.from(
+  { length: PORTRAIT_COUNT },
+  (_, index) => `apps/mobile/assets/notification-portraits/portrait-${index}.jpg`,
+);
+const OUTPUT_PATHS = [GALLERY_PATH, CINDY_PATH, ...CINDY_COPIES, MOBILE_CINDY_PATH, ...NOTIFICATION_PORTRAIT_PATHS, FINGERPRINTS_PATH];
 const GALLERY_COLUMNS = 5;
 const GALLERY_CELL = 314;
 const PRESET_SIZE = 256;
@@ -664,6 +670,17 @@ async function buildCindyPreset(portrait: Buffer): Promise<Buffer> {
   return sharp(portrait).resize(PRESET_SIZE, PRESET_SIZE, { kernel: 'lanczos3' }).png({ compressionLevel: 9 }).toBuffer();
 }
 
+async function buildNotificationPortraits(images: readonly Buffer[]): Promise<PortraitArtifact[]> {
+  return Promise.all(images.map(async (image, index) => ({
+    path: NOTIFICATION_PORTRAIT_PATHS[index],
+    contents: await sharp(image)
+      .resize(NOTIFICATION_PORTRAIT_SIZE, NOTIFICATION_PORTRAIT_SIZE, { kernel: 'lanczos3' })
+      .flatten({ background: '#ffffff' })
+      .jpeg(NOTIFICATION_PORTRAIT_JPEG)
+      .toBuffer(),
+  })));
+}
+
 async function buildArtifacts(
   portraits: readonly Buffer[],
   previous: readonly { index: number; coarse: Uint8Array }[],
@@ -683,6 +700,7 @@ async function buildArtifacts(
       { path: CINDY_PATH, contents: preset },
       ...CINDY_COPIES.map((target) => ({ path: target, contents: preset })),
       { path: MOBILE_CINDY_PATH, contents: await sharp(preset).webp(MOBILE_PRESET_WEBP).toBuffer() },
+      ...(await buildNotificationPortraits([preset, ...cells])),
       { path: FINGERPRINTS_PATH, contents: Buffer.from(`${JSON.stringify(table, null, 2)}\n`, 'utf8') },
     ],
     entries,

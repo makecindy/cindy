@@ -16,4 +16,14 @@ describe('notifyOutsideAgentNet', () => {
     expect(notifyOutsideAgentNet(push, true, new Set(), phones, 'self')).toEqual([push]);
     expect(notifyOutsideAgentNet(push, true, new Set(['phone-a', 'phone-b']), phones, 'self')).toEqual([]);
   });
+
+  it('leaves the built-in avatar name out of Device Link copies and keeps the image', () => {
+    const avatar = { kind: 'jpeg' as const, value: 'image' };
+    const named = { ...push, sender: { id: 'bot', avatar: { ...avatar, builtin: 'portrait-7' } } };
+    const plain = { ...push, sender: { id: 'bot', avatar } };
+    expect(notifyOutsideAgentNet(named, false, new Set(), [], 'self')).toEqual([plain]);
+    expect(notifyOutsideAgentNet(named, true, new Set(['phone-a']), ['phone-a', 'phone-b'], 'self'))
+      .toEqual([{ ...plain, targetDeviceId: 'phone-b' }]);
+    expect(named.sender.avatar.builtin).toBe('portrait-7');
+  });
 });

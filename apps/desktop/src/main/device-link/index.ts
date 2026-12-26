@@ -234,7 +234,7 @@ import {
   knownMobileDeviceIds,
   setControllerPlatform,
 } from './controllerPlatform';
-import { notifyOutsideAgentNet } from './notifyFallback';
+import { notifyOutsideAgentNet, withoutBuiltinAvatar } from './notifyFallback';
 import {
   applyControllerDisplayNameDirectorySnapshot,
   applyControllerDisplayNamePresence,
@@ -4390,7 +4390,7 @@ export function sendMobileSessionNotify(payload: {
     ...(payload.reply ? { reply: true } : {}),
   }) };
   const sent = isDelegatedToLiveDaemon()
-    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    ? sendNotifyViaRemoteDaemon(withoutBuiltinAvatar(notifyPayload))
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) {
     mobileNotifyDeduper.recordSent(payload.sessionId, payload.kind, now, payload.eventId);
@@ -4400,7 +4400,7 @@ export function sendMobileSessionNotify(payload: {
 }
 
 function sendNotifyToPhones(target: PeerLinks, payload: NotifyPayload): boolean {
-  const sent = target.sendNotify(payload);
+  const sent = target.sendNotify(primaryUsesEncryptedTransport ? payload : withoutBuiltinAvatar(payload));
   const covered = primaryUsesEncryptedTransport ? agentNetNotifyCoverage() : null;
   const legacy = covered && target === client ? compatibilityConnection?.() ?? null : null;
   if (!covered || !legacy) return sent;
@@ -4439,7 +4439,7 @@ export function sendMobileBotGroupNotify(payload: {
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
   });
   const sent = isDelegatedToLiveDaemon()
-    ? sendNotifyViaRemoteDaemon(notifyPayload)
+    ? sendNotifyViaRemoteDaemon(withoutBuiltinAvatar(notifyPayload))
     : client ? sendNotifyToPhones(client, notifyPayload) : false;
   if (sent) mobileNotifyDeduper.recordSent(key, 'needs-reply', now, payload.eventId);
   return sent;

@@ -97,7 +97,7 @@ export const NOTIFY_AVATAR_JPEG_MAX_LENGTH = 2048;
 
 export interface NotifySender {
   id: string;
-  avatar?: { kind: 'jpeg' | 'symbol' | 'preset'; value: string };
+  avatar?: { kind: 'jpeg' | 'symbol' | 'preset'; value: string; builtin?: string };
 }
 
 export type NotifyActionKind = 'permission' | 'reply' | 'question';

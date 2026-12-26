@@ -211,7 +211,9 @@ module.exports = {
         "assets/bot-presets/cindy.webp",
         "assets/bot-presets/dash.webp",
         "assets/bot-presets/lizi.webp",
+        "../desktop/resources/companion-preset-avatars/blackcat.jpg",
       ].map((filePath) => ({ type: "file", filePath, reasons: ["notification sender portraits"] })),
+      { type: "dir", filePath: "assets/notification-portraits", reasons: ["notification sender portraits"] },
       {
         type: "dir",
         filePath: "../../packages/remote-credentials-native/Sources",

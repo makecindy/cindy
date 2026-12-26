@@ -51,6 +51,13 @@ describe('communication notification extension', () => {
     expect(pbx.hasFile('CindyNotificationService/NotificationRetirement.swift')).toBeTruthy();
     expect(readFileSync(path.join(root, 'CindyNotificationService/NotificationRetirement.swift'), 'utf8')).toContain('enum NotificationRetirement');
     expect(readFileSync(path.join(root, 'CindyNotificationService/teammate-cindy.png')).length).toBeGreaterThan(0);
+    const resources = Object.values(pbx.hash.project.objects.PBXResourcesBuildPhase)
+      .flatMap((phase: any) => phase.files ?? []).map((file: any) => file.comment);
+    for (const name of [...Array.from({ length: 26 }, (_, index) => `portrait-${index}`), 'blackcat']) {
+      const bytes = readFileSync(path.join(root, `CindyNotificationService/builtin-${name}.jpg`));
+      expect(bytes.subarray(0, 3).toString('hex')).toBe('ffd8ff');
+      expect(resources.filter(comment => comment.startsWith(`builtin-${name}.jpg `))).toHaveLength(1);
+    }
     const extensionEntitlements = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/CindyNotificationService.entitlements'), 'utf8'));
     expect(extensionEntitlements).not.toHaveProperty('com.apple.developer.usernotifications.communication');
     const configured = plugin(config);
