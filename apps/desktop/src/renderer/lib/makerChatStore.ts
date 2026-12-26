@@ -20577,6 +20577,11 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     }
     if (m.role === 'user') {
       if (isSyntheticTriggerRow(m)) {
+        const syntheticDelivery = m.agentMeta?.delivery;
+        const deliveryField =
+          syntheticDelivery === 'turn' || syntheticDelivery === 'steer'
+            ? { delivery: syntheticDelivery }
+            : {};
         const handoffRecord = m.agentMeta?.autoResume === true ? null : readInputHandoffEndRecord(m);
         if (handoffRecord) {
           return {
@@ -20586,6 +20591,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             isStreaming: false,
             isSyntheticTrigger: true,
             isContinuationTrigger: isContinuationMessage(m),
+            ...deliveryField,
             systemCardType: 'input-handoff' as const,
             systemCardData: { ...handoffRecord },
           };
@@ -20598,6 +20604,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...deliveryField,
           ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
