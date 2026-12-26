@@ -600,6 +600,41 @@ it('updates the registered island from complete foreground host reports and rele
   expect(write).toHaveBeenCalledTimes(3);
 });
 
+it('keeps the numbers of a silent computer when the app comes back from the background', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const report = (device: string, status: 'running' | 'attention', revision: number) => ({
+    schemaVersion: 1, revision, runningCount: Number(status === 'running'),
+    waitingCount: Number(status === 'attention'), unreadCount: 0,
+    selected: { sessionId: device, title: device, status },
+  });
+  const online = ['a', 'b'].map(deviceId => ({ deviceId, online: true, platform: 'darwin', remoteControlEnabled: true }));
+  const reads = vi.fn(async (id: string) => report(id, 'attention', 1));
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: online }), invoke: reads, subscribe: async () => {}, unsubscribe: async () => {},
+  });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ attentionCount: 2 });
+  await act(() => {
+    mock.appState.currentState = 'background';
+    for (const listener of mock.appStateListeners) listener('background');
+  });
+  await act(() => vi.advanceTimersByTime(10_000));
+  reads.mockImplementation(id => id === 'a' ? Promise.resolve(report('a', 'running', 2)) : new Promise(() => {}));
+  await act(async () => {
+    mock.appState.currentState = 'active';
+    for (const listener of mock.appStateListeners) listener('active');
+  });
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 1 });
+});
+
 it('maps the desktop projection to native activity counts as a waiting task is handled', async () => {
   setMobileAuthOwner('account-a', 'global');
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));

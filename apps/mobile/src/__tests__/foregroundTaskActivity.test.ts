@@ -420,3 +420,69 @@ it('records foreground diagnostics with controlled reasons and counts only', () 
   expect(projectDiagnostic(['foreground activity read failed', { reason: 'my laptop', count: 1 }], 1))
     .toEqual({ at: 1, event: 'foreground activity read failed', fields: { count: 1 } });
 });
+
+async function leaveAndReturn(awayMs: number, b: (h: ReturnType<typeof harness>) => void) {
+  const first = harness([device('a'), device('b'), device('d')], { memoryKey: 'account-a:1' });
+  first.answer('a', report('a', 1, { waiting: 1 }));
+  first.answer('b', report('b', 1, { waiting: 1 }));
+  first.reject('d', oldHost());
+  await settle();
+  const leftAt = Date.now();
+  expect(first.last()).toMatchObject({ attentionCount: 2 });
+  first.background();
+  first.session.dispose();
+  await settle(awayMs);
+  const back = harness([device('a'), device('b'), device('d')], { memoryKey: 'account-a:1' });
+  back.answer('a', report('a', 2, { running: 1 }));
+  back.reject('d', oldHost());
+  b(back);
+  await settle();
+  return { back, leftAt };
+}
+
+it('keeps the blue dot of a silent computer after a short trip to the background and clears the answered one at once', async () => {
+  const { back } = await leaveAndReturn(10_000, h => h.hang('b'));
+  expect(back.last()).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 1, count: 2 });
+  expect(back.readsOf('d')).toBe(1);
+  back.session.dispose();
+});
+
+it('holds the island instead of counting zero when a silent computer has been away for more than 150 seconds', async () => {
+  const { back } = await leaveAndReturn(151_000, h => h.reject('b', new Error('[NOT_FOUND] Host account changed')));
+  expect(back.writes).toEqual([]);
+  await settle(2_000);
+  expect(back.readsOf('b')).toBe(2);
+  expect(back.writes).toEqual([]);
+  back.session.dispose();
+});
+
+it('keeps the blue dot when a computer that reported before the background answers not found once', async () => {
+  const { back } = await leaveAndReturn(10_000, h => h.reject('b', new Error('[NOT_FOUND] Host account changed')));
+  expect(back.last()).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 1 });
+  back.answer('b', report('b', 2, { waiting: 1, running: 1 }));
+  await settle(2_000);
+  expect(back.last()).toMatchObject({ status: 'attention', attentionCount: 1, runningCount: 2, count: 3 });
+  back.session.dispose();
+});
+
+it('writes an older time than a question pushed while the phone was in the background', async () => {
+  const { back, leftAt } = await leaveAndReturn(10_000, h => h.hang('b'));
+  const pushedAt = leftAt + 5_000;
+  expect(back.writes.at(-1)!.observedAt).toBeLessThanOrEqual(leftAt);
+  expect(back.writes.at(-1)!.observedAt).toBeLessThan(pushedAt);
+  back.session.dispose();
+});
+
+it('does not carry numbers over to another account or sign-in', async () => {
+  const first = await twoHealthy({ memoryKey: 'account-a:1' });
+  first.background();
+  first.session.dispose();
+  for (const key of ['account-a:2', 'account-b:2']) {
+    const h = harness([device('a'), device('b')], { memoryKey: key });
+    h.answer('a', report('a', 2, { running: 1 }));
+    h.hang('b');
+    await settle();
+    expect(h.writes).toEqual([]);
+    h.session.dispose();
+  }
+});

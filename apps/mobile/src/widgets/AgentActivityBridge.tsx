@@ -218,6 +218,7 @@ export function AgentActivityBridge() {
   const refreshRoster = useRef<() => void>(() => {});
   useEffect(() => {
     const write = native?.updateForeground?.bind(native);
+    if (!isAuthenticated) forgetForegroundTaskActivity();
     if (
       !write ||
       !scope ||
@@ -235,7 +236,7 @@ export function AgentActivityBridge() {
     const resume = () => {
       current?.dispose();
       current = undefined;
-      if (AppState.currentState !== "active") return forgetForegroundTaskActivity();
+      if (AppState.currentState !== "active") return;
       current = startForegroundTaskActivity(linkRef.current, {
         active: () => AppState.currentState === "active" && linkRef.current.status === "online",
         labels: {
@@ -248,7 +249,7 @@ export function AgentActivityBridge() {
         url: (deviceId, sessionId) => Linking.createURL(`/sessions/${encodeURIComponent(sessionId)}`, { queryParams: { deviceId } }),
         rootUrl: Linking.createURL("/"),
         ongoingOnly: isAndroid,
-        memoryKey: scope,
+        memoryKey: registrationKey,
         write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
       });
     };
