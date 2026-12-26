@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Sidebar } from '../../../src/renderer/components/sidebar/Sidebar';
 import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -16,15 +16,19 @@ const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpAp
 const secondEntry = { ...entry, contribution: { ...entry.contribution, id: 'details', title: 'Plan details' } };
 
 function Specimen() {
-  const multiple = window.__uiPage.ctx.case === 'multiple';
+  const multiple = ['multiple', 'restored'].includes(window.__uiPage.ctx.case);
+  const [mount, setMount] = useState(0);
   useEffect(() => {
     setDataOwnerGeneration('fixture-owner');
     localStorage.setItem('sidebar.pluginSection.v2:planner:summary.owner.fixture-owner', 'true');
     if (multiple) localStorage.setItem('sidebar.pluginSection.v2:planner:details.owner.fixture-owner', 'true');
+    const remount = () => setMount(current => current + 1);
+    window.addEventListener('fixture-remount-sidebar', remount);
+    return () => window.removeEventListener('fixture-remount-sidebar', remount);
   }, [multiple]);
   return <FeatureSidebarSlotProvider isCollapsed={false}>
-    <div className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
-      <Sidebar isCollapsed={false} width={360} pluginSessionId={null} pluginSections={multiple ? [entry, secondEntry] : [entry]} />
+    <div data-sidebar-mount={mount} className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
+      <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null} pluginSections={multiple ? [entry, secondEntry] : [entry]} />
       <main className="min-w-0 flex-1 p-8">
         <h1 className="text-16 font-medium">Project workspace</h1>
         <p className="mt-2 text-13 text-[var(--text-secondary)]">Fixture project content</p>
