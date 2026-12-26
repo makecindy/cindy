@@ -369,12 +369,10 @@ async function coordinatedRefresh(providerId: string, oauth: OAuthProviderDescri
     await doRefresh(providerId, oauth);
     return;
   }
-  // Host 各入口有独立缓存。只合并同一份登录、同一续期端点的请求，换号后不等待旧请求。
   const key = JSON.stringify([providerId, oauth.tokenUrl, oauth.clientId, blob]);
   const pending = shared.get(key);
   if (pending) {
     const raw = await pending;
-    // 常驻服务由写入回调同步，临时服务还要核对自己的文档和落盘快照。
     if (raw && ports.acceptSharedWrite && readBlob(providerId) === blob) {
       ports.acceptSharedWrite(providerId, raw);
       syncGenericOAuthMemoryCache(providerId, raw);
