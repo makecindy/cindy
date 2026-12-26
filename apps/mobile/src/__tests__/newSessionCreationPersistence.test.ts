@@ -19,7 +19,12 @@ import { discardMobileUploadedAttachment } from '../session/mobileAttachmentUplo
 import { createDurableOutboxDelivery } from '../session/durableOutboxDelivery';
 import type { InputProjection, QueuedRemoteMessage } from '../session/types';
 
-const disk = vi.hoisted(() => ({ data: new Map<string, string>(), fail: false, failRemove: false }));
+const disk = vi.hoisted(() => ({
+  data: new Map<string, string>(),
+  fail: false,
+  failRemove: false,
+  onSetItem: undefined as undefined | ((key: string, value: string) => Promise<void>),
+}));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getAllKeys: async () => [...disk.data.keys()],
   getItem: async (key: string) => disk.data.get(key) ?? null,
@@ -28,6 +33,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
     for (const [key, value] of entries) disk.data.set(key, value);
   },
   setItem: async (key: string, value: string) => {
+    if (disk.onSetItem) await disk.onSetItem(key, value);
     if (disk.fail) throw new Error('disk unavailable');
     disk.data.set(key, value);
   },
@@ -128,6 +134,7 @@ beforeEach(async () => {
   await mobileDurableOutbox.activate('');
   disk.data.clear();
   disk.fail = false;
+  disk.onSetItem = undefined;
   vi.mocked(discardMobileUploadedAttachment).mockClear();
   disk.failRemove = false;
   files.retained.clear();
@@ -1764,4 +1771,274 @@ it.each(['account', 'leave'] as const)('releases a retained picker source on %s 
     expect(upload).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
   } finally { picker.dispose(); }
+});
+
+async function saveUploadingCreationFixture() {
+  const original = await saveDraftFixture();
+  return mobileDurableOutbox.update(original, {
+    state: 'queued',
+    creation: { ...original.creation!, needsHostCreation: true },
+    item: {
+      ...original.item,
+      attachmentSlots: [null],
+    },
+  });
+}
+
+it.each(['not-found', 'success'] as const)(
+  'retires a queued new task deleted during an upload write without recreating it: %s',
+  async outcome => {
+    const first = await saveUploadingCreationFixture();
+    await mobileDurableOutbox.add({
+      ...first,
+      creation: undefined,
+      uploads: [],
+      createdAt: 2,
+      item: { ...first.item, clientId: 'follow-up', text: 'second', attachmentSlots: [], slotMeta: [] },
+    });
+    const followUp = getCurrentMobileOutboxRecords().find(r => r.item.clientId === 'follow-up')!;
+    remoteSessionStore.upsertDeviceSession('pc', 'PC', {
+      id: first.item.sessionId,
+      title: 'New task',
+      status: 'active',
+      updatedAt: '2026-12-26T00:00:00.000Z',
+      creationPreviewOnly: true,
+    } as never);
+
+    let pauseResolve!: () => void;
+    let enteredUploadWrite!: () => void;
+    const writeEntered = new Promise<void>(resolve => { enteredUploadWrite = resolve; });
+    const releaseWrite = new Promise<void>(resolve => { pauseResolve = resolve; });
+    let holdActive = false;
+
+    const createSessionAndEnqueue = vi.fn(async () => ({ kind: 'accepted' as const }));
+    const projection: InputProjection = {
+      sessionId: first.item.sessionId,
+      pendingQueue: [],
+      steeringQueueClientIds: [],
+      queuePaused: false,
+      queueExpanded: false,
+      queueInteractionLocks: [],
+      queueEditLocks: [],
+      queueAbortPending: false,
+      error: null,
+      errorRetryText: null,
+      credentialSwitchWait: null,
+    };
+    const delivery = createDurableOutboxDelivery({
+      store: mobileDurableOutbox,
+      isCurrent: () => true,
+      canRun: r => !holdActive && r.deviceId === 'pc' && !isDurableOutboxCreationHeld(r.item.sessionId),
+      projection: async () => projection,
+      session: async () => null,
+      prepare: async r => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
+      upload: async () => ({
+        id: 'photo',
+        path: 'cindy-oss-attach://uploaded',
+        name: 'photo.png',
+        ext: 'png',
+        size: 3,
+        category: 'image',
+        mimeType: 'image/png',
+      }),
+      enqueue: async () => projection,
+      createSessionAndEnqueue,
+      cancel: async () => true,
+      history: async () => false,
+      bindProjection: () => () => {},
+      cleanup: async () => {},
+      discardUploads: () => {},
+      retryable: () => false,
+      describe: String,
+      confirmationMessage: 'confirm',
+      clearedMessage: 'cleared',
+    });
+
+    let pausedOnce = false;
+    disk.onSetItem = async (_key, value) => {
+      if (pausedOnce) return;
+      const parsed = JSON.parse(value) as DurableOutboxRecord;
+      if (parsed.item.clientId === first.item.clientId && parsed.item.attachmentSlots[0]?.path === 'cindy-oss-attach://uploaded') {
+        pausedOnce = true;
+        enteredUploadWrite();
+        await releaseWrite;
+      }
+    };
+
+    expect(followUp.item.clientId).toBe('follow-up');
+    const firstRun = delivery.run();
+    await writeEntered;
+    holdActive = true;
+
+    const remove = vi.fn(async () => {
+      if (outcome === 'not-found') throw new Error('[NOT_FOUND] Session 不存在');
+      return { id: first.item.sessionId };
+    });
+    const removal = withNewSessionCreationRemoval(first.item.sessionId, 'pc', 'deleted', remove);
+    await Promise.resolve();
+    pauseResolve();
+
+    if (outcome === 'not-found') await expect(removal).rejects.toThrow('[NOT_FOUND] Session 不存在');
+    else await removal;
+    await firstRun;
+
+    expect(remove).toHaveBeenCalledOnce();
+    expect(isDurableOutboxCreationHeld(first.item.sessionId)).toBe(false);
+    expect(getCurrentMobileOutboxRecords()).toEqual([]);
+    expect(mobileDurableOutbox.getSnapshot().every(r => r.cleanupOutcome === 'cancelled' && r.cancelRequested)).toBe(true);
+    expect(remoteSessionStore.getSessions()).toEqual([]);
+
+    holdActive = false;
+    await delivery.run();
+    expect(createSessionAndEnqueue).not.toHaveBeenCalled();
+  },
+);
+
+it('does not silently cancel a deletion when hostCreateStarted races with retire', async () => {
+  const first = await saveUploadingCreationFixture();
+  let enteredUpdate!: () => void;
+  let releaseWrite!: () => void;
+  const writeEntered = new Promise<void>(resolve => { enteredUpdate = resolve; });
+  const gate = new Promise<void>(resolve => { releaseWrite = resolve; });
+  let paused = false;
+  disk.onSetItem = async (_key, value) => {
+    if (paused) return;
+    const parsed = JSON.parse(value) as DurableOutboxRecord;
+    if (parsed.creation?.hostCreateStarted) {
+      paused = true;
+      enteredUpdate();
+      await gate;
+    }
+  };
+
+  const hostStartWrite = mobileDurableOutbox.update(first, {
+    creation: { ...first.creation!, hostCreateStarted: true },
+  });
+  await writeEntered;
+
+  const removal = withNewSessionCreationRemoval(
+    first.item.sessionId,
+    'pc',
+    'deleted',
+    async () => { throw new Error('[NOT_FOUND] Session 不存在'); },
+  );
+  await Promise.resolve();
+  releaseWrite();
+
+  await hostStartWrite;
+  await expect(removal).rejects.toThrow('OUTBOX_STALE_WRITE');
+  expect(isDurableOutboxCreationHeld(first.item.sessionId)).toBe(false);
+  const [live] = getCurrentMobileOutboxRecords();
+  expect(live.creation?.hostCreateStarted).toBe(true);
+  expect(live.cleanupOutcome).toBeUndefined();
+  expect(live.cancelRequested).toBeUndefined();
+});
+
+it('preserves a creation record and follow-up when archive retire races with hostCreated commit', async () => {
+  const first = await saveUploadingCreationFixture();
+  await mobileDurableOutbox.add({
+    ...first,
+    creation: undefined,
+    uploads: [],
+    createdAt: 2,
+    item: { ...first.item, clientId: 'follow-up', text: 'second', attachmentSlots: [], slotMeta: [] },
+  });
+  const followUp = getCurrentMobileOutboxRecords().find(r => r.item.clientId === 'follow-up')!;
+  let enteredUpdate!: () => void;
+  let releaseWrite!: () => void;
+  const writeEntered = new Promise<void>(resolve => { enteredUpdate = resolve; });
+  const gate = new Promise<void>(resolve => { releaseWrite = resolve; });
+  let paused = false;
+  disk.onSetItem = async (_key, value) => {
+    if (paused) return;
+    const parsed = JSON.parse(value) as DurableOutboxRecord;
+    if (parsed.creation?.hostCreated) {
+      paused = true;
+      enteredUpdate();
+      await gate;
+    }
+  };
+
+  const hostCreatedWrite = mobileDurableOutbox.update(first, {
+    creation: { ...first.creation!, needsHostCreation: undefined, hostCreated: true },
+  });
+  await writeEntered;
+
+  const archive = withNewSessionCreationRemoval(
+    first.item.sessionId,
+    'pc',
+    'archived',
+    async () => ({ id: first.item.sessionId, status: 'archived' }),
+  );
+  await Promise.resolve();
+  releaseWrite();
+
+  await hostCreatedWrite;
+  await archive;
+  expect(isDurableOutboxCreationHeld(first.item.sessionId)).toBe(false);
+  const records = getCurrentMobileOutboxRecords();
+  expect(records).toHaveLength(2);
+  expect(records.find(r => r.item.clientId === first.item.clientId)).toMatchObject({
+    state: 'failed',
+    creation: { hostCreated: true },
+  });
+  expect(records.find(r => r.item.clientId === first.item.clientId)?.cleanupOutcome).toBeUndefined();
+  expect(records.find(r => r.item.clientId === followUp.item.clientId)).toMatchObject({
+    state: 'queued',
+  });
+});
+
+it('stops retiring on conflict when the session removal becomes superseded or changes account', async () => {
+  for (const mode of ['superseded', 'account'] as const) {
+    setMobileAuthOwner(null);
+    remoteSessionStore.clear();
+    await mobileDurableOutbox.activate('');
+    disk.data.clear();
+    disk.onSetItem = undefined;
+    setMobileAuthOwner('alice', 'global');
+    await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+
+    const first = await saveUploadingCreationFixture();
+    let enteredUpdate!: () => void;
+    let releaseWrite!: () => void;
+    const writeEntered = new Promise<void>(resolve => { enteredUpdate = resolve; });
+    const gate = new Promise<void>(resolve => { releaseWrite = resolve; });
+    let paused = false;
+    disk.onSetItem = async (_key, value) => {
+      if (paused) return;
+      const parsed = JSON.parse(value) as DurableOutboxRecord;
+      if (parsed.item.text === 'updated') {
+        paused = true;
+        enteredUpdate();
+        await gate;
+      }
+    };
+
+    const uploadWrite = mobileDurableOutbox.update(first, { item: { ...first.item, text: 'updated' } });
+    await writeEntered;
+
+    let current = true;
+    const removal = withNewSessionCreationRemoval(
+      first.item.sessionId,
+      'pc',
+      'deleted',
+      async () => ({ id: first.item.sessionId }),
+      () => current,
+    );
+    await Promise.resolve();
+    if (mode === 'superseded') current = false;
+    else setMobileAuthOwner('bob', 'global');
+    releaseWrite();
+
+    await uploadWrite;
+    if (mode === 'account') {
+      await expect(removal).rejects.toThrow('STALE_AUTH_OWNER');
+      setMobileAuthOwner('alice', 'global');
+      await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+    } else {
+      await removal;
+    }
+    expect(isDurableOutboxCreationHeld(first.item.sessionId)).toBe(false);
+    expect(mobileDurableOutbox.getSnapshot()[0].cleanupOutcome).toBeUndefined();
+  }
 });
