@@ -202,8 +202,6 @@ describe('bot command registry', () => {
     expect(isBotCommandAvailableOnChannel(model, 'telegram', true)).toBe(true);
   });
 
-  // /exctr 是 /ctr 锁的自助出口: 消息门靠它放行, 判据必须与注册表同一份事实
-  // (别名 /exitctr 在表里登记过, 不能另抄一份清单)。tier: unit。
   it('isExitControlCommand 只认 /exctr 与其登记别名, 大小写与历史行为一致', () => {
     expect(isExitControlCommand('/exctr')).toBe(true);
     expect(isExitControlCommand('/exitctr')).toBe(true);

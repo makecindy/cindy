@@ -850,9 +850,6 @@ describe('messageHandler !stop routing', () => {
     expect(runAgentTurn).not.toHaveBeenCalled();
   });
 
-  // #13839: /ctr 流程进行期间消息门吞掉该身份的每一条输入, 唯独 `/exctr` 必须放行 ——
-  // 选择卡被收口或中途出错之后, 它是用户唯一能把自己带回正常对话的命令(锁只存在于
-  // 进程内存, 重启才解得开)。最小失败输入: 锁已进入 + 发一条 `/exctr`。tier: unit。
   it('/exctr 穿过锁: 不放「还在选择中」提示, 交给 slash, 并放掉锁', async () => {
     wire(false);
     enterControl('bot-ctx', 'U123456789');
@@ -882,7 +879,6 @@ describe('messageHandler !stop routing', () => {
     expect(isInControl('bot-ctx', 'U123456789')).toBe(false);
   });
 
-  // 边界: 放行只给 /exctr。别的输入照旧被吞 —— 否则 /ctr 的「原子流程」承诺没了。
   it('其它输入照旧被吞, 锁不动', async () => {
     wire(false);
     enterControl('bot-ctx', 'U123456789');
