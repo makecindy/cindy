@@ -19105,6 +19105,7 @@
         "operation": "Perubahan branch sedang digabungkan, selesaikan dulu sebelum memindah",
         "occupied": "{{branch}} sudah terbuka di worktree lain dan tidak bisa dipindah ke sini",
         "changed": "Branch atau perubahannya sudah berubah. Periksa direktori lalu coba lagi",
+        "dirtySubmodule": "Tangani perubahan yang belum dikomit di submodul sebelum menyimpan perubahan dan beralih cabang.",
         "undoChanged": "Branch atau perubahannya sudah berubah. Periksa direktori lalu coba lagi. Pembatalan hanya tersedia selama masih di branch yang dituju.",
         "restoreChanged": "Branch saat ini sudah berubah. Kembali ke branch tempat perubahan ini disimpan sebelum memulihkan",
         "conflict": "Perubahan bertabrakan dengan branch tujuan dan tidak bisa dibawa. Pilih tetap di branch asal, atau pakai worktree",

@@ -19128,6 +19128,7 @@
         "operation": "Branch-Änderungen werden zusammengeführt. Schließe diesen Vorgang vor dem Wechsel ab",
         "occupied": "{{branch}} ist bereits in einem anderen Worktree geöffnet. Hier kann nicht dorthin gewechselt werden",
         "changed": "Der Branch oder die Änderungen haben sich geändert. Prüfe das Verzeichnis und versuche es erneut",
+        "dirtySubmodule": "Bearbeite zuerst die nicht gespeicherten Änderungen in den Submodulen. Der Branch wurde nicht gewechselt.",
         "undoChanged": "Der Branch oder die Änderungen haben sich geändert. Prüfe das Verzeichnis. Rückgängig ist nur möglich, solange du auf dem Zielbranch bleibst.",
         "restoreChanged": "Der aktuelle Branch hat sich geändert. Wechsle zum Branch zurück, auf dem du diese Änderungen gespeichert hast, um sie wiederherzustellen",
         "conflict": "Diese Änderungen kollidieren mit dem Zielbranch. Speichere sie zwischen oder verwende worktree.",

@@ -19312,6 +19312,7 @@
         "operation": "Des modifications de branches sont en cours de combinaison. Terminez cette opération avant de changer",
         "occupied": "{{branch}} est déjà ouverte dans un autre worktree ; impossible de basculer dessus ici",
         "changed": "La branche ou les modifications ont changé. Vérifiez le dossier avant de réessayer",
+        "dirtySubmodule": "Traitez les modifications non validées des sous-modules avant de remiser les changements et de changer de branche.",
         "undoChanged": "La branche ou les modifications ont changé. Vérifiez le dossier. Vous ne pouvez annuler que si vous êtes encore sur la branche de destination.",
         "restoreChanged": "La branche actuelle a changé. Revenez à la branche où ces modifications ont été enregistrées avant de les restaurer",
         "conflict": "Ces modifications sont en conflit avec la branche de destination. Mettez-les de côté ou utilisez worktree.",

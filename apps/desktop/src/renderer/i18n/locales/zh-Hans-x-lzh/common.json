@@ -19027,6 +19027,7 @@
         "operation": "分支改动正合并，毕后再切换",
         "occupied": "{{branch}} 已于另一 worktree 打开，此处不可切往",
         "changed": "分支或改动已变，请查目录后再试",
+        "dirtySubmodule": "子模块有未交之改，先处之，再暂存以易分支。",
         "undoChanged": "分支或改动已经变化，请检查目录后再试。只有仍停在切过去的分支时才能撤销",
         "restoreChanged": "当前分支已变，请回所存改动之分支再恢复",
         "conflict": "改动与目标分支冲突，无法带过去。请选择留在原分支，或改用 worktree",

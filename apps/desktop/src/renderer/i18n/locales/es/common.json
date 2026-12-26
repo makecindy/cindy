@@ -19312,6 +19312,7 @@
         "operation": "Se están combinando cambios de ramas. Termina esa operación antes de cambiar",
         "occupied": "{{branch}} ya está abierta en otro worktree y no se puede cambiar a ella aquí",
         "changed": "La rama o los cambios han cambiado. Revisa el directorio antes de volver a intentarlo",
+        "dirtySubmodule": "Resuelve los cambios sin confirmar de los submódulos antes de guardar los cambios y cambiar de rama.",
         "undoChanged": "La rama o los cambios han cambiado. Revisa el directorio. Solo puedes deshacer mientras sigas en la rama de destino.",
         "restoreChanged": "La rama actual ha cambiado. Vuelve a la rama donde guardaste estos cambios antes de restaurarlos",
         "conflict": "Los cambios entran en conflicto con la rama de destino. Guárdalos primero o usa worktree.",
