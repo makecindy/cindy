@@ -367,13 +367,14 @@ describe('new session workspace page effects', () => {
 describe('new task page reads the host project catalog', () => {
   async function mountRegisteredProjects(
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
-    initial: { availability?: boolean | null; deviceId?: string } = {},
+    initial: { availability?: boolean | null; deviceId?: string; epoch?: number } = {},
   ) {
     let catalog!: RegisteredProjectsCatalog;
     let availability = initial.availability ?? null;
     let deviceId = initial.deviceId ?? 'a';
+    let epoch = initial.epoch ?? 0;
     function Harness() {
-      catalog = useRegisteredProjects(deviceId, invoke, availability, 0);
+      catalog = useRegisteredProjects(deviceId, invoke, availability, epoch);
       return null;
     }
     root = createRoot(document.createElement('div'));
@@ -396,6 +397,11 @@ describe('new task page reads the host project catalog', () => {
       },
       async setAvailability(next: boolean | null) {
         availability = next;
+        await act(async () => { root!.render(createElement(Harness)); });
+      },
+      async setConnection(nextEpoch: number, nextAvailability: boolean | null) {
+        epoch = nextEpoch;
+        availability = nextAvailability;
         await act(async () => { root!.render(createElement(Harness)); });
       },
       async setDevice(next: string) {
@@ -512,6 +518,63 @@ describe('new task page reads the host project catalog', () => {
 
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(page.rows).toEqual([{ path: '/projects/fresh', lastUsedAt: '2026-09-02T00:00:00Z' }]);
+  });
+
+  it('re-reads once after an overlapping reconnect without accepting the prior connection catalog', async () => {
+    const oldRows = Array.from({ length: 6 }, (_, index) => ({
+      path: 'D:/fixture/recent-' + index, lastUsedAt: '2026-10-01T00:00:00Z', exists: true,
+    }));
+    const freshRows = [...oldRows, { path: 'D:/fixture/older', lastUsedAt: '2026-09-01T00:00:00Z', exists: true }];
+    let finishOld!: (value: unknown) => void;
+    let finishFresh!: (value: unknown) => void;
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFresh = resolve; }));
+    const page = await mountRegisteredProjects(invoke, { availability: true, epoch: 1 });
+
+    await page.setConnection(2, null);
+    await page.setConnection(3, null);
+    await page.setConnection(3, true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => finishOld(oldRows));
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.authoritative).toBe(false);
+    expect(page.rows).toEqual([]);
+    expect(page.refreshing).toBe(true);
+    await act(async () => finishFresh(freshRows));
+
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(page.allRows).toEqual(freshRows);
+    expect(page.authoritative).toBe(true);
+    expect(page.refreshing).toBe(false);
+  });
+
+  it('keeps a complete catalog if the superseded connection rejects while a new one is ready', async () => {
+    const initial = [{ path: 'D:/fixture/old', lastUsedAt: '2026-10-01T00:00:00Z' }];
+    const refreshed = [...initial, { path: 'D:/fixture/new', lastUsedAt: '2026-10-02T00:00:00Z' }];
+    let rejectOld!: (reason: Error) => void;
+    let finishFresh!: (value: unknown) => void;
+    const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFresh = resolve; }));
+    const page = await mountRegisteredProjects(invoke, { availability: true, epoch: 1 });
+    expect(page.allRows).toEqual(initial);
+    await page.refresh();
+    await page.setConnection(2, null);
+    await page.setConnection(2, true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    await act(async () => rejectOld(Object.assign(new Error('old link rejected read'), { code: 'CHANNEL_NOT_ALLOWED' })));
+    expect(page.allRows).toEqual(initial);
+    expect(page.refreshing).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    await act(async () => finishFresh(refreshed));
+
+    expect(page.allRows).toEqual(refreshed);
+    expect(page.authoritative).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 
   it('reads the catalog again after the unresponsive breaker recovers', async () => {
