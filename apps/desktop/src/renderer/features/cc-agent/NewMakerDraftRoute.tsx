@@ -224,6 +224,7 @@ import {
   getProviderModelEffort,
   getProviderModelFast,
   hasAnyProviderModelOverride,
+  setProviderModelEffort,
   setProviderModelFast,
   useProviderModelMemoryVersion,
 } from '@/state/providerModelMemory';
@@ -243,7 +244,7 @@ import {
   type WorkdirModelChoice,
   type WorkdirModelSelectabilityContext,
 } from '@/state/workdirModelMemory';
-import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
+import { agentDeviceModelMemoryAccessors, useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
 import {
   deliverRecoverableHandoff,
   rememberRecoverableHandoff,
@@ -327,6 +328,9 @@ import {
   consumeNewMakerDialogueTargetRequest,
   consumeNewMakerFolderPickerRequest,
   consumeNewMakerWorkspaceTargetRequest,
+  consumeNewMakerModelInheritanceRequest,
+  nextNewMakerModelInheritanceStep,
+  readNewMakerModelInheritanceRequest,
   isSameNewMakerDevice,
   newTaskTargetWorkingDir,
   readNewMakerDialogueTargetRequest,
@@ -931,7 +935,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     () => readNewMakerFolderPickerRequest(location.state),
     [location.state],
   );
+  const modelInheritanceRequest = useMemo(
+    () => readNewMakerModelInheritanceRequest(location.state),
+    [location.state],
+  );
   const handledDialogueTargetRequestRef = useRef<string | null>(null);
+  const handledModelInheritanceRequestRef = useRef<string | null>(null);
+  const modelInheritanceAgentSwitchRef = useRef<string | null>(null);
   const handledWorkspaceTargetRequestRef = useRef<string | null>(null);
   const handledGenericDefaultLocationRef = useRef<string | null>(null);
   const modePickerSelectionSeqRef = useRef(0);
@@ -5495,6 +5505,113 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     sendInFlightRef.current = value;
     setSendInFlight(value);
   }, []);
+
+  useLayoutEffect(() => {
+    const request = modelInheritanceRequest;
+    if (!request || handledModelInheritanceRequestRef.current === request.requestId) return;
+    if (
+      dialogueTargetRequest || workspaceTargetRequest || folderPickerRequest ||
+      location.state?.restoreLastCreatedWorkspace === true
+    ) return;
+    const agentDevice = request.agentDeviceId
+      ? {
+          deviceId: request.agentDeviceId,
+          name: remoteAgentDevices?.find((device) => device.deviceId === request.agentDeviceId)?.name ??
+            deviceDisplayName(request.agentDeviceId, null),
+        }
+      : null;
+    const step = nextNewMakerModelInheritanceStep(request, {
+      draft: getDraft(),
+      sendInFlight: sendInFlightRef.current,
+      usesDeviceCatalog,
+      deviceCatalogSeeded:
+        !!dlSel && !!dlSeedKeyRef.current?.startsWith(`${catalogDeviceId ?? ''}:`),
+      deviceSelectionTouched: dlRuntimeTouchedRef.current,
+      availableAgentsLoaded,
+      vendorAvailable: availableVendors.has(request.vendor),
+      localProvidersLoading,
+    });
+    if (step.kind === 'wait') return;
+    if (
+      step.kind === 'switch-agent-device' &&
+      modelInheritanceAgentSwitchRef.current !== request.requestId
+    ) {
+      modelInheritanceAgentSwitchRef.current = request.requestId;
+      patchDraft({
+        agentDeviceId: step.agentDeviceId,
+        agentDeviceName: agentDevice?.name ?? null,
+      });
+      return;
+    }
+    if (step.kind === 'apply') {
+      const localCatalogTarget =
+        !request.agentDeviceId &&
+        !request.taskDeviceId &&
+        !(request.remoteHostId && request.vendor === 'codex');
+      const agent = dbToMakerAgentKind(request.vendor);
+      const memoryProviderId =
+        request.providerId ??
+        (localCatalogTarget
+          ? effectiveSourceIdForModel(localProviders, null, request.model, agent)
+          : null);
+      const memory = request.agentDeviceId
+        ? agentDeviceModelMemoryAccessors(request.agentDeviceId)
+        : request.taskDeviceId
+          ? deviceLinkDraftMemory
+          : localCatalogTarget
+            ? { setEffort: setProviderModelEffort, setFast: setProviderModelFast }
+            : null;
+      if (memory && memoryProviderId) {
+        if (request.effort) {
+          memory.setEffort(agent, memoryProviderId, request.model, request.effort);
+        }
+        memory.setFast(agent, memoryProviderId, request.model, request.fastMode);
+      } else if (localCatalogTarget) {
+        setFastModeForModel(request.model, request.fastMode);
+      }
+      handleUnifiedDraftSelect({
+        vendor: request.vendor,
+        providerId: request.providerId ?? '',
+        modelId: request.model,
+        ...(request.effort ? { effort: request.effort } : {}),
+        fast: request.fastMode,
+        favoriteUid: null,
+        agentDevice,
+      });
+      if (request.providerId === null) {
+        if (localCatalogTarget) patchVendorPrefs(request.vendor, { providerId: null });
+        else setDlSel((prev) => (prev?.providerId === '' ? { ...prev, providerId: null } : prev));
+      }
+    }
+    handledModelInheritanceRequestRef.current = request.requestId;
+    navigate(`${location.pathname}${location.search}${location.hash}`, {
+      replace: true,
+      state: consumeNewMakerModelInheritanceRequest(location.state),
+    });
+  }, [
+    modelInheritanceRequest,
+    dialogueTargetRequest,
+    workspaceTargetRequest,
+    folderPickerRequest,
+    draft.deviceLinkDeviceId,
+    draft.remoteHostId,
+    draft.agentDeviceId,
+    usesDeviceCatalog,
+    catalogDeviceId,
+    dlSel,
+    dlSeedKeyRef,
+    dlRuntimeTouchedRef,
+    deviceLinkDraftMemory,
+    availableAgentsLoaded,
+    availableVendors,
+    localProviders,
+    localProvidersLoading,
+    remoteAgentDevices,
+    handleUnifiedDraftSelect,
+    setDlSel,
+    location,
+    navigate,
+  ]);
 
   directoryRecoveryContextRef.current = isDeviceLinkDraft || isRemoteProjectDraft ? null : {
     scopeId: localDraftSessionIdRef.current,

@@ -57,7 +57,7 @@ describe('通用「新建」保留 newMakerDraft 选择', () => {
 
   it('显式「新建对话」入口仍清空 workingDir,但由创建页集中迁移目标', () => {
     const block = extractHandlerBlock(sidebarUpperSource, 'handleCreateDialogue');
-    expect(block).toContain('state: makeDialogueNewMakerRouteState(target)');
+    expect(block).toContain('state: withCurrentTaskModelInheritance(makeDialogueNewMakerRouteState(target), location.pathname)');
     expect(block).toContain('target = selectedDialogueDeviceResolution.target;');
     expect(block).toContain("selectedDialogueDeviceResolution.status === 'pending'");
     expect(block).not.toContain('resetDraftWorkspaceTargets');

@@ -197,7 +197,7 @@ import {
 } from '@/features/right-sidebar/lib/sidebarCommands';
 import { requestSessionSwitch } from '@/features/cc-agent/lib/sessionSwitchCommands';
 import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
-import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
+import { makeGenericNewMakerRouteState, withCurrentTaskModelInheritance } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
@@ -1021,7 +1021,7 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'new-session') {
-        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir }, currentPathRef.current.split('?')[0]);
         return;
       }
       if (payload.type === 'share-import') {
@@ -2016,7 +2016,12 @@ function MainLayoutContent() {
           navigate('/issues');
           return true;
         case 'openFolder':
-          navigate('/cc-agent/new', { state: makeFolderPickerNewMakerRouteState() });
+          navigate('/cc-agent/new', {
+            state: withCurrentTaskModelInheritance(
+              makeFolderPickerNewMakerRouteState(),
+              currentPathRef.current.split('?')[0],
+            ),
+          });
           return true;
         case 'navigateBack':
           navigate(-1);

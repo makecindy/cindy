@@ -558,6 +558,7 @@ import { providersSettingsPath } from '@/features/provider-share/providerShareNa
 import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 import { makerApiFor, makerApiForDevice, makerApiForSticky, subscribeRemoteCredentialSwitchOutcome } from '@/lib/makerTransport';
 import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
+import { publishComposerOptimisticSelection } from '@/lib/composerOptimisticSelection';
 
 const log = createLogger('ChatInput');
 const perfLog = createLogger('perf/session-switch');
@@ -1590,6 +1591,11 @@ export function ChatInput({
     },
     [sessionId],
   );
+
+  useEffect(() => {
+    if (!sessionId || !pendingRemoteSwitch) return;
+    return publishComposerOptimisticSelection(sessionId, pendingRemoteSwitch);
+  }, [sessionId, pendingRemoteSwitch]);
 
   useEffect(() => {
     if (!pendingRemoteSwitch) return;

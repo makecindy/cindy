@@ -26,12 +26,25 @@ export interface NewMakerFolderPickerRequest {
   requestId: string;
 }
 
+export interface NewMakerModelInheritanceRequest {
+  requestId: string;
+  vendor: 'cc' | 'codex' | 'pi';
+  model: string;
+  providerId: string | null;
+  effort: string | null;
+  fastMode: boolean | 'ultrafast';
+  agentDeviceId: string | null;
+  taskDeviceId: string | null;
+  remoteHostId: string | null;
+}
+
 export interface NewMakerRouteState {
   workspacePrompt: 'generic' | 'dialogue' | 'project';
   dialogueTargetRequest?: NewMakerDialogueTargetRequest;
   workspaceTargetRequest?: NewMakerWorkspaceTargetRequest;
   restoreLastCreatedWorkspace?: true;
   folderPickerRequest?: NewMakerFolderPickerRequest;
+  modelInheritanceRequest?: NewMakerModelInheritanceRequest;
 }
 
 export function shouldPrefillDefaultNewTaskWorkingDir(
@@ -96,6 +109,115 @@ export function makeEntryNewMakerRouteState(
     return { workspacePrompt: 'generic', restoreLastCreatedWorkspace: true };
   }
   return { workspacePrompt: 'generic' };
+}
+
+function nullableNonEmptyString(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+export function readNewMakerModelInheritanceRequest(
+  state: unknown,
+): NewMakerModelInheritanceRequest | null {
+  if (!state || typeof state !== 'object') return null;
+  const request = (state as Record<string, unknown>).modelInheritanceRequest;
+  if (!request || typeof request !== 'object') return null;
+  const record = request as Record<string, unknown>;
+  const { requestId, vendor, model, fastMode } = record;
+  if (typeof requestId !== 'string' || requestId.length === 0) return null;
+  if (vendor !== 'cc' && vendor !== 'codex' && vendor !== 'pi') return null;
+  if (typeof model !== 'string' || model.length === 0) return null;
+  if (typeof fastMode !== 'boolean' && fastMode !== 'ultrafast') return null;
+  const providerId = nullableNonEmptyString(record.providerId);
+  const effort = nullableNonEmptyString(record.effort);
+  const agentDeviceId = nullableNonEmptyString(record.agentDeviceId);
+  const taskDeviceId = nullableNonEmptyString(record.taskDeviceId);
+  const remoteHostId = nullableNonEmptyString(record.remoteHostId);
+  if (
+    providerId === undefined ||
+    effort === undefined ||
+    agentDeviceId === undefined ||
+    taskDeviceId === undefined ||
+    remoteHostId === undefined
+  ) {
+    return null;
+  }
+  return {
+    requestId,
+    vendor,
+    model,
+    providerId,
+    effort,
+    fastMode,
+    agentDeviceId,
+    taskDeviceId,
+    remoteHostId,
+  };
+}
+
+export function consumeNewMakerModelInheritanceRequest(state: unknown): unknown {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+  if (!Object.prototype.hasOwnProperty.call(state, 'modelInheritanceRequest')) return state;
+  const { modelInheritanceRequest: _consumed, ...remainingState } = state as Record<
+    string,
+    unknown
+  >;
+  return remainingState;
+}
+
+export function isSameNewMakerTaskComputer(
+  request: Pick<NewMakerModelInheritanceRequest, 'taskDeviceId' | 'remoteHostId'>,
+  draft: { deviceLinkDeviceId?: string | null; remoteHostId?: string | null },
+): boolean {
+  return (
+    (request.taskDeviceId ?? null) === (draft.deviceLinkDeviceId ?? null) &&
+    (request.remoteHostId ?? null) === (draft.remoteHostId ?? null)
+  );
+}
+
+export type NewMakerModelInheritanceStep =
+  | { kind: 'switch-agent-device'; agentDeviceId: string | null }
+  | { kind: 'wait' }
+  | { kind: 'apply' }
+  | { kind: 'skip' };
+
+export function nextNewMakerModelInheritanceStep(
+  request: Pick<
+    NewMakerModelInheritanceRequest,
+    'vendor' | 'providerId' | 'agentDeviceId' | 'taskDeviceId' | 'remoteHostId'
+  >,
+  page: {
+    draft: {
+      deviceLinkDeviceId?: string | null;
+      remoteHostId?: string | null;
+      agentDeviceId?: string | null;
+    };
+    sendInFlight: boolean;
+    usesDeviceCatalog: boolean;
+    deviceCatalogSeeded: boolean;
+    deviceSelectionTouched: boolean;
+    availableAgentsLoaded: boolean;
+    vendorAvailable: boolean;
+    localProvidersLoading: boolean;
+  },
+): NewMakerModelInheritanceStep {
+  if (!isSameNewMakerTaskComputer(request, page.draft) || page.sendInFlight) return { kind: 'skip' };
+  if (!request.remoteHostId && request.agentDeviceId !== (page.draft.agentDeviceId ?? null)) {
+    return { kind: 'switch-agent-device', agentDeviceId: request.agentDeviceId };
+  }
+  if (page.usesDeviceCatalog && !page.deviceCatalogSeeded) return { kind: 'wait' };
+  if (page.availableAgentsLoaded && !page.vendorAvailable) return { kind: 'skip' };
+  if (page.usesDeviceCatalog) {
+    return page.deviceSelectionTouched ? { kind: 'skip' } : { kind: 'apply' };
+  }
+  const localCatalogTarget =
+    !request.agentDeviceId &&
+    !request.taskDeviceId &&
+    !(request.remoteHostId && request.vendor === 'codex');
+  if (request.providerId === null && localCatalogTarget && page.localProvidersLoading) {
+    return { kind: 'wait' };
+  }
+  return { kind: 'apply' };
 }
 
 export function makeFolderPickerNewMakerRouteState(): NewMakerRouteState {

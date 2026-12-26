@@ -67,6 +67,34 @@ describe('useAvailableAgents roster cache', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('never reports the previous computer roster as the newly selected computer', async () => {
+    const computerB = deferred<RuntimeAgentKind[]>();
+    const { api } = installDeviceLinkApi();
+    api.invoke.mockImplementation(async (deviceId: string) =>
+      deviceId === 'computer-a' ? ['claude-code'] : computerB.promise,
+    );
+    const { useAvailableAgents } = await import('../useAvailableAgents');
+    const seen: Array<{ deviceId: string; loaded: boolean; pi: boolean }> = [];
+    const { result, rerender } = renderHook(
+      ({ deviceId }: { deviceId: string }) => {
+        const roster = useAvailableAgents(deviceId);
+        seen.push({ deviceId, loaded: roster.loaded, pi: roster.availableVendors.has('pi') });
+        return roster;
+      },
+      { initialProps: { deviceId: 'computer-a' } },
+    );
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    seen.length = 0;
+    rerender({ deviceId: 'computer-b' });
+    expect(seen.filter((row) => row.loaded)).toEqual([]);
+    await act(async () => {
+      computerB.resolve(['claude-code', 'pi']);
+      await computerB.promise;
+    });
+    await waitFor(() => expect(result.current).toMatchObject({ loaded: true }));
+    expect(result.current.availableVendors.has('pi')).toBe(true);
+  });
+
   it('offers a retry only after an enabled lookup has failed and recovers without a focus change', async () => {
     const pending = deferred<RuntimeAgentKind[]>();
     const { api } = installMakerApi();

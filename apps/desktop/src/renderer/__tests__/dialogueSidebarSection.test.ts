@@ -161,7 +161,7 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     expect(handler).toContain("selectedDialogueDeviceResolution.status === 'pending'");
     expect(handler).toContain('if (deviceTarget === undefined)');
     expect(handler).toContain('target = selectedDialogueDeviceResolution.target;');
-    expect(handler).toContain('state: makeDialogueNewMakerRouteState(target)');
+    expect(handler).toContain('state: withCurrentTaskModelInheritance(makeDialogueNewMakerRouteState(target), location.pathname)');
     expect(handler).not.toContain('resetDraftWorkspaceTargets');
     expect(handler).not.toContain('patchNewMakerDraft');
     expect(newMakerDraftRouteSource).toContain('readNewMakerDialogueTargetRequest(location.state)');

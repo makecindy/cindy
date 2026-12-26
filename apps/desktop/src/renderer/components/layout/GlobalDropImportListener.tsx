@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -30,6 +30,9 @@ export function GlobalDropImportListener({
   const dragDepthRef = useRef(0);
   const interceptRef = useRef(false);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const { t } = useTranslation();
   const openPluginPanel = useCallback(
     (ghostId: string) => navigate(`/plugins?panel=${encodeURIComponent(ghostId)}`),
@@ -161,13 +164,14 @@ export function GlobalDropImportListener({
       }
       if (!path) return;
       if (path.toLowerCase().endsWith('.cindy')) return;
+      const dropPathname = pathnameRef.current;
       void window.electronAPI.localDb.sessionShare
         .classifyPath({ path })
         .then((res) => {
           if (res.kind === 'share') {
             onOpenShareImport(path);
           } else if (res.kind === 'directory') {
-            openNewTaskInProject(navigate, { deviceId: null, workingDir: path });
+            openNewTaskInProject(navigate, { deviceId: null, workingDir: path }, dropPathname);
           }
         })
         .catch((err) => log.warn('classify dropped path failed', err));
