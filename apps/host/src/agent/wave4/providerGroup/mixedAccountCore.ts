@@ -60,6 +60,8 @@ export interface MixedAccountPorts {
   now?(): number;
   changed?(providerId: string): void;
   timers?: ProviderGroupBoundTimers;
+  credential?(accountId: string): string | undefined;
+  rejectCredential?(accountId: string, failure: { owner: string; credential: string }): void;
 }
 
 interface Request extends Access {
@@ -675,6 +677,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         throw new Error(LOGIN_REQUIRED);
     };
     const linked = !api && linkedLogin() !== undefined;
+    const credential = api ? undefined : ports.credential?.(selected);
     const handle: MixedAccountLease = {
       accountId: selected,
       ...(api ? { apiConnectionId: api.connectionId } : {}),
@@ -726,6 +729,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         const decision = decideProviderGroupFailure(signals, phase);
         if (decision.action !== 'switch') return false;
         if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
+        if (decision.cause === 'auth' && credential !== undefined) ports.rejectCredential?.(selected, { owner, credential });
         if (!decision.cool) return true;
         if (ports.coolingStore && clears(selected) !== generation) return true;
         syncEpoch();

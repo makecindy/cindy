@@ -445,6 +445,23 @@ function switchingSlots() {
   return { s, changes, source, read };
 }
 
+test('a late rejection of a token the slot no longer uses leaves the newer login signed in instead of marking it signed out', async () => {
+  for (const by of ['credential', 'token'] as const) {
+    const f = switchingSlots();
+    f.s.who.set('slot', 'a@example.invalid');
+    f.s.token = 'fake-token-old';
+    assert.equal((await f.read('openai'))?.authenticated, true, by);
+    f.s.token = 'fake-token-new';
+    assert.equal((await f.read('openai'))?.authenticated, true, by);
+    f.source.rejectCredential('openai', 'slot', by === 'token' ? { owner: 'owner-a', token: 'fake-token-old' }
+      : { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-old') });
+    assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, true, `${by}: the newer login is not marked signed out`);
+    f.source.rejectCredential('openai', 'slot', { owner: 'owner-a', credential: subscriptionCredentialFingerprint('fake-token-new') });
+    assert.equal((await f.source.facts('openai', 'slot', ok))?.authenticated, false, `${by}: rejecting the token in use still signs it out`);
+    f.source.close();
+  }
+});
+
 test('a different account in a slot is announced once even after a sign-out, a failed read, a hold or an invalidation in between', async () => {
   for (const provider of ['openai', 'anthropic'] as const) {
     const f = switchingSlots();
