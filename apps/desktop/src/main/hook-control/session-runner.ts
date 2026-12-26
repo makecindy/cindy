@@ -118,6 +118,7 @@ import {
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -2509,13 +2510,11 @@ export function createMakerHookSessionRunner(
               session.hasStartedClosing?.() !== true
             ) {
               if (typeof maker.closeSessionIfCurrent === 'function') {
-                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true }).catch(() => {
-                  log.warn(`failed to retire poisoned Antigravity runtime (session=${session.id.slice(-8)})`);
-                });
+                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true })
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
               } else {
-                await maker.closeSession(req.sessionId, 'runtime-refresh').catch(() => {
-                  log.warn(`failed to retire poisoned Antigravity runtime (session=${session.id.slice(-8)})`);
-                });
+                await maker.closeSession(req.sessionId, 'runtime-refresh')
+                  .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSession', error)));
               }
             }
             const collected = !fromStartupFailure && errReason === 'output-limit'

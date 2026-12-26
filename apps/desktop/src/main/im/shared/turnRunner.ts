@@ -212,6 +212,7 @@ import {
   isChannelOverloadError,
   isChannelOverloadRetryable,
   isPoisonedAcpRuntimeCatalogError,
+  poisonedAcpCloseWarning,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -6087,7 +6088,7 @@ export function createTurnRunner(
       const maker = getMaker();
       if (typeof maker.closeSessionIfCurrent === 'function') {
         await maker.closeSessionIfCurrent(failedSession, 'runtime-refresh', { afterCurrentTurn: true })
-          .catch(() => log.warn('Failed to retire poisoned Antigravity runtime after catalog error'));
+          .catch((error: unknown) => log.warn(poisonedAcpCloseWarning('closeSessionIfCurrent', error)));
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;

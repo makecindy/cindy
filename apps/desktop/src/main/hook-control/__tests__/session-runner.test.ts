@@ -7440,7 +7440,12 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
   });
 
-  it('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs', async () => {
+  it.each([
+    { failure: undefined, code: undefined },
+    { failure: new Error('ACP endpoint did not exit'), code: 'endpoint_exit_timeout' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'ERR_IPC_CHANNEL_CLOSED' }), code: 'ipc_channel_closed' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'private-code' }), code: 'unknown' },
+  ])('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs ($code)', async ({ failure, code }) => {
     vi.useFakeTimers();
     try {
       const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
@@ -7494,7 +7499,9 @@ describe('official hook external-IM cindy-ui degradation', () => {
         return next;
       });
       fakeMaker.closeSession.mockImplementation(async () => {
+        const terminal = liveSession === thirdSession;
         liveSession = undefined;
+        if (terminal && failure) throw failure;
       });
       vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValue({
         status: 'active',
@@ -7537,6 +7544,10 @@ describe('official hook external-IM cindy-ui degradation', () => {
       expect(fakeMaker.closeSession).toHaveBeenCalledTimes(3);
       expect(fakeMaker.closeSession).toHaveBeenLastCalledWith(sid, 'runtime-refresh');
       expect(liveSession).toBeUndefined();
+      if (code) {
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`stage=closeSession code=${code}`));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-detail|private-code/);
+      }
     } finally {
       vi.useRealTimers();
     }
