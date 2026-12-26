@@ -24,6 +24,8 @@ import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
+import { createRelayAttachLoop, createSelfHostedRelayHostRoute, type RelayHostHandoverReply } from '../device-link/selfHostedRelayHostRouteCore.js';
+import type { DesktopRelayHandoverStatus } from '../device-link/selfHostedRelayHandoverCore.js';
 import type { ControlCommit } from '../device-link/controlCommitCore.js';
 import { deviceLinkSettingsObservation } from '../device-link/settingsObservationClientCore.js';
 import { startHostEventBridge } from '../host-delegation.js';
@@ -131,7 +133,9 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
       if (decodeURIComponent(String(url)).endsWith('self-hosted-relay:handover')) {
-        return Response.json({ ok: true, result: { status: 'returned' } });
+        const request = call.args?.[0] as { action: string; proof?: { handoverId: string } };
+        return Response.json({ ok: true, result: request.action === 'take-over'
+          ? { status: 'running', handoverId: request.proof?.handoverId } : { status: 'returned' } });
       }
       if (decodeURIComponent(String(url)).endsWith(card)) {
         const phase = (call.args?.[0] as { phase: string }).phase;
@@ -672,17 +676,78 @@ it.each(relayCalls)('keeps the main mail picker bound when %s runs before render
   installCardMailAttachmentPickerWindow({ window: () => page.win, owner: () => f.owner.dataOwnerId, dialog: { showOpenDialog: dialog } });
   onTestFinished(() => installCardMailAttachmentPickerWindow(undefined));
   await expect(page.attach()).resolves.toEqual({ ok: true });
-  expect(f.calls.filter(call => call.operation === 'open')).toEqual([expect.objectContaining({
+  expect(f.calls.filter(call => call.operation === 'open' && call.documentId === document.id)).toEqual([expect.objectContaining({
     documentId: document.id, windowBinding: expect.objectContaining({ windowRole: 'main' }),
   })]);
-  expect(early).toMatchObject({ code: 'PERMISSION_DENIED' });
+  const relay = channel.startsWith('self-hosted-relay:');
+  if (relay) {
+    expect(early).toEqual(channel === 'self-hosted-relay:command' ? true : { status: 'returned' });
+    expect(f.calls[0].documentId).not.toBe(document.id);
+    expect(f.calls[1]).toMatchObject({ documentId: f.calls[0].documentId, args: [request] });
+  } else {
+    expect(early).toMatchObject({ code: 'PERMISSION_DENIED' });
+  }
   expect(dialog).toHaveBeenCalledWith(page.win, { properties: ['openFile'] });
-  expect(f.calls.slice(1).map(call => call.args?.[0])).toMatchObject([
+  expect(f.calls.slice(relay ? 3 : 1).map(call => call.args?.[0])).toMatchObject([
     { phase: 'begin-mail-pick' }, { phase: 'cancel-mail-pick' },
   ]);
   await f.proxy.invoke(entry, [request], document);
-  expect(f.calls.at(-1)?.args).toEqual([request]);
-  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(1);
+  expect(f.calls.at(-1)).toMatchObject({ documentId: f.calls[0].documentId, args: [request] });
+  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(relay ? 2 : 1);
+  page.destroy();
+  expect(f.calls.filter(call => call.operation === 'retire')).toHaveLength(relay ? 2 : 1);
+});
+
+it('hands the relay to Host before renderer IPC and returns it on the same document after mail selection', async () => {
+  const f = await fixture();
+  const page = f.page();
+  const document = f.track(page.win.webContents);
+  const handoverId = 'handover';
+  let record: DesktopRelayHandoverStatus = { status: 'none' };
+  const state = Promise.withResolvers<unknown>();
+  const route = createSelfHostedRelayHostRoute({
+    owner: () => f.owner.dataOwnerId, scope: () => 'scope', handoverPort: () => 12345,
+    idle: () => true, supported: async () => true, currentDocument: () => document,
+    handoverStatus: () => record, lockFree: () => true, reclaim: async () => 'resumed',
+    changed: vi.fn(), later(run) { queueMicrotask(run); return vi.fn(); },
+    async handOver(owner) {
+      record = { status: 'record', handoverId, phase: 'released' };
+      return { status: 'released', handoverId, owner, lockFile: 'lock', releasedAt: 1 };
+    },
+    async hostHandover(request, doc) {
+      const reply = await f.proxy.invoke(findHostIpcEntry('self-hosted-relay:handover')!, [request], doc) as RelayHostHandoverReply;
+      record = { status: 'record', handoverId, phase: reply.status === 'running' ? 'host-running' : 'returned' };
+      return reply;
+    },
+    hostCommand(raw, doc) {
+      const result = f.proxy.invoke(findHostIpcEntry('self-hosted-relay:command')!, [raw], doc);
+      state.resolve(result);
+      return result;
+    },
+  });
+  const attached = vi.fn(route.attach);
+  const loop = createRelayAttachLoop({ attach: attached, document: () => document, schedule: vi.fn(), warn: vi.fn() });
+  loop.kick();
+  await expect(attached.mock.results[0].value).resolves.toBe('held');
+  await state.promise;
+  loop.stop();
+  const dialog = vi.fn(async () => ({ canceled: true, filePaths: [] }));
+  installCardMailAttachmentPickerWindow({ window: () => page.win, owner: () => f.owner.dataOwnerId, dialog: { showOpenDialog: dialog } });
+  onTestFinished(() => installCardMailAttachmentPickerWindow(undefined));
+  await expect(page.attach()).resolves.toEqual({ ok: true });
+  expect(dialog).toHaveBeenCalledWith(page.win, { properties: ['openFile'] });
+  expect(f.calls.find(call => call.documentId === document.id)).toMatchObject({ operation: 'open', windowBinding: { windowRole: 'main' } });
+  expect(route.view()?.running).toBe(true);
+  await route.quit();
+  const relayId = f.calls[0].documentId;
+  expect(relayId).not.toBe(document.id);
+  expect(f.calls.filter(call => call.documentId === relayId).map(call => call.args?.[0])).toMatchObject([
+    undefined, { action: 'take-over' }, { type: 'state' }, { action: 'hand-back' },
+  ]);
+  const streamId = await f.reconnect();
+  await f.proxy.invoke(findHostIpcEntry('self-hosted-relay:command')!, [{ type: 'state' }], document);
+  expect(f.calls.at(-2)).toMatchObject({ operation: 'open', documentId: document.id, windowBinding: { streamId, windowRole: 'main' } });
+  expect(f.calls.at(-1)).toMatchObject({ documentId: document.id, args: [{ type: 'state' }] });
 });
 
 it('refuses to open a regional push document before its window is attested, then reuses the attested lease', async () => {
