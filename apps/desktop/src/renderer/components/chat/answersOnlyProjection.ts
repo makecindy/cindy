@@ -254,8 +254,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       || (message.assistantPhase === 'commentary' && hasRichAnswer(message.content)));
     const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
     if (terminalAnswer || allowedCard) {
-      if (terminalAnswer) inheritedFinals = undefined;
-      if (terminalAnswer && fallback && answerRunOpen) {
+      if (terminalAnswer && !personalDelivery) inheritedFinals = undefined;
+      if (fallback && (answerRunOpen || !terminalAnswer)) {
         result.splice(fallback.index, 0, ...fallback.items.map(answerRow));
       }
       fallback = undefined;

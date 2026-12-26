@@ -726,6 +726,52 @@ describe('ninth-round codex review findings', () => {
   });
 });
 
+describe('tenth-round codex review findings', () => {
+  it('preserves inherited finals across unrelated explicit deliveries', () => {
+    const steer = row('machine-steer', 'user', {
+      automationOrigin: { kind: 'session' },
+      delivery: 'steer',
+    });
+    const final = row('inherited-final', 'assistant', {
+      replyToClientId: 'machine-steer',
+      content: 'Done',
+      turnCompleted: true,
+    });
+    const groupDelivery = row('bot-group-private:group-lane:key-1', 'assistant', {
+      content: 'Private update',
+      sourceGroup: { groupId: 'g-1', name: 'Design' },
+    });
+    const explicitDelivery = row('explicit-delivery', 'assistant', {
+      content: 'Shared update',
+      explicitDelivery: true,
+      turnCompleted: true,
+    });
+    expect(projectAnswersOnly([question, steer, final, groupDelivery], false))
+      .toEqual([question, final, groupDelivery]);
+    expect(projectAnswersOnly([question, steer, final, explicitDelivery], false))
+      .toEqual([question, final, explicitDelivery]);
+  });
+
+  it('flushes settled legacy answers before appending local command cards', () => {
+    const legacy = row('legacy-answer', 'assistant', {
+      replyToClientId: 'question',
+      content: 'Answer',
+    });
+    const contextCard = row('ctx-local', 'assistant', {
+      systemCardType: 'context',
+      isLocalSystemCard: true,
+    });
+    const helpCard = row('help-local', 'assistant', {
+      systemCardType: 'help',
+      isLocalSystemCard: true,
+    });
+    expect(projectAnswersOnly([question, legacy, contextCard], false))
+      .toEqual([question, legacy, contextCard]);
+    expect(projectAnswersOnly([question, legacy, helpCard], false))
+      .toEqual([question, legacy, helpCard]);
+  });
+});
+
 describe('seventh-round codex review findings', () => {
   it('preserves personal turns across task-move continuations', async () => {
     const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
