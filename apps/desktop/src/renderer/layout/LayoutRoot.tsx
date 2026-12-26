@@ -1082,6 +1082,11 @@ interface LayoutRootProps {
   rightTabsCollapsed?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
+  rightTabsUserToggle?: boolean;
+  rightTabsPassiveReveal?: boolean;
+  rightTabsSessionKey?: string;
+  rightTabsRetractOnUnready?: boolean;
+  rightTabsTasklessRoute?: boolean;
   onRightTabsAutoCollapse?: () => void;
 }
 
@@ -1091,6 +1096,11 @@ export function LayoutRoot({
   rightTabsCollapsed = false,
   rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
+  rightTabsUserToggle = true,
+  rightTabsPassiveReveal = false,
+  rightTabsSessionKey = '',
+  rightTabsRetractOnUnready = true,
+  rightTabsTasklessRoute = false,
   onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
   registerBuiltinPanels();
