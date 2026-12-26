@@ -175,10 +175,15 @@ export function buildGroupReplyFollowMessage(record: GroupReplyFollowRecord, rep
 function pendingMessage(record: GroupReplyFollowRecord, pending: GroupReplyFollowPending): string {
   const original = pending.message;
   const oldFooter = `\n\n${replySource} For the full thread, call read_group_messages with group_id="${record.groupId}" and thread_root_id="${record.questionMessageId}".`;
-  const oldPreview = original.endsWith(oldFooter) && original.includes('…\n', REPLY_CHARS);
-  if (original.length <= MESSAGE_CHARS && !oldPreview) return original;
-  const prefix = oldPreview ? original.slice(0, -oldFooter.length) : original;
-  const footer = replyFooter(record, pending.threadSeq, pending.mainSeq, pending.messageIds.length);
+  const hasOldFooter = original.endsWith(oldFooter);
+  const oldPreview = hasOldFooter && original.includes('…\n', REPLY_CHARS);
+  if (original.length <= MESSAGE_CHARS && !hasOldFooter) return original;
+  const prefix = hasOldFooter ? original.slice(0, -oldFooter.length) : original;
+  const preview = original.length > MESSAGE_CHARS || oldPreview;
+  let footer = replyFooter(record, pending.threadSeq, pending.mainSeq, preview ? pending.messageIds.length : undefined);
+  if (!preview && prefix.length + footer.length > MESSAGE_CHARS) {
+    footer = replyFooter(record, pending.threadSeq, pending.mainSeq, pending.messageIds.length);
+  }
   return clip(prefix, MESSAGE_CHARS - footer.length).toWellFormed() + footer;
 }
 

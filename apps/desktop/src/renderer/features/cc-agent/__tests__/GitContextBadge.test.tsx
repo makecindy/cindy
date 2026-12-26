@@ -295,6 +295,45 @@ describe('GitContextBadge', () => {
     }
   });
 
+  it('Linux 同样按徽标区余宽收起溢出 PR，避免与窗口按钮重叠', () => {
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      readonly measure: () => void;
+      constructor(measure: () => void) { this.measure = measure; }
+      observe(element: Element) {
+        if (element.querySelector('[data-pr-chip]')) observers.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() { observers.delete(this.measure); }
+    });
+    let end = 300;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute('data-pr-chip')) {
+          return this.textContent?.includes('#7')
+            ? new DOMRect(100, 0, 80, 28)
+            : new DOMRect(184, 0, 98, 28);
+        }
+        return new DOMRect(100, 0, end - 100, 28);
+      },
+    );
+    try {
+      const { triggers } = renderHeader(2, 'linux');
+      const visible = () => screen.getAllByRole('button', { name: /pr.summaryAria/ });
+      const resize = () => act(() => observers.forEach((measure) => measure()));
+      expect(visible()).toEqual(triggers);
+      end = 281.5;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      end = 282;
+      resize();
+      expect(visible()).toEqual(triggers);
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   function renderHeader(unresolvedCount = 2, platform = 'darwin') {
     vi.useFakeTimers();
     const openExternal = vi.fn();
