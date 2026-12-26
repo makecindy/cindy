@@ -2705,6 +2705,7 @@ async function withAccountFreeOwnerCommit(opts: {
         if (forceBumpGeneration) {
           commitActiveAppSession(opts.nextMode, undefined, true);
         }
+        if (opts.coldStartTimeoutRecovery) localSessionBlock = undefined;
       },
     });
   } catch (error) {
@@ -2753,7 +2754,7 @@ async function recoverAccountFreeOwnerAtStartup(
     captureLocalBlock?: boolean;
   } = {},
 ): Promise<void> {
-  const hadLocalSessionBlock = Boolean(opts.captureLocalBlock && localSessionBlock);
+  const hadLocalSessionBlock = Boolean((opts.captureLocalBlock || opts.coldStartTimeoutRecovery) && localSessionBlock);
   if (opts.captureLocalBlock && mode !== 'local') localSessionBlock = undefined;
   const startEpoch = authStateEpoch;
   const timeoutStillCurrent = opts.coldStartTimeoutRecovery
@@ -2766,7 +2767,7 @@ async function recoverAccountFreeOwnerAtStartup(
   if (timeoutStillCurrent && !timeoutStillCurrent()) return;
   const ownerId = mode === 'local' ? LOCAL_DATA_OWNER_ID : null;
   if (isGhostSkillProjectionBoundaryStableForOwner(ownerId)) {
-    if (opts.captureLocalBlock) localSessionBlock = undefined;
+    if (hadLocalSessionBlock) localSessionBlock = undefined;
     if (credentialStoreUnavailable) credentialStoreHealth.noteStartupFailure();
     if (getActiveAppSession().mode !== mode || getActiveAppSession().dataOwnerId !== ownerId) {
       if (isPassiveSharedUserDataInstance()) {

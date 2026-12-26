@@ -704,6 +704,40 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.state().recoveringSession).toBe(false);
   });
 
+  it.each([false, true])('drops only the resolved lock warning during offline retries (stable=%s)', async (stable) => {
+    const h = setup(0, true);
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: 'other-instance' });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ localSessionBlock: 'other-instance' });
+    const retryOffline = async () => {
+      const retry = h.reset();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(retry).resolves.toMatchObject({ success: false, code: 'AUTH_SERVICE_UNAVAILABLE' });
+    };
+    await retryOffline();
+    expect(h.state().localSessionBlock).toBe('other-instance');
+    h.deps.isGhostSkillProjectionBoundaryStableForOwner.mockReturnValue(stable);
+    const pushed: ReturnType<typeof h.state>[] = [];
+    h.deps.notifyRenderer.mockImplementation(() => { pushed.push(h.state()); });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      pushed.length = 0;
+      await retryOffline();
+      expect(h.deps.onStartupFallback).toHaveBeenCalledTimes(stable ? 2 : 2 + attempt);
+      expect(h.state().localSessionBlock).toBeUndefined();
+      expect(pushed.length).toBeGreaterThan(0);
+      for (const state of [h.state(), ...pushed]) {
+        expect(state).toMatchObject({ recoveringSession: true, canEnterApp: false, isAuthenticated: false });
+        expect(state.localSessionBlock).toBeUndefined();
+      }
+    }
+    await h.manualLogin();
+    expect(h.state()).toMatchObject({ recoveringSession: false, canEnterApp: false });
+    expect(h.state().localSessionBlock).toBeUndefined();
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
+  });
+
   it.each([false, true])('keeps a blocked saved login retryable (timeout=%s)', async (timeout) => {
     const h = setup();
     const busy = Object.assign(new Error('Ghost skill projection boundary lock is busy or unavailable'), {
