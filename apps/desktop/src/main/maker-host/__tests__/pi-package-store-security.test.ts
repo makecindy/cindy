@@ -765,6 +765,40 @@ describe('Pi package executable-code boundary', () => {
     }
   });
 
+  it('re-inspects for a forced resource resolution inside the palette window', async () => {
+    const first = await createSkillOnlyPackage('npm:forced-resolution-first');
+    const second = await createSkillOnlyPackage('npm:forced-resolution-second');
+    const store = await import('../pi-package-store.js');
+    const firstRoot = await fs.realpath(first.root);
+    const secondRoot = await fs.realpath(second.root);
+    runtime.listOutcomes.push(
+      { stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n`, exitCode: 0 },
+      {
+        stdout: `User packages:\n  ${first.source}\n    ${firstRoot}\n  ${second.source}\n    ${secondRoot}\n`,
+        exitCode: 0,
+      },
+    );
+    const listSpawns = () => runtime.spawns.filter(({ args }) => args.includes('list')).length;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await expect(store.resolveManagedPiPackageResources({ palettePreview: true })).resolves.toMatchObject({
+        packageRoots: [firstRoot],
+      });
+      expect(listSpawns()).toBe(1);
+      clock.mockReturnValue(now + 5_000);
+      await expect(store.resolveManagedPiPackageResources({
+        palettePreview: false,
+        forceReload: true,
+      })).resolves.toMatchObject({
+        packageRoots: [firstRoot, secondRoot],
+      });
+      expect(listSpawns()).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps the palette reuse window out of session startup metadata', async () => {
     const { root } = await createSkillOnlyPackage('npm:palette-warm-startup-metadata');
     const store = await import('../pi-package-store.js');

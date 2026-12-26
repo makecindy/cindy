@@ -2735,6 +2735,7 @@ async function resolveManagedPiPackageResources(
     snapshotLimits?: PiPackageSnapshotLimits;
     startupTraceId?: string;
     palettePreview?: boolean;
+    forceReload?: boolean;
   },
 ): Promise<PiManagedPackageResources> {
   const startupTiming = createPiPackageStartupTiming(options?.startupTraceId);
@@ -2749,9 +2750,11 @@ async function resolveManagedPiPackageResources(
         : await inspectAllPackagesServed(
             startupTiming,
             {
-              reuseMs: options?.palettePreview
-                ? PALETTE_INSPECTION_REUSE_MS
-                : INSPECTION_CACHE_MS,
+              reuseMs: options?.forceReload
+                ? 0
+                : options?.palettePreview
+                  ? PALETTE_INSPECTION_REUSE_MS
+                  : INSPECTION_CACHE_MS,
             },
           );
       const inspected = served.inspected;
