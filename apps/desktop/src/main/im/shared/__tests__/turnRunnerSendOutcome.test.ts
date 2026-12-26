@@ -37,6 +37,8 @@ import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
 import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
+import { validateGhostManifest } from '../../../../shared/ghost';
+import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../cindy-brain/pluginHarnesses';
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
@@ -3900,6 +3902,91 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     await runDefaultTurn();
     expect(next.send).toHaveBeenCalledTimes(1);
     expect(mocks.persistDispatchError).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists plugin-managed sign-in guidance matching IM replies across startup, pre-dispatch and attached ACP runtime errors', async () => {
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'example-plugin', name: 'Example Plugin',
+      version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'worker', name: 'Example Worker', protocol: 'acp', entry: 'engine.js' }],
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const providerId = 'acp-plugin:example-plugin:worker';
+    const expected = 'Example Worker 需要登录。请在插件设置中完成登录后重试。';
+    configurePluginHarnessRegistry({
+      listGhosts: () => [{
+        manifest: parsed.manifest, dir: '/plugins/example-plugin', enabled: true,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+        approvedHarnesses: ['worker'],
+      }],
+      isAvailable: () => true,
+      readAvailability: () => ({}),
+      uiLocale: () => 'zh-CN',
+      spawn: async () => { throw new Error('unexpected spawn'); },
+    });
+    reconcilePluginHarnesses();
+    try {
+      const acpRow: ImSessionRow = {
+        id: 'feishu-session', agentKind: 'acp', workingDir: '/repo', model: 'default',
+        effort: '', permissionMode: 'ask', fastMode: false, sdkSessionId: null, providerId,
+      };
+      mocks.findActiveSession.mockImplementation(async () => acpRow);
+      mocks.peekSessionById.mockImplementation(async () => acpRow);
+
+      mocks.getMaker.mockReturnValue(createMakerCreateSessionFailureHarness(
+        new Error('The agent needs you to sign in before it can start a session'),
+      ));
+      await runDefaultTurn();
+      expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+      expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', {
+        source: 'session.wire', reason: 'sign_in_required',
+        message: String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1]),
+      });
+
+      mocks.feishuIm.sendText.mockClear();
+      mocks.persistDispatchError.mockClear();
+      const wired = createSessionHarness(async () => {
+        throw new Error('LAZY_CREATE_FAILED: The agent needs you to sign in before it can start a session');
+      });
+      (wired.session as unknown as { agentKind: string }).agentKind = 'acp';
+      mocks.getMaker.mockReturnValue(createMakerHarness(wired.session));
+      await runDefaultTurn();
+      expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+      expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session', {
+        source: 'session.send', reason: 'sign_in_required',
+        message: String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1]),
+      });
+
+      mocks.feishuIm.sendText.mockClear();
+      mocks.persistDispatchError.mockClear();
+      const attached = createSessionHarness(async () => ({ accepted: true }));
+      (attached.session as unknown as { agentKind: string }).agentKind = 'acp';
+      mocks.getMaker.mockReturnValue(createMakerHarness(attached.session));
+      const attachedRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+      try {
+        attachedRunner.attachSessionOutput(attached.session, 'ou_user');
+        const turn = attachedRunner.runAgentTurn({
+          botContextId: 'cli_test_bot', userId: 'ou_user', userMessageId: 'msg-attached',
+          text: 'hello', attachments: [],
+        });
+        await vi.waitFor(() => expect(attached.send).toHaveBeenCalledTimes(1));
+        attached.emit({
+          type: 'error',
+          data: { isTerminal: true, reason: 'acp-auth-required', message: 'The agent needs you to sign in again.' },
+        });
+        await turn;
+        await vi.waitFor(() => expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1));
+        expect(String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1])).toContain(expected);
+      } finally {
+        attachedRunner.disposeAllSessions();
+      }
+    } finally {
+      configurePluginHarnessRegistry({
+        listGhosts: () => [], isAvailable: () => false, readAvailability: () => ({}),
+        uiLocale: () => 'en', spawn: async () => { throw new Error('Plugin task engines are not ready'); },
+      });
+    }
   });
 
   it('keeps an unconfirmed provider dispatch out of terminal startup records', async () => {
