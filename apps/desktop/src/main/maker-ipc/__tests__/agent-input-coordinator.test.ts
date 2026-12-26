@@ -4618,6 +4618,27 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
     },
   );
+  it('leaves a handoff that expired during preparation for the normal queue expiry path', async () => {
+    let now = 999;
+    const h = createHarness({ now: () => now });
+    h.setRunning(true);
+    const item = makeItem('handoff', 'stale', { expiresAtMs: 1000,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'stale' } });
+    const steering = h.coordinator.steerControlInput(sid, { item }, expected(h));
+    now = 1000;
+    expect(await steering).toBe('not-attempted');
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+
+    h.coordinator.enqueue(sid, item);
+    finishTurn(h, sid);
+    await vi.waitFor(() => expect(h.onDiscardedQueuedMessage).toHaveBeenCalledOnce());
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+      sid, { ...item, hostAcceptedAtMs: expect.any(Number) }, { expired: true },
+    );
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
