@@ -268,4 +268,112 @@ describe('hostWechatAuthorization', () => {
     delivery.close();
     expect(delivery.size()).toBe(0);
   });
+
+  it('retires only the cancelled slot when a delayed cancel reply finishes after a new authorization starts', async () => {
+    const streamAbort = new AbortController();
+    const opened: string[] = [];
+    const stream = { id: 'stream-cancel-race', signal: streamAbort.signal };
+    const owner = { dataOwnerId: 'acct-a', ownerGeneration: 1 };
+    const delivery = createHostWechatAuthorizationDelivery({
+      currentStream: () => stream,
+      owner: () => owner,
+      boundaryPending: () => false,
+      openExternal: async url => { opened.push(url); },
+    });
+    const win = new FakeContents();
+    const doc = new AbortController();
+    const event = { sender: win, senderFrame: win.mainFrame };
+    const document = { id: 'doc-race', signal: doc.signal };
+
+    await delivery.invokeAuthorize(event, document, async () => ({ started: true as const }));
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'waiting_confirmation' } }, owner);
+    expect(delivery.size()).toBe(1);
+
+    let resolveCancel!: (value: { ok: true }) => void;
+    const cancelPromise = delivery.invokeCancel(
+      event,
+      document,
+      () => new Promise<{ ok: true }>(resolve => { resolveCancel = resolve; }),
+    );
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'disconnected' } }, owner);
+    expect(delivery.size()).toBe(0);
+
+    await delivery.invokeAuthorize(event, document, async () => ({ started: true as const }));
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'authorizing' } }, owner);
+    expect(delivery.size()).toBe(1);
+
+    resolveCancel({ ok: true });
+    await expect(cancelPromise).resolves.toEqual({ ok: true });
+    expect(delivery.size()).toBe(1);
+    expect(delivery.receive(WECHAT_AUTHORIZATION_PUSH_CHANNEL, {
+      streamId: stream.id,
+      document: document.id,
+      value: { url: 'https://ilinkai.weixin.qq.com/qr/after-late-cancel', attemptId: 'attempt-new', refreshed: false },
+    }, owner)).toBe(true);
+    expect(opened).toEqual(['https://ilinkai.weixin.qq.com/qr/after-late-cancel']);
+
+    let resolveReconnectingCancel!: (value: { ok: true }) => void;
+    const reconnectingCancel = delivery.invokeCancel(
+      event,
+      document,
+      () => new Promise<{ ok: true }>(resolve => { resolveReconnectingCancel = resolve; }),
+    );
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'reconnecting' } }, owner);
+    expect(delivery.size()).toBe(1);
+
+    await delivery.invokeAuthorize(event, document, async () => ({ started: true as const }));
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'authorizing' } }, owner);
+    resolveReconnectingCancel({ ok: true });
+    await expect(reconnectingCancel).resolves.toEqual({ ok: true });
+    expect(delivery.size()).toBe(1);
+    expect(delivery.receive(WECHAT_AUTHORIZATION_PUSH_CHANNEL, {
+      streamId: stream.id,
+      document: document.id,
+      value: { url: 'https://ilinkai.weixin.qq.com/qr/after-reconnecting-cancel', attemptId: 'attempt-reused', refreshed: false },
+    }, owner)).toBe(true);
+    expect(opened).toEqual([
+      'https://ilinkai.weixin.qq.com/qr/after-late-cancel',
+      'https://ilinkai.weixin.qq.com/qr/after-reconnecting-cancel',
+    ]);
+
+    let resolveDelayedAuth!: (value: { started: true }) => void;
+    const delayedAuth = delivery.invokeAuthorize(
+      event,
+      document,
+      () => new Promise<{ started: true }>(resolve => { resolveDelayedAuth = resolve; }),
+    );
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'disconnected' } }, owner);
+    expect(delivery.size()).toBe(1);
+    resolveDelayedAuth({ started: true });
+    await expect(delayedAuth).resolves.toEqual({ started: true });
+    expect(delivery.receive(WECHAT_AUTHORIZATION_PUSH_CHANNEL, {
+      streamId: stream.id,
+      document: document.id,
+      value: { url: 'https://ilinkai.weixin.qq.com/qr/after-stale-disconnected', attemptId: 'attempt-stale-disc', refreshed: false },
+    }, owner)).toBe(true);
+    expect(opened.at(-1)).toBe('https://ilinkai.weixin.qq.com/qr/after-stale-disconnected');
+
+    let resolveCancelBeforeReject!: (value: { ok: true }) => void;
+    const cancelBeforeReject = delivery.invokeCancel(
+      event,
+      document,
+      () => new Promise<{ ok: true }>(resolve => { resolveCancelBeforeReject = resolve; }),
+    );
+    delivery.observeState({ streamId: stream.id, document: document.id, value: { phase: 'reconnecting' } }, owner);
+    let rejectReplacement!: (error: Error) => void;
+    const rejectedReplacement = delivery.invokeAuthorize(
+      event,
+      document,
+      () => new Promise<{ started: true }>((_resolve, reject) => { rejectReplacement = reject; }),
+    );
+    resolveCancelBeforeReject({ ok: true });
+    await expect(cancelBeforeReject).resolves.toEqual({ ok: true });
+    expect(delivery.size()).toBe(1);
+    rejectReplacement(new Error('[PRECONDITION_FAILED] WECHAT_DISABLED_BY_POLICY'));
+    await expect(rejectedReplacement).rejects.toThrow(/PRECONDITION_FAILED/);
+    expect(delivery.size()).toBe(0);
+
+    streamAbort.abort();
+    delivery.close();
+  });
 });
