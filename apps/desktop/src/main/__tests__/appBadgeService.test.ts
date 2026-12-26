@@ -740,3 +740,16 @@ it('keeps Windows completions on background passive clears until the sender rega
   await clear({ sender: mainWebContents }, 'shown', 'passive');
   expect(dismiss).toHaveBeenCalledExactlyOnceWith('shown');
 });
+
+it('keeps unread Windows completions when a background retry explicitly clears an error', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  const clear = registeredHandlers.get('notification:clear-session-attention')!;
+  await clear({ sender: mainWebContents }, 'scheduled', 'explicit');
+  expect(confirm).toHaveBeenCalledWith('scheduled', 'explicit');
+  expect(dismiss).not.toHaveBeenCalled();
+  windowFocused = true;
+  await clear({ sender: mainWebContents }, 'scheduled', 'explicit');
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith('scheduled');
+});
