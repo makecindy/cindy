@@ -65,6 +65,7 @@ export interface RsbWindowControllerDeps {
 
 const READY_TIMEOUT_MS = 8000;
 const DEFAULT_OPEN_TIMEOUT_MS = 5000;
+const LEAVE_FULLSCREEN_TIMEOUT_MS = 2_000;
 const DEFAULT_PREWARM_TIMEOUT_MS = 10_000;
 const DEFAULT_RECOVERY_STABILITY_MS = 30_000;
 const MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 1;
@@ -109,6 +110,7 @@ export class RsbWindowController {
     reject: (err: Error) => void;
     timeout: NodeJS.Timeout;
   }> = [];
+  private pendingFullscreenHide: { timer: NodeJS.Timeout; finish: () => void } | null = null;
   private openTimeout: NodeJS.Timeout | null = null;
   private prewarmTimeout: NodeJS.Timeout | null = null;
   private recoveryStabilityTimeout: NodeJS.Timeout | null = null;
@@ -153,6 +155,8 @@ export class RsbWindowController {
 
   open(opts: { userInitiated?: boolean; sessionId?: string } = {}): void {
     if (this.disposed) return;
+    if (this.pendingFullscreenHide && opts.userInitiated === false) return;
+    this.clearFullscreenHide();
     const userInitiated = opts.userInitiated !== false;
     const revealSessionId = typeof opts.sessionId === 'string' ? opts.sessionId.trim() : '';
     if (userInitiated) {
@@ -175,7 +179,7 @@ export class RsbWindowController {
     this.deps.settings.writePatch({ lastOpen: true });
 
     if (this.winRef && !this.winRef.isDestroyed()) {
-      if (this.visible && this.winRef.isVisible()) {
+      if (this.rendererReady && this.visible && this.winRef.isVisible()) {
         if (userInitiated) {
           this.pendingOpenShouldFocus = true;
           this.winRef.focus();
@@ -375,11 +379,12 @@ export class RsbWindowController {
   async routeCommand(
     request: RsbWindowCommandRouteRequest,
   ): Promise<RsbWindowCommandRouteResult> {
-    const { allowOpen } = request;
     const command: RsbWindowCommand = request.command.type === 'open-plugin-task'
       ? { ...request.command, userInitiated: request.userInitiated === true }
       : request.command;
     const userInitiated = request.userInitiated !== false;
+    const closingAtRequest = this.pendingFullscreenHide;
+    const allowOpen = request.allowOpen && (userInitiated || !closingAtRequest);
     if (!this.deps.settings.read().detached) return 'attached';
     if (command.type === 'open-plugin-view') {
       if (allowOpen) await this.ensureOpenForAutomation({ userInitiated });
@@ -422,13 +427,14 @@ export class RsbWindowController {
     if (!this.deps.settings.read().detached) return 'attached';
     const heldAfterAdopt = holdPreview();
     if (heldAfterAdopt) return heldAfterAdopt;
-    if (!this.stillOwnsHost(hostSessionId)) {
+    const closedDuringAdoption = this.pendingFullscreenHide && this.pendingFullscreenHide !== closingAtRequest;
+    if (closedDuringAdoption || !this.stillOwnsHost(hostSessionId)) {
       this.enqueueDeferredCommand(command);
       return 'queued';
     }
     if (!canDispatch()) {
       this.enqueueDeferredCommand(command);
-      if (allowOpen && hostSessionId && this.pinnedSessionId === hostSessionId) {
+      if (!this.pendingFullscreenHide && hostSessionId && this.pinnedSessionId === hostSessionId) {
         if (!this.isOpen() || !this.presentationReady) {
           this.open({
             userInitiated,
@@ -442,7 +448,7 @@ export class RsbWindowController {
       return 'queued';
     }
 
-    if (allowOpen && (!this.isOpen() || !this.presentationReady)) {
+    if (allowOpen && (this.pendingFullscreenHide || !this.isOpen() || !this.presentationReady)) {
       const holdPin =
         !remotePreview &&
         Boolean(hostSessionId) &&
@@ -555,6 +561,9 @@ export class RsbWindowController {
       this.hideWindow(win);
     });
     win.on('closed', () => this.onClosed(win));
+    win.on('leave-full-screen', () => {
+      if (win === this.winRef) this.pendingFullscreenHide?.finish();
+    });
     win.on('show', () => this.onNativeVisibilityChanged(win, true));
     win.on('restore', () => this.onNativeVisibilityChanged(win, true));
     win.on('hide', () => this.onNativeVisibilityChanged(win, false));
@@ -611,6 +620,29 @@ export class RsbWindowController {
     this.clearPrewarmTimeout();
     this.pendingOpen = false;
     this.pendingOpenShouldFocus = true;
+    if (this.pendingFullscreenHide) return;
+    if (process.platform === 'darwin' && win.isFullScreen()) {
+      const finish = () => {
+        if (this.pendingFullscreenHide?.finish !== finish) return;
+        this.clearFullscreenHide();
+        if (win === this.winRef && !win.isDestroyed()) this.finishHide(win, opts);
+      };
+      const timer = setTimeout(finish, LEAVE_FULLSCREEN_TIMEOUT_MS);
+      timer.unref?.();
+      this.pendingFullscreenHide = { timer, finish };
+      win.setFullScreen(false);
+      return;
+    }
+    this.finishHide(win, opts);
+  }
+
+  private clearFullscreenHide(): void {
+    if (!this.pendingFullscreenHide) return;
+    clearTimeout(this.pendingFullscreenHide.timer);
+    this.pendingFullscreenHide = null;
+  }
+
+  private finishHide(win: BrowserWindow, opts: { userClose?: boolean }): void {
     this.visible = false;
     this.deps.onWindowHidden?.(win);
     if (win.isVisible()) win.hide();
@@ -651,6 +683,7 @@ export class RsbWindowController {
   }
 
   private resetWindowState(): void {
+    this.clearFullscreenHide();
     this.clearOpenTimeout();
     this.clearPrewarmTimeout();
     this.winRef = null;
@@ -742,6 +775,10 @@ export class RsbWindowController {
 
   private onRendererReloadStarted(win: BrowserWindow): void {
     if (win !== this.winRef || win.isDestroyed()) return;
+    this.rendererReady = false;
+    this.presentationReady = false;
+    this.returning = false;
+    if (this.pendingFullscreenHide) return;
     const shouldRestore = this.visible || this.pendingOpen;
     if (shouldRestore) {
       this.pendingOpen = true;
@@ -753,9 +790,6 @@ export class RsbWindowController {
       broadcastWindowHiddenState(win);
     }
     win.webContents.setBackgroundThrottling(false);
-    this.rendererReady = false;
-    this.presentationReady = false;
-    this.returning = false;
     if (shouldRestore) {
       this.scheduleOpenFallback(win);
       return;
@@ -765,7 +799,7 @@ export class RsbWindowController {
 
   private invalidateWindow(win: BrowserWindow, reason: string): void {
     if (win !== this.winRef || win.isDestroyed()) return;
-    const reopen = this.pendingOpen || this.visible;
+    const reopen = !this.pendingFullscreenHide && (this.pendingOpen || this.visible);
     const reopenShouldFocus = this.pendingOpenShouldFocus;
     this.deps.log.warn('right-sidebar cached window invalidated', { reason, reopen });
     this.destroyCachedWindow();
