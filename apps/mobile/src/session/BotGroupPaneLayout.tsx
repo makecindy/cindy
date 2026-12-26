@@ -2,6 +2,7 @@ import { useSessionHeaderHeight } from './useSessionHeaderHeight';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import { PaneViewportProvider, useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
@@ -78,7 +79,7 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>
     </ConversationTaskDrawerGesture>
-    {!threadRootId ? <Stack.Screen options={{ gestureEnabled: drawer.stackGestureEnabled && nativeBackMatchesHome }} /> : null}
+    {!threadRootId ? <Stack.Screen options={stackGestureOptions(drawer.stackGestureEnabled && nativeBackMatchesHome)} /> : null}
     <MessageHistoryOverlay enabled={false}>
       <SessionListDrawer currentSessionId="" currentDeviceId={deviceId || undefined} currentGroupId={groupId || undefined} persistent={persistent}
         open={(persistent && !paneLayout.sidebarCollapsed) || drawer.sessionListDrawerOpen}
