@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
     "claudeSessionLoginMismatch": "Claude Code tidak dapat melanjutkan tugas ini dengan login saat ini. Gunakan akun atau kunci API semula, atau mulai tugas baru.",
     "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia. Persingkat permintaan atau pilih model dengan anggaran lebih besar, lalu coba lagi.",
+    "providerRateLimited": "Penyedia membatasi frekuensi permintaan. Tunggu sebentar lalu coba lagi.",
     "providerQuotaExhausted": "Kuota atau saldo akun penyedia modelmu tidak cukup. Periksa akun penyedia.",
     "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
     "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian"

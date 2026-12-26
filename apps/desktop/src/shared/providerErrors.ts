@@ -2,7 +2,7 @@ import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overf
 import {
   isTlsCertificateErrorCode,
   matchesDeterministicUsageExhaustionText,
-  readProviderAccountLimitCode,
+  classifyProviderLimitMessage,
   readProviderBillingCode,
   redactSensitiveText,
   type ProviderBillingCode,
@@ -94,23 +94,8 @@ export function matchesQuotaExhaustedText(text: string): boolean {
 const HTTP_402_RE =
   /(?:\b(?:http|status|code|error)\b[^0-9a-z]{0,10}402\b|\(\s*402\s*\)|\b402\s+payment\s+required\b)/i;
 
-const PROVIDER_STATUS_RE =
-  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*[:(]?\s*)([45]\d{2})\b/i;
-
-export function providerLimitFromMessage(message: string): 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | undefined {
-  if (HTTP_402_RE.test(message)) return 'QUOTA_EXCEEDED';
-  const start = message.indexOf('{');
-  const end = message.lastIndexOf('}');
-  if (start >= 0 && end > start && message.includes('rate_limit_exceeded')) {
-    const prefix = message.slice(0, start);
-    const reported = PROVIDER_STATUS_RE.exec(prefix)?.[1] ?? PROVIDER_STATUS_RE.exec(message.slice(end + 1))?.[1];
-    const status = reported ? Number(reported) : undefined;
-    if ((status !== undefined || !prefix.trim())
-      && readProviderAccountLimitCode(status, message.slice(start, end + 1)) === 'rate_limit_exceeded') {
-      return 'RATE_LIMITED';
-    }
-  }
-  return matchesQuotaExhaustedText(message) ? 'QUOTA_EXCEEDED' : undefined;
+export function providerLimitFromMessage(message: string) {
+  return classifyProviderLimitMessage(message, HTTP_402_RE.test(message));
 }
 
 export function isQuotaExhaustedErrorMessage(message: string): boolean {

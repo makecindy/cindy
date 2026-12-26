@@ -21,6 +21,7 @@ describe('isQuotaExhaustedErrorMessage', () => {
     `OpenAI API error (400): ${rateLimit}`,
     'HTTP 429: {"error":{"code":"insufficient_quota","message":"rate_limit_exceeded"}}',
     'HTTP 429: {"error":{"type":"insufficient_quota","metadata":{"code":"rate_limit_exceeded"}}}',
+    'HTTP 429: {"error":{"type":"insufficient_quota","metadata":{"code":"rate_limit_exceeded"}}',
     '429 Too Many Requests: insufficient_quota',
   ])('keeps payment and quota evidence in %s', message => {
     expect(isQuotaExhaustedErrorMessage(message)).toBe(true);

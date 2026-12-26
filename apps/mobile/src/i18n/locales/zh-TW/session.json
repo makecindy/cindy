@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "目前 {{provider}} 帳號無權存取此模型。請切換模型，或確認模型存取權限",
     "claudeSessionLoginMismatch": "目前的登入身分無法繼續這個 Claude Code 任務。請切回建立任務時的帳號或 API 金鑰，或建立新任務。",
     "requestBudgetExceeded": "本次請求超出可用預算。請縮短請求，或選擇預算更充足的模型後重試。",
+    "providerRateLimited": "供應商目前限制請求頻率。請稍後再試。",
     "providerQuotaExhausted": "模型供應商帳戶配額或餘額不足，請檢查供應商帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳戶配額或餘額不足，請檢查帳戶狀態",
     "usageLimitReachedWithProvider": "{{provider}} 帳號已達到用量上限"
