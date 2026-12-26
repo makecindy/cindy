@@ -12792,8 +12792,11 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   })().finally(() => {
     if (remoteOptimisticPumps.get(sessionId) !== run) return;
     remoteOptimisticPumps.delete(sessionId);
-    if (waitingForWrite && !waitingForWrite.outboxPersistence &&
-        firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite) {
+    // A failed write removes the head while this run is unwinding. Only a run
+    // that stopped for the write needs a wake-up, or we may bypass retry backoff.
+    if (waitingForWrite && (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite) ||
+        (!waitingForWrite.outboxPersistence &&
+          firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite))) {
       void pumpRemoteOptimisticSends(sessionId);
     }
   });
@@ -16306,7 +16309,7 @@ async function sendMessageCore(
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
         if (wasHead && remoteOptimisticSendRecords(sessionId)?.size) {
-          pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+          void pumpRemoteOptimisticSends(sessionId);
         }
       }
       return false;
@@ -16743,7 +16746,7 @@ async function steerMessageCore(
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
         if (wasHead && remoteOptimisticSendRecords(sessionId)?.size) {
-          pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+          void pumpRemoteOptimisticSends(sessionId);
         }
       }
       return false;

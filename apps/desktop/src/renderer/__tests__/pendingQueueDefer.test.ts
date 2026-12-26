@@ -415,6 +415,46 @@ describe('renderer input queue facade', () => {
     }
   });
 
+  it.each(['queue', 'steer'] as const)('preserves successor backoff when a %s write fails during acceptance', async (mode) => {
+    const sid = `outbox-accept-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let accept!: (accepted: boolean) => void;
+    let rejectWrite!: (error: Error) => void;
+    const response = new Promise<boolean>((resolve) => { accept = resolve; });
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn((record: { queued?: { content?: string } }) =>
+      record.queued?.content === 'middle'
+        ? new Promise<void>((_, reject) => { rejectWrite = reject; })
+        : Promise.resolve());
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation((_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        if (args[1].text === 'first') return response;
+        return Promise.reject(new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline'));
+      }
+      return Promise.resolve(undefined);
+    });
+    await makerChatStore.steerMessage(sid, 'first', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(dispatched).toEqual(['first']));
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const middle = send(sid, 'middle', MODEL, EFFORT, PERM, WD);
+    await makerChatStore.sendMessage(sid, 'last', MODEL, EFFORT, PERM, WD);
+    vi.useFakeTimers();
+    try {
+      rejectWrite(new Error('ENOSPC'));
+      accept(true);
+      expect(await middle).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(dispatched).toEqual(['first', 'last']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
   it.each([
     ['queue', 'queue', 'successor persisted earlier'],
     ['queue', 'queue', 'same turn'],
