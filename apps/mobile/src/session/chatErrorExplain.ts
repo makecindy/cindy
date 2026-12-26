@@ -123,7 +123,8 @@ export function resolveMobileErrorExplain(
   const trimmed = message.trim();
   if (!trimmed && !reason && !hasUsageLimitWait) return null;
   if (trimmed.startsWith('provider-rejected-before-dispatch:')) return null;
-  if (trimmed.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return null;
+  if (trimmed.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')
+    || trimmed.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return null;
 
   const provider = resolveMobileExternalProviderName({ providerId, providerName });
   const reasonStr = typeof reason === 'string' ? reason : undefined;
