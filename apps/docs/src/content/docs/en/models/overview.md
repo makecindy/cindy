@@ -4,6 +4,8 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/shared/cloudosUsage.ts"
+  - "apps/desktop/src/renderer/components/settings/ProviderAccountUsageModule.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -37,8 +39,8 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verified: 2026-12-26
+verifiedRevision: 65485dec55ab305a886d32644c1c98ec2c0a0339
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -51,6 +53,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
+## Check your daily CloudOS Coding Plan quota
+
+Import your CloudOS Coding Plan connection on this computer. For Claude Code or Codex, complete the device authorization when prompted. For Pi, enter your subscription API key. Select a model from that connection and open the usage card in the task status bar to see the percentage remaining today and the time until the next reset.
+
+To update the reading manually, open **Settings → Model Providers**, select the connection and click **Refresh quota**. After a reset, the card waits for a new reading before showing a percentage.
 
 ## Check your organization’s model group quotas on desktop
 
