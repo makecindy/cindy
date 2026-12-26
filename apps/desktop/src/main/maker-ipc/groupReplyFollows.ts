@@ -77,6 +77,9 @@ export interface GroupReplyFollowsDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
+type ScanScope = { thread: boolean; main: boolean };
+const BOTH_STREAMS: ScanScope = { thread: true, main: true };
+
 interface ProjectedReply {
   id: string;
   seq: string;
@@ -194,7 +197,8 @@ function groupReplyFollowClientId(record: GroupReplyFollowRecord, messageIds: re
 
 export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   const now = () => deps.now?.() ?? Date.now();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; scope: ScanScope }>();
+  let disposed = false;
   let chain: Promise<void> = Promise.resolve();
 
   const live = (record: GroupReplyFollowRecord) =>
@@ -227,10 +231,13 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return thread ? reply.thread_root_id === record.questionMessageId : reply.quote?.message_id === record.questionMessageId;
   }
 
-  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string } | null> {
+  async function collect(record: GroupReplyFollowRecord, stream: 'thread' | 'main', scope: ScanScope) {
+    const thread = stream === 'thread';
     let seq = thread ? record.threadSeq : record.mainSeq;
     const replies: ProjectedReply[] = [];
+    if (!scope[stream]) return { replies, seq, hasMore: false };
     for (let page = 0; page < MAX_PAGES; page += 1) {
+      if (disposed || !deps.current() || !live(record)) return null;
       const outcome = await deps.readMessages({
         groupId: record.groupId,
         ...(thread ? { threadRootId: record.questionMessageId } : {}),
@@ -241,13 +248,13 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       if (!read) return null;
       replies.push(...read.messages.filter(reply => isAnswer(record, reply, thread)));
       const next = laterSeq(seq, read.newestSeq);
-      if (!read.hasMore || next === seq) return { replies, seq: next };
+      if (!read.hasMore || next === seq) return { replies, seq: next, hasMore: false };
       seq = next;
     }
-    return { replies, seq };
+    return { replies, seq, hasMore: true };
   }
 
-  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending) {
+  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending, continuation: ScanScope) {
     const result = await deps.deliver({
       sessionId: record.sessionId,
       clientId: pending.clientId,
@@ -259,36 +266,46 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       messageId: pending.lastMessageId,
       threadRootId: record.questionMessageId,
     });
-    if (result === 'retry') return;
+    if (disposed || !deps.current() || result === 'retry') return;
     if (result === 'gone') {
       patch(key, () => null);
       return;
     }
-    patch(key, latest => latest.pending?.clientId !== pending.clientId ? latest : {
-      ...latest,
-      threadSeq: laterSeq(latest.threadSeq, pending.threadSeq),
-      mainSeq: laterSeq(latest.mainSeq, pending.mainSeq),
-      deliveries: latest.deliveries + 1,
-      pending: undefined,
+    let resume = false;
+    patch(key, latest => {
+      if (latest.pending?.clientId !== pending.clientId) return latest;
+      const next = {
+        ...latest,
+        threadSeq: laterSeq(latest.threadSeq, pending.threadSeq),
+        mainSeq: laterSeq(latest.mainSeq, pending.mainSeq),
+        deliveries: latest.deliveries + 1,
+        pending: undefined,
+      };
+      resume = live(next);
+      return next;
     });
+    if (resume) schedule(key, continuation);
   }
 
-  async function scan(key: string) {
-    if (!deps.current()) return;
+  async function scan(key: string, scope: ScanScope) {
+    if (disposed || !deps.current()) return;
     const record = readAll().find(candidate => keyOf(candidate) === key);
     if (!record) return;
     if (record.pending) {
-      await deliverPending(key, record, record.pending);
+      await deliverPending(key, record, record.pending, BOTH_STREAMS);
       return;
     }
-    const [thread, main] = await Promise.all([collect(record, true), collect(record, false)]);
-    if (!deps.current() || !thread || !main) return;
+    const [thread, main] = await Promise.all([collect(record, 'thread', scope), collect(record, 'main', scope)]);
+    if (disposed || !deps.current() || !live(record) || !thread || !main) return;
+    const continuation = { thread: thread.hasMore, main: main.hasMore };
     const seen = new Set<string>();
     const replies = [...thread.replies, ...main.replies]
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
       .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
     if (!replies.length) {
+      if (thread.seq === record.threadSeq && main.seq === record.mainSeq) return;
       patch(key, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
+      schedule(key, continuation);
       return;
     }
     const lastReply = replies.at(-1)!;
@@ -306,23 +323,28 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     };
     patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
     const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) await deliverPending(key, record, saved);
+    if (saved) await deliverPending(key, record, saved, continuation);
   }
 
-  function enqueueScan(key: string) {
-    chain = chain.then(() => scan(key)).catch(error => {
+  function enqueueScan(key: string, scope: ScanScope) {
+    chain = chain.then(() => scan(key, scope)).catch(error => {
       deps.log?.warn('Group reply follow-up scan failed', { error: error instanceof Error ? error.message : String(error) });
     });
-    return chain;
   }
 
-  function schedule(key: string, delayMs = SIGNAL_DEBOUNCE_MS) {
+  function schedule(key: string, scope: ScanScope = BOTH_STREAMS) {
+    if (disposed || (!scope.thread && !scope.main)) return;
     const existing = timers.get(key);
-    if (existing) clearTimeout(existing);
-    timers.set(key, setTimeout(() => {
+    if (existing) clearTimeout(existing.timer);
+    const next = existing ? {
+      thread: existing.scope.thread || scope.thread,
+      main: existing.scope.main || scope.main,
+    } : scope;
+    const timer = setTimeout(() => {
       timers.delete(key);
-      void enqueueScan(key);
-    }, delayMs));
+      enqueueScan(key, next);
+    }, SIGNAL_DEBOUNCE_MS);
+    timers.set(key, { timer, scope: next });
   }
 
   return {
@@ -362,16 +384,17 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     flush(): Promise<void> {
-      for (const [key, timer] of timers) {
+      for (const [key, { timer, scope }] of timers) {
         clearTimeout(timer);
         timers.delete(key);
-        void enqueueScan(key);
+        enqueueScan(key, scope);
       }
       return chain;
     },
 
     dispose() {
-      for (const timer of timers.values()) clearTimeout(timer);
+      disposed = true;
+      for (const { timer } of timers.values()) clearTimeout(timer);
       timers.clear();
     },
   };
