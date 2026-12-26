@@ -1,4 +1,3 @@
-import { Lexer } from 'marked';
 import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
@@ -139,8 +138,20 @@ function stripMarkdownBlockPrefixes(raw: string): string {
   return matched ? rest : raw;
 }
 
-function isPriceBeforeUrl(token: string): boolean {
-  return /^\$\d/.test(token) && /https?:\/\//i.test(token) && !/\\[a-zA-Z\\]/.test(token);
+function isPriceBeforeMarkup(text: string): boolean {
+  if (!/^\d/.test(text)) return false;
+  if (/https?:\/\//i.test(text) && !/\\[a-zA-Z\\]/.test(text)) return true;
+  if (!text.includes('<')) return false;
+
+  const mathStart = text.search(/\\[A-Za-z\\]|\w(?:__|\*\*|\^|\[)\w/);
+  const openValue = /\s*=\s*(?:"[^"]*|'[^']*|[^\s"'`=<>]*)$/y;
+  for (const { 0: token, index } of text.matchAll(/\\[\\<]|<(?=[A-Za-z])/g)) {
+    if (mathStart >= 0 && mathStart < index) break;
+    if (token !== '<') continue;
+    openValue.lastIndex = replyHtmlAttributesEnd(text, index);
+    if (openValue.test(text)) return true;
+  }
+  return false;
 }
 
 function replyDollarMathClose(input: string, index: number, delimiter: string): number | undefined {
@@ -148,13 +159,10 @@ function replyDollarMathClose(input: string, index: number, delimiter: string): 
   body.lastIndex = index + delimiter.length;
   const match = body.exec(input);
   if (!match || match[2] !== delimiter || !/\S/.test(match[1])) return undefined;
-  if (delimiter === '$' && (/^\s|\s$/.test(match[1]) || /\d/.test(input.charAt(body.lastIndex)))) return undefined;
-  if (match[1].includes('<')) {
-    for (const { 0: token, index: offset } of match[1].matchAll(/\\[\\<]|<(?=[A-Za-z])/g)) {
-      if (token === '<' && replyHtmlTagEnd(input, index + delimiter.length + offset) > body.lastIndex) return undefined;
-    }
+  if (delimiter === '$') {
+    if (/^\s|\s$/.test(match[1]) || /\d/.test(input.charAt(body.lastIndex))) return undefined;
+    if (isPriceBeforeMarkup(match[1])) return undefined;
   }
-  if (isPriceBeforeUrl(input.slice(index, body.lastIndex))) return undefined;
   return body.lastIndex - 1;
 }
 
@@ -312,17 +320,25 @@ function indexReplyCode(input: string, tokens: RegExp, delimiters: RegExp, ends:
   maskUrlBackticks(ends, links);
 }
 
-function replyHtmlTagEnd(input: string, start: number): number {
-  const tag = Lexer.rules.inline.normal.tag.exec(input.slice(start));
-  return start + (tag?.[0].length ?? 0);
+function replyHtmlAttributesEnd(input: string, start: number): number {
+  const name = /<[A-Za-z][\w-]*/y;
+  name.lastIndex = start;
+  if (!name.test(input)) return start;
+
+  let end = name.lastIndex;
+  const attribute = /\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'`=<>]+(?=[\s>])))?/y;
+  attribute.lastIndex = end;
+  while (attribute.test(input)) end = attribute.lastIndex;
+  return end;
 }
 
 function nextReplyDelimiter(input: string, delimiters: RegExp): RegExpExecArray | null {
   for (let match; (match = delimiters.exec(input)); ) {
     if (match[0] === '<') {
-      const end = replyHtmlTagEnd(input, match.index);
-      if (end === match.index) continue;
-      delimiters.lastIndex = end;
+      const close = /\s*\/?>/y;
+      close.lastIndex = replyHtmlAttributesEnd(input, match.index);
+      if (!close.test(input)) continue;
+      delimiters.lastIndex = close.lastIndex;
     }
     return match;
   }

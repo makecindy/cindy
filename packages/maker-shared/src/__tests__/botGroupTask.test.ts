@@ -204,6 +204,19 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    String.raw`$\begin{matrix}1\\2\end{matrix},x<y z=1$ and q>0.`,
+    String.raw`$2 \begin{matrix}a\\b\end{matrix},x<y id=v$ if t>0`,
+    String.raw`$$a__b<x n=1$$ and y>0`,
+    String.raw`$2 + x__y <z a=1$ and b>0`,
+    String.raw`$f[x](v)<y label="z$">0`,
+    String.raw`$2 + f[i](x)<y z=1$ and q>0`,
+    String.raw`$2 + x__y <z a="v$" q>0`,
+  ])('keeps comparisons inside math when a later greater-than sign looks like a tag end (case %#)', (text) => {
+    expect(botGroupLiveTaskReplyLine('Result ' + text)).toBe('Result ' + text);
+    expect(botGroupLiveTaskReplyLine(text + ' [next](doc)')).toBe(text + ' next');
+  });
+
+  it.each([
     [String.raw`Status: \[**done**\].`, String.raw`Status: \[done\].`],
     [String.raw`见 \[**状态=完成**\] [详情](doc)`, String.raw`见 \[状态=完成\] 详情`],
     [String.raw`See \[[**guide**](ref)\] now`, String.raw`See \[guide\] now`],
@@ -881,6 +894,8 @@ describe('live group task card (revision 2)', () => {
     ["<i title='a`'>x</i> [go](d) <b id='b`'>y</b>", "<i title='a`'>x</i> go <b id='b`'>y</b>"],
     ['<i title="a > `"> [go](d) `__id__`', '<i title="a > `"> go __id__'],
     ['<x-btn a=1 disabled data-id="`"/> [d](r) `z`', '<x-btn a=1 disabled data-id="`"/> d z'],
+    ["<x-i hidden lang = en :id = '>`' /> [d](r) `z`", "<x-i hidden lang = en :id = '>`' /> d z"],
+    ['<B _a="" data-id="[`x`](r)" checked> [d](r)', '<B _a="" data-id="[`x`](r)" checked> d'],
     ['<i title="``">[text](r)</i> [d](r) ``a`b``', '<i title="``">text</i> d a`b'],
     ['<i title="[x](y) **k**">**a**</i> [doc](r)', '<i title="[x](y) **k**">a</i> doc'],
     ['[<b title="] `">**one**</b>](a) [go](r) `c`', '<b title="] `">one</b> go c'],
@@ -889,8 +904,14 @@ describe('live group task card (revision 2)', () => {
     ['``<b title="`">[x](y)</b>`` [go](r)', '<b title="`">[x](y)</b> go'],
     ['<i title="open `__x__` [go](r)', '<i title="open __x__ go'],
     ['<i title=`__x__`> [go](r)', '<i title=__x__> go'],
+    ['<i id="x"title="`__x__`"> [go](r)', '<i id="x"title="__x__"> go'],
+    ['<i title="`__x__`" data-id=> [go](r)', '<i title="__x__" data-id=> go'],
+    ['<i title="`__x__`" / > [go](r)', '<i title="__x__" / > go'],
     ['\\<i title="`__x__`"> [go](r)', '\\<i title="__x__"> go'],
     ['$3 <i title="$a`b"> [d](r) `__x__`', '$3 <i title="$a`b"> d __x__'],
+    ['$2.50 <i title="a\\b$`"> [d](r) `x`', '$2.50 <i title="a\\b$`"> d x'],
+    ['$3 [a](x_y) <b id="$`"> [d](r) `z`', '$3 a <b id="$`"> d z'],
+    ['$3 <i a=1$v id="`"> [d](r) `x`', '$3 <i a=1$v id="`"> d x'],
     ['$3 <i t="$`"> [d](r) <b h="`">', '$3 <i t="$`"> d <b h="`">'],
     ['<i title="v > x `"> $a_b$ [go](d) `x`', '<i title="v > x `"> $a_b$ go x'],
   ])('keeps complete HTML tags separate from inline code and links (case %#)', (reply, expected) => {
