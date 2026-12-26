@@ -1,6 +1,29 @@
 import { describe, expect, it } from 'vitest';
 
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { isProviderRateLimitError, isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+
+describe('isProviderRateLimitError', () => {
+  it.each([
+    'HTTP 429: {"type":"rate_limit_error"}',
+    'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}',
+    'API Error: Request rejected (429) · {"error":{"type":"rate_limit_error"}}',
+    '{"error":{"type":"rate_limit_exceeded"}}',
+  ])('recognizes a structured throttle response: %s', message => {
+    expect(isProviderRateLimitError(message)).toBe(true);
+  });
+
+  it.each([
+    '402: {"error":{"type":"rate_limit_error"}}',
+    '429: {"error":{"code":"insufficient_quota","type":"rate_limit_error"}}',
+    '429: {"error":{"code":"credit_balance_exhausted","type":"rate_limit_error"}}',
+    '{"status":403,"error":{"type":"rate_limit_error"}}',
+    '429: {"error":{"message":"rate_limit_error","code":"insufficient_quota"}}',
+    '429: {"error":{"code":"rate_limit_exceeded"',
+    'Unrelated text {"type":"rate_limit_error"}',
+  ])('leaves billing errors and unrelated or incomplete data alone: %s', message => {
+    expect(isProviderRateLimitError(message)).toBe(false);
+  });
+});
 
 describe('isQuotaExhaustedErrorMessage', () => {
   it('认得上游明确的余额 / 配额措辞', () => {
