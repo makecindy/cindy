@@ -40389,6 +40389,71 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it('自动压缩后清除旧上下文样本并忽略仅输出增量帧带来的旧输入水位', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const agent = new CodexAgent(createDeps());
+      const host = installStormHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-context-compaction-sample',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+      now = 2_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_000, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 210_000, sampledAt: 2_000, contextWindow: 258_400,
+      });
+
+      pushCompactionBoundary(handlers, 'turn-1', 0);
+      now = 3_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_200, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 200 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toBeUndefined();
+
+      now = 4_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 241_200, inputTokens: 240_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 30_000, cachedInputTokens: 0, outputTokens: 0 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 30_000, sampledAt: 4_000, contextWindow: 258_400,
+      });
+      await flushEvents();
+      expect(findStormError(seen)).toBeUndefined();
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+      await handle.close();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
