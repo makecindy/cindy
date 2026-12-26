@@ -174,12 +174,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     return () => { mountedRef.current = false; };
   }, []);
   const localPins = useTeammateLocalPins(owner);
-  type OptimisticPin = TeammatePinState & {
-    baseRevision: string;
-    confirmed: boolean;
-    awaitingRefresh: boolean;
-    token: number;
-  };
+  type OptimisticPin = TeammatePinState & { baseRevision: string; confirmed: boolean };
   const [optimisticPins, setOptimisticPins] = useState<ReadonlyMap<string, OptimisticPin>>(() => new Map());
   const optimisticPinsRef = useRef(optimisticPins);
   optimisticPinsRef.current = optimisticPins;
@@ -201,7 +196,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           !row
           || (settled && hostSupportsTeammatePin(row) && (
             hostTeammatePinState(row).pinned === expected.pinned
-            || (expected.confirmed && !expected.awaitingRefresh && row.item.revision !== expected.baseRevision)
+            || (expected.confirmed && row.item.revision !== expected.baseRevision)
           ))
         ) {
           next.delete(key);
@@ -308,7 +303,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     prepareDisclosure();
     setOptimisticPins((previous) => {
       const next = new Map(previous);
-      next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinnedAt, baseRevision, confirmed: false, awaitingRefresh: false, token: lockToken });
+      next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinnedAt, baseRevision, confirmed: false });
       return next;
     });
     let succeeded = false;
@@ -322,27 +317,20 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       }, i18n.language) as { pinnedAt?: unknown } | undefined;
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       succeeded = true;
+      // A roster update during the request may still predate the write, and refresh can keep that row on error.
+      const confirmedRevision = itemsRef.current.find(row => row.key === rowKey)?.item.revision ?? baseRevision;
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;
       setOptimisticPins((previous) => {
-        const current = previous.get(rowKey);
-        if (!current || current.token !== lockToken) return previous;
+        if (!previous.has(rowKey)) return previous;
         const next = new Map(previous);
-        next.set(rowKey, {
-          pinned: nextPinned,
-          pinnedAt: nextPinned ? serverPinnedAt : 0,
-          baseRevision,
-          confirmed: true,
-          awaitingRefresh: true,
-          token: lockToken,
-        });
+        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision: confirmedRevision, confirmed: true });
         return next;
       });
     } catch {
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       setOptimisticPins((previous) => {
-        const current = previous.get(rowKey);
-        if (!current || current.token !== lockToken) return previous;
+        if (!previous.has(rowKey)) return previous;
         const next = new Map(previous);
         if (previousOptimistic) next.set(rowKey, previousOptimistic);
         else next.delete(rowKey);
@@ -353,20 +341,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       if (inFlightPins.current.get(entryKey) === lockToken) inFlightPins.current.delete(entryKey);
       if (succeeded && mountedRef.current && ownerRef.current === capturedOwner) {
         reconcileOptimisticPins(itemsRef.current);
-        void Promise.resolve(roster.refresh()).then(
-          () => {
-            if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
-            setOptimisticPins((previous) => {
-              const current = previous.get(rowKey);
-              if (!current || current.token !== lockToken || !current.awaitingRefresh) return previous;
-              const next = new Map(previous);
-              next.set(rowKey, { ...current, awaitingRefresh: false });
-              return next;
-            });
-            reconcileOptimisticPins(itemsRef.current);
-          },
-          () => undefined,
-        );
+        void roster.refresh();
       }
     }
   }, [i18n.language, invoke, localPins, openLink, pinStateOf, prepareDisclosure, reconcileOptimisticPins, roster, swipeRegistry, t]);
