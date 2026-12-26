@@ -133,6 +133,7 @@ import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-ho
 import { clearSessionProvider, getSessionProvider, hasSessionProvider, setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import { getActiveAppSession, isAppSessionBoundaryPending, setAppSessionCommitBoundaryHook } from '../../../desktop/src/main/appSessionState.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { applyWithVerifiedModelWindow } from '../../../desktop/src/shared/runtimeModelSwitchGate.js';
 import type { ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { markImSessionManualRouteOverride } from '../../../desktop/src/main/im/shared/manualRouteOverride.js';
@@ -1492,7 +1493,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     createId: randomUUID,
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     onRestoreDeferred: (sessionId, error) => deps.log.warn('scheduled model baseline kept; sending on the current route', {
-      sessionId, error: error instanceof Error ? error.message : String(error),
+      sessionId, code: isIpcError(error) ? error.code : error instanceof Error ? error.name : 'unknown',
     }),
     refusal: reason => createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t(`logic.errors.${reason}`),
   });

@@ -10805,6 +10805,20 @@ async function interruptedFallbackTask(t, id, agent, queue = {}) {
   return { r, interrupt, resumed, advanceUntil };
 }
 
+test('a message still sends when the task model cannot be restored, and the log carries only a code', async t => {
+  const logs = [];
+  const r = await modelChangeRuntime(t, { log: { warn: (message, details) => logs.push([message, details]) } });
+  const id = 'restore-deferred';
+  await r.createTask(id);
+  const baseline = JSON.stringify({ scopeId: 'first', agentKind: 'claude-code', agentDeviceId: null, model: 'small',
+    providerId: 'prov-a', effort: null, fastMode: false });
+  r.db.db.prepare('UPDATE sessions SET scheduled_model_baseline = ? WHERE id = ?').run(baseline, id);
+  r.views.beforeList = async () => { r.views.beforeList = undefined; throw new Error('private diagnostic text'); };
+  await r.selection.applyPendingAgentSwitch(id);
+  assert.deepEqual(logs, [['scheduled model baseline kept; sending on the current route', { sessionId: id, code: 'Error' }]]);
+  assert.deepEqual([r.row(id).model, r.row(id).scheduled_model_baseline], ['big', baseline]);
+});
+
 test('runtime control inputs: local picker and engine choices wait for a send, effort alone applies directly', async t => {
   const r = await modelChangeRuntime(t);
   const id = 'local-runtime-choices';
