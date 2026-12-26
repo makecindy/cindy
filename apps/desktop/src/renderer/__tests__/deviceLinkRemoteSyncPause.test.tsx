@@ -38,6 +38,7 @@ vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
+import { readAndSyncRemoteScheduleIndex } from '@/features/device-link/refreshRemoteSessions';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { remoteProjectsStore, requestRemoteReseed, requestRemoteSessionActivityReplay, requestRemoteSessionStatus } from '@/features/device-link/remoteProjectsStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -702,6 +703,23 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(recovered[SESSIONS_LIST]).toBeGreaterThanOrEqual(1);
     expect(recovered[RECENT_WORKDIRS]).toBeGreaterThanOrEqual(1);
     expect(recovered[SCHEDULE_INDEX]).toBeGreaterThanOrEqual(1);
+  });
+
+  it('resumes parked archive reads when an interactive schedule read recovers before the next probe', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    requestArchive();
+    await advance(300);
+    expect(archivedReads()).toBe(1);
+    const probes = fullTraffic('old')[SUBSCRIBE];
+
+    rejections.clear();
+    await act(async () => { await readAndSyncRemoteScheduleIndex('old'); });
+    await advance(500);
+    expect(fullTraffic('old')[SUBSCRIBE]).toBe(probes);
+    expect(archivedReads()).toBe(2);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
   });
 
   it('parks archived retries after the first steady upstream disconnect instead of repeating sessions list until peer recovers', async () => {

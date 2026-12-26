@@ -65,6 +65,7 @@ import {
   recordPeerUpstreamDisconnected,
   remoteSessionSyncPauseRemainingMs,
   resumeRemoteSessionSync,
+  subscribePeerUpstreamCleared,
 } from './remoteChannelBackoff';
 import {
   cancelSessionListPersist,
@@ -575,6 +576,11 @@ export function useDeviceLinkRemoteProjects(
     wakeArchivedRetriesRef.current = () => {
       for (const [deviceId, read] of archivedReads) armArchivedRetry(deviceId, read);
     };
+
+    const offUpstreamCleared = subscribePeerUpstreamCleared((deviceId) => {
+      const read = archivedReads.get(deviceId);
+      if (read) armArchivedRetry(deviceId, read);
+    });
 
     const scheduleArchivedSessionRetry = (deviceId: string): void => {
       const read = archivedReads.get(deviceId);
@@ -1973,6 +1979,7 @@ export function useDeviceLinkRemoteProjects(
       setRemoteReseedImpl(null);
       setRemoteSessionBootstrapRetryImpl(null);
       wakeRemoteReconcileRef.current = () => undefined;
+      offUpstreamCleared();
       wakeArchivedRetriesRef.current = () => undefined;
       periodicReconcile.stop();
       for (const t of activeReseedTimers.values()) clearTimeout(t);
