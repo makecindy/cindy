@@ -180,7 +180,7 @@ import { useCorruptionRestoredToast } from '@/hooks/useCorruptionRestoredToast';
 import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
-import { cancelSupersededSessionLocate, consumeAutomaticSessionRouteRestore, consumeSessionLinkActivation, createSessionNavigationSuppression, locateDirectSessionRoute, requestProjectFocus, shouldLocateDirectSessionRoute } from '@/state/pendingProjectFocus';
+import { cancelSupersededSessionLocate, consumeAutomaticSessionRouteRestore, consumeSessionLinkActivation, consumeSidebarSessionNavigation, createSessionNavigationSuppression, locateDirectSessionRoute, requestProjectFocus, shouldLocateDirectSessionRoute } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -882,8 +882,9 @@ function MainLayoutContent() {
     const unchangedCommit = previousCommittedPath === null || previousCommittedPath === committedPath;
     const restored = unchangedCommit ? false : consumeAutomaticSessionRouteRestore(committedPath);
     const linkActivated = consumeSessionLinkActivation(committedPath);
+    const sidebarNavigation = consumeSidebarSessionNavigation(committedPath);
     if (navigatorTargetsRef.current.consumeCommit(committedPath)) return;
-    if (!shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored, linkActivated })) return;
+    if (!shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored, linkActivated, sidebarNavigation })) return;
     locateDirectSessionRoute(committedPath);
   }, [location.pathname, location.search, location.key]);
   useEffect(() => {

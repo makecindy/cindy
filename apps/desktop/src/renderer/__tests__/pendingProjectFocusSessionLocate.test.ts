@@ -13,11 +13,13 @@ import {
   consumeAutomaticSessionRouteRestore,
   consumePendingProjectFocus,
   consumeSessionLinkActivation,
+  consumeSidebarSessionNavigation,
   createSessionNavigationSuppression,
   getPendingProjectFocus,
   locateDirectSessionRoute,
   markAutomaticSessionRouteRestore,
   markSessionLinkActivation,
+  markSidebarSessionNavigation,
   ordinarySessionTargetFromRoute,
   pendingFocusMatchesSession,
   requestProjectFocus,
@@ -577,5 +579,31 @@ describe('automatic session route restoration suppression', () => {
       previousCommittedPath: '/settings',
       committedPath: '/cc-agent/scheduled',
     })).toBe(false);
+  });
+
+  it('does not locate a direct task switch that originated in the sidebar', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-2',
+      sidebarNavigation: true,
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1?device=device-1',
+      committedPath: '/cc-agent/session-2?device=device-1',
+      sidebarNavigation: true,
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-2',
+    })).toBe(true);
+  });
+
+  it('consumes a sidebar navigation marker only for the matching commit', () => {
+    markSidebarSessionNavigation('/cc-agent/session-1');
+    expect(consumeSidebarSessionNavigation('/cc-agent/session-2')).toBe(false);
+    expect(consumeSidebarSessionNavigation('/cc-agent/session-1')).toBe(false);
+    markSidebarSessionNavigation('/cc-agent/session-1');
+    expect(consumeSidebarSessionNavigation('/cc-agent/session-1')).toBe(true);
+    expect(consumeSidebarSessionNavigation('/cc-agent/session-1')).toBe(false);
   });
 });

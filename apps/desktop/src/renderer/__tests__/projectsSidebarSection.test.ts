@@ -15,6 +15,10 @@ const sidebarUpperSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
   'utf8',
 );
+const railNavSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'RailNav.tsx'),
+  'utf8',
+);
 
 describe('Projects sidebar section', () => {
   it('locate-reveals transiently without writing the collapsed preference', () => {
@@ -59,9 +63,16 @@ describe('Projects sidebar section', () => {
     expect(mainLayoutSource).toContain(': { sessionId, deviceId }),');
     expect(mainLayoutSource).toContain('cancelSupersededSessionLocate(committedPath)');
     expect(mainLayoutSource).toContain('locateDirectSessionRoute(committedPath)');
-    expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored, linkActivated })');
+    expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored, linkActivated, sidebarNavigation })');
     expect(mainLayoutSource).toContain('consumeSessionLinkActivation(committedPath)');
+    expect(mainLayoutSource).toContain('consumeSidebarSessionNavigation(committedPath)');
     expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
+  });
+
+  it('tags sidebar-origin task switches so they skip direct-route locate reveals', () => {
+    expect(sidebarUpperSource).toContain('markSidebarSessionNavigation(nextRoute)');
+    expect(sidebarUpperSource).toContain('markSidebarSessionNavigation(workerRoute)');
+    expect(railNavSource).toContain('markSidebarSessionNavigation(route)');
   });
 
   it('marks cc-agent index redirects as automatic route restores', () => {

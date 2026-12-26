@@ -273,6 +273,7 @@ import {
   SidebarIconButton,
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
 } from '@/components/sidebar/SidebarIconButton';
+import { markSidebarSessionNavigation } from '@/state/pendingProjectFocus';
 import { RailNav } from './sidebar/RailNav';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
@@ -2622,7 +2623,9 @@ function ExpandedView({
         if (worker) {
           makerChatStore.setAskUserViewerState(worker.chatSessionId, 'expanded');
           const search = targetDeviceId ? new URLSearchParams({ device: targetDeviceId }).toString() : '';
-          navigate(orcaWorkerSessionRoute(id, worker.workerSessionId, search));
+          const workerRoute = orcaWorkerSessionRoute(id, worker.workerSessionId, search);
+          markSidebarSessionNavigation(workerRoute);
+          navigate(workerRoute);
           return;
         }
         if (makerChatStore.getRunningSnapshot().get(id)?.hasPendingAskUser) {
@@ -2645,6 +2648,7 @@ function ExpandedView({
         targetDeviceId && route.startsWith('/cc-agent/') && !/[?&]device=/.test(route)
           ? `${route}${route.includes('?') ? '&' : '?'}device=${encodeURIComponent(targetDeviceId)}`
           : route;
+      markSidebarSessionNavigation(nextRoute);
       navigate(nextRoute);
     },
   );
@@ -3850,7 +3854,9 @@ function ExpandedView({
               const targetDeviceId = sessionsByIdRef.current.get(id)?.deviceLinkDeviceId;
               releaseManualUnreadHold(id, targetDeviceId);
               clearNotification(id, targetDeviceId);
-              navigate('/cc-agent/' + encodeURIComponent(id));
+              const route = '/cc-agent/' + encodeURIComponent(id);
+              markSidebarSessionNavigation(route);
+              navigate(route);
             }} />
             {remoteSessionBootstrapFailures.length > 0 && !hasVisibleSidebarContent ? (
               <>

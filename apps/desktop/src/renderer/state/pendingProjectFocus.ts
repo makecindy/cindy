@@ -209,6 +209,7 @@ export function locateDirectSessionRoute(committedPath: string): void {
 
 let automaticRestoredRoute: string | null = null;
 let explicitLinkActivationPath: string | null = null;
+let sidebarSessionRoute: string | null = null;
 
 export function markAutomaticSessionRouteRestore(targetPath: string): void {
   automaticRestoredRoute = targetPath;
@@ -230,6 +231,16 @@ export function consumeSessionLinkActivation(committedPath: string): boolean {
   return activated;
 }
 
+export function markSidebarSessionNavigation(targetPath: string): void {
+  sidebarSessionRoute = targetPath;
+}
+
+export function consumeSidebarSessionNavigation(committedPath: string): boolean {
+  const suppressed = sidebarSessionRoute === committedPath;
+  sidebarSessionRoute = null;
+  return suppressed;
+}
+
 function isCCAgentIndexPath(committedPath: string): boolean {
   const url = new URL(committedPath, 'https://cindy.invalid');
   return url.pathname === '/cc-agent' || url.pathname === '/cc-agent/';
@@ -240,8 +251,9 @@ export function shouldLocateDirectSessionRoute(args: {
   committedPath: string;
   restored?: boolean;
   linkActivated?: boolean;
+  sidebarNavigation?: boolean;
 }): boolean {
-  if (args.restored) return false;
+  if (args.restored || args.sidebarNavigation) return false;
   const target = ordinarySessionTargetFromRoute(args.committedPath);
   if (!target) return false;
   if (args.linkActivated) return true;

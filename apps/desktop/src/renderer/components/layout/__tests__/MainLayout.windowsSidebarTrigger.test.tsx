@@ -211,9 +211,11 @@ import {
   consumeAutomaticSessionRouteRestore,
   consumePendingProjectFocus,
   consumeSessionLinkActivation,
+  consumeSidebarSessionNavigation,
   getPendingProjectFocus,
   markAutomaticSessionRouteRestore,
   markSessionLinkActivation,
+  markSidebarSessionNavigation,
 } from '@/state/pendingProjectFocus';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
@@ -734,6 +736,7 @@ describe('MainLayout session locate on route restoration', () => {
     consumePendingProjectFocus();
     consumeAutomaticSessionRouteRestore('__reset__');
     consumeSessionLinkActivation('__reset__');
+    consumeSidebarSessionNavigation('__reset__');
   });
 
   it('does not locate when the renderer reloads directly on an ordinary task', () => {
@@ -758,6 +761,21 @@ describe('MainLayout session locate on route restoration', () => {
     const { visit } = mountLayout('/settings');
     await visit('/cc-agent/opened-task');
     expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'opened-task' });
+  });
+
+  it('does not locate a task switched from the sidebar', async () => {
+    const { visit } = mountLayout('/cc-agent/current-task');
+    markSidebarSessionNavigation('/cc-agent/switched-task');
+    await visit('/cc-agent/switched-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('still locates an explicit navigation to an ordinary session route after an unrelated commit', async () => {
+    const { visit } = mountLayout('/cc-agent/current-task');
+    markSidebarSessionNavigation('/cc-agent/switched-task');
+    await visit('/cc-agent/switched-task');
+    await visit('/cc-agent/external-task');
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'external-task' });
   });
 
   it('still locates an ordinary session opened from a notification', async () => {

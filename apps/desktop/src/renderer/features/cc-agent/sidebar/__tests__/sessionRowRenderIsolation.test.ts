@@ -734,6 +734,7 @@ describe('SessionItem — 双设备同 ID 行点击隔离', () => {
         },
       },
       resolveSessionRoute,
+      markSidebarSessionNavigation: vi.fn(),
       navigate,
       importMeta: { env: { DEV: false } },
       perfLog: { debug: vi.fn() },
