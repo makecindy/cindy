@@ -1133,6 +1133,8 @@ interface CrossAgentStepEvent {
   itemId: string;
   status: CrossAgentStepStatus;
   detail?: string;
+  manualHeaders?: string[];
+  target?: string;
 }
 
 interface PluginListItem {

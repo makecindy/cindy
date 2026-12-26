@@ -25149,6 +25149,7 @@
       "attachmentPasteFailed": "贴之未成：{{message}}",
       "migrationDoneAll": "已迁 {{success}} 项{{skipSuffix}}",
       "migrationSkipSuffix": "（略 {{skipped}} 项）",
+      "migrationManualHeadersSuffix": "；以下 MCP 请求头须手补：{{headers}}",
       "migrationNoneNeeded": "诸项皆已在，无须迁也",
       "migrationPartial": "迁移毕：成 {{success}} / 略 {{skipped}} / 未成 {{failed}}（凡 {{total}}）",
       "migrationFailed": "迁移未成，请稍后再试",

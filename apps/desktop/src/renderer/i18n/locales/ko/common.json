@@ -25149,6 +25149,7 @@
       "attachmentPasteFailed": "붙여넣기 실패: {{message}}",
       "migrationDoneAll": "{{success}}개 항목을 마이그레이션함{{skipSuffix}}",
       "migrationSkipSuffix": " ({{skipped}}개 건너뜀)",
+      "migrationManualHeadersSuffix": "; 수동 설정이 필요한 MCP 헤더: {{headers}}",
       "migrationNoneNeeded": "모든 항목이 이미 존재하며 마이그레이션 불필요",
       "migrationPartial": "마이그레이션 완료: 성공 {{success}} / 건너뜀 {{skipped}} / 실패 {{failed}} (총 {{total}})",
       "migrationFailed": "마이그레이션 실패. 잠시 후 다시 시도하세요",

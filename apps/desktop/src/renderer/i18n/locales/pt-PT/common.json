@@ -25579,6 +25579,7 @@
       "attachmentPasteFailed": "Falha ao colar: {{message}}",
       "migrationDoneAll": "{{success}} item(ns) migrado(s){{skipSuffix}}",
       "migrationSkipSuffix": " (ignorados: {{skipped}})",
+      "migrationManualHeadersSuffix": "; configuração manual necessária para cabeçalhos MCP: {{headers}}",
       "migrationNoneNeeded": "Todos os itens já existem, não há nada para migrar",
       "migrationPartial": "Migração concluída: {{success}} com êxito / {{skipped}} ignorados / {{failed}} com falha (total {{total}})",
       "migrationFailed": "Falha na migração, tente novamente mais tarde",

@@ -9,6 +9,7 @@ import type { MigrationItem, MigrationStepStatus } from '../types.js';
 export interface ConvertOutcome {
   status: MigrationStepStatus;
   detail?: string;
+  manualHeaders?: string[];
 }
 
 interface McpServer {
@@ -302,7 +303,11 @@ async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () =>
     manualHeaders.length > 0
       ? `新增 ${added} 个 server（以下请求头需要手动处理: ${manualHeaders.join(', ')}）`
       : `新增 ${added} 个 server`;
-  return { status: 'success', detail };
+  return {
+    status: 'success',
+    detail,
+    ...(manualHeaders.length > 0 ? { manualHeaders } : {}),
+  };
 }
 
 async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {

@@ -25149,6 +25149,7 @@
       "attachmentPasteFailed": "貼上失敗：{{message}}",
       "migrationDoneAll": "已遷移 {{success}} 項{{skipSuffix}}",
       "migrationSkipSuffix": "（跳過 {{skipped}} 項）",
+      "migrationManualHeadersSuffix": "；以下 MCP 請求標頭需手動處理：{{headers}}",
       "migrationNoneNeeded": "所有項已存在，無需遷移",
       "migrationPartial": "遷移完成：成功 {{success}} / 跳過 {{skipped}} / 失敗 {{failed}}（共 {{total}}）",
       "migrationFailed": "遷移失敗，請稍後重試",

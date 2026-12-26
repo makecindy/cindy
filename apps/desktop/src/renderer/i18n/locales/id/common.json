@@ -25250,6 +25250,7 @@
       "attachmentPasteFailed": "Gagal menempel: {{message}}",
       "migrationDoneAll": "{{success}} item dimigrasikan {{skipSuffix}}",
       "migrationSkipSuffix": "(dilewati {{skipped}})",
+      "migrationManualHeadersSuffix": "; pengaturan manual diperlukan untuk header MCP: {{headers}}",
       "migrationNoneNeeded": "Semua item sudah ada, tidak perlu migrasi",
       "migrationPartial": "Migrasi selesai: {{success}} berhasil / {{skipped}} dilewati / {{failed}} gagal (total {{total}})",
       "migrationFailed": "Migrasi gagal. Coba lagi nanti",

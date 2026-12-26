@@ -25579,6 +25579,7 @@
       "attachmentPasteFailed": "No se pudo pegar: {{message}}",
       "migrationDoneAll": "Se migraron {{success}} elementos{{skipSuffix}}",
       "migrationSkipSuffix": " (se omitieron {{skipped}})",
+      "migrationManualHeadersSuffix": "; se requiere configuración manual para los encabezados MCP: {{headers}}",
       "migrationNoneNeeded": "Todos los elementos ya existen, no hay nada que migrar",
       "migrationPartial": "Migración completada: {{success}} correctos / {{skipped}} omitidos / {{failed}} fallidos (total: {{total}})",
       "migrationFailed": "Error de migración, inténtalo de nuevo más tarde",

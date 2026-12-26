@@ -31,6 +31,7 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
   const [stepMap, setStepMap] = useState<Record<string, { status: CrossAgentStepStatus; detail?: string }>>({});
 
   const resolverRef = useRef<(() => void) | null>(null);
+  const runRef = useRef<{ targets: Map<string, string>; headers: string[]; doneMessage: string | null } | null>(null);
   const finishFlow = useCallback(() => {
     setOpen(false);
     setPhase('closed');
@@ -42,10 +43,20 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
 
   useEffect(() => {
     const unsub = crossAgentConvertService.onStep((ev) => {
+      const run = runRef.current;
+      if (run && ev.target && run.targets.get(ev.itemId) === ev.target) {
+        const added = (ev.manualHeaders ?? []).filter((entry) => entry && !run.headers.includes(entry));
+        run.headers.push(...added);
+        if (added.length > 0 && run.doneMessage !== null) {
+          toast.warning(
+            `${run.doneMessage}${t('logic.toasts.migrationManualHeadersSuffix', { headers: run.headers.join(', ') })}`,
+          );
+        }
+      }
       setStepMap((prev) => ({ ...prev, [ev.itemId]: { status: ev.status, detail: ev.detail } }));
     });
     return unsub;
-  }, []);
+  }, [t]);
 
   const runMigrationFlow = useCallback((nextItems: CrossAgentMigrationItem[]): Promise<void> => {
     if (!nextItems || nextItems.length === 0) return Promise.resolve();
@@ -62,13 +73,26 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
 
   const handleConfirm = useCallback(() => {
     if (phase !== 'asking' || items.length === 0) return;
+    const run = {
+      targets: new Map(items.map((it) => [it.id, it.target])),
+      headers: [] as string[],
+      doneMessage: null as string | null,
+    };
+    runRef.current = run;
     setPhase('running');
     crossAgentConvertService
       .convert(items)
       .then((summary) => {
         const { successCount, skippedCount, failedCount, total } = summary;
+        const manualHeaders = run.headers;
+        const manualSuffix =
+          manualHeaders.length > 0
+            ? t('logic.toasts.migrationManualHeadersSuffix', {
+                headers: manualHeaders.join(', '),
+              })
+            : '';
         if (failedCount === 0) {
-          toast.success(
+          const message =
             successCount > 0
               ? t('logic.toasts.migrationDoneAll', {
                   success: successCount,
@@ -77,17 +101,22 @@ export function useCrossAgentMigrationDialog(): UseCrossAgentMigrationDialogResu
                       ? t('logic.toasts.migrationSkipSuffix', { skipped: skippedCount })
                       : '',
                 })
-              : t('logic.toasts.migrationNoneNeeded'),
-          );
+              : t('logic.toasts.migrationNoneNeeded');
+          run.doneMessage = message;
+          if (manualHeaders.length > 0) {
+            toast.warning(`${message}${manualSuffix}`);
+          } else {
+            toast.success(message);
+          }
         } else {
-          toast.warning(
-            t('logic.toasts.migrationPartial', {
-              success: successCount,
-              skipped: skippedCount,
-              failed: failedCount,
-              total,
-            }),
-          );
+          const message = t('logic.toasts.migrationPartial', {
+            success: successCount,
+            skipped: skippedCount,
+            failed: failedCount,
+            total,
+          });
+          run.doneMessage = message;
+          toast.warning(`${message}${manualSuffix}`);
         }
         finishFlow();
       })
