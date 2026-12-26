@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 import net from 'node:net';
 import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('browser-native');
 
 type WindowsManifestReader = (key: string) => string | null;
 
@@ -284,7 +287,12 @@ $values = @(foreach ($key in $keys) {
     });
   }
 
-  async function unregisterIfUnused(): Promise<void> {
+  function isOwnRegistration(value: string | null): boolean {
+    return value !== null
+      && path.win32.normalize(value).toLowerCase() === path.win32.normalize(registrationFile).toLowerCase();
+  }
+
+  async function unregisterIfUnused(reader?: WindowsManifestReader): Promise<void> {
     const ours = path.join(root, 'cindy-browser-native' + (platform === 'win32' ? '.exe' : ''));
     const registered = await registeredBinary();
     if (registered !== null && registered !== ours) return;
@@ -304,18 +312,45 @@ $values = @(foreach ($key in $keys) {
     if (anyLive) return;
     if (platform === 'win32') {
       const reg = path.join(env.SystemRoot || env.WINDIR || 'C:\\Windows', 'System32', 'reg.exe');
-      for (const key of windowsRegistryKeys) {
-        await run!(
-          reg,
-          [
-            'DELETE',
-            key,
-            '/f',
-          ],
-          { windowsHide: true, timeout: 10000 },
-        ).catch(() => undefined);
+      let currentValues: Map<string, string | null> | null = null;
+      try {
+        const values = await readWindowsRegistryValues(reader);
+        if (windowsRegistryKeys.every(key => {
+          const value = values.get(key);
+          return value === null || (typeof value === 'string' && value.length > 0);
+        })) currentValues = values;
+      } catch {
+        currentValues = null;
       }
-      await fs.rm(registrationFile, { force: true });
+      let keptEntries = currentValues === null;
+      let keepRegistrationFile = currentValues === null;
+      if (currentValues !== null) {
+        for (const key of windowsRegistryKeys) {
+          const currentValue = currentValues.get(key) ?? null;
+          if (!isOwnRegistration(currentValue)) {
+            if (currentValue !== null) keptEntries = true;
+            continue;
+          }
+          try {
+            await run!(
+              reg,
+              [
+                'DELETE',
+                key,
+                '/f',
+              ],
+              { windowsHide: true, timeout: 10000 },
+            );
+          } catch {
+            keptEntries = true;
+            keepRegistrationFile = true;
+          }
+        }
+      }
+      if (keptEntries) {
+        log.warn('Kept Windows native messaging registry entries that are not owned by Cindy or could not be read or removed');
+      }
+      if (!keepRegistrationFile) await fs.rm(registrationFile, { force: true });
       return;
     }
     let registrationStillInUse = false;
@@ -773,9 +808,15 @@ $values = @(foreach ($key in $keys) {
     }
     if (saved === token) await fs.rm(config, { force: true });
     config = null;
+    let reader: WindowsManifestReader | undefined;
+    try {
+      reader = platform === 'win32' ? await options.loadWindowsManifestReader?.() : undefined;
+    } catch {
+      reader = undefined;
+    }
     await withSecurityBoundaryLock(path.join(registrationRoot, options.hostName + '.lock'),
       { label: 'browser-native-registration' }, async lock => {
-        if (lock.held) await unregisterIfUnused();
+        if (lock.held) await unregisterIfUnused(reader);
       }).catch(() => undefined);
   }
 
