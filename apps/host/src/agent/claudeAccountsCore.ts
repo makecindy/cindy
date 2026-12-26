@@ -4,9 +4,10 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../deskt
 import { providerGroupMemberUsageState } from '../../../desktop/src/main/provider-group/usage.js';
 import { createSubscriptionAccountAgents, type SubscriptionAccountAgentPorts,
   type SubscriptionAccountRouting } from '../../../desktop/src/main/subscription-accounts/agentCore.js';
-import { accountProviderId, pinnedOwnAccount, providerAccounts,
+import { accountProviderId, pinnedOwnAccount, providerAccounts, readCreatedSubscriptionProvidersIfReadable,
   resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
-import { accountDirectory, accountOwnerPrefix, readAccountBinding, readOpenAiLegacyAccountsIfReadable, readPool } from '../../../desktop/src/main/subscription-accounts/store.js';
+import { accountDirectory, accountOwnerPrefix, readAccountBinding, readOpenAiLegacyAccountsIfReadable, readPool,
+  replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionAccountView } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import type { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts, HostSubscriptionAccountFactsSource } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
@@ -15,7 +16,10 @@ export const HOST_CLAUDE_ACCOUNTS_NOTES = {
   role: '已有的额外 Claude 账号在 Host 上的唯一状态来源：登录事实、账号选择和启动租约都在这里，随供应商配置建立和关闭，同一属主只有一份。',
   launch: '普通任务和智能路由都经桌面共用的 createSubscriptionAccountAgents 启动。选中的账号写进租约，启动参数里的 CLAUDE_CONFIG_DIR 只来自这份租约；账号不可用时抛出原因，不改用主账号或别的账号。',
   bound: '已绑定账号的任务带 keepBound，账号暂停、限额、登出或移除都不换号。没绑定的新任务才按用户设的顺序和策略挑一个可用账号。',
-  unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在或任务绑着别的账号时拒绝，不落到主账号。',
+  unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在、任务绑着别的账号或智能路由选了别的账号时拒绝，不落到主账号。',
+  handoff: '进行中的任务换到另一个 Claude 连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号，再让发送前的恢复步骤用已有对话另起会话；没有账号记录的旧会话按主账号算。新连接不可用就报错，任务留在原处。',
+  routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
+  placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
   limit: '额度用完只停下并记录冷却，不自动换号；observeFailure 对外恒为 false。',
   view: '账号列表、任务账号、供应商已连接和智能路由可用性都读同一份事实。已知事实先返回并在后台刷新，第一次读最多等 firstReadMs，晚到的结果用 changed 通知。',
   kinds: '这里只接 Claude。ChatGPT 账号池仍按原路径处理。',
@@ -50,6 +54,15 @@ interface UnselectedStart {
   [NATIVE_SUBSCRIPTION_ACCOUNT]?: NativeSubscriptionAccount;
 }
 
+export interface ClaudeTaskRow {
+  agentKind: string;
+  providerId?: string | null;
+  model?: string | null;
+  sdkSessionId?: string | null;
+  remoteHostId?: string | null;
+  agentDeviceId?: string | null;
+}
+
 const isSeparateConnection = (providerId: string) => providerId.startsWith(`${KIND}-sub-`);
 
 async function usesMainAccount(options: UnselectedStart, getState: SubscriptionAccountRouting['getState']): Promise<boolean> {
@@ -60,18 +73,20 @@ async function usesMainAccount(options: UnselectedStart, getState: SubscriptionA
   return state.authenticated && state.authSource === 'oauth';
 }
 
-function guardUnselectedAccount<T extends BaseAgent>(agent: T, getState: SubscriptionAccountRouting['getState']): T {
-  const check = async (options: UnselectedStart, keys: string[]) => {
+function guardUnselectedAccount<T extends BaseAgent>(agent: T, { getState, routedAccount }: SubscriptionAccountRouting): T {
+  const check = async (options: UnselectedStart, keys: string[], sessionId?: string) => {
     if (options[NATIVE_SUBSCRIPTION_ACCOUNT] || options.remoteHostId || !await usesMainAccount(options, getState)) return;
     const readable = readOpenAiLegacyAccountsIfReadable() !== null;
+    const chosen = [...keys.map(key => readAccountBinding(key, KIND)?.accountId),
+      sessionId ? await routedAccount?.(sessionId, options.providerId?.trim() || KIND) : undefined];
     if (!readable || isSeparateConnection(options.providerId?.trim() ?? '')
-      || keys.some(key => (readAccountBinding(key, KIND)?.accountId ?? 'default') !== 'default')) throw new Error(UNAVAILABLE);
+      || chosen.some(accountId => (accountId ?? 'default') !== 'default')) throw new Error(UNAVAILABLE);
   };
   return new Proxy(agent, {
     get(target, property) {
       if (property === 'startSession') return async (options: StartSessionOptions) => {
         try {
-          await check(options, [`task:${options.sessionId}`, `native:${options.resumeSessionId}`]);
+          await check(options, [`task:${options.sessionId}`, `native:${options.resumeSessionId}`], options.sessionId);
         } catch (error) {
           throw new AgentStartupStoppedError(error);
         }
@@ -137,6 +152,8 @@ export function createHostClaudeAccountsCore(ports: HostClaudeAccountsPorts) {
   const acquire: SubscriptionAccountAgentPorts['acquireSubscriptionAccount'] = async (providerId, model, keys, control = false, options = {}) => {
     const ref = resolveSubscriptionPoolProvider(providerId);
     if (ref?.kind !== KIND || !readPool(KIND)) return null;
+    if (!options.accountId && readCreatedSubscriptionProvidersIfReadable() === null
+      && !keys.some(key => readAccountBinding(key, KIND))) throw new Error(UNAVAILABLE);
     const lease = await allocator.acquire(ref.providerId, model ?? '', keys, control, {
       includeApiKeys: true, agent: 'claude-code', remote: options.remote === true, ownComputer: options.ownComputer === true,
       resuming: options.resuming === true, exclude: options.exclude ?? new Set(), keepBound: true,
@@ -230,8 +247,33 @@ export function createHostClaudeAccountsCore(ports: HostClaudeAccountsPorts) {
       return typeof scopes === 'object' ? scopes : undefined;
     },
     acquire,
+    serves: (providerId: string) => resolveSubscriptionPoolProvider(providerId)?.kind === KIND && readPool(KIND) !== null,
+    async needsNewSession(sessionId: string, row: ClaudeTaskRow): Promise<boolean> {
+      if (row.remoteHostId || row.agentDeviceId || !row.sdkSessionId || !['cc', 'claude-code'].includes(row.agentKind)) return false;
+      const ref = resolveSubscriptionPoolProvider(row.providerId);
+      if (ref?.kind !== KIND || !readPool(KIND)) return false;
+      const binding = readAccountBinding(`task:${sessionId}`, KIND) ?? readAccountBinding(`native:${row.sdkSessionId}`, KIND);
+      if (ref.providerId === (binding?.via ?? KIND)
+        || accountProviderId(KIND, binding?.accountId ?? 'default') === ref.providerId) return false;
+      (await acquire(ref.providerId, row.model ?? undefined, []))?.release();
+      return true;
+    },
+    routedChange(sessionId: string, providerId: string, accountId: string | undefined, commitRoute?: () => void) {
+      const ref = resolveSubscriptionPoolProvider(providerId);
+      const check = captureCheck();
+      return {
+        changes: true,
+        validate() {
+          if (ref?.kind === KIND && accountId && !serving(providerId).some(account => account.id === accountId && !account.paused
+            && facts.known(KIND, accountId)?.authenticated !== false)) throw new Error(UNAVAILABLE);
+        },
+        prepare: () => replaceTaskAccountBinding(sessionId, accountId && ref && readPool(ref.kind)
+          ? { providerId: ref.kind, accountId, ...(ref.providerId === ref.kind ? {} : { via: ref.providerId }) } : undefined, check),
+        commit: async () => { commitRoute?.(); },
+      };
+    },
     wrap: <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T =>
-      agents.withSubscriptionAccounts(guardUnselectedAccount(agent, routing.getState), routing),
+      agents.withSubscriptionAccounts(guardUnselectedAccount(agent, routing), routing),
   };
 }
 
