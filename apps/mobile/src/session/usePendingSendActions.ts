@@ -126,24 +126,26 @@ export function usePendingOutboxActions({
           } else if (unconfirmed) {
             await mobileDurableOutbox.discardUnconfirmed(latest);
             endOutboxBackgroundSend(latest);
-          } else if (isDurableOutboxUnsent(latest)) {
-            endOutboxBackgroundSend(latest);
-            await mobileDurableOutbox.update(latest, { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined });
           } else {
             endOutboxBackgroundSend(latest);
-            const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const;
-            try {
-              await mobileDurableOutbox.update(latest, cancellation);
-            } catch (error) {
-              if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
-              const current = findDurableOutboxRecord(clientId);
-              if (!current || current.historyConfirmed || current.cancelRequested) return;
-              if (current.item !== latest.item || hasUncreatedHostSession(current) || isDurableOutboxUnsent(current)) throw error;
-              if (current.historyConfirmation) {
-                if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
+            let target = latest;
+            for (;;) {
+              try {
+                await mobileDurableOutbox.update(target, isDurableOutboxUnsent(target)
+                  ? { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined }
+                  : { cancelRequested: true, state: 'confirming', suspended: false, error: undefined });
                 return;
+              } catch (error) {
+                if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
+                const current = findDurableOutboxRecord(clientId);
+                if (!current || current.historyConfirmed || current.cancelRequested) return;
+                if (current === target || current.item !== latest.item || hasUncreatedHostSession(current) || isDurableCreationDraft(current)) throw error;
+                if (current.historyConfirmation) {
+                  if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
+                  return;
+                }
+                target = current;
               }
-              await mobileDurableOutbox.update(current, cancellation);
             }
           }
         };

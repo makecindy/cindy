@@ -9,6 +9,7 @@ import { MessageBodyText } from '@/session/ShareMessageCheckbox';
 import { buildQueueRowPresentation, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { buildPendingSendItems, type MobilePendingSendItem } from '@/session/pendingSendItems';
 import { hasActiveOutboxHandoff, buildOutboxItem, outboxDisplayItem, outboxItemWithEnqueueFailure } from '@/session/sessionOutbox';
+import { describeOutboxEnqueueRefusal } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { collectMobileMessageGalleryImages, lightboxImagesForPayload } from '@/session/messageGallery';
 import { useWaitingComputerRecovery } from '@/session/useWaitingComputerRecovery';
@@ -393,7 +394,7 @@ it('lets a real body link consume the pending tap before the frame commits', () 
 
 it.each([
   'recheck', 'retry-missing', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
-  'delete-unconfirmed', 'delete-during-receipt', 'delete-during-history',
+  'delete-unconfirmed', 'delete-during-enqueue', 'delete-during-refusal', 'delete-during-receipt', 'delete-during-history',
 ] as const)(
   'acts on the original message on %s', async (action) => {
   const previousLanguage = i18n.language;
@@ -416,9 +417,11 @@ it.each([
   const first = pending('a', 'original message', 1);
   const next = pending('b', 'later message', 2);
   const delivered = action === 'delete-during-history';
-  const racing = action === 'delete-during-receipt' || delivered;
+  const refusal = action === 'delete-during-refusal';
+  const starting = action === 'delete-during-enqueue' || refusal;
+  const racing = starting || action === 'delete-during-receipt' || delivered;
   const v1 = racing || action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
-  await ledger.add({ ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
+  await ledger.add(starting ? first : { ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
     ...(action === 'delete-unconfirmed' || action === 'retry-missing' ? { historyConfirmation: 'unconfirmed' } : {}),
     retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
   if (racing) {
@@ -437,11 +440,12 @@ it.each([
   const legacyHistory = vi.fn<(r: DurableOutboxRecord) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const enqueue = vi.fn(async (_r: DurableOutboxRecord) => projection);
+  if (refusal) enqueue.mockRejectedValueOnce(new Error('session is not active'));
   const cancel = vi.fn(async () => racing);
   const delivery = createDurableOutboxDelivery({
     store: ledger, isCurrent: () => true, canRun: () => true, session: async () => null,
-    projection: async () => racing ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
-    enqueue, history, legacyHistory,
+    projection: async r => racing && r.enqueueStarted ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
+    enqueue, history, legacyHistory, isEnqueueRefusal: error => describeOutboxEnqueueRefusal(error) !== undefined,
     prepare: async (r) => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
     upload: async () => { throw new Error('unexpected upload'); }, cancel,
     bindProjection: () => () => {}, cleanup: async () => {}, discardUploads: () => {},
@@ -487,7 +491,8 @@ it.each([
       expect(title).toBe('删除这条消息？');
       const other = ledger.getSnapshot()[1];
       onPersist = record => {
-        if (delivered ? record.cleanupOutcome !== 'accepted' : record.state !== 'host-owned') return;
+        const expectedState = refusal ? 'failed' : starting ? 'sending' : 'host-owned';
+        if (delivered ? record.cleanupOutcome !== 'accepted' : record.state !== expectedState) return;
         onPersist = undefined;
         buttons[1].onPress();
       };
@@ -498,8 +503,8 @@ it.each([
         await act(async () => delivery.run());
       }
       expect(active()).toBe(false);
-      expect(cancel).toHaveBeenCalledTimes(delivered ? 0 : 1);
-      expect(enqueue).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledTimes(delivered || refusal ? 0 : 1);
+      expect(enqueue).toHaveBeenCalledTimes(starting ? 1 : 0);
       expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
       await act(async () => { await ledger.activate(''); await ledger.activate('test'); });
       expect(ledger.getSnapshot()).toEqual([other]);
