@@ -26,6 +26,7 @@ import {
 import { recordLocalAgentWindow } from '../agent/wave4/localAgentOwnerCore.js';
 import { createHostConfirmations } from '../host-confirmations.js';
 import type { DomainAdmissionLease } from './domain-admission.js';
+import type { ServiceWindowAdmission } from './service-window.js';
 import { createWave4GroupRoomWindowCapabilities } from './wave4-group-rooms-window.js';
 
 type Wave4Owners = ReturnType<typeof createWave4RuntimeOwners>;
@@ -34,6 +35,7 @@ export interface Wave4ConfirmationsWiringPorts {
   current(): boolean;
   bindConfirmations: Wave4Owners['bindConfirmations'];
   registerSessionWindow: Wave4Owners['registerSessionWindow'];
+  serviceAdmission: ServiceWindowAdmission | null;
   groupRooms: Parameters<typeof createWave4GroupRoomWindowCapabilities>[0];
   admission: HostTaskWriteAdmissionDeps;
   lease(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
@@ -140,6 +142,7 @@ export function createWave4ConfirmationsWiring(ports: Wave4ConfirmationsWiringPo
   }));
   const confirmations = ports.bindConfirmations(createHostConfirmations({
     current: ports.current,
+    serviceAdmission: ports.serviceAdmission,
     onRegistered: (registration, endorsement) => {
       registerWindow(registration, endorsement);
       recordLocalAgentWindow(registration, endorsement);

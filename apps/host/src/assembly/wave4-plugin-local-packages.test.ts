@@ -247,6 +247,7 @@ async function createFixture(context: TestContext) {
       current: () => state.leaseCurrent,
       bindConfirmations: owners.bindConfirmations,
       registerSessionWindow: owners.registerSessionWindow,
+      serviceAdmission: null,
       groupRooms: {
         profile,
         realm: () => resolveHostRegion(),

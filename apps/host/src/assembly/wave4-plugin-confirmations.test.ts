@@ -294,6 +294,7 @@ async function createFixture(context: TestContext, options?: {
       registeredBindings.set(registration.document, binding as unknown as Record<string, unknown>);
       owners.registerSessionWindow(registration, binding);
     },
+    serviceAdmission: null,
     groupRooms: {
       profile,
       realm: () => resolveHostRegion(),

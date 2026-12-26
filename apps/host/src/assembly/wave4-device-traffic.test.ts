@@ -159,6 +159,7 @@ async function setupProductionLoopback(
         current: () => !state.pending,
         bindConfirmations: wave4.bindConfirmations,
         registerSessionWindow: wave4.registerSessionWindow,
+        serviceAdmission: null,
         groupRooms: {
           profile,
           realm: () => 'global',
