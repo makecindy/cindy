@@ -1,6 +1,6 @@
 import { generalSettings } from './GeneralSettings.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -98,28 +98,53 @@ export function AutoCreationSection() {
   const [session, setSession] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const generation = useRef(0);
   const Chevron = expanded ? ChevronDown : ChevronRight;
 
-  async function load(input: QuotaRequest) {
-    setBusy(true);
+  async function load(input: QuotaRequest, silent = false) {
+    const id = ++generation.current;
+    if (!silent) setBusy(true);
     try {
       const next = await window.electronAPI.dialog.autoCreation(input);
+      if (id !== generation.current) return;
       setDetails(next);
       setSession(next.caller ? input.sessionId ?? '' : '');
       setError(false);
     } catch {
-      setError(true);
+      if (id === generation.current) setError(true);
     } finally {
-      setBusy(false);
+      if (!silent) setBusy(false);
     }
   }
 
   useEffect(() => { void load({}); }, []);
+  useEffect(() => {
+    if (!expanded || busy || !details) return;
+    let pending = false;
+    const refreshVisible = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      await load({ sessionId: session || undefined }, true);
+      pending = false;
+    };
+    const now = Date.now();
+    const nextAt = Math.min(...[...details.host, ...(details.caller ?? [])].map(row => row.nextAt ?? Infinity));
+    const expiry = nextAt > now && nextAt < now + 3_000 ? window.setTimeout(refreshVisible, nextAt - now) : undefined;
+    const timer = window.setInterval(refreshVisible, 3_000);
+    window.addEventListener('focus', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.clearTimeout(expiry);
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [expanded, busy, details, session]);
   const save = (change: QuotaRequest) => void load({ ...change, sessionId: session || undefined });
   const refresh = () => save({});
   return <SettingsSection title={t('settings.autoCreation.title')}>
     <SettingsCard>
-      {error && <SettingsRow title={t('settings.autoCreation.error')} onClick={refresh} />}
+      {error && <SettingsRow title={t('settings.autoCreation.error')} value={t('settings.autoCreation.refresh')} disabled={busy} onClick={refresh} />}
       {details && <>
         <DailyLimitRow value={details.daily} defaultLimit={details.defaults.daily} busy={busy} save={save} />
         <DailyLimitRow host value={details.hostDaily} defaultLimit={details.defaults.hostDaily} busy={busy} save={save} />
@@ -127,7 +152,7 @@ export function AutoCreationSection() {
           onClick={() => { if (!expanded) refresh(); setExpanded(!expanded); }} trailing={<Chevron size={14} />} />
       </>}
       {expanded && details && <>
-        <SettingsField title={t('settings.autoCreation.caller')} action={<Button data-settings-search-action="Refresh the selected quota snapshot" size="sm" disabled={busy} onClick={refresh}>{t('settings.autoCreation.refresh')}</Button>}>
+        <SettingsField title={t('settings.autoCreation.caller')}>
           {details.sessions.length ? <Select data-settings-search-action="Inspect usage for a selected calling session" width="full" label={t('settings.autoCreation.choose')} value={session} disabled={busy}
             options={details.sessions.map(row => ({ value: row.id, label: row.title || t('settings.autoCreation.task') }))}
             onValueChange={sessionId => void load({ sessionId })} /> : <p className={SETTINGS_HINT}>{t('settings.autoCreation.empty')}</p>}
