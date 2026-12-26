@@ -124,11 +124,15 @@ function mountAskSheet(initialSnap: 'half' | 'full' = 'half') {
 }
 
 describe('useAskSheetDrag', () => {
-  it('delivers a queued drag after a motionless header touch so the next question can reset', () => {
+  it.each([
+    { collapse: false },
+    { collapse: true },
+  ])('delivers a queued drag after a motionless header touch (intervening collapse: $collapse)', ({ collapse }) => {
     const sheet = mountAskSheet();
     const queue: Array<() => void> = [];
     runtime.jsQueue = queue;
     sheet.drag(sheet.dragGesture(), -300);
+    if (collapse) sheet.drag(sheet.dragGesture(), 600, 2000);
     sheet.drag(sheet.headerGesture(), 0, 0, false);
     expect(sheet.snap).toBe('half');
     expect(sheet.maxHeight).toBe(720);
@@ -136,8 +140,10 @@ describe('useAskSheetDrag', () => {
     runtime.jsQueue = null;
     act(() => queue.forEach(callback => callback()));
     sheet.rerender();
+    expect(sheet.onCollapse).not.toHaveBeenCalled();
     expect(sheet.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
     expect(sheet.snap).toBe('full');
+    expect(sheet.maxHeight).toBe(720);
 
     sheet.tapInside(sheet.headerGesture(), () => {
       sheet.snap = 'half';

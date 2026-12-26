@@ -154,7 +154,6 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         });
         return;
       }
-      settledGestureId.value = id;
       const target = settleAskSheetDrag({
         startSnap: settledSnap.value,
         startHeight: startHeight.value,
@@ -166,6 +165,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         runOnJS(notify)(target, id);
         return;
       }
+      settledGestureId.value = id;
       settledSnap.value = target;
       runOnJS(notify)(target, id);
       maxHeight.value = withTiming(current.bounds[target], {
