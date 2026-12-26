@@ -121,6 +121,7 @@ interface UseCCAgentChatReturn {
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
       onRemoteAccepted?: () => void;
+      onRemoteCleared?: (delivered: boolean) => void;
       onLocalInputRejected?: () => void;
       onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
@@ -470,6 +471,7 @@ export function useCCAgentChat(
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
         onRemoteAccepted?: () => void;
+        onRemoteCleared?: (delivered: boolean) => void;
         onLocalInputRejected?: () => void;
         onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;

@@ -10,7 +10,8 @@ export interface AutoUpdateWindow {
 
 export type PeerAppUpdateRequest =
   | { action: 'status'; forceRefresh?: boolean }
-  | { action: 'install'; expectedVersion: string }
+  | { action: 'install'; expectedVersion: string; whenIdle?: true }
+  | { action: 'cancel-idle-install' }
   | {
       action: 'set-policy';
       autoRelaunchOnIdle?: boolean;
@@ -25,6 +26,14 @@ export type PeerAppUpdateState =
   | 'up-to-date'
   | 'unsupported'
   | 'failed';
+
+export type PeerAppUpdateIdleWait = 'tasks' | 'remote' | 'person' | 'unknown';
+
+export interface PeerAppUpdateIdleInstall {
+  targetVersion: string;
+  waitingFor: PeerAppUpdateIdleWait;
+  requestedBy?: string;
+}
 
 export interface PeerAppUpdateStatus {
   version: number;
@@ -44,6 +53,11 @@ export interface PeerAppUpdateStatus {
   canManageAutoUpdate?: boolean;
   timeZone?: string;
   runtimeKind?: 'desktop' | 'host';
+  installing?: true;
+  idleInstallSupported?: boolean;
+  idleBlockedBy?: PeerAppUpdateIdleWait | null;
+  idleInstall?: PeerAppUpdateIdleInstall;
+  idleInstallDeclined?: true;
 }
 
 export interface PeerAppUpdateInstallAccepted {
@@ -71,6 +85,9 @@ const STATES: ReadonlySet<string> = new Set<PeerAppUpdateState>([
   'unsupported',
   'failed',
 ]);
+
+const IDLE_WAITS: ReadonlySet<string> = new Set<PeerAppUpdateIdleWait>(['tasks', 'remote', 'person', 'unknown']);
+const MAX_REQUESTER_NAME_LENGTH = 128;
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -131,8 +148,10 @@ export function parsePeerAppUpdateRequest(value: unknown): PeerAppUpdateRequest 
   if (root.action === 'install') {
     const expectedVersion = cleanVersion(root.expectedVersion);
     if (!expectedVersion) return null;
-    return { action: 'install', expectedVersion };
+    if (root.whenIdle !== undefined && typeof root.whenIdle !== 'boolean') return null;
+    return { action: 'install', expectedVersion, ...(root.whenIdle === true ? { whenIdle: true } : {}) };
   }
+  if (root.action === 'cancel-idle-install') return { action: 'cancel-idle-install' };
   if (root.action === 'set-policy') {
     const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(root, 'autoRelaunchOnIdle');
     const hasWindow = Object.prototype.hasOwnProperty.call(root, 'autoUpdateWindow');
@@ -161,6 +180,20 @@ export function parsePeerAppUpdateRequest(value: unknown): PeerAppUpdateRequest 
   return null;
 }
 
+const parseIdleWait = (value: unknown): PeerAppUpdateIdleWait =>
+  typeof value === 'string' && IDLE_WAITS.has(value) ? (value as PeerAppUpdateIdleWait) : 'unknown';
+
+function parseIdleInstall(value: unknown): PeerAppUpdateIdleInstall | null {
+  const root = record(value);
+  const targetVersion = cleanVersion(root?.targetVersion);
+  if (!root || !targetVersion) return null;
+  const waitingFor = parseIdleWait(root.waitingFor);
+  const requestedBy = typeof root.requestedBy === 'string'
+    ? root.requestedBy.trim().slice(0, MAX_REQUESTER_NAME_LENGTH)
+    : '';
+  return { targetVersion, waitingFor, ...(requestedBy ? { requestedBy } : {}) };
+}
+
 export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | null {
   const root = record(value);
   if (!root || typeof root.state !== 'string' || !STATES.has(root.state)) return null;
@@ -173,6 +206,7 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
       : parseAutoUpdateWindow(root.autoUpdateWindow) ?? undefined;
   const runtimeKind =
     root.runtimeKind === 'desktop' || root.runtimeKind === 'host' ? root.runtimeKind : undefined;
+  const idleInstall = parseIdleInstall(root.idleInstall);
   return {
     version: typeof root.version === 'number' ? root.version : PEER_APP_UPDATE_VERSION,
     state: root.state as PeerAppUpdateState,
@@ -201,6 +235,13 @@ export function parsePeerAppUpdateStatus(value: unknown): PeerAppUpdateStatus | 
       ? { timeZone: root.timeZone.trim() }
       : {}),
     ...(runtimeKind ? { runtimeKind } : {}),
+    ...(root.installing === true ? { installing: true as const } : {}),
+    ...(typeof root.idleInstallSupported === 'boolean' ? { idleInstallSupported: root.idleInstallSupported } : {}),
+    ...(root.idleBlockedBy !== undefined
+      ? { idleBlockedBy: root.idleBlockedBy === null ? null : parseIdleWait(root.idleBlockedBy) }
+      : {}),
+    ...(idleInstall ? { idleInstall } : {}),
+    ...(root.idleInstallDeclined === true ? { idleInstallDeclined: true as const } : {}),
   };
 }
 
