@@ -12,6 +12,7 @@ import {
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_TRANSPORT_ACK_V2,
   InvokeScheduler,
   PROVIDER_GROUP_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -26,6 +27,7 @@ import {
   type LinkAcceptPayload,
   type PresenceSnapshot,
 } from '@cindy/device-link';
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
 import { BACKGROUND_STOP_GRACE_MS } from '../device-link/backgroundConnection';
 import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
@@ -4005,6 +4007,19 @@ describe('Provider history handshake lifetime', () => {
     expect(client.invoke).toHaveBeenCalledTimes(1);
     await act(async () => { await context.invoke('other-host', historyChannel); });
     expect(client.openLink.mock.calls.map(([deviceId]) => deviceId)).toEqual(['host', 'other-host']);
+  });
+
+  it.each([
+    ['a closed app as temporary', { code: 'IPC_ERROR', message: 'CINDY_UPSTREAM_DISCONNECTED' }, false],
+    ['a refused channel as unsupported', { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${historyChannel}' not allowed remotely` }, true],
+  ] as const)('asks a current host that does not announce the history view and reports %s', async (_name, refusal, unavailable) => {
+    const client = transport.clients[0];
+    client.openLink.mockResolvedValue(accepted([DEVICE_LINK_CAPABILITY_TRANSPORT_ACK_V2]));
+    client.invoke.mockResolvedValue({ ok: false, error: refusal });
+    const error = await (await readHistory()).result;
+    expect(client.invoke).toHaveBeenCalledTimes(1);
+    expect(isHistoryViewUnavailable(error)).toBe(unavailable);
+    expect(isTransientRemoteError(error)).toBe(!unavailable);
   });
 
   it('shares the current handshake across all projection channels without blocking legacy reads', async () => {

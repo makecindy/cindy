@@ -26,6 +26,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
   hasBlockingQueueInteractionLock,
@@ -206,7 +207,9 @@ import { CindyMakeEditingActions } from '@/components/cindy-make/CindyMakeEditin
 import { useCindyMakeEditing } from '@/components/cindy-make/useCindyMakeEditing';
 import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
-import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
+import {
+  openSideChatTab, sideChatRestoreUnavailableKey, sideChatUnavailableKey, watchSideChatTabs,
+} from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -1333,7 +1336,8 @@ function CCAgentSessionContent({
   const officialWorktree = useWorktreeForSession(sessionId);
   const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   const readOnlySnapshot = Boolean(
-    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    registeredWorktree?.pendingCommit && session &&
+    workingDirEquals(session.workingDir, registeredWorktree.path, { windows: window.electronAPI?.platform === 'win32' }) &&
     !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
     session.source !== 'bot' && session.source !== 'review' &&
     ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
@@ -1410,10 +1414,11 @@ function CCAgentSessionContent({
     botMentions,
   );
   const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatRestoreUnavailable = sideChatRestoreUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
   const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
   const canRestoreSideChats = canNavigateSession && !readOnly
-    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+    && (sideChatRestoreUnavailable === null || sideChatRestoreUnavailable === 'chat.sideChat.archivedTask');
   useEffect(() => {
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
@@ -2680,6 +2685,9 @@ function CCAgentSessionContent({
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),
         !agentSwitchIntent && session?.providerId == null, {
           modelId: session?.model,
+          probeLocalClaude: !!session?.sdkSessionId && session.providerId == null
+            && !agentSwitchIntent && !pluginEngineSwitchIntent && pendingAgentDeviceId === undefined
+            && !taskAccountDeviceId && !remoteDeviceId && !session.deviceLinkDeviceId,
           providers: taskAccountDeviceId ? taskAccountCatalog.providers : localProviders,
           catalogReady: taskAccountDeviceId
             ? !taskAccountCatalog.loading && !taskAccountCatalog.error
@@ -8412,6 +8420,7 @@ function CCAgentSessionContent({
             sessionId={confirmedSessionId}
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
+            viewVisible={viewVisible}
           >
             <TopRightChipStackProvider>{content}</TopRightChipStackProvider>
           </SessionSubscriptionAccountProvider>

@@ -647,10 +647,10 @@ export class DesktopInputHost {
           this.window = window ? { windowId: window.windowId, pid: window.pid } : null;
           child.stderr.resume();
           child.stdin.on('error', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           child.on('exit', () => {
-            if (this.child === child) this.onFailure();
+            if (this.child === child && this.startedReady) this.onFailure();
           });
           await new Promise<void>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1182,7 +1182,22 @@ export class DesktopInputHost {
   }
 }
 
-export async function isEditableDesktopPoint(displayId: string, x: number, y: number): Promise<boolean> {
+export async function isEditableDesktopPoint(
+  displayId: string,
+  x: number,
+  y: number,
+  window?: { windowId: number; pid: number },
+): Promise<boolean> {
+  if (window) {
+    try {
+      const { stdout } = await exec(await resolveBinary(), ['--editable-in-window',
+        String(window.windowId), String(window.pid), String(x), String(y),
+      ], { timeout: 1200, maxBuffer: 128 });
+      return stdout.trim() === 'editable';
+    } catch {
+      return false;
+    }
+  }
   const display = screen.getAllDisplays().find((item) => String(item.id) === displayId);
   if (!display) return false;
   const { bounds } = display;

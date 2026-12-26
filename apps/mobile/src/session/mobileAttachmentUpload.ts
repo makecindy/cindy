@@ -835,7 +835,8 @@ export async function uploadMobileAttachmentFromFile(
       prepared();
       const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
         size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal, reportProgress);
+      }, options.signal, reportProgress, { assertCurrent: assertDirectEncryptedCurrent });
+      assertDirectEncryptedCurrent();
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
         if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));

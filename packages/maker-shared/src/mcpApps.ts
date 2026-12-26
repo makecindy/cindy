@@ -213,13 +213,14 @@ export interface McpAppRecord {
   };
   cancelled?: string;
 }
-export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
+export { McpAppSdkCache, MCP_APP_HTML_CACHE_MIN_CHARS, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
   readyWhen?: 'document-load';
   viewPackage?: McpAppViewPackage;
   files?: 1;
   sdkRef?: string;
+  htmlRef?: string;
   sdk?: { source: string; addons?: {
     'cindy/view-state'?: { source: string; reactSource: string };
     'cindy/composer-attachment'?: { source: string };

@@ -63,6 +63,8 @@ function makeHost(
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
+    onClose?: () => Promise<void>;
+    isGuest?: (controller: string) => boolean;
   } = {},
 ) {
   const bindGuestProviderRoute = options.bindGuestProviderRoute === false
@@ -87,7 +89,7 @@ function makeHost(
         },
         async steer() {},
         async abort() {},
-        async close(teardown) { await options.onNativeClose?.(teardown); },
+        async close(teardown) { await options.onNativeClose?.(teardown); await options.onClose?.(); },
         async setVendorOptions(patch) {
           record.calls.push({ method: 'setVendorOptions', args: [patch] });
         },
@@ -116,7 +118,7 @@ function makeHost(
     },
     isControllerAuthorized: options.authorized ?? (() => true),
     withPollAuthorizationSnapshot: options.withPollAuthorizationSnapshot,
-    controllerTrust: (controller) => (controller === GUEST ? 'guest' : 'owner'),
+    controllerTrust: (controller) => ((options.isGuest ? options.isGuest(controller) : controller === GUEST) ? 'guest' : 'owner'),
     ...(options.providerAccess === false ? {} : {
       providerAccess: {
         resolve: async (_kind, _model, providerId) => providerId ?? 'shared-provider',
@@ -1745,5 +1747,361 @@ describe('guest run closed while its session registration is pending', () => {
       renameSpy.mockRestore();
       await host.dispose();
     }
+  });
+});
+
+describe('purgeController under a share write guard', () => {
+  type Pause = 'finish' | 'dispose' | 'targets' | 'transcripts' | 'index-write';
+  const index = () => path.join(runsRoot, 'guest-sessions.json');
+  const records = () => Object.values(JSON.parse(fs.readFileSync(index(), 'utf8'))) as Array<{ controller: string; hostSessionIds: string[] }>;
+
+  function pausePoint() {
+    let hit!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>((resolve) => { hit = resolve; });
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    return { reached, held, hit, release };
+  }
+
+  async function flushAsync() {
+    for (let i = 0; i < 3; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  function generation() {
+    const state = { current: true };
+    const guard = () => { if (!state.current) throw new Error('share writer expired'); };
+    return { state, guard, match: (controller: string) => { guard(); return controller === GUEST; } };
+  }
+
+  it.each([
+    { pause: 'finish', strict: true }, { pause: 'dispose', strict: true }, { pause: 'targets', strict: true }, { pause: 'transcripts', strict: true },
+    { pause: 'transcripts', strict: false }, { pause: 'index-write', strict: true }, { pause: 'index-write', strict: false },
+  ] as Array<{ pause: Pause; strict: boolean }>)('stops a lost generation after its $pause step (strict=$strict)', async ({ pause, strict }) => {
+    const started: Started[] = [];
+    const purged: string[][] = [];
+    const point = pausePoint();
+    let armed = false;
+    const purge = vi.fn(async (ids: readonly string[]) => {
+      purged.push([...ids]);
+      if (armed && pause === 'transcripts') { point.hit(); await point.held; }
+    });
+    const host = makeHost(started, { purge, onClose: async () => {
+      if (armed && pause === 'finish') { armed = false; point.hit(); await point.held; }
+    } });
+    const old = generation();
+    const owned = [guestHome(GUEST),
+      ...['workspaces', 'attachments'].map((dir) => path.join(runsRoot, dir, createHash('sha256').update(GUEST).digest('hex').slice(0, 16)))];
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      const first = hostSessionIdFor(GUEST, 'task-1');
+      await vi.waitFor(() => expect(records()).toEqual([expect.objectContaining({ nativeIds: ['sdk-' + first] })]));
+      fs.mkdirSync(guestHome(GUEST), { recursive: true });
+      fs.writeFileSync(path.join(guestHome(GUEST), 'history'), 'fake private history');
+      const lateRemovals: string[] = [];
+      const remove = fsp.rm.bind(fsp);
+      vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+        const name = String(target);
+        if (!old.state.current && (owned.includes(name) || (pause === 'finish' && name.endsWith(RUN_1)))) lateRemovals.push(name);
+        const hold = armed && ((pause === 'dispose' && name.endsWith(RUN_1)) || (pause === 'targets' && name === guestHome(GUEST)));
+        if (hold) { armed = false; point.hit(); await point.held; }
+        await remove(target, options);
+      });
+      const write = fsp.writeFile.bind(fsp);
+      vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
+        if (armed && pause === 'index-write' && String(target).startsWith(index() + '.')) { armed = false; point.hit(); await point.held; }
+        await write(target, ...rest);
+      });
+      armed = true;
+      const purging = host.purgeControllers(old.match, strict, old.guard);
+      await point.reached;
+      old.state.current = false;
+      if (pause === 'transcripts') {
+        await host.handle(GUEST, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('task-2') } });
+        await waitForStarted(host, GUEST, RUN_2);
+        await vi.waitFor(() => expect(records()[0]?.hostSessionIds).toContain(hostSessionIdFor(GUEST, 'task-2')));
+      }
+      point.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      const kept = pause === 'transcripts' ? [first, hostSessionIdFor(GUEST, 'task-2')] : [first];
+      expect(records()).toEqual([expect.objectContaining({ controller: GUEST, hostSessionIds: kept })]);
+      expect(lateRemovals).toEqual([]);
+      expect(purged).toEqual(pause === 'transcripts' || pause === 'index-write' ? [[first]] : []);
+      expect(outcome).toBe('share writer expired');
+      if (pause === 'transcripts') expect(fs.existsSync(sessionRoot(GUEST, 'task-2'))).toBe(true);
+      if (pause === 'dispose' || pause === 'finish') expect(fs.existsSync(path.join(guestHome(GUEST), 'history'))).toBe(true);
+      if (pause === 'finish') expect(fs.existsSync(sessionRoot(GUEST, 'task-1'))).toBe(true);
+
+      vi.restoreAllMocks();
+      const next = generation();
+      await host.purgeControllers(next.match, true, next.guard);
+      expect(JSON.parse(fs.readFileSync(index(), 'utf8'))).toEqual({});
+      expect(purged.at(-1)).toEqual(kept);
+      for (const target of [...owned, sessionRoot(GUEST, 'task-1')]) expect(fs.existsSync(target)).toBe(false);
+      expect(host.runCount()).toBe(0);
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('does not remove a live owner run home once its generation is gone while no guest record exists', async () => {
+    const started: Started[] = [];
+    const host = makeHost(started, { purge: async () => {} });
+    const point = pausePoint();
+    const state = { current: true };
+    const guard = () => { if (!state.current) throw new Error('share writer expired'); };
+    let armed = false;
+    try {
+      await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('owner-task') } });
+      await waitForStarted(host, OWNER, RUN_1);
+      fs.mkdirSync(guestHome(OWNER), { recursive: true });
+      const remove = fsp.rm.bind(fsp);
+      const late: string[] = [];
+      vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+        const name = String(target);
+        if (!state.current) late.push(name);
+        if (armed && name.endsWith(RUN_1)) { armed = false; point.hit(); await point.held; }
+        await remove(target, options);
+      });
+      armed = true;
+      const purging = host.purgeControllers((controller) => { guard(); return controller === OWNER; }, true, guard);
+      await point.reached;
+      state.current = false;
+      point.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      expect(fs.existsSync(guestHome(OWNER))).toBe(true);
+      expect(outcome).toBe('share writer expired');
+      const ownerDir = createHash('sha256').update(OWNER).digest('hex').slice(0, 16);
+      expect(late.filter((name) => [guestHome(OWNER), ...['workspaces', 'attachments'].map((dir) => path.join(runsRoot, dir, ownerDir))].includes(name))).toEqual([]);
+      expect(fs.existsSync(guestHome(OWNER))).toBe(true);
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('keeps unguarded desktop cleanup unchanged', async () => {
+    const started: Started[] = [];
+    const purged: string[][] = [];
+    const host = makeHost(started, { purge: async (ids) => { purged.push([...ids]); } });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.waitFor(() => expect(records()).toHaveLength(1));
+      fs.mkdirSync(guestHome(GUEST), { recursive: true });
+      await host.purgeControllers((controller) => controller === GUEST, true);
+      expect(JSON.parse(fs.readFileSync(index(), 'utf8'))).toEqual({});
+      expect(purged).toEqual([[hostSessionIdFor(GUEST, 'task-1')]]);
+      expect(fs.existsSync(guestHome(GUEST))).toBe(false);
+    } finally { await host.dispose(); }
+  });
+
+  it('does not flush an absorbed non-strict index batch after a guarded write is rejected, and preserves both records after recovery', async () => {
+    const started: Started[] = [];
+    const guestB = 'guest-controller-b';
+    const guestC = 'guest-controller-c';
+    const guestD = 'guest-controller-d';
+    const runB = '11111111-1111-4111-8111-111111111112';
+    const runC = '11111111-1111-4111-8111-111111111113';
+    const runD = '11111111-1111-4111-8111-111111111114';
+    const holdWrite1 = pausePoint();
+    const holdPurgeWrite = pausePoint();
+    const transcriptsDone = pausePoint();
+    let stage: 'idle' | 'hold-first' | 'hold-purge' | 'done' = 'idle';
+    const host = makeHost(started, {
+      nativeId: '',
+      purge: async () => { transcriptsDone.hit(); },
+      isGuest: (controller) => controller !== OWNER,
+    });
+    const old = generation();
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.waitFor(() => expect(records().map((r) => r.controller)).toEqual([GUEST]));
+
+      const write = fsp.writeFile.bind(fsp);
+      let indexWritesWhileLost = 0;
+      let purgeTmpPayload = '';
+      vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
+        const isIdx = String(target).startsWith(index() + '.');
+        if (isIdx && !old.state.current) indexWritesWhileLost++;
+        if (isIdx && stage === 'hold-first') {
+          stage = 'hold-purge';
+          holdWrite1.hit();
+          await holdWrite1.held;
+        } else if (isIdx && stage === 'hold-purge') {
+          stage = 'done';
+          purgeTmpPayload = String(rest[0]);
+          holdPurgeWrite.hit();
+          await holdPurgeWrite.held;
+        }
+        await write(target, ...rest);
+      });
+
+      stage = 'hold-first';
+      const openB = host.handle(guestB, { op: 'open', runId: runB, agentKind: 'claude-code', payload: { json: openPayload('task-b') } });
+      await holdWrite1.reached;
+
+      const purging = host.purgeControllers(old.match, true, old.guard);
+      await transcriptsDone.reached;
+      await Promise.resolve();
+
+      const openC = host.handle(guestC, { op: 'open', runId: runC, agentKind: 'claude-code', payload: { json: openPayload('task-c') } });
+      await flushAsync();
+
+      holdWrite1.release();
+      await holdPurgeWrite.reached;
+      const purgeTmpControllers = (Object.values(JSON.parse(purgeTmpPayload)) as Array<{ controller: string }>).map((r) => r.controller).sort();
+      expect(purgeTmpControllers).toEqual([guestB, guestC].sort());
+      const diskBeforeReject = fs.readFileSync(index(), 'utf8');
+      expect((Object.values(JSON.parse(diskBeforeReject)) as Array<{ controller: string }>).map((r) => r.controller).sort()).toEqual([GUEST, guestB].sort());
+
+      old.state.current = false;
+      holdPurgeWrite.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      await openB;
+      await openC;
+      expect(outcome).toBe('share writer expired');
+
+      await flushAsync();
+      expect(fs.readFileSync(index(), 'utf8')).toBe(diskBeforeReject);
+      expect(indexWritesWhileLost).toBe(0);
+
+      old.state.current = true;
+      vi.restoreAllMocks();
+      await host.handle(guestD, { op: 'open', runId: runD, agentKind: 'claude-code', payload: { json: openPayload('task-d') } });
+      await waitForStarted(host, guestD, runD);
+      await vi.waitFor(() => {
+        expect(records().map((r) => r.controller).sort()).toEqual([GUEST, guestB, guestC, guestD].sort());
+      });
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('still requeues an absorbed non-strict index batch after an ordinary disk write error', async () => {
+    const started: Started[] = [];
+    const guestB = 'guest-controller-b';
+    const guestC = 'guest-controller-c';
+    const runB = '11111111-1111-4111-8111-111111111116';
+    const runC = '11111111-1111-4111-8111-111111111117';
+    const holdWrite1 = pausePoint();
+    const transcriptsDone = pausePoint();
+    let stage: 'idle' | 'hold-first' | 'fail-purge' | 'done' = 'idle';
+    const host = makeHost(started, {
+      nativeId: '',
+      purge: async () => { transcriptsDone.hit(); },
+      isGuest: (controller) => controller !== OWNER,
+    });
+    const old = generation();
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await vi.waitFor(() => expect(records().map((r) => r.controller)).toEqual([GUEST]));
+
+      const write = fsp.writeFile.bind(fsp);
+      let failPurgeTmpPayload = '';
+      vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
+        const isIdx = String(target).startsWith(index() + '.');
+        if (isIdx && stage === 'hold-first') {
+          stage = 'fail-purge';
+          holdWrite1.hit();
+          await holdWrite1.held;
+        } else if (isIdx && stage === 'fail-purge') {
+          stage = 'done';
+          failPurgeTmpPayload = String(rest[0]);
+          throw new Error('simulated disk write failure');
+        }
+        await write(target, ...rest);
+      });
+
+      stage = 'hold-first';
+      const openB = host.handle(guestB, { op: 'open', runId: runB, agentKind: 'claude-code', payload: { json: openPayload('task-b') } });
+      await holdWrite1.reached;
+
+      const purging = host.purgeControllers(old.match, true, old.guard);
+      await transcriptsDone.reached;
+      await Promise.resolve();
+
+      const openC = host.handle(guestC, { op: 'open', runId: runC, agentKind: 'claude-code', payload: { json: openPayload('task-c') } });
+      await flushAsync();
+
+      holdWrite1.release();
+      const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+      await openB;
+      await openC;
+      expect(outcome).toBe('simulated disk write failure');
+      expect((Object.values(JSON.parse(failPurgeTmpPayload)) as Array<{ controller: string }>).map((r) => r.controller).sort()).toEqual([guestB, guestC].sort());
+      await vi.waitFor(() => {
+        expect(records().map((r) => r.controller).sort()).toEqual([GUEST, guestB, guestC].sort());
+      });
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('keeps disk and memory unchanged when a non-strict guarded cleanup loses authority during transcript-failure index save', async () => {
+    const started: Started[] = [];
+    const forgets: string[] = [];
+    const runZ = '11111111-1111-4111-8111-111111111115';
+    const point = pausePoint();
+    let armed = false;
+    const host = makeHost(started, {
+      purge: async () => { throw new Error('transcript purge failed'); },
+    });
+    const old = generation();
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('task-1') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      const id1 = hostSessionIdFor(GUEST, 'task-1');
+      await vi.waitFor(() => expect(records()).toEqual([expect.objectContaining({ nativeIds: ['sdk-' + id1] })]));
+      await host.dispose();
+
+      const raw = JSON.parse(fs.readFileSync(index(), 'utf8')) as Record<string, Record<string, unknown>>;
+      const [digest, entry] = Object.entries(raw)[0]!;
+      entry.relayDevices = ['relay-dev-1'];
+      fs.writeFileSync(index(), JSON.stringify(raw));
+
+      const host2 = makeHost(started, {
+        purge: async () => { throw new Error('transcript purge failed'); },
+        isGuest: (controller) => controller !== OWNER,
+        sharedImage: {
+          groupRelay: {
+            plan: async () => null,
+            forget: async (deviceId: string) => { forgets.push(deviceId); },
+          } as never,
+        },
+      });
+      try {
+        const write = fsp.writeFile.bind(fsp);
+        vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
+          if (armed && String(target).startsWith(index() + '.')) {
+            armed = false;
+            point.hit();
+            await point.held;
+          }
+          await write(target, ...rest);
+        });
+        armed = true;
+        const diskBefore = fs.readFileSync(index(), 'utf8');
+        const purging = host2.purgeControllers(old.match, false, old.guard);
+        await Promise.race([
+          point.reached,
+          purging.then(() => { throw new Error('purging resolved without hitting index write'); }, (error) => { throw error; }),
+        ]);
+        old.state.current = false;
+        point.release();
+        const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
+        expect(outcome).toBe('share writer expired');
+        await flushAsync();
+        expect(fs.readFileSync(index(), 'utf8')).toBe(diskBefore);
+        expect(forgets).toEqual([]);
+
+        vi.restoreAllMocks();
+        const otherGuest = 'guest-controller-other';
+        await host2.handle(otherGuest, { op: 'open', runId: runZ, agentKind: 'claude-code', payload: { json: openPayload('task-z') } });
+        await waitForStarted(host2, otherGuest, runZ);
+        await vi.waitFor(() => expect(records().map((r) => r.controller)).toContain(otherGuest));
+        const afterDisk = JSON.parse(fs.readFileSync(index(), 'utf8')) as Record<string, { forgetPending?: string[]; relayDevices?: string[] }>;
+        expect(afterDisk[digest]?.forgetPending).toBeUndefined();
+        expect(afterDisk[digest]?.relayDevices).toEqual(['relay-dev-1']);
+      } finally {
+        vi.restoreAllMocks();
+        await host2.dispose();
+      }
+    } finally { vi.restoreAllMocks(); await host.dispose(); }
   });
 });
