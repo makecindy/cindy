@@ -13,6 +13,7 @@ function createRuntime(services: Services, instanceId: string) {
   return {
     links,
     start: links.start,
+    onDesktopSettingsCommitted: links.onDesktopSettingsCommitted,
     retire() {
       links.stop(links.current());
     },

@@ -1922,6 +1922,51 @@ describe('installQuitHandler', () => {
     }
   });
 
+  it.each([
+    { platform: 'darwin', type: 'browser', syscall: 'connect', recover: true },
+    { platform: 'darwin', type: 'browser', syscall: 'bind', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: 'listen', recover: false },
+    { platform: 'darwin', type: 'browser', syscall: undefined, recover: false },
+    { platform: 'darwin', type: 'renderer', syscall: 'connect', recover: false },
+    { platform: 'linux', type: 'browser', syscall: 'connect', recover: false },
+  ])('handles EADDRNOTAVAIL on $platform in $type for syscall=$syscall', async ({ platform, type, syscall, recover }) => {
+    const snapshot = snapshotProcessListeners([
+      'SIGINT', 'SIGTERM', 'SIGBREAK', 'exit', 'uncaughtException', 'unhandledRejection',
+    ]);
+    const { app, BrowserWindow } = await import('electron');
+    const send = vi.fn();
+    const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { send } });
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([win as unknown as Electron.BrowserWindow]);
+    try {
+      const { installQuitHandler, onFatalShutdown } = await freshLifecycle();
+      const fatal = vi.fn();
+      onFatalShutdown(fatal);
+      installQuitHandler();
+      const [uncaught] = snapshot.added('uncaughtException');
+      const err = Object.assign(new Error('connect EADDRNOTAVAIL PRIVATE_MESSAGE'), {
+        code: 'EADDRNOTAVAIL', errno: -49, syscall, address: 'PRIVATE_ADDRESS', port: 443, marker: 'PRIVATE_MARKER',
+      });
+      vi.stubGlobal('process', Object.create(process, { platform: { value: platform }, type: { value: type } }));
+      uncaught(err, 'uncaughtException');
+      if (recover) {
+        expect(send.mock.calls).toStrictEqual([['system:transient-network-error', { code: 'EADDRNOTAVAIL' }]]);
+        expect(mocks.logger.error).not.toHaveBeenCalled();
+        expect(mocks.logger.warn).not.toHaveBeenCalled();
+        expect(mocks.spawn).not.toHaveBeenCalled();
+        expect(fatal).not.toHaveBeenCalled();
+        expect(app.exit).not.toHaveBeenCalled();
+      } else {
+        expect(send).not.toHaveBeenCalled();
+        expect(fatal.mock.calls).toEqual([['uncaughtException']]);
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      windows.mockRestore();
+      snapshot.restore();
+    }
+  });
+
   it('keeps running when a channel reports a ws handshake timeout without an error code', async () => {
     const snapshot = snapshotProcessListeners([
       'SIGINT',

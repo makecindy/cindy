@@ -407,6 +407,7 @@ test('no member is removed while the received list is not fully confirmed or the
   await reshare.settled();
   assert.deepEqual(f.file().groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_A.key, FROM_B.key], 'account changed during the prune');
   assert.equal(f.cleanups()['share:a1'], undefined);
+  reshare.stop();
 });
 
 test('without the owner-side snapshot the executor grants nothing, reports no update need and no summary', async t => {

@@ -328,8 +328,13 @@ test('the Host share shells stay dormant and the desktop share half enters only 
     path.join('host', 'src', 'agent', 'wave4', 'providerShareEventsCore.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
   ];
-  assert.deepEqual(outside(/provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/,
-    [...hostShells, path.join('host', 'src', 'assembly', 'provider-share-session-hooks.ts')]), []);
+  const eventUsers = /provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/;
+  const typeOnly = ['provider-share-local-ports.ts', 'provider-share-session-hooks.ts'].map(file => path.join('host', 'src', 'assembly', file));
+  assert.deepEqual(outside(eventUsers, [...hostShells, ...typeOnly]), []);
+  for (const file of typeOnly) {
+    assert.deepEqual(sources.find(source => source.file === file)!.text.split(/\r?\n/).filter(line => eventUsers.test(line)),
+      ["import type { HostProviderShareEvents } from './provider-share-events.js';"], file);
+  }
   const adapters = path.join('desktop', 'src', 'main', 'host-window-adapters');
   const desktopCores = ['providerShareWindowPushCore.ts', 'providerShareRosterSaveCore.ts', 'providerShareWindowDispatchCore.ts',
     'providerShareHostProxyCore.ts', 'providerShareCutoverCore.ts'].map(file => path.join(adapters, file));
