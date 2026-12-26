@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RemoteDesktopController, type DesktopControllerDeps } from '../controller';
-import type { RemoteDesktopLease } from '@cindy/device-link';
+import { RemoteDesktopViewerSession, type RemoteDesktopLease } from '@cindy/device-link';
 import type { ViewerDisplayHandle } from '../viewerDisplay';
 
 function fixture() {
@@ -644,6 +644,40 @@ describe('viewer-sized desktop ownership', () => {
     expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
   });
 
+  it.each(['phone', 'other'])(
+    'takes over from %s with a remembered unplugged source on a dual-display host',
+    async (peer) => {
+      const f = fixture();
+      const caps = await f.deps.capabilities();
+      const source = caps.displays[0]!;
+      const remaining = { id: '3', name: 'External', width: 2560, height: 1440 };
+      f.deps.multiDisplay = true;
+      f.deps.capabilities = async () => ({ ...caps, displays: [source, remaining] });
+      const { lease } = await f.start();
+      await f.host.request('phone', { op: 'viewerDisplay', lease, width: 900, height: 1600 });
+      f.deps.capabilities = async () => ({
+        ...caps,
+        displays: [{ id: '2', name: 'Viewer', width: 900, height: 1600 }, remaining],
+      });
+      vi.mocked(f.handle.restore!).mockImplementation(async () => {
+        f.deps.capabilities = async () => ({ ...caps, displays: [remaining] });
+        // Non-headless macOS restore reports the original ID even after unplugging.
+        return source;
+      });
+      const viewer = new RemoteDesktopViewerSession(
+        <T,>(req: unknown) => f.host.request(peer, req) as Promise<T>,
+      );
+      const taken = await viewer.connect({
+        isCurrent: () => true,
+        displayId: source.id,
+        takeover: true,
+        multiDisplay: true,
+        control: true,
+      });
+      expect(taken.lease.display).toEqual(remaining);
+    },
+  );
+
   it('defaults takeover to a remaining display when the mirrored source is unplugged', async () => {
     const f = fixture();
     const { lease } = await f.start();
@@ -714,7 +748,7 @@ describe('viewer-sized desktop ownership', () => {
         windowDisplay?: boolean;
       };
       expect(advertised.displays[0]).toEqual(remaining);
-      expect(advertised.displays).toContainEqual(source);
+      expect(advertised.displays).toEqual([remaining]);
       expect(advertised.multiDisplay).toBeUndefined();
       expect(advertised.windowDisplay).toBeUndefined();
 
