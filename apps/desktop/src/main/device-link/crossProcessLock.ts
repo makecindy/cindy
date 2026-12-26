@@ -1244,7 +1244,6 @@ async function pathMatchesStaleCandidate(
   }
 }
 
-// Diagnostic only. Never use this result to authorize takeover.
 export async function verifiedLockHolder(lockPath: string) {
   const record = await readLockRecord(lockPath, true);
   if (typeof record === 'string' || record.state !== 'held' || record.pid === process.pid ||
