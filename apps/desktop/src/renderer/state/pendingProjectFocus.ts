@@ -16,9 +16,6 @@ let pending: PendingFocus | null = null;
 let nextNonce = 1;
 const listeners = new Set<() => void>();
 
-// A session-only focus request made before the remote catalog (or local session
-// list) has loaded has no device identity yet. Remember it so the pending
-// request can adopt the remote origin once it becomes known.
 let pendingImplicitSession: { nonce: number; sessionId: string } | null = null;
 let stopImplicitWatch: (() => void) | null = null;
 
@@ -57,7 +54,6 @@ function watchImplicitSession(nonce: number, sessionId: string): void {
       return;
     }
     if (sessionsStore.findById(sessionId) !== null) {
-      // The session belongs to this machine, which matches a device-less focus.
       pendingImplicitSession = null;
       stopWatchingImplicitSession();
       return;
@@ -69,8 +65,12 @@ function watchImplicitSession(nonce: number, sessionId: string): void {
     stopWatchingImplicitSession();
     emit();
   };
-  const unsubscribeRemote = remoteProjectsStore.subscribe(refresh);
-  const unsubscribeLocal = sessionsStore.subscribe(refresh);
+  const unsubscribeRemote = typeof remoteProjectsStore.subscribe === 'function'
+    ? remoteProjectsStore.subscribe(refresh)
+    : () => {};
+  const unsubscribeLocal = typeof sessionsStore.subscribe === 'function'
+    ? sessionsStore.subscribe(refresh)
+    : () => {};
   stopImplicitWatch = () => {
     unsubscribeRemote();
     unsubscribeLocal();

@@ -191,7 +191,7 @@ export function createSessionEntryNavigator(
     }
   };
   const locateOrdinary = (sessionId: string, deviceId?: string) => {
-    if (deviceId === undefined || deviceId === 'local') deps.locateOrdinarySession?.(sessionId);
+    if (deviceId === undefined) deps.locateOrdinarySession?.(sessionId);
     else deps.locateOrdinarySession?.(sessionId, deviceId);
   };
   const openOrdinaryLocated = (sessionId: string, messageClientId: string | undefined, isLatest: () => boolean, deviceId?: string) => {

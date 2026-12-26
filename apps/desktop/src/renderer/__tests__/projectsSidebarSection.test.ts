@@ -53,8 +53,10 @@ describe('Projects sidebar section', () => {
     expect(mainLayoutSource).toContain('onNotificationFocusSession((sessionId)');
     expect(mainLayoutSource).toContain('navigateToSession(sessionId)');
     expect(mainLayoutSource).toContain(
-      "locateOrdinarySession: (sessionId, deviceId) => requestProjectFocus('', deviceId && deviceId !== 'local'",
+      "locateOrdinarySession: (sessionId, deviceId) => requestProjectFocus('', deviceId === undefined",
     );
+    expect(mainLayoutSource).toContain('? { sessionId }');
+    expect(mainLayoutSource).toContain(': { sessionId, deviceId }),');
     expect(mainLayoutSource).toContain('cancelSupersededSessionLocate(committedPath)');
     expect(mainLayoutSource).toContain('locateDirectSessionRoute(committedPath)');
     expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored })');

@@ -282,6 +282,28 @@ describe('device-aware session locate requests', () => {
     }
   });
 
+  it('keeps an explicit local request local when a same-id remote session is already cached', () => {
+    remoteProjectsStore.setDeviceSessions('device-cached-local', 'Cached device', [
+      remoteSession('shared-cached'),
+    ]);
+    try {
+      requestProjectFocus('', { sessionId: 'shared-cached', deviceId: 'local' });
+      expect(getPendingProjectFocus()).toMatchObject({ sessionId: 'shared-cached' });
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+      cancelSupersededSessionLocate('/cc-agent/shared-cached?device=local');
+      expect(getPendingProjectFocus()?.sessionId).toBe('shared-cached');
+      consumePendingProjectFocus();
+
+      requestProjectFocus('', { sessionId: 'shared-cached' });
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'shared-cached',
+        deviceId: 'device-cached-local',
+      });
+    } finally {
+      remoteProjectsStore.removeDevice('device-cached-local');
+    }
+  });
+
   it('locates the displayed lead row for a worker route', () => {
     remoteProjectsStore.setDeviceSessions('device-1', 'Remote device', [
       remoteSession('remote-lead-1', { orcaRole: 'lead' }),

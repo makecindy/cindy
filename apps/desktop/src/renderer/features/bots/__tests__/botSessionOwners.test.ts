@@ -382,7 +382,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(openOrdinary).toHaveBeenCalledWith('same', undefined, expect.any(Function), 'device-1');
   });
 
-  it('locates an explicitly local session without a device identity', () => {
+  it('preserves the explicit local sentinel through the locate callback', () => {
     const locateOrdinarySession = vi.fn();
     const open = createSessionEntryNavigator({
       readKnownBotRoute: vi.fn(() => null),
@@ -390,7 +390,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
     });
     open('same-id', undefined, undefined, 'local');
-    expect(locateOrdinarySession).toHaveBeenCalledWith('same-id');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('same-id', 'local');
   });
 
   it('normalizes a self-device deep link before opening an ordinary session', async () => {
