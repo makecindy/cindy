@@ -1764,6 +1764,30 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     if (reset) { finishReset(); await flush(); }
     view.setActive(false);
   });
+  it('marks an incoming remote tool as newer than the history read it overtook', async () => {
+    const s = sid();
+    host.enableHistoryView(true);
+    host.seedSession(s, {}, [dbMessage(s, 'user', 'question', '2026-06-15T00:00:00Z', 'user')]);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Mac A', [{ id: s } as Session]);
+    makerChatStore.enterView(s);
+    try {
+      makerChatStore.ensureInitialMessages(s);
+      await flush();
+      const view = getRemoteHistoryView(s)!;
+      const read = view.refresh();
+      host.push('maker:event', { sessionId: s, persistId: 'current', event: {
+        type: 'tool_use', data: { toolName: 'exec', toolUseId: 'call', input: null },
+      } });
+      await read;
+      const tool = makerChatStore.getSnapshot(s).messages.at(-1);
+      expect(tool).toMatchObject({ role: 'tool_use', clientId: 'current', isStreaming: false });
+      expect(tool?.remoteToolReceipt?.order).toBeGreaterThan(view.getSnapshot().readReceipt!.order);
+    } finally {
+      makerChatStore.leaveView(s);
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it('reads visible history first and fetches a collapsed work range only after expansion', async () => {
     const s = sid();
     host.enableHistoryView();

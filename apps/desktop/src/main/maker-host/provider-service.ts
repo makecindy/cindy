@@ -67,7 +67,7 @@ export interface ProviderServiceDeps {
   projectCatalog?: (catalog: Catalog, routingCatalog: boolean, include?: (provider: Provider) => boolean, includeLastConfirmed?: boolean) => Catalog;
   refreshPickerPools?: (providers: readonly Provider[], options: ConnectionReadOptions) => Promise<void>;
   connection: ProviderConnectionReaders;
-  genericOAuthConnected?: (providerId: string) => boolean;
+  genericOAuthConnected?: (providerId: string, options?: ConnectionReadOptions) => boolean;
   codexAccountConnected?: (providerId: string, options?: SubscriptionConnectionOptions) => boolean;
   subscriptionPoolConnected?: (providerId: string, options?: SubscriptionConnectionOptions) => boolean;
   subscriptionAccountConnected?: (providerId: string) => boolean;
@@ -211,7 +211,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
       } else if (p.auth.native === 'codex') {
         connected[p.id] = deps.codexAccountConnected?.(p.id, subscriptionOptions) ?? false;
       } else if ((p.id === PI_GOOGLE_AI_ULTRA_PROVIDER || (p.auth.method === 'oauth' && p.auth.oauth)) && !(p.id in connected)) {
-        connected[p.id] = deps.genericOAuthConnected?.(p.id) ?? false;
+        connected[p.id] = deps.genericOAuthConnected?.(p.id, readOpts) ?? false;
       } else if (isCustomRoutedProvider(p)) {
         connected[p.id] = deps.customApiKeyConnected?.(p) ?? false;
       }

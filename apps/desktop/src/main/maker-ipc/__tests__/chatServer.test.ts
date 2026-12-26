@@ -3493,6 +3493,55 @@ describe('Chat Server result delivery and refresh', () => {
     expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
   });
 
+  it('preserves selection-quoted fragments inside a quoted earlier message in a task-card thread while keeping persisted preview compact', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000001';
+    const peerId = '30000000-0000-4000-8000-000000000002';
+    const quotedId = '50000000-0000-4000-8000-000000000002';
+    const sourceId = '50000000-0000-4000-8000-000000000004';
+    const snippet = 'Error: ECONNRESET at tls.ts:142\n[00] Cindy.exe+0x1BF2B0F';
+    const ownComment = 'See this crash block';
+    const selectionText = groupChatContract.formatBotGroupSelectionQuotes([{ authorName: 'Bob', text: snippet }], ownComment);
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'tools', accessRevision: 1, avatar: null },
+      { id: selfId, kind: 'human', name: 'Me', displayName: 'Me', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
+      { id: peerId, kind: 'human', name: 'Ann', displayName: 'Ann', nickname: null, state: 'joined', ownerActorId: peerId, ownerName: 'Ann', role: 'member', guestAccess: 'none', accessRevision: 1, avatar: null },
+    ];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    taskCardStore.value = { [rootId]: { roomId, botId, threadRootId: null, taskId: 'task-1', openerTaskId: 'opener', deviceId: null,
+      title: 'Fix login', requesterName: 'Me', botName: 'Bot', state: 'idle', revision: 1, createdAt: Date.now(), threadSeenSeq: '3' } };
+    const earlier = { id: quotedId, seq: '2', authorId: peerId, author: { kind: 'human', name: 'Ann' },
+      origin: 'user', deleted: false, threadRootId: rootId, content: [{ type: 'text', text: selectionText }], createdAt: '2026-10-03T00:00:00Z' };
+    const quote = buildBotGroupQuoteCard({
+      messageId: quotedId, authorName: 'Ann', authorKind: 'user', excerpt: ownComment, sequence: 2, attachmentCount: 0, attachmentName: null,
+    });
+    const source = { id: sourceId, seq: '4', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      origin: 'user', deleted: false, threadRootId: rootId, content: [quote, { type: 'text', text: 'Please inspect this error' }], createdAt: '2026-10-03T00:00:00Z' };
+    let claimed = false;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, source_message_id: sourceId, requester_id: selfId, access_mode: 'owner', context_seq: '4' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '4' } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route.endsWith(`/messages/${quotedId}`)) return { body: earlier };
+      if (route.endsWith(`/messages/${sourceId}`)) return { body: source };
+      if (route.includes(`/messages?threadRootId=${rootId}`)) return { body: [earlier] };
+      if (route.includes('/messages?')) return { body: [source] };
+      return response(route);
+    });
+    await start();
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.targetSessionId).toBe('task-1');
+    expect(input.message).toContain(selectionText);
+    expect(input.message).toContain('[00] Cindy.exe+0x1BF2B0F');
+    expect(input.message).toContain(ownComment);
+    expect(input.persistedContent).toContain(ownComment);
+    expect(input.persistedContent).not.toContain('ECONNRESET');
+  });
+
   describe('the group Cindy', () => {
     const cindyId = '20000000-0000-4000-8000-0000000000c1';
     const peerId = '30000000-0000-4000-8000-000000000002';
@@ -3917,6 +3966,44 @@ describe('Chat Server result delivery and refresh', () => {
       expect(secondInput.message).toContain(tailMarker);
       expect(secondInput.persistedContent).not.toContain(tailMarker);
       expect(secondInput.message.split(tailMarker)).toHaveLength(2);
+    });
+
+    it.each(['main', 'thread'] as const)('preserves selection-quoted fragments inside a quoted earlier message in %s while keeping persisted preview compact', async scope => {
+      const root = message(1, peerId, 'Topic root');
+      const threadExtra = scope === 'thread' ? { threadRootId: root.id } : {};
+      const snippet = 'Error: ECONNRESET at tls.ts:142\n[00] Cindy.exe+0x1BF2B0F';
+      const ownComment = 'See this crash block';
+      const selectionText = groupChatContract.formatBotGroupSelectionQuotes([{ authorName: 'Bob', text: snippet }], ownComment);
+      const earlier = message(2, peerId, selectionText, threadExtra);
+      const quote = buildBotGroupQuoteCard({
+        messageId: earlier.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: ownComment,
+        sequence: 2,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(
+        ...(scope === 'thread' ? [root] : []),
+        earlier,
+        message(3, selfId, '@Cindy first turn', threadExtra),
+        message(4, selfId, '', { ...threadExtra, content: [quote, { type: 'text', text: '@Cindy inspect the quoted error' }] }),
+      );
+      queue.push(request(3));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const firstInput = dispatched()[0]!;
+      expect(firstInput.message).toContain(selectionText);
+      await service.settleLaneTurn({ ...terminal, sessionId: firstInput.targetSessionId, activeInputClientId: firstInput.clientId, resultText: 'First done' });
+
+      queue.push(request(4));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const secondInput = dispatched()[1]!;
+      expect(secondInput.message).toContain(selectionText);
+      expect(secondInput.message).toContain('[00] Cindy.exe+0x1BF2B0F');
+      expect(secondInput.message).toContain(ownComment);
+      expect(secondInput.persistedContent).toContain(ownComment);
+      expect(secondInput.persistedContent).not.toContain('ECONNRESET');
     });
 
     it.each([
