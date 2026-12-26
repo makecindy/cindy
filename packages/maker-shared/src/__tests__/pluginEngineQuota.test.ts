@@ -528,6 +528,22 @@ describe('pluginEngineQuota', () => {
     expect(mixedResolved.windows).toEqual([]);
   });
 
+  it('keeps unnamed limits applicable to the same named quota group on default fallback', () => {
+    const short = { label: '5h', remainingPercent: 40, resetsAt: FIVE_HOURS_LATER, models: ['a', 'b'] };
+    const weekly = { label: 'weekly', remainingPercent: 60, resetsAt: SEVEN_DAYS_LATER - 1000, models: ['a', 'b'] };
+    const opus = { label: 'Opus · weekly', remainingPercent: 20, resetsAt: SEVEN_DAYS_LATER, models: ['a'] };
+    for (const rows of [
+      [short, { ...opus, models: ['b', 'a'] }],
+      [short, opus],
+      [{ ...short, remainingPercent: 10 }, weekly, opus],
+    ]) {
+      for (const knownMultiPool of [undefined, true]) {
+        expect(selectPluginWindowsForModel(rows, { id: 'default' }, NOW, { includeExpired: true, knownMultiPool }))
+          .toMatchObject({ windows: rows, groupName: 'Opus', singleGroup: !knownMultiPool });
+      }
+    }
+  });
+
   it('isolates unnamed model pools when selecting the tightest default quota', () => {
     const gemini = [
       { label: '5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, models: ['pro', 'flash'] },
