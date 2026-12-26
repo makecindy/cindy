@@ -751,12 +751,15 @@ function TimePicker({
 
   const pushDraftDigit = (
     digit: string,
-    current: string,
+    input: HTMLInputElement,
     max: number,
     setValue: (value: string) => void,
     onCommit: (value: number) => void,
   ) => {
-    const digits = `${current}${digit}`.replace(/\D/g, '').slice(-2);
+    const current = input.value;
+    const replaceAll = input.selectionStart === 0 && input.selectionEnd === current.length;
+    const digits = `${replaceAll ? '' : current}${digit}`.replace(/\D/g, '').slice(-2);
+    if (replaceAll) input.setSelectionRange(current.length, current.length);
     const next = Math.min(Number(digits), max);
     setValue(pad(next));
     onCommit(next);
@@ -801,7 +804,7 @@ function TimePicker({
           onKeyDown={(e) => {
             if (/^\d$/.test(e.key)) {
               e.preventDefault();
-              pushDraftDigit(e.key, hourDraft, 23, setHourDraft, (nextHour) => onChange({ hour: nextHour, minute }));
+              pushDraftDigit(e.key, e.currentTarget, 23, setHourDraft, (nextHour) => onChange({ hour: nextHour, minute }));
             }
             if (e.key === 'Backspace' || e.key === 'Delete') {
               e.preventDefault();
@@ -834,7 +837,7 @@ function TimePicker({
           onKeyDown={(e) => {
             if (/^\d$/.test(e.key)) {
               e.preventDefault();
-              pushDraftDigit(e.key, minuteDraft, 59, setMinuteDraft, (nextMinute) => onChange({ hour, minute: nextMinute }));
+              pushDraftDigit(e.key, e.currentTarget, 59, setMinuteDraft, (nextMinute) => onChange({ hour, minute: nextMinute }));
             }
             if (e.key === 'Backspace' || e.key === 'Delete') {
               e.preventDefault();

@@ -125,3 +125,44 @@ it('keeps the schedule popover open when the pointer lands inside a card', () =>
   fireEvent.pointerDown(screen.getByRole('textbox', { name: 'scheduler.chips.scheduleField.scheduleMinuteAria' }));
   expect(screen.getByRole('dialog')).toBeTruthy();
 });
+
+it.each([
+  { stored: '15 9 * * *', part: 'Hour', digits: '12', first: '01', saved: '15 12 * * *' },
+  { stored: '58 9 * * *', part: 'Minute', digits: '07', first: '00', saved: '7 9 * * *' },
+  { stored: '15 1 * * *', part: 'Hour', digits: '12', first: '01', saved: '15 12 * * *' },
+])('replaces the selected clock value while typing $digits into $part ($stored)', ({
+  stored, part, digits, first, saved,
+}) => {
+  const onChange = renderChip(stored);
+  const input = screen.getByRole<HTMLInputElement>('textbox', {
+    name: `scheduler.chips.scheduleField.schedule${part}Aria`,
+  });
+  fireEvent.focus(input);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 2]);
+
+  fireEvent.keyDown(input, { key: digits[0] });
+  expect(input.value).toBe(first);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([2, 2]);
+  fireEvent.keyDown(input, { key: digits[1] });
+
+  expect(input.value).toBe(digits);
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: saved, intervalMs: undefined });
+});
+
+it.each([
+  { stored: '15 1 * * *', digits: '2', atEnd: true, value: '12', saved: '15 12 * * *' },
+  { stored: '15 9 * * *', digits: '29', atEnd: false, value: '23', saved: '15 23 * * *' },
+])('keeps rolling entry and the hour limit when typing $digits ($stored)', ({
+  stored, digits, atEnd, value, saved,
+}) => {
+  const onChange = renderChip(stored);
+  const input = screen.getByRole<HTMLInputElement>('textbox', {
+    name: 'scheduler.chips.scheduleField.scheduleHourAria',
+  });
+  fireEvent.focus(input);
+  if (atEnd) input.setSelectionRange(2, 2);
+  for (const digit of digits) fireEvent.keyDown(input, { key: digit });
+
+  expect(input.value).toBe(value);
+  expect(onChange).toHaveBeenLastCalledWith({ cronExpr: saved, intervalMs: undefined });
+});
