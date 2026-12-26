@@ -33,7 +33,7 @@ export default {
     clipped: { about: 'First resize starts at the visible height of a clipped auto-sized section', viewport: { width: 900, height: 600 } },
     approval: { about: 'A pending approval occupies space without contributing to the saved plugin height', viewport: { width: 900, height: 600 } },
     multiple: { about: 'Resizing one automatic section does not release extra space to its sibling', viewport: { width: 900, height: 600 } },
-    restored: { about: 'Remounting the sidebar restores the combined height of two manually sized sections', viewport: { width: 900, height: 900 } },
+    restored: { about: 'Remounting preserves both automatic and saved manual sections within the list limit', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
@@ -48,21 +48,34 @@ export default {
         const list = el.parentElement.parentElement;
         return { height: list.clientHeight, content: list.scrollHeight };
       });
-      for (const handle of [separator, detailsSeparator]) {
+      const grow = async handle => {
         const { x, y, width, height } = await handle.boundingBox();
         await page.mouse.move(x + width / 2, y + height / 2);
         await page.mouse.down();
         await page.mouse.move(x + width / 2, y + height / 2 - 108);
         await page.mouse.up();
-      }
+      };
+      const remount = async generation => {
+        await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
+        await page.locator(`[data-sidebar-mount="${generation}"]`).waitFor();
+        await detailsSeparator.waitFor();
+      };
+
+      await grow(separator);
+      const mixed = await geometry();
+      assert.equal(mixed.height, mixed.content);
+      await remount(1);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.equal(Math.round((await details.boundingBox()).height), 132);
+      assert.deepEqual(await geometry(), mixed);
+
+      await grow(detailsSeparator);
       const before = await geometry();
       assert.equal(before.height, before.content);
       assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
       assert.equal(Math.round((await details.boundingBox()).height), 240);
 
-      await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
-      await page.locator('[data-sidebar-mount="1"]').waitFor();
-      await detailsSeparator.waitFor();
+      await remount(2);
       assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
       assert.equal(Math.round((await details.boundingBox()).height), 240);
       assert.deepEqual(await geometry(), before);
@@ -71,13 +84,12 @@ export default {
       await detailsSeparator.press('Enter');
       assert.equal(Math.round((await details.boundingBox()).height), 132);
       assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.deepEqual(await geometry(), mixed);
       await ui.capture('restored-sections');
 
       await separator.press('End');
       await detailsSeparator.press('End');
-      await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
-      await page.locator('[data-sidebar-mount="2"]').waitFor();
-      await detailsSeparator.waitFor();
+      await remount(3);
       const limit = await separator.evaluate(el => {
         const list = el.parentElement.parentElement;
         const upper = list.previousElementSibling;

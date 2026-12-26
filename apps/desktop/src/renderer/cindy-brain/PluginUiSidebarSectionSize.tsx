@@ -1,11 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-type SectionBudget = { delta: number; restoredExtent: number };
+type SectionBudget = number | 'restored';
 export type SetSectionBudget = (key: string, budget?: SectionBudget) => void;
 const AUTOMATIC_MAX_HEIGHT = '45%';
 const MIN_SECTION_HEIGHT = 80;
-const SECTION_CHROME = 32 + 12;
-const LIST_PADDING = 8;
+const SECTION_CHROME = 32 + 12 + 8;
 
 export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | undefined, owner: string | null) {
   const list = useRef<HTMLDivElement>(null);
@@ -13,10 +12,10 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
   const [budgets, setBudgets] = useState(() => new Map<string, SectionBudget>());
   const setSectionBudget = useCallback<SetSectionBudget>((key, budget) => {
     setBudgets(current => {
-      if (!budget && !current.has(key)) return current;
+      if (current.get(key) === budget) return current;
       const next = new Map(current);
-      if (budget) next.set(key, budget);
-      else next.delete(key);
+      if (budget === undefined) next.delete(key);
+      else next.set(key, budget);
       return next;
     });
   }, []);
@@ -37,15 +36,14 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
   }, [upperRef, owner]);
   const limit = Math.floor(available * 0.8);
   let manualDelta = 0;
-  let restoredSectionsHeight = 0;
+  let baseMaxHeight = AUTOMATIC_MAX_HEIGHT;
   for (const budget of budgets.values()) {
-    manualDelta += budget.delta;
-    restoredSectionsHeight += budget.restoredExtent;
+    if (budget === 'restored') baseMaxHeight = `${limit}px`;
+    else manualDelta += budget;
   }
-  const restoredListHeight = restoredSectionsHeight + LIST_PADDING;
-  const minListHeight = Math.min(limit, Math.max(restoredListHeight, MIN_SECTION_HEIGHT + SECTION_CHROME + LIST_PADDING));
+  const minListHeight = Math.min(limit, MIN_SECTION_HEIGHT + SECTION_CHROME);
   const maxHeight = budgets.size && available
-    ? `clamp(${minListHeight}px, calc(max(${AUTOMATIC_MAX_HEIGHT}, ${restoredListHeight}px) + ${manualDelta}px), ${limit}px)`
+    ? `clamp(${minListHeight}px, calc(${baseMaxHeight} + ${manualDelta}px), ${limit}px)`
     : AUTOMATIC_MAX_HEIGHT;
   return { list, available, limit, maxHeight, setSectionBudget };
 }
@@ -86,7 +84,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     setResizeOrigin(undefined);
     cancel();
   }, [key, cancel]);
-  const maximum = Math.max(1, limit - SECTION_CHROME - LIST_PADDING);
+  const maximum = Math.max(1, limit - SECTION_CHROME);
   const minimum = Math.min(MIN_SECTION_HEIGHT, maximum);
   const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
   const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
@@ -94,13 +92,12 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const autoHeight = height === undefined;
   const resizeStart = (element: HTMLDivElement) => height ?? clamp(visibleBodyHeight(element, viewportRef?.current));
   const origin = ratio === undefined ? drag.current?.startRatio : resizeOrigin;
-  const manualDelta = height !== undefined && origin !== undefined ? height - clamp(origin * available) : 0;
-  const restoredExtent = height !== undefined && origin === undefined ? height + SECTION_CHROME : 0;
+  const budget = height === undefined ? undefined : origin === undefined ? 'restored' : height - clamp(origin * available);
   useLayoutEffect(() => {
-    if (!active || !viewViewport || autoHeight || !setSectionBudget) return;
-    setSectionBudget(key, { delta: manualDelta, restoredExtent });
+    if (!active || !viewViewport || budget === undefined || !setSectionBudget) return;
+    setSectionBudget(key, budget);
     return () => setSectionBudget(key);
-  }, [active, autoHeight, key, manualDelta, restoredExtent, setSectionBudget, viewViewport]);
+  }, [active, budget, key, setSectionBudget, viewViewport]);
   useLayoutEffect(() => {
     if (!active || !viewViewport) {
       cancel();
