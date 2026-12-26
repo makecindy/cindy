@@ -53,6 +53,7 @@ export function createBotImTransports(host: IMHost, ports: BotTransportPorts) {
         secretKeyPrefix, ipc: false, guests: true,
         shouldAnnounceLifecycle: ports.shouldAnnounceFeishuLifecycle,
         requestGuard: ports.feishuRequestGuard,
+        directTopics: () => read(connectionId)?.feishuReply?.directTopics === true,
         resultOnlyReplies: () => read(connectionId)?.feishuReply?.progressCard === false,
         reactionsEnabled: () => read(connectionId)?.feishuReply?.reactions !== false,
       });

@@ -6,7 +6,7 @@ import { botProfiles, botSessionLinks, imNotificationOrigins, sessions } from '.
 import type { ImMessageSource } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
 import { isOfficialCompanionRouteKey } from '../../hook-control/officialCompanionLane';
-import { feishuLaneFromRoute } from '../shared/imBotBindingRoute';
+import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
 import {
   captureImAccountGeneration,
   isImAccountGenerationCurrent,
@@ -47,7 +47,7 @@ export async function resolveFeishuReplyInput(
   if (!source || typeof source.scopeKey !== 'string' || source.ownerId !== im.getOwnerOpenId() ||
       im.getStatus().kind !== 'connected' || source.botContextId !== im.getBotAppId()) return null;
   const scope = /^feishu-topic:(om_[A-Za-z0-9_-]+):(omt_[A-Za-z0-9_-]+):(oc_[A-Za-z0-9_-]+)$/.exec(source.scopeKey);
-  if (!scope) return null;
+  if (!isFeishuPrivateTopic(source.scopeKey)) return null;
   const generation = captureImAccountGeneration();
   if (generation === null) throw new ImAccountScopeClosedError();
   const [row] = await getDbClient().drizzle.select({
@@ -76,6 +76,7 @@ export async function resolveFeishuReplyInput(
     throw new ImAccountScopeClosedError();
   }
   if (ordinaryTopic) return { userId: source.ownerId, scopeKey: source.scopeKey };
+  if (!scope) return null;
   const target = await resolveFeishuNotificationReply(im, {
     senderId: source.ownerId, contextId: source.botContextId, chatId: scope[3]!,
     replyThread: { rootMessageId: scope[1]!, threadId: scope[2]! },

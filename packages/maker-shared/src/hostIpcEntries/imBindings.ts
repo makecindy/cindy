@@ -40,7 +40,7 @@ export const IM_BINDINGS_IPC: readonly HostIpcEntry[] = [
     access: 'write',
     params: [{ type: 'object', properties: {
       id: { type: 'string', nonBlank: true, maxLength: 12 },
-      setting: { type: 'string', enum: ['progressCard', 'reactions'] },
+      setting: { type: 'string', enum: ['progressCard', 'reactions', 'directTopics'] },
       enabled: { type: 'boolean' },
     } }],
     result: { type: 'object', properties: { enabled: { type: 'boolean' } } },
