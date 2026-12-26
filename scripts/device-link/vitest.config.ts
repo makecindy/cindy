@@ -16,6 +16,7 @@ export default defineConfig({
       ? ["scripts/device-link/interop.test.ts"]
       : [
           "scripts/device-link/reconnect.test.ts",
+          "scripts/device-link/backgroundKeepAlive.test.ts",
           "scripts/device-link/connectionPressure.test.ts",
           "scripts/device-link/connectionReport.test.mjs",
           "packages/agent-net/src/__tests__/sessionLanes.test.ts",

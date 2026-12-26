@@ -1215,6 +1215,20 @@ describe('topic reply links', () => {
     expect(takePendingDeepLink()).toBeNull();
   });
 
+  it('keeps an external topic reply link when the data owner changes before the renderer takes it', () => {
+    const target = { type: 'chat-message', groupId, threadRootId, messageId };
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      handleIncomingDeepLink(url, 'open-url');
+      owner.generation += 1;
+      expect(takePendingDeepLink()).toEqual(target);
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
+  });
+
   it.each([url + '?device=x', url + '#fragment', url + '/', url.replace(groupId!, 'bad'),
     url.replace(threadRootId!, 'bad'), url.replace(messageId!, threadRootId!), url.slice(0, -1)])('rejects %s', value => {
     expect(parseDeepLink(value)).toBeNull();

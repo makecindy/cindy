@@ -144,7 +144,7 @@ test('a computer on this account reaches the commands; a share guest or a shared
   assert.deepEqual(calls, ['a:read:get']);
 });
 
-test('usage reports are refused on Host until the per-account usage package lands, so nothing is committed or counted', async t => {
+test('usage reports are refused on Host until a usage writer is injected, including multi-part first chunks, so nothing is committed or buffered', async t => {
   const { state, remote, source, ask } = setup(t);
   remote.attach(source);
   state.bundle = bundle('a', [], undefined, LIVE_SCOPE);
@@ -153,11 +153,14 @@ test('usage reports are refused on Host until the per-account usage package land
   await assert.rejects(ask(usage), /UNSUPPORTED_CAPABILITY/, 'a refused sequence is not recorded, so a resend is refused again');
   const part = { action: 'usage-part', seq: 6, sinceDay: null, total: 1, offset: 0, rows: [USAGE_ROW] };
   await assert.rejects(ask(part), /UNSUPPORTED_CAPABILITY/);
+  const multiPart = { action: 'usage-part', seq: 7, sinceDay: null, total: 2, offset: 0, rows: [USAGE_ROW] };
+  await assert.rejects(ask(multiPart), /UNSUPPORTED_CAPABILITY/);
   state.held = true;
-  await assert.rejects(ask({ ...usage, seq: 7 }), /PRECONDITION_FAILED|UNSUPPORTED_CAPABILITY/);
+  await assert.rejects(ask({ ...usage, seq: 8 }), /PRECONDITION_FAILED|UNSUPPORTED_CAPABILITY/);
   const text = fs.readFileSync(path.join(here, 'provider-group-remote.ts'), 'utf8');
-  assert.match(text, /replaceReportedUsage: usageRefused,/);
-  assert.doesNotMatch(text, /acceptReportedUsage|replaceReported\(/);
+  assert.match(text, /markCommitted\(sources\.acceptReportedUsage!\(controller, report, admit\), applied => applied === true\)/);
+  assert.doesNotMatch(text, /markCommitted\(commands\.bindFastPolicy/);
+  assert.doesNotMatch(text, /replaceReported\(/);
 });
 
 test('stays dormant: no production module loads the remote assembly and Host device link registers no provider group handler', () => {
@@ -180,14 +183,14 @@ test('the remote assembly binds pick fast policy through the bundle, maps bound 
   const text = fs.readFileSync(path.join(here, 'provider-group-remote.ts'), 'utf8');
   const sources = text.slice(text.indexOf('createProviderGroupInbound({'), text.indexOf('live = { bundle, inbound, lifetime };'));
   assert.ok(sources.includes('management:'));
-  assert.match(sources, /bindFastPolicy: \(input, link\) => markCommitted\(commands\.bindFastPolicy\(link, input\)\)/);
+  assert.match(sources, /bindFastPolicy: \(input, link\) => commands\.bindFastPolicy\(link, input\)/);
   assert.doesNotMatch(sources, /prepareContinuity|continuity\s*:/);
   assert.match(sources, /\.\.\.\(sources\.readBoundSubscriptionBelowReserve \? \{ readBoundReserve: readBoundReserve\(sources\.readBoundSubscriptionBelowReserve\) \} : \{\}\),/);
   assert.match(text, /read\(request\.providerId, hostSessionIdFor\(controller, request\.sessionId\), request\.model, request\.reservePercent\)/);
   assert.equal(text.match(/createProviderGroupInbound\(/g)?.length, 1);
 });
 
-test('committed conditional writes, rebalance choices and fast-policy binds return their result even if hold or bundle changes before reply, while pre-commit changes and reads still fail closed', async t => {
+test('committed conditional writes and rebalance choices return their result even if hold or bundle changes before reply, while pick, pre-commit changes and reads still fail closed', async t => {
   const { state, remote, source, ask } = setup(t);
   let detach = remote.attach(source);
   const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', expectedConfig: GROUP, config: { ...GROUP, autoSwitch: false } } };
@@ -285,16 +288,33 @@ test('committed conditional writes, rebalance choices and fast-policy binds retu
   for (const afterBind of [
     () => { state.generation++; },
     () => { state.bundle = makeBundle({}); },
+    () => { state.held = true; },
   ]) {
     state.held = false;
     state.bundle = makeBundle({ onBind: () => { afterBind(); } });
-    const picked = await ask(pick) as { kind: string; member?: { key: string } };
-    assert.equal(picked.kind, 'member');
-    assert.equal(picked.member?.key, 'local');
+    await assert.rejects(ask(pick), { code: 'PRECONDITION_FAILED' });
   }
   state.held = false;
-  state.bundle = makeBundle({ onBind: () => { state.held = true; } });
+  let pickClosing: Promise<void> | undefined;
+  state.bundle = makeBundle({ onBind: () => { pickClosing = detach(); } });
   await assert.rejects(ask(pick), { code: 'PRECONDITION_FAILED' });
+  await pickClosing;
+
+  const afterPickClose = createHostProviderGroupRemoteSource({
+    bundle: () => state.bundle,
+    localDeviceId: () => 'host-self',
+    isProfileHeld: () => state.held,
+    holdGeneration: () => state.generation,
+    isRemoteAllowed: () => true,
+    readGroup: id => (id === 'anthropic' ? GROUP : null),
+  });
+  detach = remote.attach(afterPickClose);
+
+  state.held = false;
+  state.bundle = makeBundle({});
+  const validPick = await ask(pick) as { kind: string; member?: { key: string } };
+  assert.equal(validPick.kind, 'member');
+  assert.equal(validPick.member?.key, 'local');
 
   state.held = false;
   const noneGate = Promise.withResolvers<void>();

@@ -101,6 +101,16 @@ describe('remote resource request parsing', () => {
     })).toBeNull();
   });
 
+  it('only preserves recognized companion activity hints and falls back to ordinary invalidation', () => {
+    const change = { collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-1' }] };
+    for (const activity of [{ kind: 'message', sessionId: 'task-1' }, { kind: 'read-position' }]) {
+      expect(parseRemoteResourceChangedPayload({ ...change, activity })).toEqual({ ...change, activity });
+    }
+    for (const activity of [true, { kind: 'message' }, { kind: 'message', sessionId: ' ' }, { kind: 'future' }]) {
+      expect(parseRemoteResourceChangedPayload({ ...change, activity })).toEqual(change);
+    }
+  });
+
   it('accepts bounded generic action input and rejects oversized payloads', () => {
     expect(parseRemoteActionInvokeRequest({
       client,

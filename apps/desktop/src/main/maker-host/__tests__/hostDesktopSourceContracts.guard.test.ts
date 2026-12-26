@@ -367,7 +367,7 @@ describe('Host main.ts wiring', () => {
     const access = call(read(path.join(hostSrc, 'main.ts')), 'modelAccess = createHostModelAccess(');
     const publish = access.slice(access.indexOf('publish:status=>'), access.indexOf(',onKeyChanged:'));
     assert.ok(publish.startsWith('publish:status=>{'), 'the publish callback');
-    assert.ok(publish.includes("eventHub.publish({type:'plugin_push',channel:MODEL_ACCESS_STATUS_CHANNEL,payload:status});"));
+    assert.ok(publish.includes("eventHub.publish({type:'plugin_push',channel:MODEL_ACCESS_STATUS_CHANNEL,payload:status,ownerStamp:getActiveDataOwnerPushStamp()});"));
     assert.ok(publish.includes('listProviders.noteCredentialStatus(status);'));
   });
 

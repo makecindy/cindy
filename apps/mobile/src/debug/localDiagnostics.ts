@@ -174,6 +174,7 @@ function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
     work: crash.work,
     anr: crash.anr,
     resource: crash.resource,
+    processClass: crash.processClass,
     summaryMs: crash.summaryMs,
   }], crash.timestampMs);
 }

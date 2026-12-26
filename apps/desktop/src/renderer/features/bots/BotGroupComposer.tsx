@@ -206,7 +206,6 @@ export function BotGroupComposer({
   onSendSettled,
   onSent,
   onSending,
-  onDraftEditing,
   footerStart,
   aboveCard,
 }: {
@@ -243,7 +242,6 @@ export function BotGroupComposer({
   onSendSettled?: (clientId: string, outcome: BotGroupSendOutcome) => void;
   onSent?: () => void;
   onSending?: () => void;
-  onDraftEditing?: () => void;
   footerStart?: (sending: boolean) => ReactNode;
   aboveCard?: ReactNode;
 }) {
@@ -306,7 +304,6 @@ export function BotGroupComposer({
   const voice = useBotGroupVoiceInput({
     draftKey, textareaRef, text, disabled: disabled || sending,
     onStart: () => {
-      onDraftEditing?.();
       groupMask?.participate();
     },
     maxLength: thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined,
@@ -324,7 +321,6 @@ export function BotGroupComposer({
     onTextChange: (value) => {
       if (thread && threadAttempt && threadAttempt.text !== formatBotGroupSelectionQuotes(selectionQuotes, value.trim())) setBotGroupThreadReplyAttempt(draftKey, null);
       setText(value);
-      onDraftEditing?.();
     },
     members,
     assistantEnabled,
@@ -349,7 +345,6 @@ export function BotGroupComposer({
     if (topicMode && !thread) setTopicComposerOpen(true);
     const mentioned = mention.mentionMember(memberId);
     if (mentioned) {
-      onDraftEditing?.();
       groupMask?.participate();
     }
     return mentioned;
@@ -706,7 +701,6 @@ export function BotGroupComposer({
 
   const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
     if (files.length === 0 && clipboardImages.length === 0) return false;
-    onDraftEditing?.();
     for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
     if (files.length > 0) void attachmentState.addFiles(files);
     return true;
@@ -829,7 +823,6 @@ export function BotGroupComposer({
     if (mention.onKeyDown(event)) return;
     if (event.key === 'Escape' && quote && onQuoteChange) {
       event.preventDefault();
-      onDraftEditing?.();
       onQuoteChange(null);
       return;
     }
@@ -855,7 +848,6 @@ export function BotGroupComposer({
     }
     if (event.key === 'Backspace' && division && !text) {
       event.preventDefault();
-      onDraftEditing?.();
       setDivision(false);
     }
   };
@@ -961,7 +953,6 @@ export function BotGroupComposer({
                     type="button"
                     aria-label={removeDivisionLabel}
                     onClick={() => {
-                      onDraftEditing?.();
                       setDivision(false);
                       textareaRef.current?.focus();
                     }}
@@ -977,7 +968,6 @@ export function BotGroupComposer({
             <BotGroupQuotePreview
               display={quote.display}
               onRemove={() => {
-                onDraftEditing?.();
                 onQuoteChange(null);
                 textareaRef.current?.focus();
               }}
@@ -988,7 +978,6 @@ export function BotGroupComposer({
               quotes={selectionQuotes}
               disabled={sending}
               onRemove={quote => {
-                onDraftEditing?.();
                 removeSelectionQuotes([quote]);
                 textareaRef.current?.focus();
               }}
@@ -1015,7 +1004,6 @@ export function BotGroupComposer({
                   const next = event.currentTarget.value;
                   topicTitleRef.current = next;
                   setTopicTitle(next);
-                  onDraftEditing?.();
                 }}
                 className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
               />
@@ -1034,8 +1022,8 @@ export function BotGroupComposer({
           {attachmentCount > 0 ? (
             <ThumbnailStrip
               attachments={attachmentState.attachments}
-              onRemove={sending ? noop : (id) => { onDraftEditing?.(); attachmentState.removeFile(id); }}
-              onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
+              onRemove={sending ? noop : (id) => { attachmentState.removeFile(id); }}
+              onUpdate={sending ? noop : (id, update) => { attachmentState.updateFile(id, update); }}
             />
           ) : null}
           {richText ? <BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste}

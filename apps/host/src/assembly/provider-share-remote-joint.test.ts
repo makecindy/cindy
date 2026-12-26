@@ -149,7 +149,7 @@ async function joint(t: TestContext, enabled = true, pollMs = 60_000) {
     readOwner: getActiveDataOwnerPushStamp, ownerKey: () => owner, isBoundaryPending: () => false,
     isProfileHeld: () => state.held, holdGeneration: () => state.hold, assertWritable: () => command.authority.capture().check(),
     isRemoteAllowed: () => true, readGroup: () => null, scope: () => null, now: Date.now,
-    replaceReportedUsage() {}, async sessionGroup() { throw new Error('unexpected'); },
+    acceptReportedUsage: async () => true, async sessionGroup() { throw new Error('unexpected'); },
     management: { async read() { return ['candidate']; }, async write() { throw new Error('unexpected write'); } },
   });
   t.after(async () => {

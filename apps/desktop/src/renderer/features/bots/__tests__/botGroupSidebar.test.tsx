@@ -70,6 +70,8 @@ vi.mock('@/state/agentIslandActivity', async () => {
     useAgentIslandActivityMap: () => mocks.islandActivity,
     useAgentIslandActivitiesFor: () => useSyncExternalStore(subscribe, read, read),
     useLocalTurnInboxPolicies: () => new Map(),
+    useLocalAutoRunStarts: () => new Map(),
+    getLastLocalAutoRunStart: () => undefined,
   };
 });
 vi.mock('@/hooks/useCCSessions', async importOriginal => ({
@@ -1421,12 +1423,12 @@ describe('group pinning and unpinning', () => {
     const view = await renderSidebar();
     const stripOrder = () => Array.from(view.container.querySelectorAll('button[aria-label]'))
       .map((btn) => btn.getAttribute('aria-label'))
-      .filter((label): label is string => label === '咪咪' || label === '周末出游');
+      .filter((label): label is string => Boolean(label && (label.startsWith('咪咪') || label.startsWith('周末出游'))));
 
     expect(stripOrder()).toEqual(['咪咪', '周末出游']);
     fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
-    expect(stripOrder()).toEqual(['周末出游', '咪咪']);
+    expect(stripOrder()).toEqual(['周末出游 · bots.list.pinned', '咪咪']);
 
     act(() => {
       writePinnedBotGroups('owner', {});

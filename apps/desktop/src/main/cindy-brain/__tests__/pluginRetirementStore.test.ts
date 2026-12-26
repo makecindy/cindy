@@ -32,6 +32,7 @@ it('uses the installed receipt and normal disable service to drain a pending con
     const shown = vi.fn(() => ({ windowId: 7 }));
     const bridge = new GhostConfirmDialogBridge({ sendToWindow: shown });
     const gate = new PluginRetirement({
+      log: { warn() {} },
       identity: key => { const record = manager.readInstalledInstanceTarget(key); return record
         ? { owner: 'anonymous', revision: record.approval.revision } : null; },
       scopeOwner: () => 'anonymous', invalidate: key => bridge.invalidate(key), revoke: async () => {},
@@ -71,7 +72,7 @@ it.each(['reconcile-first', 'toggle-first', 'disable-cleanup'] as const)('serial
     if (!('ghost' in installed)) throw Error(JSON.stringify(installed));
     const id = installedGhostStoragePart(installed.ghost);
     await manager.setEnabled(installedGhostPhysicalRelId(installed.ghost), true);
-    const gate = new PluginRetirement({ identity: key => {
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: key => {
       const ghost = manager.findInstalledInstance(key);
       return ghost?.enabled && ghost.approval.state === 'approved' ? { owner: 'owner', revision: ghost.approval.revision } : null;
     }, invalidate() {}, revoke: async () => {} });

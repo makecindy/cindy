@@ -60,6 +60,7 @@ function setup(options: {
   current?: number;
   runtimeAgentKind?: string;
   currentModelAgentKind?: string;
+  effectiveSourceId?: string;
   remoteHostId?: string | null;
   orcaRole?: string | null;
 } = { providers: [provider([unverifiedPlaceholder])] }) {
@@ -74,7 +75,7 @@ function setup(options: {
     runtimeAgentKind: options.runtimeAgentKind ?? 'claude-code',
     currentModelAgentKind: options.currentModelAgentKind ?? 'claude-code',
     activeModel: 'old-model',
-    effectiveSourceId: 'old-provider',
+    effectiveSourceId: options.effectiveSourceId ?? 'old-provider',
     activeEffort: 'high',
     deviceLinkDeviceId: undefined,
     hostSupportsRemoteModelWindowRebuild: false,
@@ -317,5 +318,45 @@ describe('local non-Pi model switch confirmation window', () => {
     await expect(
       h.guard('custom-model', undefined, 'custom-source'),
     ).resolves.toBe(false);
+  });
+
+  it('resolves the catalog current window for SSH Claude Code tasks before runtime usage reports a window, while still blocking overflow', async () => {
+    const currentModel = {
+      id: 'old-model', name: 'Old Model', contextWindow: 200_000,
+      contextWindowVerified: true, efforts: [], defaultEffort: null,
+    };
+    const sameWindowTarget = {
+      id: 'next-model', name: 'Next Model', contextWindow: 200_000,
+      contextWindowVerified: true, efforts: [], defaultEffort: null,
+    };
+    const largerCurrent = {
+      id: 'old-model', name: 'Old Model', contextWindow: 500_000,
+      contextWindowVerified: true, efforts: [], defaultEffort: null,
+    };
+    const okHost = setup({
+      providers: [provider([currentModel, sameWindowTarget])],
+      used: 0,
+      current: 0,
+      effectiveSourceId: 'custom-source',
+      remoteHostId: 'ssh-host',
+    });
+    await expect(
+      okHost.guard('next-model', undefined, 'custom-source'),
+    ).resolves.toBe(true);
+
+    const overflowHost = setup({
+      providers: [provider([largerCurrent, verifiedSmall])],
+      used: 190_000,
+      current: 0,
+      effectiveSourceId: 'custom-source',
+      remoteHostId: 'ssh-host',
+    });
+    await expect(
+      overflowHost.guard('small-model', undefined, 'custom-source'),
+    ).resolves.toBe(false);
+    expect(overflowHost.toast.error).toHaveBeenCalledWith(
+      'newChat.chatInput.modelSwitchContextGuard.overflowDescriptionRemote',
+      { duration: 5000 },
+    );
   });
 });

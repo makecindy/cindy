@@ -110,6 +110,8 @@
     "videoControls": "Afficher ou masquer les commandes de lecture",
     "videoBuffering": "Chargement…",
     "videoBufferingPercent": "Chargement {{percent}} %",
+    "videoBufferingEstimate": "Chargement {{percent}} % · lecture dans environ {{seconds}} s",
+    "videoSwitchingToSmooth": "Passage à une version plus fluide…",
     "fetchAvFailed": "Échec de la récupération : {{detail}}",
     "fetchPdfFailed": "Échec de la récupération du PDF : {{detail}}",
     "fetchingPdf": "Récupération du PDF depuis votre ordinateur…",
