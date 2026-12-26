@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { measureWorktreeSize, WorktreeSizeQueue } from '../worktreeSizeQueue';
+import { measureWorktreeSize, preferredEstimate, WorktreeSizeQueue } from '../worktreeSizeQueue';
 import { shareWorktreeProbeScan } from '../worktreeProbeDemand';
 import { WorktreeProbeCache, WorktreeProbeQueue } from '../worktreeProbeQueue';
 
@@ -114,6 +114,15 @@ describe('worktree size measurements', () => {
     expect(measure).toHaveBeenCalledExactlyOnceWith('/cold', 'before-removal', undefined, undefined);
     expect(du).toHaveBeenCalledOnce();
     expect(walk).toHaveBeenCalledOnce();
+  });
+
+  it('replaces a complete size with a newer complete one but never with a partial quick scan', () => {
+    const measured = { bytes: 90, approximate: false, measuredAt: 10 };
+    expect(preferredEstimate(measured, { bytes: 95, approximate: false, measuredAt: 20 })?.bytes).toBe(95);
+    expect(preferredEstimate(measured, { bytes: 6, approximate: true, measuredAt: 20 })).toBe(measured);
+    expect(preferredEstimate(measured, { bytes: 80, approximate: false, measuredAt: 5 })).toBe(measured);
+    expect(preferredEstimate(measured, null)).toBe(measured);
+    expect(preferredEstimate(null, { bytes: 6, approximate: true, measuredAt: 20 })?.bytes).toBe(6);
   });
 
   it('measures Windows with the native listing, and walks only for quick and pre-removal reads', async () => {

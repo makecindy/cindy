@@ -201,6 +201,30 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       .toEqual(paths.slice(3, 9).sort());
   });
 
+  it('reuses a known size on a plain settings scan and measures again when the user rescans', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const managed = path.join(managedRoot, 'rescanned');
+    fs.mkdirSync(managed);
+    fs.writeFileSync(path.join(managed, '.git'), 'gitdir: elsewhere');
+    fs.writeFileSync(path.join(managed, 'payload'), Buffer.alloc(4_096, 1));
+    const listing = porcelainEntry(repo, 'main') + porcelainEntry(managed);
+    const deps: IdleCleanupDeps = {
+      gitExec: async args => ({ stdout: args[0] === 'worktree' ? listing : '', stderr: '' }),
+      probeScope: repo, probeQueue: new WorktreeProbeQueue(() => false), primaryRepoResolved: true,
+      readActiveSessionPaths: async () => [], listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+    };
+    const scan = async (forceRefresh: boolean) => (await listWorktreeCleanupCandidates(repo, deps, {
+      includeSizeTimestamp: true, skipCautionDetails: true, sizeMode: 'background',
+      demand: new AbortController().signal, page: { forceRefresh },
+    })).items[0].sizeBytes!;
+    const known = (await estimateYieldingDiskBytes(managed, new AbortController().signal))!.bytes;
+    fs.writeFileSync(path.join(managed, 'added'), Buffer.alloc(4 * 1024 * 1024, 1));
+    expect(await scan(false)).toBe(known);
+    expect(await scan(true)).toBeGreaterThanOrEqual(known + 4 * 1024 * 1024);
+    expect(await scan(false)).toBeGreaterThanOrEqual(known + 4 * 1024 * 1024);
+  }, 60_000);
+
   it('checks external checkouts in an opened panel without offering them for cleanup or measuring them inline', async () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const managed = path.join(managedRoot, 'managed');

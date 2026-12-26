@@ -1,6 +1,6 @@
 import { WorktreeProbeCache, WorktreeProbeQueue, worktreeProbeQueue } from './worktreeProbeQueue.js';
 
-const CACHE_TTL_MS = 6 * 60 * 60_000;
+export const WORKTREE_SIZE_TTL_MS = 6 * 60 * 60_000;
 const RETRY_AFTER_FAILURE_MS = 5 * 60_000;
 const INTERRUPTED_MEASUREMENT_RETRY_MS = 10_000;
 
@@ -14,6 +14,14 @@ interface Size {
 
 export interface WorktreeSizeEstimate extends Size {
   measuredAt: number;
+}
+
+export function preferredEstimate(
+  measured: WorktreeSizeEstimate | null,
+  quick: WorktreeSizeEstimate | null,
+): WorktreeSizeEstimate | null {
+  if (!measured || !quick) return measured ?? quick;
+  return !quick.approximate && quick.measuredAt > measured.measuredAt ? quick : measured;
 }
 
 export async function measureWorktreeSize(
@@ -40,7 +48,7 @@ export class WorktreeSizeQueue {
 
   constructor(private readonly deps: Dependencies) {
     const queue = deps.queue ?? (deps.isBusy ? new WorktreeProbeQueue(deps.isBusy) : worktreeProbeQueue);
-    this.cache = new WorktreeProbeCache(queue, CACHE_TTL_MS, RETRY_AFTER_FAILURE_MS, deps.now, INTERRUPTED_MEASUREMENT_RETRY_MS);
+    this.cache = new WorktreeProbeCache(queue, WORKTREE_SIZE_TTL_MS, RETRY_AFTER_FAILURE_MS, deps.now, INTERRUPTED_MEASUREMENT_RETRY_MS);
   }
 
   lastEstimate(key: string): WorktreeSizeEstimate | null {

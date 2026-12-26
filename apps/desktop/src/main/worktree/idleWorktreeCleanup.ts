@@ -59,7 +59,7 @@ import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
 import { backgroundWorktreeCommand, waitForWorktreeProbe, WorktreeProbeCache, worktreeProbeQueue, type WorktreeProbeQueue } from './worktreeProbeQueue.js';
 import { measureWindowsDirectory } from './windowsDirectorySizeCore.js';
-import { measureWorktreeSize, WorktreeSizeQueue, type WorktreeListingSizeMode, type WorktreeSizeEstimate, type WorktreeSizeMode } from './worktreeSizeQueue.js';
+import { measureWorktreeSize, preferredEstimate, WORKTREE_SIZE_TTL_MS, WorktreeSizeQueue, type WorktreeListingSizeMode, type WorktreeSizeEstimate, type WorktreeSizeMode } from './worktreeSizeQueue.js';
 
 let fs: typeof nodeFs = nodeFs;
 export function configureWorktreeCleanupFs(next: typeof nodeFs): void { fs = next; }
@@ -623,16 +623,23 @@ async function estimateListingDiskBytes(
 ): Promise<WorktreeSizeEstimate | null> {
   if (listingSizeQueue === worktreeSizeQueue) return estimateDirectoryDiskBytes(dirPath, mode, onPending, signal, refresh);
   const measured = await estimateDirectoryDiskBytes(dirPath, 'cache-only', onPending);
-  if (measured) return measured;
-  return quickSizeQueue.read(normalizePathKey(dirPath), dirPath, mode === 'cache-only' ? mode : 'quick', onPending, signal, refresh);
+  const quickMode = mode === 'cache-only' || isReusableEstimate(measured, refresh) ? 'cache-only' : 'quick';
+  return preferredEstimate(measured, await quickSizeQueue.read(
+    normalizePathKey(dirPath), dirPath, quickMode, onPending, signal, refresh,
+  ));
+}
+
+function isReusableEstimate(estimate: WorktreeSizeEstimate | null, refresh = false): boolean {
+  return estimate !== null && !refresh && Date.now() - estimate.measuredAt < WORKTREE_SIZE_TTL_MS;
 }
 
 function listingSizeNeeds(check: 'wouldSchedule' | 'needsProbe', key: string, identity: string, refresh = false): boolean {
   if (listingSizeQueue === worktreeSizeQueue) {
     return check === 'needsProbe' ? worktreeSizeQueue.needsProbe(key, identity) : worktreeSizeQueue.wouldSchedule(key, identity, refresh);
   }
-  if (worktreeSizeQueue.lastEstimate(key)) return false;
-  return check === 'needsProbe' ? quickSizeQueue.needsProbe(key, identity) : quickSizeQueue.wouldSchedule(key, identity, refresh);
+  const measured = worktreeSizeQueue.lastEstimate(key);
+  if (check === 'needsProbe') return !measured && quickSizeQueue.needsProbe(key, identity);
+  return !isReusableEstimate(measured, refresh) && quickSizeQueue.wouldSchedule(key, identity, refresh);
 }
 
 const yieldingSizes = new Set<AbortController>();
@@ -696,7 +703,8 @@ export function estimateDirectoryDiskBytes(
 }
 
 export function readLastWorktreeSizeEstimate(dirPath: string): WorktreeSizeEstimate | null {
-  return worktreeSizeQueue.lastEstimate(normalizePathKey(dirPath));
+  const key = normalizePathKey(dirPath);
+  return preferredEstimate(worktreeSizeQueue.lastEstimate(key), quickSizeQueue.lastEstimate(key));
 }
 
 export function invalidateWorktreeSizeCache(dirPath?: string): void {
