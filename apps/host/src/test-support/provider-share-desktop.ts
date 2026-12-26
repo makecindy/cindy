@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { TestContext } from 'node:test';
-import type { IpcMainInvokeEvent } from 'electron';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { createHostIpcDocumentPolicy, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
@@ -18,7 +17,8 @@ import type { ShareHost } from './provider-share-window.js';
 
 const SHELL = 'file:///index.html';
 export type ShareDesktopRole = 'main' | 'secondary' | 'sidebar' | 'foreign';
-type Handler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
+type DesktopInvokeEvent = Parameters<NonNullable<Parameters<typeof registerHostIpcProxies>[0]['invoke']>>[0];
+type Handler = (event: DesktopInvokeEvent, ...args: unknown[]) => unknown;
 
 function shareWindow(role: ShareDesktopRole, id: number) {
   const received: Array<[channel: string, payload: unknown]> = [];
@@ -29,7 +29,7 @@ function shareWindow(role: ShareDesktopRole, id: number) {
   });
   return {
     role, received, webContents, isDestroyed: () => false,
-    event: { sender: webContents, senderFrame: frame } as unknown as IpcMainInvokeEvent,
+    event: { sender: webContents, senderFrame: frame } as unknown as DesktopInvokeEvent,
     count: (channel: string) => received.filter(([name]) => name === channel).length,
     navigate() { webContents.emit('did-navigate', {}, SHELL); },
   };
@@ -43,10 +43,10 @@ export async function openShareDesktop(t: Pick<TestContext, 'after'>, host: Shar
 }) {
   const windows = (['main', 'secondary', 'sidebar', 'foreign'] as const).map((role, index) => shareWindow(role, index + 1));
   const [main, secondary, sidebar, foreign] = windows as [ShareDesktopWindow, ShareDesktopWindow, ShareDesktopWindow, ShareDesktopWindow];
-  const byEvent = (event: IpcMainInvokeEvent) => windows.find(win => win.webContents === (event.sender as unknown)) ?? null;
+  const byEvent = (event: DesktopInvokeEvent) => windows.find(win => win.webContents === (event.sender as unknown)) ?? null;
   const trusted = (win: unknown) => win === main || win === secondary;
   const admit = (event: unknown) => {
-    if (!trusted(byEvent(event as IpcMainInvokeEvent))) throwIpcError('PERMISSION_DENIED', 'Untrusted window');
+    if (!trusted(byEvent(event as DesktopInvokeEvent))) throwIpcError('PERMISSION_DENIED', 'Untrusted window');
   };
   const roles = createHostWindowRoles({
     main: () => main, fromSender: (sender: unknown) => windows.find(win => win.webContents === sender) ?? null,
@@ -55,7 +55,7 @@ export async function openShareDesktop(t: Pick<TestContext, 'after'>, host: Shar
   const legacy = options.legacy ?? createProviderShareLegacyControl();
   const legacyCalls: string[] = [], notices: string[] = [], issued: string[] = [], unclaimed: string[] = [];
   const readOwner = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
-  const cutover = createProviderShareCutover<ShareDesktopWindow, ReturnType<typeof createProviderShareHostProxy<IpcMainInvokeEvent, ShareDesktopWindow>>>({
+  const cutover = createProviderShareCutover<ShareDesktopWindow, ReturnType<typeof createProviderShareHostProxy<DesktopInvokeEvent, ShareDesktopWindow>>>({
     hostClientMode: true, entries: options.entries, legacy, currentOwner: readOwner,
     windows: {
       windows: () => windows, role: win => trusted(win) ? 'app' : win === sidebar ? 'sidebar' : null, focusMain: () => main,
@@ -63,7 +63,7 @@ export async function openShareDesktop(t: Pick<TestContext, 'after'>, host: Shar
       translate: (key, params) => [key, ...Object.values(params)].join(' '),
       notesChanged: () => false, rememberIssued: text => { issued.push(text); }, now: Date.now,
     },
-    proxy: ports => createProviderShareHostProxy<IpcMainInvokeEvent, ShareDesktopWindow>({
+    proxy: ports => createProviderShareHostProxy<DesktopInvokeEvent, ShareDesktopWindow>({
       ...ports, assertTrusted: admit, window: byEvent, pickFile: options.pickFile ?? (async () => null), now: Date.now,
     }),
   });

@@ -236,6 +236,54 @@ test('a session that is stopping takes no further command while the service stil
   assert.equal((await command(window, 'set-visibility')).ok, true);
 });
 
+for (const [label, retire] of [
+  ['stop', (f: ShareEntryFixture) => f.service.stop()],
+  ['handover', (f: ShareEntryFixture) => f.service.handover({ confirmRetired: () => true })],
+] as const) {
+  test(`a held session that is ending via ${label} refuses a late set-visibility reply while still draining`, async t => {
+    const f = await shareEntryFixture(t);
+    const window = await f.openWindow();
+    assert.equal((await command(window, 'set-visibility')).ok, true);
+    const released = f.service.current();
+    const drain = latch();
+    f.state.beforeStop = drain.pass;
+    let retiring: Promise<boolean> | undefined;
+    try {
+      f.state.onPush = () => {
+        f.state.onPush = () => {};
+        f.hold();
+        retiring = retire(f);
+      };
+      const saving = command(window, 'set-visibility', { providerId: PROVIDER, visibility: { usage: true } });
+      await drain.reached;
+      assert.equal(f.state.held, true);
+      assert.equal(f.service.current(), released);
+      const reply = await saving;
+      assert.deepEqual([reply.ok, 'result' in reply], [false, false], JSON.stringify(reply));
+      f.state.routeGate = false;
+      for (const action of ['set-visibility', 'owned']) {
+        const blocked = await command(window, action);
+        assert.deepEqual([...brief(blocked), blocked.message], [409, 'PRECONDITION_FAILED', false, NOT_READY], action);
+      }
+      assert.equal((await roster(window)).message, NOT_READY);
+      f.state.routeGate = true;
+    } finally {
+      drain.release();
+    }
+    assert.equal(await retiring!, label === 'stop');
+    if (label === 'stop') {
+      f.state.held = false;
+      f.notify();
+      assert.equal(await f.service.start(), true);
+    } else {
+      await f.release();
+    }
+    assert.notEqual(f.service.current(), released);
+    assert.deepEqual((await command(window, 'get-visibility')).result, { quota: false, usage: true, revision: 2 });
+    assert.equal((await command(window, 'received')).ok, true);
+  });
+}
+
 test('the share entry and its prepared family stay dormant: only each other load them and neither channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')

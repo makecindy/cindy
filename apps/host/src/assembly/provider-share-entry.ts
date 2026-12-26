@@ -25,7 +25,7 @@ const PUSHED_ON_COMMIT: ReadonlySet<ProviderShareCommandAction> = new Set(['set-
 
 export interface HostProviderShareEntrySession {
   readonly command: { readonly access: NonNullable<ProviderGuestCatalogSources['shared']>; readonly local: NonNullable<ProviderGuestCatalogSources['local']> };
-  writable(): boolean;
+  alive(): boolean;
 }
 
 export interface HostProviderShareEntrySources {
@@ -44,7 +44,7 @@ export function createHostProviderShareEntry(sources: HostProviderShareEntrySour
 
   const instances = createShareEntryInstances<HostProviderShareEntrySession, ProviderShareIpcInstance>({
     session: () => sources.service()?.current(),
-    live: session => session.writable() || lists.isProfileHeld(),
+    live: session => session.alive(),
     open(session, lifetime) {
       const openGuest = () => createProviderGuestCatalog({
         received: lists,
