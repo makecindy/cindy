@@ -222,7 +222,6 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
 
   async function closeBotTransport(live: LiveInstance, requireClosed: boolean): Promise<boolean> {
     try {
-      // Even best-effort cleanup must retain unverified transports for the next handover.
       if (regionalTeammates.enabled()) {
         await live.transport.im.dispose(true);
         await finishRegionalSessions(live.transport.orchestrator);
