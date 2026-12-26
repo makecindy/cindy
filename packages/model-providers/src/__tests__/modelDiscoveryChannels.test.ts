@@ -790,7 +790,7 @@ describe('Sub2API Codex manifest reasoning', () => {
     { supported_reasoning_levels: [{ effort: 'future' }] },
     { supported_reasoning_levels: ['future'] },
     { reasoning_levels: ['future'] },
-  ])('clears only discovered efforts when a refresh reports unrecognized levels %j', fields => {
+  ])('keeps discovered efforts when a refresh reports unrecognized levels %j', fields => {
     const id = 'relay-model';
     const first = parseModelsListResponse({ data: [
       { id, reasoning_levels: ['low', 'high'], default_reasoning_level: 'high' },
@@ -800,10 +800,9 @@ describe('Sub2API Codex manifest reasoning', () => {
     expect(saved[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
     const refresh = parseModelsListResponse({ data: [{ id, ...fields }] })!;
     expect(refresh[0]).not.toHaveProperty('unrecognizedReasoningLevels');
-    expect(refresh[0].discoveredMetadata?.supportsReasoning).toBe(true);
+    expect(refresh[0].discoveredMetadata?.supportsReasoning).toBeUndefined();
     const updated = mergeDiscoveredRuntimeModels(saved, JSON.parse(JSON.stringify(refresh)));
-    expect(updated[0].discoveredMetadata?.efforts).toBeUndefined();
-    expect(updated[0].discoveredMetadata?.defaultEffort).toBeUndefined();
+    expect(updated[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
     expect(updated[0]).not.toHaveProperty('unrecognizedReasoningLevels');
     const restored = mergeDiscoveredRuntimeModels(updated, first);
     expect(restored[0].discoveredMetadata).toMatchObject({ efforts: ['low', 'high'], defaultEffort: 'high' });
@@ -843,9 +842,8 @@ describe('Sub2API Codex manifest reasoning', () => {
     const models = mergeDiscoveredRuntimeModels(previous, discovered);
     expect(models[0].discoveredMetadata?.supportsReasoning).toBe(false);
     expect(models[0].discoveredMetadata?.efforts).toBeUndefined();
-    expect(models[0].discoveredMetadata?.defaultEffort).toBeUndefined();
-    expect(models[1].discoveredMetadata).toMatchObject({ supportsReasoning: true, defaultEffort: 'low' });
-    expect(models[1].discoveredMetadata?.efforts).toBeUndefined();
+    expect(models[0].discoveredMetadata?.defaultEffort).toBe('medium');
+    expect(models[1].discoveredMetadata).toEqual({ efforts: ['medium'], defaultEffort: 'low' });
     expect(models[2].discoveredMetadata).toEqual(previous[2].discoveredMetadata);
     expect(models[3].discoveredMetadata?.efforts).toEqual(['high']);
   });
@@ -971,14 +969,30 @@ describe('string-array reasoning effort declarations', () => {
     expect(sub2api.discoveredMetadata).toEqual({});
   });
 
-  it('does not let lower-priority reasoning declarations override unknown supported_reasoning_levels or reasoningEfforts', () => {
-    const [supported] = parseModelsListResponse({ data: [{ id: 'x',
-      supported_reasoning_levels: ['future'], reasoningEfforts: [{ value: 'high' }], reasoning: false }] })!;
-    expect(supported.discoveredMetadata).toEqual({ supportsReasoning: true });
-    const [sub2api] = parseModelsListResponse({ data: [{ id: 'x',
-      reasoningEfforts: [{ value: 'future' }], reasoning: false }] })!;
-    expect(sub2api.discoveredMetadata).toEqual({});
+  it.each([
+    { fields: { supported_reasoning_levels: ['future'], reasoning: false }, efforts: [] },
+    { fields: { reasoningEfforts: ['future'], reasoning: false }, efforts: [] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: ['high'] }, efforts: ['high'] },
+    { fields: { supported_reasoning_levels: ['future'], reasoningEfforts: [{ value: 'high' }], reasoning: false }, efforts: ['high'] },
+  ])('preserves existing fallback after unknown levels $fields', ({ fields, efforts }) => {
+    const [model] = parseModelsListResponse({ data: [{ id: 'x', ...fields }] })!;
+    expect(model.discoveredMetadata).toEqual({ efforts });
   });
+
+  it.each([['none'], ['none', 'future']].map(levels => ({ levels })))(
+    'keeps Codex catalog and saved efforts for off-only reasoning_levels $levels', ({ levels }) => {
+      const id = 'gpt-6.3-astra';
+      const discovered = parseModelsListResponse({ data: [{ id, reasoning_levels: levels }] })!;
+      const build = (existing: ProviderRuntimeModelConfig[]) => buildUserProvider({
+        id: 'relay', name: 'Relay', runtimes: { codex: { baseUrl: 'https://relay.example/v1',
+          models: mergeDiscoveredRuntimeModels(existing, discovered),
+        } },
+      }, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex![0];
+      expect(build([])).toMatchObject({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' });
+      expect(build([{ id, name: id, discoveredMetadata: { efforts: ['high'], defaultEffort: 'high' } }]))
+        .toMatchObject({ efforts: ['high'], defaultEffort: 'high' });
+    },
+  );
 
   it('keeps a known defaultEffort and drops an unknown one alongside normalized levels', () => {
     const [model] = parseModelsListResponse({ data: [{ id: 'x',
