@@ -314,7 +314,6 @@ export class ToolLoopGuard {
     const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => {
       if (verdict.kind !== 'hard') return verdict;
       let invalidArgs = currentDetails;
-      // Only window-based verdicts can be triggered by a different call in the pattern.
       if (!invalidArgs && !verdict.final && (verdict.reason === 'pingpong' || verdict.reason === 'rotation')) {
         const start = Math.max(0, this.callWindow.length - verdict.count);
         for (let i = this.callWindow.length - 1; i >= start; i--) {
