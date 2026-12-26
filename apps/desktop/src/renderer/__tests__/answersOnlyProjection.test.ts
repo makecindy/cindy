@@ -559,3 +559,75 @@ describe('latest codex review findings', () => {
     expect(projectDensityStandard(machine, false)).toEqual([]);
   });
 });
+
+describe('seventh-round codex review findings', () => {
+  it('preserves personal turns across task-move continuations', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const moveInput = row('task-move-continue:task-1', 'user', {
+      isSyntheticTrigger: true,
+      content: '',
+    });
+    const movedAnswer = row('moved-answer', 'assistant', {
+      replyToClientId: 'task-move-continue:task-1',
+      turnCompleted: true,
+    });
+    const personal: RenderItem[] = [question, moveInput, movedAnswer];
+    expect(projectAnswersOnly(personal, false)).toEqual([question, movedAnswer]);
+    expect(projectDensityStandard(personal, false)).toEqual([question, movedAnswer]);
+    const machine: RenderItem[] = [internal, receipt, moveInput, movedAnswer];
+    expect(projectAnswersOnly(machine, false)).toEqual([]);
+    expect(projectDensityStandard(machine, false)).toEqual([]);
+  });
+
+  it('retains completed review reports in minimal density', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const reviewCard = row('review-1', 'assistant', {
+      systemCardType: 'review',
+      systemCardData: { status: 'completed', result: 'No findings.' },
+    });
+    const items: RenderItem[] = [question, reply, reviewCard];
+    expect(projectAnswersOnly(items, false)).toEqual([question, reply, reviewCard]);
+    expect(projectDensityStandard(items, false)).toEqual([question, reply, reviewCard]);
+  });
+
+  it('filters standard-density nav rail entries whose rows the density projection removes', async () => {
+    const { deriveNavRailEntries } = await import('../components/chat/messageNavRailModel');
+    const { filterStandardDensityNavRailEntries, projectDensityStandard } = await import(
+      '../components/chat/answersOnlyProjection'
+    );
+    const ownQuestion = row('own-q', 'user', { content: 'Own question' });
+    const ownerIm = row('owner-im', 'user', {
+      content: 'Owner IM',
+      hookSource: { im: 'feishu', origin: { sender: { isOwner: true } } },
+    });
+    const guestIm = row('guest-im', 'user', {
+      content: 'Guest IM',
+      hookSource: { im: 'feishu', origin: { sender: { isOwner: false } } },
+    });
+    const pluginQuestion = row('plugin-q', 'user', {
+      content: 'Plugin question',
+      sourcePlugin: { pluginId: 'plugin-1', name: 'Plugin' },
+    });
+    const answered = row('ask-1', 'ask_user', {
+      askUserStatus: 'answered',
+      askUserRequestId: 'req-1',
+      askUserQuestions: [{ id: 'q', question: 'Which?' }],
+      askUserAnswers: { q: 'a' },
+    });
+    const messages = [ownQuestion.message, ownerIm.message, guestIm.message, pluginQuestion.message, answered.message];
+    const items = messages.map((message) => ({ type: 'message' as const, key: message.clientId, message }));
+    const entries = deriveNavRailEntries(messages);
+    expect(entries.map((entry) => entry.id)).toEqual(['own-q', 'owner-im', 'guest-im', 'plugin-q', 'ask-1']);
+    const projected = projectDensityStandard(items, false);
+    const renderedClientIds = new Set(collectClientIds(projected));
+    const loadedEntryIds = new Set(entries.map((entry) => entry.id));
+    expect(
+      filterStandardDensityNavRailEntries(entries, loadedEntryIds, renderedClientIds).map((entry) => entry.id),
+    ).toEqual(['own-q', 'owner-im', 'ask-1']);
+    expect(
+      filterStandardDensityNavRailEntries(entries, new Set(), new Set()).map((entry) => entry.id),
+    ).toEqual(['own-q', 'owner-im', 'guest-im', 'plugin-q', 'ask-1'].filter((id) =>
+      id === 'own-q' || id === 'owner-im' || id === 'ask-1'),
+    );
+  });
+});

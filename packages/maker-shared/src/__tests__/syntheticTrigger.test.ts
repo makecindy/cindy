@@ -43,6 +43,16 @@ describe('synthetic trigger detection', () => {
     expect(isContinuationMessage({ role: 'user', content: '', isContinuationTrigger: true })).toBe(true);
     expect(isContinuationMessage({ role: 'user', agentMeta: { autoResume: true } })).toBe(true);
     expect(isContinuationMessage({ role: 'user', systemCardType: 'auto-resume' })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'user',
+      clientId: 'task-move-continue:task-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}This task was just moved from "Laptop" to this computer ("Studio"), and continues here.`,
+    })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'assistant',
+      clientId: 'task-move-continue:task-1',
+      content: '',
+    })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: `${UI_ACTION_TRIGGER_PREFIX} regenerate` })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: null })).toBe(false);
   });

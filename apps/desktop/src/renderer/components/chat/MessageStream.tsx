@@ -4,7 +4,7 @@ import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
-import { projectAnswersOnly, projectDensityTimeline } from './answersOnlyProjection';
+import { collectDensityVisibleClientIds, filterStandardDensityNavRailEntries, projectAnswersOnly, projectDensityTimeline } from './answersOnlyProjection';
 import { useDisplayDensity } from './useAnswersOnly';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -7186,10 +7186,23 @@ export function MessageStream({
     );
   }, [sessionId, scheduleNavIndexRefresh]);
 
-  const navRailEntries = useMemo(
-    () => mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory),
-    [indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory],
+  const renderedNavTargetIds = useMemo(
+    () => collectDensityVisibleClientIds(allRenderItems),
+    [allRenderItems],
   );
+  const navRailEntries = useMemo(() => {
+    const merged = mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory);
+    return displayDensity === 'standard'
+      ? filterStandardDensityNavRailEntries(merged, loadedNavEntryIds, renderedNavTargetIds)
+      : merged;
+  }, [
+    indexedNavRailEntries,
+    loadedNavRailEntries,
+    hasUnloadedHistory,
+    displayDensity,
+    loadedNavEntryIds,
+    renderedNavTargetIds,
+  ]);
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 

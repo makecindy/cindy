@@ -7,6 +7,7 @@ import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { liftRepliesFromWorkGroup } from '@/features/bots/botConversationPresentation';
 import type { ChatMessage } from '@/lib/makerChatStore';
+import type { NavRailEntry, NavRailEntrySender } from '../../../shared/messageNavIndex';
 import {
   isCompletedAssistantMessage,
   type MessageRenderItem,
@@ -23,6 +24,7 @@ const MINIMAL_ALLOWED_SYSTEM_CARDS = new Set<NonNullable<ChatMessage['systemCard
   'status',
   'compact',
   'cmd',
+  'review',
 ]);
 
 function isPersonalInput(message: ChatMessage): boolean {
@@ -35,6 +37,7 @@ function isPersonalInput(message: ChatMessage): boolean {
 }
 
 const MCP_APP_MESSAGE_CLIENT_ID_PREFIX = 'mcp-app-message:';
+const TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX = 'task-move-continue:';
 
 function isMcpAppSubmission(message: ChatMessage): boolean {
   return message.clientId.startsWith(MCP_APP_MESSAGE_CLIENT_ID_PREFIX)
@@ -44,6 +47,7 @@ function isMcpAppSubmission(message: ChatMessage): boolean {
 function isTurnContinuation(message: ChatMessage): boolean {
   return message.isContinuationTrigger === true
     || message.clientId.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX)
+    || message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX)
     || message.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX)
     || isRemoteExecBackgroundWakeupClientId(message.clientId)
     || isAnsweredAsyncQuestionClientId(message.clientId)
@@ -271,6 +275,38 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
   }
   void isSessionStreaming;
   return result;
+}
+
+function isStandardDensityPersonalNavSender(sender: NavRailEntrySender): boolean {
+  if (sender.automationOrigin || sender.sourcePlugin) return false;
+  if (sender.hookSource?.origin?.sender?.isOwner === false) return false;
+  return true;
+}
+
+export function filterStandardDensityNavRailEntries(
+  entries: readonly NavRailEntry[],
+  loadedEntryIds: ReadonlySet<string>,
+  renderedClientIds: ReadonlySet<string>,
+): NavRailEntry[] {
+  return entries.filter((entry) =>
+    loadedEntryIds.has(entry.id)
+      ? renderedClientIds.has(entry.id)
+      : isStandardDensityPersonalNavSender(entry.sender),
+  );
+}
+
+export function collectDensityVisibleClientIds(items: readonly RenderItem[]): Set<string> {
+  const ids = new Set<string>();
+  const visit = (item: RenderItem): void => {
+    if (item.type === 'message') {
+      ids.add(item.message.clientId);
+      for (const id of item.collapsedClientIds ?? []) ids.add(id);
+    } else if (item.type === 'work_group') {
+      item.children.forEach(visit);
+    }
+  };
+  for (const item of items) visit(item);
+  return ids;
 }
 
 export function projectDensityTimeline(
