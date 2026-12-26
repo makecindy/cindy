@@ -2,6 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { companionFrames } from '../animated-avatar/companionFrame';
 import {
   acquireCompanionPortraitHub,
   companionPortraitHubKey,
@@ -372,6 +373,69 @@ function mockDisplay() {
     },
   };
 }
+
+it('runs due portrait ticks without starting a fresh display sequence after each sleep', () => {
+  const display = mockDisplay();
+  const ticks: number[] = [];
+  function tick(now: number) {
+    ticks.push(now);
+    if (ticks.length < 4) companionFrames.requestAt(tick, now + 50);
+  }
+  companionFrames.requestAt(tick, 0);
+  expect(display.advanceTo(0)).toBe(1);
+  const wakes = [50, 100, 150].map((now) => display.advanceTo(now));
+  expect(ticks).toEqual([0, 50, 100, 150]);
+  expect(wakes).toEqual([0, 0, 0]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps WebGL on the display frame when a portrait shares its deadline', () => {
+  const display = mockDisplay();
+  const paint = vi.fn();
+  const portrait = vi.fn();
+  companionFrames.request(paint, 0, true);
+  companionFrames.requestAt(portrait, 50);
+  vi.advanceTimersByTime(50);
+  expect(portrait).toHaveBeenCalledExactlyOnceWith(50);
+  expect(paint).not.toHaveBeenCalled();
+  expect(display.advanceTo(60)).toBe(1);
+  expect(paint).toHaveBeenCalledExactlyOnceWith(60);
+  expect(portrait).toHaveBeenCalledTimes(1);
+});
+
+it('waits for a display frame when the document is hidden at the deadline', () => {
+  const display = mockDisplay();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  const draw = vi.fn();
+  companionFrames.requestAt(draw, 50);
+  vi.advanceTimersByTime(50);
+  expect(draw).not.toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  expect(display.advanceTo(60)).toBe(1);
+  expect(draw).toHaveBeenCalledExactlyOnceWith(60);
+});
+
+it('keeps later deadlines asleep and defers reentrant immediate work to a display frame', () => {
+  const display = mockDisplay();
+  const calls: string[] = [];
+  const later = companionFrames.requestAt(() => calls.push('later'), 100);
+  companionFrames.requestAt(() => {
+    calls.push('due');
+    companionFrames.request(() => calls.push('next'));
+  }, 50);
+  vi.advanceTimersByTime(49);
+  expect(calls).toEqual([]);
+  vi.advanceTimersByTime(1);
+  const atDeadline = [...calls];
+  const wakes = display.advanceTo(55);
+  display.advanceTo(60);
+  companionFrames.cancel(later);
+  expect(calls).toEqual(['due', 'next']);
+  expect(wakes).toBe(1);
+  expect(atDeadline).toEqual(['due']);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(display.advanceTo(100)).toBe(0);
+});
 
 it.each([60, 90, 120, 144])('keeps portrait speed and drawing cost stable at %i Hz', async (hz) => {
   const sdk = await loadCompanionPortraitSdk();
