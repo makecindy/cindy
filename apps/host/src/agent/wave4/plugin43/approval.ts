@@ -177,7 +177,7 @@ export function createPluginApprovalRuntime(ports: Ports) {
       projectionOnly = false;
       return true;
     });
-    const granted = approved(ghost) || await pluginTaskApprovalGate(manager).request(`${capability}:${id}`, pluginTaskApprovalIdentity(owner, ghost.approval), true, async () => {
+    const attempt = async () => {
       if (capability !== 'ui') return ensurePluginTaskApproval(id, {
         getGhost: () => ghost, isCurrent: () => { write(); return true; },
         confirm: facts => review({ purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts }),
@@ -193,7 +193,21 @@ export function createPluginApprovalRuntime(ports: Ports) {
           previousVersion: manifest.version, added, removed: [], unchangedCount: 0, builtinOauthClientChanged: false },
       });
       return accepted || declined ? settle(accepted) : false;
-    });
+    };
+    let granted = approved(ghost);
+    if (!granted) {
+      let failure: { error: unknown } | undefined;
+      await pluginTaskApprovalGate(manager).request(`${capability}:${id}`, pluginTaskApprovalIdentity(owner, ghost.approval), true, async () => {
+        try {
+          granted = await attempt();
+        } catch (error) {
+          failure = { error };
+        }
+        // The gate remembers false. Only an explicit decline should suppress first use.
+        return !declined;
+      });
+      if (failure) throw failure.error;
+    }
     verify();
     if (projectionOnly !== undefined) ports.broadcast({ ...owner }, id, projectionOnly);
     verify();
