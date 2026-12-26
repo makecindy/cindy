@@ -2491,6 +2491,46 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('publishes a saved GIF buddy avatar to the cloud actor profile', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { readFile: readMedia } = await import('../../../cindy-media/blobStore.desktop');
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar-publish.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      const profile = await readCompanionActorProfile('bot-1');
+      const name = profile.profile.displayName;
+      const actor = { id: 'cloud-actor', name, avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const { api, calls } = fakeApi(() => ({}));
+      const uploaded: Array<{ mimeType: string; byteLength: number }> = [];
+      await publishCompanionActorProfile({
+        actor,
+        ...profile,
+        api,
+        assertCurrent() {},
+        readAvatar: readMedia,
+        async uploadAvatar(media) {
+          uploaded.push({ mimeType: media.mimeType, byteLength: media.buffer.byteLength });
+          return 'https://cdn.example/companion.gif';
+        },
+      });
+      expect(uploaded).toEqual([{ mimeType: 'image/gif', byteLength: gif.byteLength }]);
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name, avatar: 'https://cdn.example/companion.gif', avatarSource: expect.any(String) },
+        actorId: undefined,
+      });
+      expect(actor).toMatchObject({ name, avatar: 'https://cdn.example/companion.gif' });
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });

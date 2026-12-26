@@ -1331,7 +1331,11 @@ function PdfPreviewPage({
     const abort = new AbortController();
     let completed = false;
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => abort.signal.aborted })
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      latest: !model,
+      isCancelled: () => abort.signal.aborted,
+    })
       .then(async (url) => {
         if (abort.signal.aborted) return;
         if (!model) return { uri: url, release() {} };

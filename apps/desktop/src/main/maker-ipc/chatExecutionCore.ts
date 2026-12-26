@@ -17,6 +17,7 @@ import {
   type GroupBotSettingsEntry,
 } from '../../shared/groupBotSettings.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
+import { isAcpToolFreeTurnUnsupportedError } from '../../shared/inputError.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, type DeliverToCanonical } from '../companion-cloud/directRoom.js';
@@ -211,13 +212,16 @@ export interface ChatExecutionRun {
   mentionable?: { members: BotGroupMentionMember[]; teammateIds: ReadonlySet<string> };
   assistant?: true;
   unsupportedStartEffort?: 'assistant' | { roomId: string; botId: string; sourceMessageId: string; groupOverride: boolean };
-  threadRootId?: string;
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
+  noticeThreadRootId?: string;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
 }
 class ReadOnlyEngineUnsupportedError extends Error {
   constructor(readonly threadRootId: string | undefined) { super('READ_ONLY_ENGINE_UNSUPPORTED'); }
+}
+class ChatOnlyEngineUnsupportedError extends Error {
+  constructor(readonly threadRootId: string | undefined) { super('CHAT_ONLY_ENGINE_UNSUPPORTED'); }
 }
 const TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const LANE_SWEEP_MS = 10_000;
@@ -1239,7 +1243,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           }
         }
         const threadRootId = run.plan || digest ? undefined : effectiveThreadRootId(s.room, execution, source) ?? undefined;
-        run.threadRootId = threadRootId;
+        run.noticeThreadRootId = threadRootId;
         const member = s.members.find(candidate => candidate.id === execution.bot_id);
         const participant = member?.name || bot.displayName;
         const purpose = digest ? t('bots.groupChat.mask.digestLabel')
@@ -1678,6 +1682,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           run.lifecycle.markDispatched();
         } });
       if (!dispatched.ok) {
+        if (isAcpToolFreeTurnUnsupportedError(dispatched.message)) throw new ChatOnlyEngineUnsupportedError(run.noticeThreadRootId);
         throw Object.assign(new Error(dispatched.message || dispatched.errorCode || 'DISPATCH_FAILED'), {
           code: dispatched.errorCode,
         });
@@ -1687,13 +1692,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
-      if (error instanceof ReadOnlyEngineUnsupportedError || isReadOnlyEngineUnsupportedError(error)) {
-        await postCapabilityNotice(
-          run,
-          'READ_ONLY_ENGINE_UNSUPPORTED',
-          error instanceof ReadOnlyEngineUnsupportedError ? error.threadRootId : run.threadRootId,
-        );
-        if (!run.plan) {
+      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError || isReadOnlyEngineUnsupportedError(error)) {
+        const noticeCode: BotGroupCapabilityNoticeCode = error instanceof ChatOnlyEngineUnsupportedError
+          ? 'CHAT_ONLY_ENGINE_UNSUPPORTED'
+          : 'READ_ONLY_ENGINE_UNSUPPORTED';
+        const threadRootId = error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError
+          ? error.threadRootId
+          : run.noticeThreadRootId;
+        await postCapabilityNotice(run, noticeCode, threadRootId);
+        if (!run.plan && !run.execution.mask_owner_id) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
         }
@@ -1973,14 +1980,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
-    if (!run.settlement && terminal.outcome === 'error' && terminal.readOnlyEngineUnsupported) {
-      await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', run.threadRootId);
-      if (!run.plan) {
-        await settleExecution(run, { ...terminal, outcome: 'done', resultText: 'NO_REPLY' }, terminal.undispatched);
+    if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
+    const capabilityNotice = terminal.capabilityNotice
+      ?? (terminal.readOnlyEngineUnsupported ? 'READ_ONLY_ENGINE_UNSUPPORTED' : undefined);
+    if (!run.settlement && terminal.outcome === 'error' && capabilityNotice) {
+      const notice = postCapabilityNotice(run, capabilityNotice, run.noticeThreadRootId);
+      if (!run.plan && !run.execution.mask_owner_id) {
+        const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+        await Promise.all([notice, settlement]);
         return true;
       }
+      const settlement = settleExecution(run, terminal, terminal.undispatched);
+      await Promise.all([notice, settlement]);
+      return true;
     }
-    if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
   }
@@ -2048,6 +2061,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     renewLeases,
     syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
+    hasTaskReturnAuthorization: taskCards.hasTaskReturnAuthorization,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {

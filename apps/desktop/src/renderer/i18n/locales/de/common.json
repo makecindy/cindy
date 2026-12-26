@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Ungültige Eingabe. Überprüfe sie und versuch es erneut.",
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
     "PROVIDER_GROUP_CHANGED": "Die Computergruppe wurde an anderer Stelle geändert, daher wurde diese Aktion nicht angewendet. Überprüfe die aktuellen Einstellungen und versuch es erneut.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt: Cindy kann nicht überprüfen, wie viel Kontext diese Aufgabe nutzt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt. Cindy kann die bisherige Kontextnutzung nicht ermitteln und daher nicht prüfen, ob der Kontext in das Zielmodell passt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des aktuellen Modells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Öffne bei einem benutzerdefinierten Modell auf dem Computer, auf dem die Verbindung eingerichtet ist, „Einstellungen → Anbieter“, wähle die Verbindung aus und trage beim Modell unter „Erweiterte Einstellungen“ als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut. Falls sich der Wert nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modell nicht gewechselt: Diese Remote-Aufgabe kann ihren Kontext nicht sicher für das kleinere Fenster vorbereiten. Behalte das aktuelle Modell bei oder wähle das Zielmodell in einer neuen Aufgabe.",
@@ -2797,7 +2797,18 @@
         "importWriteError": "Das Design konnte nicht gespeichert werden. Prüfe Speicherplatz und Berechtigungen.",
         "importInternalError": "Die Datei konnte nicht gelesen oder verarbeitet werden. Wähle sie erneut aus.",
         "openDirFailed": "Ordner konnte nicht geöffnet werden: {{error}}",
-        "refreshed": "Lokale Designs aktualisiert"
+        "refreshed": "Lokale Designs aktualisiert",
+        "installed": "Importierte Themes",
+        "installedNote": "Entferne Themes einzeln. Andere Themes desselben Pakets bleiben verfügbar; Paketdateien werden erst gelöscht, wenn kein Theme mehr aus dem Paket übrig ist.",
+        "remove": "{{name}} ({{type}}) entfernen",
+        "removeConfirm": "{{name}} ({{type}}) entfernen?",
+        "removeDetail": "Nur dieses Theme wird entfernt. Andere Themes desselben Pakets bleiben verfügbar; die Paketdateien werden gelöscht, sobald keine Themes daraus mehr übrig sind.",
+        "removeConfirmAction": "Theme entfernen",
+        "removeSuccess": "{{name}} ({{type}}) entfernt",
+        "removeFailed": "{{name}} ({{type}}) konnte nicht entfernt werden. Prüfe die Berechtigungen des Theme-Ordners und versuche es erneut.",
+        "removeNotFound": "{{name}} ({{type}}) ist nicht mehr installiert. Die Liste wurde aktualisiert.",
+        "removeBusy": "Eine andere Theme-Änderung läuft gerade. Versuche es gleich noch einmal.",
+        "removeInvalid": "Dieses Theme kann hier nicht entfernt werden."
       },
       "font": {
         "reset": "Auf Standard zurücksetzen",
@@ -6035,6 +6046,10 @@
         "reset": "Standard wiederherstellen",
         "unavailable": "Das ausgewählte Verzeichnis ist nicht verfügbar. Für neue Unterhaltungen wird vorübergehend ein von Cindy verwaltetes Verzeichnis verwendet."
       },
+      "syncDesktopReplies": {
+        "title": "Desktop-Antworten mit WeChat synchronisieren",
+        "hint": "Wenn aktiviert, werden abschließende Antworten auf Desktop-Runden in einer gebundenen persönlichen WeChat-Unterhaltung zusätzlich an den zugehörigen WeChat-Kontakt gesendet. Fortschritt, Tool-Aufrufe und Fehler werden nicht synchronisiert."
+      },
       "unbind": {
         "title": "Verknüpfung mit persönlichem WeChat aufheben?",
         "description": "Beim Aufheben der Verknüpfung wird die Nachrichtenübermittlung gestoppt, lokale WeChat-Anmeldeinformationen werden entfernt und nicht abgeschlossene Aufgaben gelöscht. Vorhandene Cindy-Aufgaben, der Verlauf und gespeicherte Anhänge bleiben erhalten.",
@@ -6048,7 +6063,8 @@
         "unbindFailed": "Die Verknüpfung konnte nicht aufgehoben werden. Versuche es später erneut.",
         "workingDirSaved": "Arbeitsverzeichnis für neue WeChat-Unterhaltungen aktualisiert",
         "workingDirReset": "Neue WeChat-Unterhaltungen verwenden jetzt das Standardverzeichnis",
-        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus."
+        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus.",
+        "syncDesktopRepliesFailed": "Die Synchronisierung der Desktop-Antworten konnte nicht aktualisiert werden. Versuche es erneut."
       },
       "companion": {
         "assigned": "Antworten kommen vom verknüpften Freund",
@@ -6582,6 +6598,27 @@
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
+        },
+        "history": {
+          "title": "Letzte Durchläufe",
+          "empty": "Noch keine Durchläufe",
+          "period": "Beginn: {{start}}, Ende: {{end}}",
+          "triggers": {
+            "manual": "Manuell",
+            "scheduled": "Geplant"
+          },
+          "outcomes": {
+            "idle": "Keine Änderungen nötig",
+            "updated": "Aktualisiert",
+            "error": "Fehlgeschlagen"
+          },
+          "reasons": {
+            "usageLimited": "Das Nutzungslimit des Modells ist erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
+            "timeout": "Der Durchlauf dauerte zu lange und wurde beendet. Versuche es später erneut.",
+            "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
+            "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
+            "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          }
         }
       }
     },
@@ -7251,7 +7288,7 @@
         "description": "Agents erlauben, ein verbundenes Android-Gerät über ADB zu untersuchen und zu bedienen",
         "toggleAria": "Android-Automatisierung umschalten",
         "refresh": "Erneut prüfen",
-        "toggleHint": "Gilt systemweit nur für neue Agent-Sitzungen.",
+        "toggleHint": "Gilt für diesen gesamten Computer. Neue Agent-Sitzungen verwenden die aktuelle Einstellung, und unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde.",
         "status": {
           "checking": "ADB-Status wird geprüft…",
           "disabled": "Die Android-Automatisierung ist deaktiviert. Aktiviere sie, um ADB und Geräte zu erkennen.",
@@ -7389,7 +7426,7 @@
           "windowsHint": "Windows benötigt keine zusätzlichen Systemberechtigungen. Lass die Ziel-App auf dem aktiven Desktop sichtbar, während der Agent arbeitet.",
           "linuxHint": "Linux verwendet keine macOS-TCC-Berechtigungen. Stelle sicher, dass die aktuelle Desktop-Sitzung das Untersuchen von Fenstern und die Automatisierung von Eingaben erlaubt."
         },
-        "toggleHint": "Dieser Schalter gilt nur für danach gestartete Agent-Sitzungen. Eine bereits laufende Sitzung ist davon nicht betroffen.",
+        "toggleHint": "Neue Agent-Sitzungen verwenden die aktuelle Einstellung; unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde. Sitzungen ohne automatische Aktualisierung brauchen eine neue Sitzung.",
         "noProjectHint": "Öffne die Einstellungen aus einer Projektaufgabe, um die direkte Computersteuerung für dieses Projekt umzuschalten.",
         "update": {
           "available": "Neue Version v{{version}} verfügbar. Nach dem Update musst du möglicherweise die Systemberechtigungen erneut erteilen.",
@@ -10726,7 +10763,6 @@
         "debugTitle": "Cindy-Debug-Identität bestätigen",
         "debugDescription": "Nach der Installation hängt diese Entwicklungskopie an Anfragen an die unten aufgeführten Domains ein Debug-Token an, das mit deiner aktuellen persönlichen Identität ausgestellt wird. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast. Ohne Bestätigung wird das Plugin trotzdem installiert, nur ohne Debug-Identität.",
         "debugHostsLabel": "Domains, die das Debug-Token erhalten",
-        "typedIdLabel": "Zur Bestätigung die Plugin-ID <strong>{{id}}</strong> eingeben",
         "confirm": "Installieren und Tests erlauben",
         "cancel": "Abbrechen",
         "debugConfirm": "Installieren und Debug-Identität verwenden",
@@ -14458,6 +14494,7 @@
       "doneCount_one": "{{count}} erledigt",
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
+      "silentTasks": "Stille Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
@@ -15180,7 +15217,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell kann nicht ohne Tools antworten. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen oder die Berechtigungen für Gruppenmitglieder ändern."
         }
       },
       "settings": {
@@ -19815,6 +19853,8 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "currentModelLabel": "Aktuelles Modell: {{model}}",
+      "targetModelLabel": "Zielmodell: {{model}}",
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen. Wenn der Wechsel weiterhin fehlschlägt, öffne die Einstellungen der Freunde und wähle „Freund neu starten“, um den Kontext neu aufzubauen (Gesprächsverlauf und ausstehende Nachrichten bleiben erhalten, die fehlgeschlagene ausstehende Modellauswahl wird entfernt); wähle danach ein verfügbares Modell oder eines mit kleinerem Kontextfenster und sende erneut.",
       "companionRequestTooLarge": "Diese Freund-Unterhaltung hat das lokale Proxy-Größenlimit überschritten. Komprimiere oder baue sie neu auf, um Textfortschritt und Warteschlange zu behalten.",
@@ -20663,6 +20703,11 @@
       "openInCurrentWindow": "Im aktuellen Fenster öffnen",
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
+    },
+    "draftFrame": {
+      "defaultTitle": "Entwurf",
+      "copy": "Kopieren",
+      "copied": "Kopiert"
     },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
@@ -25567,6 +25612,8 @@
         "saveChanges": "Änderungen speichern",
         "saving": "Wird gespeichert…",
         "saved": "Gespeichert",
+        "openSession": "Zur Aufgabe",
+        "openSessionAria": "Zur Aufgabe von {{name}}",
         "saveAndContinue": "Speichern und fortfahren",
         "editingMember": "{{name}} wird bearbeitet",
         "remainingChanges": "Einige Änderungen wurden gespeichert. Versuche es mit den übrigen erneut.",
@@ -28149,6 +28196,7 @@
       "SETUP_TRANSFER_BUSY": "Der andere Computer bearbeitet gerade eine andere Anfrage. Versuche es gleich noch einmal",
       "SETUP_TRANSFER_INVALID": "Die Antwort des anderen Computers konnte nicht gelesen werden",
       "SETUP_SOURCE_OUTDATED": "Aktualisiere Cindy auf dem anderen Computer, um dies zu kopieren",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Dieser Computer konnte keine Verbindung herstellen. Prüfe die Verbindung dieses Computers und versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Der andere Computer antwortet nicht",
       "SSH_AUTHORIZE_FAILED": "Der andere Computer konnte den neuen Schlüssel nicht zu diesem Server hinzufügen",
       "SSH_KEYGEN_FAILED": "Dieser Computer konnte keinen SSH-Schlüssel erstellen (ssh-keygen wird benötigt)",
