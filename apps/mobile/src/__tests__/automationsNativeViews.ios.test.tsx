@@ -683,6 +683,136 @@ describe('iOS native automations views', () => {
     }
   });
 
+  it('clears an explicit model route when switching to follow task in the native iOS form', async () => {
+    vi.useFakeTimers();
+    try {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const configured = {
+        id: 'sched-ios-model',
+        name: 'Bound model check',
+        prompt: 'Check status',
+        kind: 'cron',
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        targetSessionId: 'sess-1',
+        modelAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        effort: 'high',
+        fastMode: true,
+        modelAgentDeviceId: '',
+        workspaceKind: 'dialogue',
+        status: 'active',
+      } as RemoteSchedule;
+      await act(async () => {
+        root.render(
+          <AutomationFormSheet
+            visible
+            mode="edit"
+            initialDeviceId="mac-1"
+            initialSchedule={configured}
+            targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+            onSubmit={onSubmit}
+            onClose={vi.fn()}
+          />,
+        );
+      });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      await act(async () => h.props.get('automations.form.model').onPress());
+      await act(async () => vi.advanceTimersByTime(260));
+      await act(async () => {
+        const sheet = h.props.get('automations.form.modelSheet');
+        sheet.onChange({
+          model: '',
+          providerId: '',
+          effort: '',
+          fastMode: false,
+          modelGroup: null,
+          modelAgentKind: undefined,
+          modelAgentDeviceId: '',
+        });
+        sheet.onClose();
+      });
+      await act(async () => vi.advanceTimersByTime(350));
+      await act(async () => {
+        h.props.get('automations.form.submit').onPress();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+      expect(wire).toMatchObject({
+        targetSessionId: 'sess-1',
+        modelAgentKind: null,
+        model: null,
+        providerId: null,
+        effort: null,
+        modelAgentDeviceId: null,
+        fastMode: false,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a script automation model route when renaming in the native iOS form', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const configured = {
+      id: 'sched-ios-script',
+      name: 'Dispatch',
+      prompt: '',
+      executionMode: 'script',
+      scriptConfig: { command: 'echo ok', capabilities: [] },
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'UTC',
+      recurring: true,
+      agentKind: 'codex',
+      modelAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      modelGroup: 'group-worker',
+      workspaceKind: 'project',
+      workingDir: '/repo/example',
+      status: 'active',
+    } as RemoteSchedule;
+    await act(async () => {
+      root.render(
+        <AutomationFormSheet
+          visible
+          mode="edit"
+          initialDeviceId="mac-1"
+          initialSchedule={configured}
+          targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => {
+      const nameField = h.props.get('automations.form.name');
+      nameField.text.set('Renamed dispatch');
+      nameField.onTextChange('Renamed dispatch');
+    });
+    await act(async () => {
+      h.props.get('automations.form.submit').onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const wire = JSON.parse(JSON.stringify(onSubmit.mock.calls[0]![1]));
+    expect(wire).toMatchObject({ name: 'Renamed dispatch' });
+    expect(wire).not.toHaveProperty('modelGroup');
+    for (const key of ['model', 'providerId', 'modelAgentKind', 'effort', 'fastMode', 'modelAgentDeviceId']) {
+      expect(wire).not.toHaveProperty(key);
+    }
+  });
+
   describe('form computer selection', () => {
     const mac = { deviceId: 'mac-1', deviceName: 'MacBook', online: true };
     const pc = { deviceId: 'pc-2', deviceName: 'Office PC', online: true };

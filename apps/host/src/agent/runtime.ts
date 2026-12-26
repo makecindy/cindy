@@ -1,11 +1,12 @@
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
-import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { ensureLocalTurnCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
 import { claudeSubagentUsageBridge } from '../../../desktop/src/main/maker-host/claude-subagent-usage-bridge.js';
 import { createHostClaudeSubagentModelAccess } from './subagent-model-access.js';
+import { retireHostCodexAccountUsage } from './codexAccountUsageCore.js';
 import { createHostCodexAuthTokenReader } from './codex-token-reader.js';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
 
@@ -148,6 +149,7 @@ export interface HostAgentGraphOptions {
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
   onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
+  hasQueuedWorkerUserInput?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
   ensureProviderCatalog?: () => Promise<unknown>;
@@ -544,9 +546,7 @@ export function createHostMakerLifecycleHooks(
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async (session, signal, start) => {
       if (checkSshDispatch(session.id, session)) return;
-      if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-        await ensureBackgroundCheckoutReady(session.id, signal);
-      }
+      await ensureLocalTurnCheckoutReady(session, signal);
       await applyProjectDirectoriesForTurn(session, start);
     },
     assertUserInputSupported: (session, message) => {
@@ -630,6 +630,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const autoReview = createHostAutoReview({
     userDataDir: options.userDataDir, getMaker: () => maker, gateway: options.gateway,
     reportGatewayKeyRejected: options.reportGatewayKeyRejected, providerConfig: config,
+    hasQueuedWorkerUserInput: options.hasQueuedWorkerUserInput,
     bridge: () => options.codexRuntime?.subscriptions.bridge ?? null,
     expandRouteRef: options.expandRouteRef,
     ...(options.auxiliary ? { auxiliary: options.auxiliary } : {}),
@@ -969,10 +970,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ...(codex ? { codex } : {}),
     ...(pi ? { pi } : {}),
   };
-  options.providerConfig.codexAccounts.setCodexAccountRetirement(async id => {
+  options.providerConfig.codexAccounts.setCodexAccountRetirement(id => retireHostCodexAccountUsage(id, async () => {
     if (id === 'openai') await codex?.disposeLocalHostForCredentialChange('Host OpenAI credentials changed');
     else await codex?.disposeAccountHosts(id);
-  });
+  }));
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),
   );

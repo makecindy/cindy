@@ -178,6 +178,51 @@ describe('provider party usage store', () => {
     expect(store.history('anthropic').self.days[0]?.day).toBe('2026-10-11');
   });
 
+  it('with a transaction check it writes only on flush, checks right before the replace and keeps a refused write pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const file = path.join(dir, 'checked.json');
+      const seen: boolean[] = [];
+      let revokeAtReplace = false;
+      const store = createProviderPartyUsageStore(file, {
+        transactionCheck: () => {
+          const staged = fs.readdirSync(dir).some((name) => name.endsWith('.tmp'));
+          seen.push(staged);
+          if (staged && revokeAtReplace) throw new Error('write revoked');
+        },
+      });
+      const usage = (input: number) => ({ kind: 'pi', providerId: 'anthropic', memberKey: 'local', samples: [sample('m', input, 1)] });
+      store.record({ kind: 'local' }, usage(1));
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fs.existsSync(file)).toBe(false);
+      await store.flush();
+      expect(seen).toEqual([false, false, true]);
+      const saved = fs.readFileSync(file, 'utf8');
+      await store.flush();
+      expect(seen).toHaveLength(3);
+      store.record({ kind: 'local' }, usage(2));
+      revokeAtReplace = true;
+      await expect(store.flush()).rejects.toThrow('write revoked');
+      expect(fs.readFileSync(file, 'utf8')).toBe(saved);
+      expect(fs.readdirSync(dir).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+      revokeAtReplace = false;
+      await store.flush();
+      expect(createProviderPartyUsageStore(file).query('anthropic', 'all').local?.models[0]?.inputTokens).toBe(3);
+      fs.rmSync(file);
+      fs.mkdirSync(path.join(file, 'blocker'), { recursive: true });
+      store.record({ kind: 'local' }, usage(4));
+      await expect(store.flush()).rejects.toThrow();
+      const plain = createProviderPartyUsageStore(path.join(dir, 'plain.json'));
+      plain.record({ kind: 'local' }, usage(1));
+      expect(vi.getTimerCount()).toBe(1);
+      await plain.flush();
+      expect(fs.existsSync(path.join(dir, 'plain.json'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps one ledger per account', async () => {
     owner.dir = path.join(dir, 'owner-a');
     currentProviderPartyUsageStore().record({ kind: 'local' }, { kind: 'pi', providerId: 'anthropic', memberKey: 'local', samples: [sample('m', 1, 1)] });

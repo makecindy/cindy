@@ -357,6 +357,60 @@ describe('home AI rename', () => {
       .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
     expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
   });
+  it('uses the final title passed by the rename modal before the draft rerenders', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, title: 'Final title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    act(() => actions.confirmRenameSession('  Final title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Final title' }]]]);
+  });
+  it('ignores a stale rename confirmation after close and after another task opens', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'Changed' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    const staleConfirm = actions.confirmRenameSession;
+    await act(async () => {
+      actions.closeRenameSession();
+      staleConfirm('  Old pane immediate  ');
+    });
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    const other = { ...row, id: 'task-b', title: 'Task B' };
+    choose('rename', other);
+    expect(actions.renameSessionTarget?.id).toBe('task-b');
+    await act(async () => staleConfirm('  Old pane late  '));
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta')).toHaveLength(0);
+    act(() => actions.confirmRenameSession('  Valid B title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task-b', { title: 'Valid B title' }]]]);
+  });
+  it('confirms one rename when the same batch confirms twice', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel, args) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, id: (args as [string])[0], title: 'First title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    act(() => {
+      actions.confirmRenameSession('  First title  ');
+      actions.confirmRenameSession('  Second title  ');
+    });
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'First title' }]]]);
+  });
   it('keeps an offline task manually editable without offering a host generation', () => {
     mocks.online = false;
     mount();

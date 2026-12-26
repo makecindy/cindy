@@ -49,10 +49,33 @@ export function hasSavedPiInterruptedReply(
   messages: readonly ChatMessage[],
   error: ChatMessage | undefined,
 ): boolean {
-  if (!error?.id || error.role !== 'error' || error.persistedAgentKind !== 'pi' || !error.replyToClientId) return false;
+  if (!error?.id || error.role !== 'error' || error.persistedAgentKind !== 'pi') return false;
   const interrupted = error.errorReason === UPSTREAM_STREAM_INTERRUPTED_REASON
     || (!error.errorReason && error.content.trim() === 'Stream ended without finish_reason');
   if (!interrupted) return false;
+
+  if (!error.replyToClientId) {
+    const errorIndex = messages.findIndex(message => message === error
+      || (message.id && message.id === error.id) || message.clientId === error.clientId);
+    if (errorIndex >= 0) {
+      for (let i = errorIndex + 1; i < messages.length; i += 1) {
+        const message = messages[i]!;
+        if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move') return false;
+      }
+    }
+    for (let i = errorIndex >= 0 ? errorIndex - 1 : messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]!;
+      if (message.systemCardType === 'agent-switch' || message.systemCardType === 'task-move'
+        || message.systemCardType === 'context-rebuild' || message.systemCardType === 'session-import'
+        || message.systemCardType === 'compact' || message.role === 'user' || message.role === 'error') return false;
+      if (message.role !== 'assistant' || message.systemCardType || message.parentToolUseId) continue;
+      if (!message.id || !message.content.trim()) continue;
+      if (message.persistedAgentKind !== 'pi') return false;
+      return Boolean(message.turnCompleted === false
+        && (message.rowid === undefined || error.rowid === undefined || message.rowid < error.rowid));
+    }
+    return false;
+  }
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]!;

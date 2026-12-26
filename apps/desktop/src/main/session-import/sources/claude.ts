@@ -171,6 +171,7 @@ export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sd
   if (obj.isSidechain === true) return [];
   const type = str(obj.type);
   if ((type !== 'user' && type !== 'assistant') || !isRecord(obj.message)) return [];
+  if (type === 'user' && (obj.isMeta === true || obj.isCompactSummary === true)) return [];
   const createdAt = toMs(obj.timestamp) || Date.now();
   const content = obj.message.content;
   const out: NormalizedMessage[] = [];
@@ -244,7 +245,7 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
     if (!saw && parseClaudeLine(obj, lines, '').length > 0) saw = true;
     if (type === 'user' && !cindy && isRecord(obj.message) && hasCindyInjection(rawUserText(obj.message.content))) cindy = true;
     if (type === 'assistant' && !cindy && isRecord(obj.message) && hasCindyToolCall(obj.message.content)) cindy = true;
-    if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true) {
+    if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true && obj.isMeta !== true) {
       const text = claudeUserText(obj.message.content).trim();
       if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, cindy };
       firstText = makeTitle(text, '');
