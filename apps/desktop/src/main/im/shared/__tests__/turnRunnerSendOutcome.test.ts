@@ -8793,9 +8793,15 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       },
     );
 
-    it.each(['unsupported-agent-exhausted', 'unsupported-agent-cannot-switch', 'mode-conflict'] as const)(
-      'reports turn-policy rejection instead of the stale overload error when %s stops overload retry',
-      async (scenario) => {
+    it.each([
+      ['unsupported-agent-exhausted', false],
+      ['unsupported-agent-cannot-switch', false],
+      ['mode-conflict', false],
+      ['unsupported-agent-exhausted', true],
+      ['unsupported-agent-cannot-switch', true],
+    ] as const)(
+      'handles overload retry policy rejection (%s, stop during persistence=%s)',
+      async (scenario, stopDuringPersistence) => {
         const handle = {
           messageId: `stream-overload-policy-terminal-${scenario}`,
           append: vi.fn(),
@@ -8854,7 +8860,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           }
           return { outcome: 'exhausted' as const };
         });
-        const persistDispatchError = vi.fn(async () => {});
+        const writeGate = deferred<void>();
+        const persistDispatchError = vi.fn(async () => {
+          if (stopDuringPersistence) await writeGate.promise;
+        });
         const restoreBinding = bindImRuntimeFixture({
           maker: getMaker,
           createSession: options => getMaker().createSession(options),
@@ -8891,6 +8900,25 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             type: 'error',
             data: { message: "You've hit your weekly limit", isTerminal: true },
           });
+          if (stopDuringPersistence) {
+            await vi.waitFor(() => expect(persistDispatchError).toHaveBeenCalledOnce());
+            expect(await localRunner.stopActiveTurn({ botContextId: BOT_ID, userId: USER_ID }))
+              .toEqual({ stopped: true, droppedQueued: 0 });
+            writeGate.resolve();
+            secondHarness.send.mockResolvedValueOnce({ accepted: true });
+            await localRunner.runAgentTurn({
+              botContextId: BOT_ID,
+              userId: USER_ID,
+              text: '停止后的下一条消息',
+              attachments: [],
+              userMessageId: 'msg-after-policy-stop',
+            });
+            expect(onTurnComplete).toHaveBeenCalledOnce();
+            expect(handle.finalize).toHaveBeenCalledOnce();
+            expect(secondHarness.send).toHaveBeenCalledTimes(2);
+            secondHarness.emit({ type: 'done', data: {} });
+            return;
+          }
           await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
           const expectedCopy = isModeConflict
             ? ui.error.permissionModeUnsupported()
@@ -8910,6 +8938,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             );
           }
         } finally {
+          writeGate.resolve();
           await localRunner.disposeAllSessions();
           restoreBinding();
           bindImRuntimeFixture({
