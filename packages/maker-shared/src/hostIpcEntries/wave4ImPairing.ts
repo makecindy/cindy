@@ -72,6 +72,7 @@ const connectionStatus: HostIpcSchema = {
 const connectionHealth = object({
   lastCatchUpAt: nullableNumber, lastWebhookAt: nullableNumber,
   uncertainInputs: num, uncertainSends: num, automationDenied: optional(flag),
+  capabilities: optional(object({ privateApi: flag, helperConnected: flag, enhanced: flag })),
 });
 const connectionView = object({
   id: text, botId: text, channel, createdAt: num,
