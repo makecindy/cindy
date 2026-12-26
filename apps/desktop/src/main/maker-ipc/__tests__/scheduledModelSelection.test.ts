@@ -13,6 +13,7 @@ import {
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
+  retargetScheduledModelBaseline,
   recordScheduledBoundByokModel,
   resolveScheduledModelSelection,
   resolveScheduledModelSelectionWithRefresh,
@@ -153,6 +154,60 @@ describe('one-run automation model preferences', () => {
     expect(clearNoop).toHaveBeenCalledOnce();
     expect(h.deps.apply).not.toHaveBeenCalled();
     expect(h.state()).toEqual({ profile: h.original, baseline: null });
+  });
+
+  it('keeps a noop baseline when the task binding still points elsewhere', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    const clearNoop = vi.fn(async () => true);
+    const bindingMatchesBaseline = vi.fn(() => false);
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop, bindingMatchesBaseline });
+    await scope.restoreBeforeSend('task');
+    expect(bindingMatchesBaseline).toHaveBeenCalledOnce();
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state().baseline).not.toBeNull();
+  });
+
+  it('reconciles a retargeted binding before restoring a non-noop baseline', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const clearNoop = vi.fn(async () => true);
+    const reconcileBinding = vi.fn(async () => {});
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop, reconcileBinding });
+    await scope.restoreBeforeSend('task');
+    expect(reconcileBinding).toHaveBeenCalledOnce();
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).toHaveBeenCalledOnce();
+    expect(h.state().baseline).toBeNull();
+  });
+
+  it('stops restoration when a committed recovery marker is handled', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const recoverCommittedBinding = vi.fn(async () => true);
+    const reconcileBinding = vi.fn(async () => {});
+    const scope = createScheduledModelScope({ ...h.deps, recoverCommittedBinding, reconcileBinding });
+    await scope.restoreBeforeSend('task');
+    expect(recoverCommittedBinding).toHaveBeenCalledOnce();
+    expect(reconcileBinding).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state().baseline).not.toBeNull();
+  });
+
+  it('keeps the baseline when binding reconciliation cannot be saved', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task');
+    h.automate();
+    const clearNoop = vi.fn(async () => true);
+    const reconcileBinding = vi.fn(async () => false);
+    const scope = createScheduledModelScope({ ...h.deps, clearNoop, reconcileBinding });
+    await expect(scope.restoreBeforeSend('task')).rejects.toBeInstanceOf(ScheduledModelSelectionBusyError);
+    expect(clearNoop).not.toHaveBeenCalled();
+    expect(h.deps.apply).not.toHaveBeenCalled();
+    expect(h.state().baseline).not.toBeNull();
   });
 
   it('restores a genuinely different runtime through the original restoration path', async () => {
@@ -2039,3 +2094,45 @@ describe('reconcileResolvedSelectionRoute', () => {
     }, toEngine)).toBe(resolved);
   });
 });
+
+  it('retargets the baseline account restoration slot with the aligned target', () => {
+    const slot = (providerId: string) => providerId.replace(/-acct-.*$/, '');
+    const next = retargetScheduledModelBaseline({
+      scopeId: 'scope-1',
+      agentKind: 'codex',
+      providerId: 'openai-acct-a',
+      model: 'gpt',
+      accountId: 'acct-a',
+      agentDeviceId: null,
+      effort: 'low',
+      fastMode: false,
+      priorTaskAccounts: { 'openai-acct-a': 'acct-a', 'other-acct-x': 'x' },
+    }, {
+      agentKind: 'codex', providerId: 'openai-acct-b', model: 'gpt', agentDeviceId: null, accountId: 'acct-b',
+    }, slot);
+    expect(next).toMatchObject({
+      providerId: 'openai-acct-b', model: 'gpt', accountId: 'acct-b', effort: 'low', fastMode: false,
+    });
+    expect(next.priorTaskAccounts).toEqual({ 'openai-acct-a': 'acct-b', 'other-acct-x': 'x' });
+  });
+
+  it('preserves prior local account restoration slots for a remote aligned target', () => {
+    const slot = (providerId: string) => providerId.replace(/-acct-.*$/, '');
+    const next = retargetScheduledModelBaseline({
+      scopeId: 'scope-1',
+      agentKind: 'codex',
+      providerId: 'openai-acct-a',
+      model: 'gpt',
+      accountId: 'acct-a',
+      agentDeviceId: null,
+      effort: 'low',
+      fastMode: false,
+      priorTaskAccounts: { 'openai-acct-a': 'acct-a', 'other-acct-x': 'x' },
+    }, {
+      agentKind: 'codex', providerId: 'openai-acct-b', model: 'gpt', agentDeviceId: 'peer-mac',
+    }, slot);
+    expect(next).toMatchObject({
+      providerId: 'openai-acct-b', model: 'gpt', accountId: null, agentDeviceId: 'peer-mac', effort: 'low', fastMode: false,
+    });
+    expect(next.priorTaskAccounts).toEqual({ 'openai-acct-a': 'acct-a', 'other-acct-x': 'x' });
+  });

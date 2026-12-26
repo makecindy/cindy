@@ -73,6 +73,9 @@ export interface ModelGroupTurnContext {
   overrideSelection?: ModelGroupSelection | null;
   excludedCandidateKeys?: ReadonlySet<string>;
   forceCurrentUnavailable?: boolean;
+  alignmentOnly?: boolean;
+  useBindingAccount?: boolean;
+  assertRouteCurrent?: () => void;
   hardDisabledOnly?: boolean;
 }
 
@@ -184,7 +187,7 @@ export async function evaluateModelGroupBeforeSend(
   const recordedAccountId = bindingActive ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
   const nativeSessionId = current.agentKind === 'acp' && !currentLocation && !current.remoteHostId && !current.readOnlyLocal
     ? current.sdkSessionId : undefined;
-  const currentAccountId = recordedAccountId && !currentLocation
+  const currentAccountId = recordedAccountId && !currentLocation && !turn.useBindingAccount
     ? deps.readTaskAccount?.(sessionId, current.providerId, nativeSessionId) ?? recordedAccountId
     : recordedAccountId;
   const currentKey = bindingActive
@@ -205,7 +208,10 @@ export async function evaluateModelGroupBeforeSend(
   const config = await deps.config(bindingActive && !current.remoteHostId && !current.readOnlyLocal ? current : undefined);
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') {
-    if (bindingActive && storedBinding.alignment) deps.clearAlignment?.(sessionId, storedBinding.alignment);
+    if (bindingActive && storedBinding.alignment) {
+      turn.assertRouteCurrent?.();
+      deps.clearAlignment?.(sessionId, storedBinding.alignment);
+    }
     return { action: 'keep', reason: 'route-missing' };
   }
 
@@ -429,8 +435,10 @@ export async function evaluateModelGroupBeforeSend(
         return { ...planned, alignment, toSource: fullPick.trace[index].sourceName };
       }
     }
+    turn.assertRouteCurrent?.();
     deps.clearAlignment?.(sessionId, alignment);
   }
+  if (turn.alignmentOnly) return { action: 'keep', reason: 'no-alternative' };
 
   const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
   const disabledInAutoRoute = currentInRoute

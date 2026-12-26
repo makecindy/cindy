@@ -11,6 +11,8 @@ import { isIpcError } from '../../shared/ipc-errors';
 import { fastModeToStorage } from '@cindy/maker-shared';
 import { makerToDbEngineKind } from '../../shared/agentKindConversion';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement';
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
 import type { PluginEngineView } from '../../shared/pluginEngines';
 
@@ -104,9 +106,28 @@ export function createScheduledModelScope(deps: {
     baseline: string | null;
     profileRevision?: string | null;
     pendingModelChoice?: string | null;
+    sdkSessionId?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   clearNoop?: (sessionId: string, raw: string, baseline: ScheduledModelBaseline) => Promise<boolean>;
+  bindingMatchesBaseline?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+    sdkSessionId?: string | null,
+  ) => boolean;
+  reconcileBinding?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+  ) => void | boolean | Promise<void | boolean>;
+  recoverCommittedBinding?: (
+    sessionId: string,
+    baseline: ScheduledModelBaseline,
+    rawBaseline: string,
+    profile: { agentKind: string; providerId: string | null; model: string; agentDeviceId?: string | null },
+    sdkSessionId?: string | null,
+  ) => void | boolean | Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
   apply: (sessionId: string, profile: ScheduledModelSelection) => Promise<void | ScheduledModelSelection>;
   createId: () => string;
@@ -192,6 +213,18 @@ export function createScheduledModelScope(deps: {
       if (!row || !baseline || (expectedScopeId && baseline.scopeId !== expectedScopeId)) return;
       if (baseline.pendingBotProfileVersion) return;
       const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (row && !choice && deps.recoverCommittedBinding) {
+        const recovered = await deps.recoverCommittedBinding(sessionId, baseline, row.baseline!, row.profile, row.sdkSessionId);
+        assertOwner(owner);
+        if (recovered === true) return;
+      }
+      if (row && !choice && deps.reconcileBinding) {
+        const reconciled = await deps.reconcileBinding(sessionId, baseline, row.profile);
+        assertOwner(owner);
+        if (reconciled === false) {
+          throw new ScheduledModelSelectionBusyError('Model group binding changed before restoration');
+        }
+      }
       if (preSend && !choice && deps.recoverDisabledBaseline) {
         const recovered = await deps.recoverDisabledBaseline(sessionId, row.baseline!, preSend);
         assertOwner(owner);
@@ -203,6 +236,7 @@ export function createScheduledModelScope(deps: {
         }
       }
       if (row && deps.clearNoop && isNoopScheduledModelBaseline(baseline, row.profile)) {
+        if (deps.bindingMatchesBaseline?.(sessionId, baseline, row.profile, row.sdkSessionId) === false) return;
         const cleared = await deps.clearNoop(sessionId, row.baseline!, baseline);
         assertOwner(owner);
         if (!cleared) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
@@ -242,6 +276,38 @@ export function createScheduledModelScope(deps: {
     },
   };
   return scope;
+}
+
+export function retargetScheduledModelBaseline(
+  baseline: ScheduledModelBaseline,
+  target: {
+    agentKind: ScheduledModelBaseline['agentKind'];
+    providerId: string;
+    model: string;
+    agentDeviceId: string | null;
+    accountId?: string;
+  },
+  slotOf: (providerId: string) => string | null,
+): ScheduledModelBaseline {
+  let priorTaskAccounts = baseline.priorTaskAccounts ? { ...baseline.priorTaskAccounts } : undefined;
+  const providerSlot = slotOf(target.providerId);
+  if (priorTaskAccounts && providerSlot && !target.agentDeviceId) {
+    for (const key of Object.keys(priorTaskAccounts)) {
+      if (slotOf(key) !== providerSlot) continue;
+      if (target.accountId) priorTaskAccounts[key] = target.accountId;
+      else delete priorTaskAccounts[key];
+    }
+  }
+  if (priorTaskAccounts && Object.keys(priorTaskAccounts).length === 0) priorTaskAccounts = undefined;
+  return {
+    ...baseline,
+    agentKind: target.agentKind,
+    providerId: target.providerId,
+    model: target.model,
+    ...(priorTaskAccounts ? { priorTaskAccounts } : { priorTaskAccounts: undefined }),
+    ...(target.agentDeviceId !== undefined ? { agentDeviceId: target.agentDeviceId } : {}),
+    ...(target.accountId !== undefined ? { accountId: target.accountId } : { accountId: null }),
+  };
 }
 
 export async function clearNoopScheduledModelBaseline(
@@ -554,4 +620,12 @@ export function reconcileResolvedSelectionRoute(
     providerId: nextProviderId,
     agentDeviceId: nextDeviceId,
   };
+}
+
+export function localAccountBindingSlot(providerId: string | null | undefined): string | null {
+  if (!providerId) return null;
+  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  if (pluginKey) return `acp:${pluginKey}`;
+  const subRef = resolveSubscriptionPoolProvider(providerId);
+  return subRef ? `sub:${subRef.kind}` : null;
 }

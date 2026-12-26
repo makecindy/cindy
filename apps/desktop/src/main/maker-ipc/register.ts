@@ -68,7 +68,7 @@ import {
 } from '../maker-host/managed-skills.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
 import { isLocalAccountPoolTurn, readPoolExecutionRoute, readSessionSubscriptionAccountBinding } from '../subscription-accounts/session.js';
-import { readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
+import { hasConflictingSessionSubscriptionAccounts, readTaskPoolAccount } from '../subscription-accounts/taskAccount.js';
 import { accountIdValid, readAccountBinding } from '../subscription-accounts/store.js';
 import { prepareLegacyOpenAiPool } from '../subscription-accounts/openAiPoolMerge.js';
 import { migratedLocalAccountGroup } from '../subscription-accounts/apiKeyMembers.js';
@@ -486,7 +486,9 @@ import {
   clearNoopScheduledModelBaseline,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
+  localAccountBindingSlot,
   reconcileScheduledModelRouteBeforeBaseline,
+  retargetScheduledModelBaseline,
   recordScheduledBoundByokModel,
   type ScheduledModelSelection,
   ScheduledModelSelectionApplyError,
@@ -1910,6 +1912,7 @@ import {
   setSessionFastMode,
 } from '../maker-host/session-effort-store.js';
 import {
+  expandMergedSources,
   findModelGroupRoute,
   isAutoModelGroupId,
   modelGroupAutoSwitchFor,
@@ -1919,6 +1922,7 @@ import {
 } from '../../shared/modelGroups.js';
 import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
+import { reconcileScheduledBindingTarget, recoverScheduledCommittedBinding } from '../model-groups/scheduledBindingRecovery.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
   desktopModelGroupRuntime,
@@ -7327,14 +7331,6 @@ async function pinRoutedLocalAccount(sessionId: string, providerId: string, acco
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
-}
-
-function localAccountBindingSlot(providerId: string | null | undefined): string | null {
-  if (!providerId) return null;
-  const pluginKey = pluginEngineKeyFromProviderId(providerId);
-  if (pluginKey) return `acp:${pluginKey}`;
-  const subRef = resolveSubscriptionPoolProviderRef(providerId);
-  return subRef ? `sub:${subRef.kind}` : null;
 }
 
 async function unpinRoutedLocalAccount(sessionId: string, providerId: string): Promise<void> {
@@ -15064,7 +15060,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         effort: sessions.effort, fastMode: sessions.fastMode, permissionMode: sessions.permissionMode,
         baseline: sessions.scheduledModelBaseline,
         pendingModelChoice: sessions.pendingModelChoice,
-        agentDeviceId: sessions.agentDeviceId, source: sessions.source,
+        agentDeviceId: sessions.agentDeviceId, source: sessions.source, sdkSessionId: sessions.sdkSessionId,
         status: sessions.status, botId: botProfiles.id, profileVersion: botProfiles.currentVersion,
       }).from(sessions)
         .leftJoin(botSessionLinks, and(eq(botSessionLinks.sessionId, sessions.id),
@@ -15077,7 +15073,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : row?.agentKind;
       return row?.status === 'active' && !(isPluginEngineKind(permanentAgentKind) && row.source === 'bot') ? { baseline: row.baseline,
         pendingModelChoice: row.pendingModelChoice,
-        profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, profile: {
+        profileRevision: row.botId ? JSON.stringify([row.botId, row.profileVersion]) : null, sdkSessionId: row.sdkSessionId, profile: {
         agentKind: dbToMakerEngineKind(row.agentKind), model: row.model, providerId: row.providerId,
         agentDeviceId: row.agentDeviceId,
         effort: row.effort, fastMode: row.agentKind === 'acp' ? false : row.fastMode,
@@ -15126,6 +15122,49 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return cleared;
     },
+    bindingMatchesBaseline: (sessionId, baseline, profile, sdkSessionId) => {
+      if (profile.providerId && hasConflictingSessionSubscriptionAccounts(sessionId, profile.providerId, sdkSessionId)) return false;
+      const binding = peekModelGroupSessionBinding(sessionId);
+      return !binding || targetMatchesPickedKey(binding.pickedKey, {
+        agentKind: profile.agentKind,
+        providerId: baseline.providerId,
+        model: baseline.model,
+        agentDeviceId: baseline.agentDeviceId ?? profile.agentDeviceId ?? null,
+        ...(baseline.accountId ? { accountId: baseline.accountId } : {}),
+      });
+    },
+    reconcileBinding: (sessionId, baseline, profile) => {
+      const binding = peekModelGroupSessionBinding(sessionId);
+      const key = reconcileScheduledBindingTarget({
+        binding,
+        baseline,
+        profile,
+        candidates: () => {
+          const config = readModelGroupsConfigForSelected();
+          const route = findModelGroupRoute(config, binding!.selection);
+          return route ? expandMergedSources(route, config).candidates : [];
+        },
+      });
+      if (!key || !binding) return true;
+      return bindModelGroupSession(sessionId, binding.selection, key, Date.now(), {
+        ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
+      });
+    },
+    recoverCommittedBinding: (sessionId, _baseline, rawBaseline, profile, sdkSessionId) =>
+      recoverScheduledCommittedBinding({
+        sessionId,
+        rawBaseline,
+        profile,
+        binding: peekModelGroupSessionBinding(sessionId),
+        nativeSessionId: sdkSessionId,
+        readTaskAccount: (providerId, nativeSessionId) =>
+          readDesktopModelGroupTaskAccount(sessionId, providerId, nativeSessionId),
+        retire: retireScheduledBaseline,
+        bind: bindModelGroupSession,
+        captureOwner: captureSessionRuntimeControlOwnerEpoch,
+        ownerMatches: sessionRuntimeControlOwnerEpochMatches,
+        logWarn: (message, detail) => log.warn(message, detail),
+      }),
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
     recoverDisabledBaseline: async (sessionId, expectedScheduledBaseline, options) => {
@@ -23024,8 +23063,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const runDesktopModelGroupBeforeSend = (
     sessionId: string,
     options: Parameters<typeof runModelGroupBeforeSend>[2] = {},
-  ) =>
-    runModelGroupBeforeSend(
+  ) => {
+    const owner = captureSessionRuntimeControlOwnerEpoch();
+    const assertRouteCurrent = () => {
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
+      }
+    };
+    return runModelGroupBeforeSend(
       {
         readSession: async (sid) => {
           const [row] = await getDbClient()
@@ -23073,6 +23118,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clearDeferredChoice: modelChoiceStore.clear,
         restoreScheduledBaseline: (sid) => scheduledModelScope.restoreBeforeSend(sid),
         retireScheduledBaseline,
+        retargetScheduledBaseline: async (sid, expectedBaseline, target) => {
+          const saved = parseScheduledModelBaseline(expectedBaseline);
+          if (!saved) return false;
+          const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
+          const updated = await updateScheduledModelBaselineIfUnchanged(
+            getDbClient(), sid, next, expectedBaseline,
+          );
+          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch((error) => {
+            const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+              && /^[A-Z0-9_]{1,64}$/.test((error as { code: string }).code) ? (error as { code: string }).code : 'UNKNOWN';
+            log.warn('scheduled baseline retarget projection failed', { sessionId: sid, code });
+          });
+          return updated;
+        },
         settleAppliedChoice: settleAppliedModelChoice,
         commitUnchangedDeferredChoice: async (sid, commit) => {
           await modelChoiceStore.commit(sid, commit);
@@ -23084,6 +23143,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        clearPreparedTaskAccount: (sid, providerId) => clearSessionSubscriptionAccount(sid, providerId, assertRouteCurrent),
+        providerAccountSlot: localAccountBindingSlot,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
@@ -23103,7 +23164,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
+        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, modelChoiceCommit }) =>
           performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -23119,7 +23180,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             preserveModelGroupBinding: true,
             routeChangeAttribution,
             ...(!agentDeviceId ? {
-              localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
+              localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true),
             } : {}),
           }),
         usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProviderRef(providerId),
@@ -23137,10 +23198,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitRoutePick: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
+        bootstrapSwitchedSession: (sid) => agentSwitchDeps.bootstrapSwitchedSession(sid, { assertCurrent: assertRouteCurrent }),
+        assertRouteCurrent,
       },
       sessionId,
       options,
     );
+  };
 
   recoverScheduledBoundModelGroupHolder = (sessionId, modelGroupId, signal) =>
     withSendToSessionLock(sessionId, async () => {

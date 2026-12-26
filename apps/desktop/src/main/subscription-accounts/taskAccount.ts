@@ -1,8 +1,8 @@
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { readAccountBinding, readPool, writeAccountBindings } from './store.js';
+import { deleteAccountBindings, readAccountBinding, readPool, replaceTaskAccountBinding, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
-import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
+import { apiKeyPoolMembers, clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
 export function readSessionBoundSubscriptionAccount(
   sessionId: string,
@@ -16,6 +16,18 @@ export function readSessionBoundSubscriptionAccount(
     if (nativeBound) return nativeBound;
   }
   return readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
+}
+
+export function hasConflictingSessionSubscriptionAccounts(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref || !nativeSessionId) return false;
+  const task = readAccountBinding(`task:${sessionId}`, ref.kind)?.accountId;
+  const native = readAccountBinding(`native:${nativeSessionId}`, ref.kind)?.accountId;
+  return !!task && !!native && task !== native;
 }
 
 export async function bindSessionSubscriptionAccount(
@@ -77,4 +89,37 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
   const providerId = accountProviderId(provider, accountId);
   return { provider, providerId, accountId,
     ...(ref.providerId !== providerId ? { previousProviderId: ref.providerId } : {}) };
+}
+
+
+export async function clearSessionSubscriptionAccount(
+  sessionId: string,
+  providerId: string,
+  assertCurrent?: () => void,
+): Promise<boolean> {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return false;
+  if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind, assertCurrent);
+  return true;
+}
+
+export async function resetTaskSubscriptionBinding(
+  sessionId: string,
+  target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
+  assertCurrent: () => void,
+  onRollbackError?: (error: unknown) => void,
+): Promise<() => Promise<void>> {
+  const restoreTask = await replaceTaskAccountBinding(sessionId, target, assertCurrent);
+  try {
+    const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
+    if (!restoreLegacy) return restoreTask;
+    return async () => {
+      await restoreTask();
+      await restoreLegacy();
+    };
+  } catch (error) {
+    await restoreTask().catch((rollbackError) => { onRollbackError?.(rollbackError); });
+    throw error;
+  }
 }
