@@ -94,6 +94,13 @@ describe('live group task card (revision 2)', () => {
     ['Run `` `__name__` ``.', 'Run `__name__`.'],
     ['One `_x_`, then `0` and `__y__`.', 'One _x_, then 0 and __y__.'],
     ['```ts\n`__init__`\n```', '__init__'],
+    ['Read [one](a`b) and [two](c`d).', 'Read one and two.'],
+    ['![A](pic`1) [B](doc`2)', 'A B'],
+    ['[`__key__`](a`1) + `**x**` + [next](z`2)', '__key__ + **x** + next'],
+    ['[A [B] C](d_(1)`a) and [D](e`b)', 'A [B] C and D'],
+    ['[report](a\\)b`c) then [end](x`y)', 'report then end'],
+    ['See `[item](dest` then `out)`', 'See [item](dest then out)'],
+    ['``[link](a`b)`` and [label](a`b)', '[link](a`b) and label'],
   ])('preserves literal inline code in task summaries (%j)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });

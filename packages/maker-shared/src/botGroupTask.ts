@@ -2,7 +2,6 @@ import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
 import { botGroupOwnWords } from './botGroupSelectionQuote.js';
-import { findInlineCodeRanges } from './mathMarkdown.js';
 
 export const BOT_GROUP_TASK_NAMESPACE = 'cindy.task';
 export const BOT_GROUP_TASK_SCHEMA_REVISION = 1;
@@ -138,55 +137,59 @@ function stripMarkdownBlockPrefixes(raw: string): string {
   return matched ? rest : raw;
 }
 
-function stripMarkdownLinks(input: string): string {
-  if (!input.includes('[')) return input;
-  let out = '';
-  let i = 0;
-  let nextCloseBracket = -1;
-  let noCloseBracket = false;
-  let nextCloseParen = -1;
-  let noCloseParen = false;
-  while (i < input.length) {
-    const isImg = input[i] === '!' && input[i + 1] === '[';
-    if ((isImg || input[i] === '[') && !noCloseBracket && !noCloseParen) {
-      const openBracket = isImg ? i + 1 : i;
-      if (nextCloseBracket <= openBracket) {
-        nextCloseBracket = input.indexOf(']', openBracket + 1);
-        if (nextCloseBracket < 0) noCloseBracket = true;
-      }
-      if (!noCloseBracket && input[nextCloseBracket + 1] === '(') {
-        const parenSearchStart = nextCloseBracket + 2;
-        if (nextCloseParen < parenSearchStart) {
-          nextCloseParen = input.indexOf(')', parenSearchStart);
-          if (nextCloseParen < 0) noCloseParen = true;
-        }
-        if (!noCloseParen) {
-          out += input.slice(openBracket + 1, nextCloseBracket);
-          i = nextCloseParen + 1;
-          continue;
-        }
-      }
+function replyDelimiterEnds(input: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  const parens: number[] = [];
+  const ticks = new Map<number, number>();
+  for (const { 0: token, index } of input.matchAll(/\\[\\()]|[()]|`+/g)) {
+    if (token === '(') {
+      parens.push(index);
+    } else if (token === ')') {
+      const open = parens.pop();
+      if (open !== undefined) ends.set(open, index);
+    } else if (token.startsWith('`')) {
+      const open = ticks.get(token.length);
+      if (open !== undefined) ends.set(open, index);
+      ticks.set(token.length, index);
     }
-    out += input[i]!;
-    i += 1;
   }
-  return out;
+  return ends;
 }
 
 function plainReplyLine(input: string): string {
   const code: string[] = [];
-  let masked = '';
+  const parts: string[] = [];
+  const labels: number[] = [];
+  const ends = replyDelimiterEnds(input);
   let cursor = 0;
-  for (const [start, end] of findInlineCodeRanges(input)) {
-    const span = input.slice(start, end);
-    const ticks = span.match(/^`+/)![0].length;
-    const body = span.slice(ticks, -ticks);
-    masked += input.slice(cursor, start).replaceAll('`', '') + '`' + code.length + '`';
-    code.push(body.startsWith(' ') && body.endsWith(' ') && body.trim() ? body.slice(1, -1) : body);
-    cursor = end;
+  for (const { 0: token, index } of input.matchAll(/\\[\\!\[\]]|!?\[|\]|`+/g)) {
+    if (index < cursor) continue;
+    parts.push(input.slice(cursor, index));
+    cursor = index + token.length;
+    if (token.startsWith('`')) {
+      const close = ends.get(index);
+      if (close === undefined) continue;
+      const body = input.slice(cursor, close);
+      parts.push('`' + code.length + '`');
+      code.push(body.startsWith(' ') && body.endsWith(' ') && body.trim() ? body.slice(1, -1) : body);
+      cursor = close + token.length;
+      continue;
+    }
+    if (token === '[' || token === '![') {
+      labels.push(parts.length);
+    } else if (token === ']') {
+      const label = labels.pop();
+      const close = input[cursor] === '(' ? ends.get(cursor) : undefined;
+      if (label !== undefined && close !== undefined) {
+        parts[label] = '';
+        cursor = close + 1;
+        continue;
+      }
+    }
+    parts.push(token);
   }
-  masked += input.slice(cursor).replaceAll('`', '');
-  return stripMarkdownLinks(masked)
+  parts.push(input.slice(cursor));
+  return parts.join('')
     .replace(/(\*\*|__|~~)/g, '')
     .replace(/(^|[\s(])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)])/g, '$1$2')
     .replace(/`(\d+)`/g, (_, index) => code[Number(index)]);
