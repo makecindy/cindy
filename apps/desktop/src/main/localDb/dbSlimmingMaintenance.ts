@@ -846,7 +846,6 @@ function compactWorkingCopy(
               AND (im_channel IS NULL OR im_channel = 'im')`,
         );
       }
-      // Active bot targets still need their context boundaries to count old transcripts.
       const botSlimming = compactOfflineBotHistoryAndTranscripts(activeDb, {
         compactedAt: Math.floor(request.scannedAt),
         toolResultMinBytes: DB_SLIMMING_TOOL_RESULT_MIN_BYTES,
