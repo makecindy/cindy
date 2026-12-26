@@ -10601,4 +10601,117 @@ describe('composerDraftSyncBridge', () => {
       expect(currentRemote?.attachments).toEqual([]);
     },
   );
+
+  it.each([
+    'clear-before-ownership',
+    'push-and-clear-before-ownership',
+    'clear-after-local-resolution',
+    'preserve-other-window-same-timestamp',
+    'preserve-other-window-newer-timestamp',
+  ] as const)(
+    'retires monotonically replaced pending replay on clear after clock rollback while preserving cross-window replacements: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `rollback-pending-replay-edit-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const futureAt = Date.now() + 60_000;
+      const originalReplay = plainTextToComposerDocument('future pending replay before edit');
+      const editedDoc = plainTextToComposerDocument('edited pending replay before clear');
+      const otherWindowDoc = plainTextToComposerDocument('other window replacement replay');
+
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1,
+        text: originalReplay,
+        updatedAt: futureAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      let knownLocal = false;
+      localList.mockResolvedValueOnce({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      const options = {
+        isKnownLocalSession: (sid: string) => knownLocal && sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+      const bridge = createBridge(options);
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+      expect(activeText.get(sessionKey)).toEqual(originalReplay);
+
+      activeText.set(sessionKey, editedDoc);
+      bridge.stageLocalTextEdit(sessionKey, editedDoc);
+
+      const stagedAfterEdit = readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey);
+      expect(stagedAfterEdit).toHaveLength(1);
+      expect(stagedAfterEdit[0]?.text).toEqual(editedDoc);
+      expect(stagedAfterEdit[0]?.updatedAt).toBe(futureAt + 1);
+
+      if (mode === 'push-and-clear-before-ownership') {
+        localMutate.mockResolvedValueOnce({
+          applied: true,
+          revision: 2,
+          draft: {
+            sessionKey,
+            text: 'edited pending replay before clear',
+            richDoc: editedDoc,
+            richDocText: 'edited pending replay before clear',
+            attachments: [],
+            revision: 2,
+            updatedAt: Date.now(),
+          },
+        });
+        await bridge.pushText(sessionKey, editedDoc);
+      }
+
+      if (mode === 'clear-after-local-resolution') {
+        knownLocal = true;
+        bridge.resumeLegacyDrafts();
+      }
+
+      const replacementAt = mode === 'preserve-other-window-newer-timestamp' ? futureAt + 2 : futureAt + 1;
+      if (mode === 'preserve-other-window-same-timestamp' || mode === 'preserve-other-window-newer-timestamp') {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: otherWindowDoc,
+          updatedAt: replacementAt,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      const clearedAt = Date.now();
+      localMutate.mockResolvedValueOnce({
+        applied: true,
+        revision: 3,
+        draft: null,
+        clearedAt,
+      });
+      activeText.delete(sessionKey);
+      await bridge.pushClear(sessionKey, 'sent');
+
+      const expectsPreserved =
+        mode === 'preserve-other-window-same-timestamp' || mode === 'preserve-other-window-newer-timestamp';
+      if (expectsPreserved) {
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([
+          { sessionId: sessionKey, text: otherWindowDoc, updatedAt: replacementAt },
+        ]);
+      } else {
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+
+      bridge.resetForTest();
+      activeText.clear();
+      localList.mockResolvedValueOnce({
+        revision: 3,
+        drafts: [],
+        clearedBySessionKey: { [sessionKey]: clearedAt },
+      });
+      await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+
+      if (expectsPreserved) {
+        expect(activeText.get(sessionKey)).toEqual(otherWindowDoc);
+      } else {
+        expect(activeText.get(sessionKey)).toBeUndefined();
+      }
+    },
+  );
 });
