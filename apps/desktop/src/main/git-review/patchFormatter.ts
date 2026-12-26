@@ -88,8 +88,8 @@ function firstLineIndex(start: number, count: number): number {
   return count === 0 ? start : start - 1;
 }
 
-function hunkStart(index: number, count: number): number {
-  return count === 0 ? index : index + 1;
+function hunkStart(index: number, count: number, pureDeletion = false): number {
+  return count === 0 ? (pureDeletion && index > 0 ? index + 1 : index) : index + 1;
 }
 
 function formatHunk(
@@ -106,6 +106,11 @@ function formatHunk(
   });
   const inResult = reverse ? lineContributesOld : lineContributesNew;
   const lastInResult = included.findLastIndex(({ text }) => inResult(text));
+  const hasEol = ({ text, noNewline }: { text: string; noNewline: boolean }) => !noNewline && inResult(text);
+  const eolCr = (index: number) => {
+    const near = included.slice(0, index).findLast(hasEol) ?? included.slice(index + 1).find(hasEol);
+    return (near ? near.text.endsWith('\r') : hunk.lines.some((line) => line.content.endsWith('\r'))) ? '\r' : '';
+  };
   const lines: string[] = [];
   let oldLines = 0;
   let newLines = 0;
@@ -114,9 +119,13 @@ function formatHunk(
     if (lineContributesNew(text)) newLines += 1;
     if (!noNewline) lines.push(text);
     else if (index >= lastInResult || !inResult(text)) lines.push(text, NO_NEWLINE_MARKER);
-    else if (text[0] !== ' ') lines.push(text);
-    else if (reverse) lines.push(`-${text.slice(1)}`, `+${text.slice(1)}`, NO_NEWLINE_MARKER);
-    else lines.push(`-${text.slice(1)}`, NO_NEWLINE_MARKER, `+${text.slice(1)}`);
+    else if (text[0] !== ' ') lines.push(text.endsWith('\r') ? text : `${text}${eolCr(index)}`);
+    else {
+      const body = text.slice(1);
+      const withEol = body.endsWith('\r') ? body : `${body}${eolCr(index)}`;
+      if (reverse) lines.push(`-${withEol}`, `+${body}`, NO_NEWLINE_MARKER);
+      else lines.push(`-${body}`, NO_NEWLINE_MARKER, `+${withEol}`);
+    }
   }
 
   if (!lines.some((line) => line.startsWith('+') || line.startsWith('-'))) return null;
@@ -125,8 +134,10 @@ function formatHunk(
     ? firstLineIndex(hunk.newStart, hunk.newLines) - lineOffset
     : firstLineIndex(hunk.oldStart, hunk.oldLines);
   const newIndex = oldIndex + lineOffset;
+  const oldStart = hunkStart(oldIndex, oldLines, reverse && oldLines === 0);
+  const newStart = hunkStart(newIndex, newLines, !reverse && newLines === 0);
   return {
-    header: `@@ -${hunkStart(oldIndex, oldLines)},${oldLines} +${hunkStart(newIndex, newLines)},${newLines} @@${section}`,
+    header: `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@${section}`,
     lines,
     lineDelta: newLines - oldLines,
   };

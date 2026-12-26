@@ -297,6 +297,30 @@ describe('git-review stageOps', () => {
       const result = await applyPart('a\nb\na\nc\na\n', null, () => [[1, 3, 4]]);
       expect(result).toBe(action === 'stage' ? 'a\na\n' : 'b\nc\na\n');
     });
+
+    it('keeps the preceding newline when diff.context is 0 and only the trailing no-newline line is removed', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const result = action === 'stage'
+        ? await applyPart('a\nb\nb', 'a\nb\nb\n', () => [[0]])
+        : await applyPart('a\nb\nb\n', 'a\nb\nb', () => [[1]]);
+      expect(result).toBe('a\nb\n');
+    });
+
+    it('preserves CRLF when diff.context is 0 and trailing newlines change', async () => {
+      await runGit(['config', 'diff.context', '0'], { cwd: repoPath });
+      const removed = action === 'stage'
+        ? await applyPart('a\r\nb\r\nb', 'a\r\nb\r\nb\r\n', () => [[0]])
+        : await applyPart('a\r\nb\r\nb\r\n', 'a\r\nb\r\nb', () => [[1]]);
+      expect(removed).toBe('a\r\nb\r\n');
+
+      const inserted = await applyPart('a\r\nb', 'a\r\nB\r\nc\r\n', () => [[action === 'stage' ? 2 : 0]]);
+      expect(inserted).toBe(action === 'stage' ? 'a\r\nb\r\nc\r\n' : 'a\r\nb\r\nB\r\nc\r\n');
+    });
+
+    it('matches adjacent LF instead of earlier CRLF when synthesizing a missing trailing newline', async () => {
+      const result = await applyPart('h\r\ni\r\nj\nk\nb', 'h\r\ni\r\nj\nk\nB\nc\n', () => [[action === 'stage' ? 5 : 3]]);
+      expect(result).toBe(action === 'stage' ? 'h\r\ni\r\nj\nk\nb\nc\n' : 'h\r\ni\r\nj\nk\nb\nB\nc\n');
+    });
   });
 
   it('rejects untracked discard when an intermediate directory becomes an outside symlink', async () => {
