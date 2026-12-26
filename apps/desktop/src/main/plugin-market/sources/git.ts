@@ -174,6 +174,37 @@ async function defaultBranchName(
   }
 }
 
+async function resolveCommitRef(
+  cwd: string,
+  spec: string,
+  executor: GitExecutor,
+): Promise<string | null> {
+  try {
+    const { stdout } = await executor(['rev-parse', '--verify', '--quiet', `${spec}^{commit}`], {
+      cwd,
+      timeoutMs: 10_000,
+    });
+    const commit = stdout.trim();
+    return commit.length > 0 ? commit : null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkoutDetachedRef(
+  cwd: string,
+  ref: string,
+  executor: GitExecutor,
+  timeoutMs: number,
+): Promise<void> {
+  const direct = await resolveCommitRef(cwd, ref, executor);
+  const remoteBranch =
+    direct === null && !ref.startsWith('refs/')
+      ? await resolveCommitRef(cwd, `refs/remotes/origin/${ref}`, executor)
+      : null;
+  await executor(['checkout', '--detach', direct ?? remoteBranch ?? ref], { cwd, timeoutMs });
+}
+
 export async function cloneMarketplace(
   input: { url: string; ref?: string; sparsePaths: readonly string[] },
   destPath: string,
@@ -187,7 +218,7 @@ export async function cloneMarketplace(
       await executor(['clone', input.url, stagingPath], { timeoutMs });
       await inspect?.(stagingPath, 'cloned');
       if (input.ref) {
-        await executor(['checkout', '--detach', input.ref], { cwd: stagingPath, timeoutMs });
+        await checkoutDetachedRef(stagingPath, input.ref, executor, timeoutMs);
       }
     } else {
       await executor(
@@ -200,7 +231,7 @@ export async function cloneMarketplace(
         timeoutMs,
       });
       if (input.ref) {
-        await executor(['checkout', '--detach', input.ref], { cwd: stagingPath, timeoutMs });
+        await checkoutDetachedRef(stagingPath, input.ref, executor, timeoutMs);
       } else {
         const target = (await defaultBranchName(stagingPath, executor)) ?? 'HEAD';
         await executor(['checkout', target], { cwd: stagingPath, timeoutMs });
