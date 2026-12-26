@@ -956,7 +956,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-        const document = await openDocument(caller.id, caller.signal, instance, owner, stream);
+        // Background relays can run before the first renderer event. An unbound lease
+        // would be reused by later native actions in the same window.
+        const relay = entry.channel === 'local-agent:confirmation:answer' || entry.channel === 'local-agent:confirmation:answer:v2'
+          || entry.channel === 'self-hosted-relay:command' || entry.channel === 'self-hosted-relay:handover';
+        const document = await openDocument(caller.id, caller.signal, instance, owner, stream, false, relay && deps.windows !== undefined);
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();

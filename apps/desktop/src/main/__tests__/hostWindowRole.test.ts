@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { hostWallpaperProgressHeaders } from '@cindy/maker-shared/host-event-stream';
+import { installCardMailAttachmentPickerWindow } from '../host-window-adapters/cardMailAttachmentWindowCore.js';
 import { installQuotaProxy } from '../host-window-adapters/providerQuotaProxyCore.js';
 import {
   captureTrafficOpenSigningMessage,
@@ -51,6 +52,14 @@ const loginReplies = new Map<string, unknown>([
 ]);
 entries.push(...[...loginReplies.keys()].map(channel => findHostIpcEntry(channel)!));
 entries.push(deviceLinkSettingsObservation);
+const card = 'ghosts:card:action';
+const relayCalls = [
+  ['local-agent:confirmation:answer', { wait: true }],
+  ['local-agent:confirmation:answer:v2', { wait: true }],
+  ['self-hosted-relay:command', { type: 'state' }],
+  ['self-hosted-relay:handover', { action: 'hand-back', handoverId: 'previous' }],
+] as const;
+entries.push(findHostIpcEntry(card)!, ...relayCalls.map(([channel]) => findHostIpcEntry(channel)!));
 const progress = { kind: 'image', wallpaperId: 'cindy-neon', loaded: 33, total: 100 };
 
 async function fixture(negotiate = true, challenge = randomBytes(32).toString('base64url'), extra: Partial<HostIpcProxyDeps> = {}) {
@@ -121,6 +130,13 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
       calls.push(call);
       if (call.operation === 'open') await opening();
       if (call.args) beforeWrite();
+      if (decodeURIComponent(String(url)).endsWith('self-hosted-relay:handover')) {
+        return Response.json({ ok: true, result: { status: 'returned' } });
+      }
+      if (decodeURIComponent(String(url)).endsWith(card)) {
+        const phase = (call.args?.[0] as { phase: string }).phase;
+        return Response.json({ ok: true, result: phase === 'begin-mail-pick' ? { ticket: 'pick', inline: false } : { ok: true } });
+      }
       const login = [...loginReplies].find(([channel]) => decodeURIComponent(String(url)).endsWith(channel));
       if (call.args && login) return Response.json({ ok: true, result: login[1] });
       if (call.args && decodeURIComponent(String(url)).endsWith(deviceLinkSettingsObservation.channel)) {
@@ -175,7 +191,8 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     const connect = (...args: unknown[]) => handlers.get(quota)!(event, ...args);
     const quotaCall = (channel: string) => handlers.get(channel)!(event, channel.endsWith('usage')
       ? { providerId: 'q' } : { providerId: 'q', action: 'connect' });
-    return { sender, frame, event, invoke, download, destroy, connect, quotaCall };
+    const attach = () => handlers.get(card)!(event, 'draft', 'mail:attach:key');
+    return { sender, frame, event, win, attach, invoke, download, destroy, connect, quotaCall };
   }
   return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge, reconnect, track: track! };
 }
@@ -643,6 +660,29 @@ it('a cloud login step after the event stream reconnects rebuilds the opener lea
   await expect(download.finish()).resolves.toBe(true);
   expect(f.calls.filter(item => item.operation === 'open')).toHaveLength(2);
   expect(f.calls.filter(item => item.documentId !== openerDoc.id)).toEqual([]);
+});
+
+it.each(relayCalls)('keeps the main mail picker bound when %s runs before renderer IPC', async (channel, request) => {
+  const f = await fixture();
+  const page = f.page();
+  const document = f.track(page.win.webContents);
+  const entry = findHostIpcEntry(channel)!;
+  const early = await f.proxy.invoke(entry, [request], document).catch(error => error);
+  const dialog = vi.fn(async () => ({ canceled: true, filePaths: [] }));
+  installCardMailAttachmentPickerWindow({ window: () => page.win, owner: () => f.owner.dataOwnerId, dialog: { showOpenDialog: dialog } });
+  onTestFinished(() => installCardMailAttachmentPickerWindow(undefined));
+  await expect(page.attach()).resolves.toEqual({ ok: true });
+  expect(f.calls.filter(call => call.operation === 'open')).toEqual([expect.objectContaining({
+    documentId: document.id, windowBinding: expect.objectContaining({ windowRole: 'main' }),
+  })]);
+  expect(early).toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(dialog).toHaveBeenCalledWith(page.win, { properties: ['openFile'] });
+  expect(f.calls.slice(1).map(call => call.args?.[0])).toMatchObject([
+    { phase: 'begin-mail-pick' }, { phase: 'cancel-mail-pick' },
+  ]);
+  await f.proxy.invoke(entry, [request], document);
+  expect(f.calls.at(-1)?.args).toEqual([request]);
+  expect(f.calls.filter(call => call.operation === 'open')).toHaveLength(1);
 });
 
 it('refuses to open a regional push document before its window is attested, then reuses the attested lease', async () => {
