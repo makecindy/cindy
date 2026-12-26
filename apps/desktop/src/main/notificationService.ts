@@ -875,8 +875,6 @@ function showDesktopToast(
     });
   }
   if (completionKey && completionId) {
-    // A timed-out banner still has a history entry. Electron uses the original
-    // toast Tag on close(), even after the native close event has fired.
     const forget = () => windowsCompletions.delete(completionId);
     let read = false;
     rememberBoundedMapEntry(windowsCompletions, completionId, {
