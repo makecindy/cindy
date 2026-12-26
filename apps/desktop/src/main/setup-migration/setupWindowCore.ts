@@ -35,8 +35,24 @@ export interface SetupHostApplyPort {
   call(document: Document, body: Request): Promise<unknown>;
 }
 const requests = new Map<string, (op: Request, signal: AbortSignal) => Promise<unknown>>();
+const activeCancels = new Map<string, { senderId: number; controller: AbortController }>();
 let windowServices: Window | undefined;
 let hostApply: SetupHostApplyPort | undefined;
+
+export function registerSetupApplyCancel(planId: string, senderId: number, controller: AbortController): () => void {
+  const entry = { senderId, controller };
+  activeCancels.set(planId, entry);
+  return () => {
+    if (activeCancels.get(planId) === entry) activeCancels.delete(planId);
+  };
+}
+
+export function cancelSetupApply(planId: string, senderId: number): boolean {
+  const entry = activeCancels.get(planId);
+  if (!entry || entry.senderId !== senderId) return false;
+  if (!entry.controller.signal.aborted) entry.controller.abort();
+  return true;
+}
 
 export function installSetupWindow(input: Window) {
   windowServices = input;
@@ -54,11 +70,24 @@ type Routed = {
   settled?(): Promise<SetupMigrationApplyResponse>;
 };
 
+function readApplyPlanId(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const planId = (raw as { planId?: unknown }).planId;
+  return typeof planId === 'string' && planId.length > 0 && planId.length <= 64 ? planId : null;
+}
+
 export function dispatchSetupApply(event: IpcMainInvokeEvent, raw: unknown, emit: (progress: SetupMigrationProgress) => void,
-  local: (continuation?: SetupApplyContinuation) => Promise<SetupMigrationApplyResponse>,
+  local: (continuation?: SetupApplyContinuation, signal?: AbortSignal) => Promise<SetupMigrationApplyResponse>,
   consent?: GhostInstallConsentPrompt): Promise<SetupMigrationApplyResponse> {
+  const runLocal = (continuation?: SetupApplyContinuation) => {
+    const planId = continuation?.request.planId ?? readApplyPlanId(raw);
+    if (!planId) return local(continuation);
+    const controller = new AbortController();
+    const release = registerSetupApplyCancel(planId, event.sender.id, controller);
+    return local(continuation, controller.signal).finally(release);
+  };
   const hosted = routeSetupApply(event, raw, emit, consent);
-  return hosted ? hosted.then(routed => routed ? continueSetupApply(routed, local) : local()) : local();
+  return hosted ? hosted.then(routed => routed ? continueSetupApply(routed, runLocal) : runLocal()) : runLocal();
 }
 
 async function continueSetupApply(routed: Routed,
@@ -104,6 +133,9 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
     const { request } = reserved;
     let open = true;
     const inflight = new Set<Promise<unknown>>();
+    const cancelController = new AbortController();
+    const closeController = new AbortController();
+    const releaseCancel = registerSetupApplyCancel(request.planId, sender.id, cancelController);
     const root = native.executionRoot!();
     const handoff = createSetupWindowHandoff({
       fence, request, deferToDesktop: keys => reserved.deferToDesktop(keys),
@@ -117,10 +149,13 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
         }
       },
       progress: item => emit({ ...item, planId: request.planId }),
+      cancelSignal: cancelController.signal,
       ...(consent ? { consent } : {}),
     });
     const close = async () => {
       open = false;
+      closeController.abort();
+      releaseCancel();
       requests.delete(ticket);
       await Promise.allSettled([...inflight]);
     };
@@ -128,7 +163,7 @@ function routeSetupApply(event: IpcMainInvokeEvent, raw: unknown,
       signal.throwIfAborted();
       if (!open || op.document !== document.id || op.channel !== SETUP_HOST_EXECUTION_CHANNEL ||
           op.deviceId !== request.deviceId) expired();
-      const answer = handoff.answer(op);
+      const answer = handoff.answer(op, AbortSignal.any([signal, closeController.signal]));
       inflight.add(answer);
       void answer.finally(() => inflight.delete(answer)).catch(() => {});
       return answer;

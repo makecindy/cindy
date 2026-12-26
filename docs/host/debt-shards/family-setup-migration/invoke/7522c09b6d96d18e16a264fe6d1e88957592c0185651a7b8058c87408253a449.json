@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "setup-migration:cancel",
+  "row": "| `setup-migration:cancel` | invoke | W（可信窗口中止本窗正在等待另一台电脑确认的迁移请求；只触发本窗内存中的取消信号，实际取消通知与收口仍由原迁移执行方完成） | 两次快照都未注册（按需注册或未走到） | 0 | `setup-migration/register.ts` |",
+  "retiredDebt": false
+}

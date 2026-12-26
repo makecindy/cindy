@@ -37,6 +37,7 @@ import {
 
 const INFO = 'cindy-setup-transfer-v1';
 const SKILL_GRANT_TTL_MS = 5 * 60_000;
+const SETUP_TRANSFER_CANCEL_SETTLE_MS = 1_500;
 
 export function setupTransferConfirmCode(publicKey: string): string {
   const digest = createHash('sha256').update(`${INFO}:${publicKey}`).digest();
@@ -160,7 +161,7 @@ export interface SetupTransferSourceDeps {
   describeSkills?(names: readonly string[]): Promise<string[]>;
   packSkill?(name: string): Promise<{ buffer: Buffer; sha256: string }>;
   sshKeyFingerprint(publicKey: string): string | null;
-  confirm(prompt: SetupTransferPrompt, timeoutMs: number): Promise<boolean>;
+  confirm(prompt: SetupTransferPrompt, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
   collectSecrets(request: SetupTransferSecretsRequest): Promise<SetupSecretBundle>;
   authorizeSsh(request: SetupTransferSshRequest): Promise<SetupTransferSshResult[]>;
   now?(): number;
@@ -187,13 +188,109 @@ function transferError(code: string): Error {
 
 const SETUP_TRANSFER_DECLINED_REPLY = '[SETUP_TRANSFER_DECLINED] setup transfer unavailable';
 const declinedTransfers = new WeakSet<Error>();
+const cancelledTransfers = new WeakSet<Error>();
+const confirmedCancelledTransfers = new WeakSet<Error>();
 
 export function isSetupTransferDeclined(error: unknown): boolean {
   return error instanceof Error && declinedTransfers.has(error);
 }
 
+export function isSetupTransferCancelled(error: unknown): boolean {
+  return error instanceof Error && cancelledTransfers.has(error);
+}
+
+export function isSetupTransferCancelledConfirmed(error: unknown): boolean {
+  return error instanceof Error && confirmedCancelledTransfers.has(error);
+}
+
+export function createSetupTransferCancelledError(confirmed = false): Error {
+  const error = transferError('SETUP_TRANSFER_CANCELLED');
+  cancelledTransfers.add(error);
+  if (confirmed) confirmedCancelledTransfers.add(error);
+  return error;
+}
+
+function isDeclinedTransferReply(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as { code?: unknown }).code === 'IPC_ERROR' &&
+    error.message === SETUP_TRANSFER_DECLINED_REPLY
+  );
+}
+
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) {
+    return promise.then((value) => ({ aborted: false as const, value }));
+  }
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.resolve({ aborted: true as const });
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ aborted: true });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve({ aborted: false, value });
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ timedOut: true });
+    }, timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ timedOut: false, value });
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
   let pending = false;
+  let activeConfirm: {
+    requestId: string;
+    owner: string;
+    controllerDeviceId: string;
+    controller: AbortController;
+  } | null = null;
   let activeGrant: ActiveSkillGrant | null = null;
   const now = () => deps.now?.() ?? Date.now();
   const supportsSkills = Boolean(deps.describeSkills && deps.packSkill);
@@ -214,6 +311,18 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
     if (!owner || !controllerDeviceId) {
       clearGrant();
       throw transferError('SETUP_SOURCE_UNAVAILABLE');
+    }
+
+    if (request.action === 'cancel') {
+      if (
+        activeConfirm &&
+        activeConfirm.requestId === request.requestId &&
+        activeConfirm.owner === owner &&
+        activeConfirm.controllerDeviceId === controllerDeviceId
+      ) {
+        activeConfirm.controller.abort();
+      }
+      return { ok: true };
     }
 
     if (request.action === 'skill-done') {
@@ -311,15 +420,23 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
 
     if (pending) throw transferError('SETUP_TRANSFER_BUSY');
     pending = true;
+    const confirmController = new AbortController();
+    activeConfirm = {
+      requestId: request.requestId,
+      owner,
+      controllerDeviceId,
+      controller: confirmController,
+    };
     try {
       const requester = await deps.requesterName(controllerDeviceId);
-      if (!requester) throw transferError('SETUP_TRANSFER_DECLINED');
+      if (!requester || confirmController.signal.aborted) throw transferError('SETUP_TRANSFER_DECLINED');
       const secrets = request.secrets ? await deps.describeSecrets(request.secrets) : [];
       const sshHosts = request.ssh ? await deps.describeSshHosts(request.ssh.hosts) : [];
       const skills =
         request.skills && request.skills.length > 0 && supportsSkills && deps.describeSkills
           ? await deps.describeSkills(request.skills)
           : [];
+      if (confirmController.signal.aborted) throw transferError('SETUP_TRANSFER_DECLINED');
       if (secrets.length === 0 && sshHosts.length === 0 && skills.length === 0) {
         return {
           publicKey: null,
@@ -347,8 +464,10 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
           ...(skills.length > 0 ? { skills } : {}),
         },
         SETUP_TRANSFER_CONFIRM_MS,
+        confirmController.signal,
       );
-      if (!allowed) throw transferError('SETUP_TRANSFER_DECLINED');
+      if (activeConfirm?.controller === confirmController) activeConfirm = null;
+      if (!allowed || confirmController.signal.aborted) throw transferError('SETUP_TRANSFER_DECLINED');
       if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       clearGrant();
       const skillResults = request.skills
@@ -374,6 +493,7 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
       }
       return transferReply;
     } finally {
+      if (activeConfirm?.controller === confirmController) activeConfirm = null;
       pending = false;
     }
   };
@@ -416,8 +536,10 @@ export async function requestSetupTransfer(
     ssh: SetupTransferSshRequest | null;
     skills?: string[] | null;
     onCode(code: string): void;
+    signal?: AbortSignal;
   },
 ): Promise<SetupTransferOutcome> {
+  if (input.signal?.aborted) throw createSetupTransferCancelledError(true);
   const failed = (error: unknown, fallback: string): never => {
     const code = (error as { code?: unknown } | null)?.code;
     if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') throw transferError('SETUP_SOURCE_OUTDATED');
@@ -427,8 +549,11 @@ export async function requestSetupTransfer(
   };
   let caps: unknown;
   try {
-    caps = await deps.invoke(input.deviceId, { action: 'caps' });
+    const settled = await awaitWithAbort(deps.invoke(input.deviceId, { action: 'caps' }), input.signal);
+    if (settled.aborted) throw createSetupTransferCancelledError(true);
+    caps = settled.value;
   } catch (error) {
+    if (isSetupTransferCancelled(error)) throw error;
     failed(error, 'SETUP_SOURCE_UNAVAILABLE');
   }
   const capsVersion = setupTransferCapsVersion(caps);
@@ -438,12 +563,14 @@ export async function requestSetupTransfer(
   if (!input.secrets && !input.ssh && !sendSkills) {
     throw transferError('SETUP_SOURCE_OUTDATED');
   }
+  if (input.signal?.aborted) throw createSetupTransferCancelledError(true);
   const box = new SetupTransferBox();
   const requestId = deps.randomId();
   input.onCode(setupTransferConfirmCode(box.publicKey));
+  if (input.signal?.aborted) throw createSetupTransferCancelledError(true);
   let raw: unknown;
   try {
-    raw = await deps.invoke(input.deviceId, {
+    const transferPromise = deps.invoke(input.deviceId, {
       action: 'transfer',
       requestId,
       publicKey: box.publicKey,
@@ -451,12 +578,43 @@ export async function requestSetupTransfer(
       ssh: input.ssh,
       ...(sendSkills ? { skills: sendSkills } : {}),
     });
+    const settled = await awaitWithAbort(transferPromise, input.signal);
+    if (settled.aborted) {
+      void transferPromise.then(
+        () => {
+          if (sendSkills) {
+            void deps.invoke(input.deviceId, { action: 'skill-done', requestId }).catch(() => {});
+          }
+        },
+        () => {},
+      );
+      let cancelAccepted = false;
+      try {
+        const cancelResult = await withTimeout(
+          deps.invoke(input.deviceId, { action: 'cancel', requestId }),
+          SETUP_TRANSFER_CANCEL_SETTLE_MS,
+        );
+        cancelAccepted = !cancelResult.timedOut;
+      } catch {
+        cancelAccepted = false;
+      }
+      let confirmedBySource = false;
+      if (cancelAccepted) {
+        const confirmed = await withTimeout(
+          transferPromise.then(
+            () => false,
+            (error) => isDeclinedTransferReply(error),
+          ),
+          SETUP_TRANSFER_CANCEL_SETTLE_MS,
+        );
+        confirmedBySource = !confirmed.timedOut && confirmed.value === true;
+      }
+      throw createSetupTransferCancelledError(confirmedBySource);
+    }
+    raw = settled.value;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      (error as { code?: unknown }).code === 'IPC_ERROR' &&
-      error.message === SETUP_TRANSFER_DECLINED_REPLY
-    ) {
+    if (isSetupTransferCancelled(error)) throw error;
+    if (isDeclinedTransferReply(error)) {
       const declined = transferError('SETUP_TRANSFER_DECLINED');
       declinedTransfers.add(declined);
       throw declined;

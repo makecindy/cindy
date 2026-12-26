@@ -27,6 +27,7 @@ export type SetupExecution = {
   resume(key: string, absent: () => Promise<boolean>): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
   step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
+  cancel(): Promise<void>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
 };
 type Receipt = {
@@ -412,6 +413,15 @@ export async function captureSetupExecution(root: () => string, current: () => v
           } finally {
             available = false;
           }
+        },
+        async cancel() {
+          if (!open || finished || invalid) return;
+          if (!run.effects.every(entry => entry.result === 'returned')) return;
+          await execution.check();
+          unchanged();
+          run.settled = true;
+          publish();
+          finished = true;
         },
         async effect(key, task, target) {
           return perform(await reserve([key], matches, target), task);

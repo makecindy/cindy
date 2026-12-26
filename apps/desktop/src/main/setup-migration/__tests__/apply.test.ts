@@ -11,6 +11,7 @@ import type { GhostInstallConsentRequest } from '../../../shared/ghostInstallCon
 import type { SetupMigrationProgress } from '../../../shared/setupMigration.js';
 import { applySetupPlan, type InstalledGhostRef, type SetupApplyDeps } from '../apply.js';
 import { buildSetupPlan } from '../plan.js';
+import { createSetupTransferCancelledError } from '../transfer.js';
 import { captureSetupExecution } from '../setupExecutionCore.js';
 import { installFacts, planInputs, plugin, snapshot } from './fixtures.js';
 
@@ -488,5 +489,61 @@ describe('applySetupPlan', () => {
       label: 'Claude',
       ref: 'anthropic',
     });
+  });
+
+  it('stops before installing plugins or settings when transfer approval wait is cancelled', async () => {
+    const source = snapshot({
+      transfer: 2,
+      plugins: [plugin({ ghostId: 'gmail', hasUserSecrets: true })],
+    });
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: source,
+        catalog: new Map([
+          ['plg_gmail', { pluginId: 'plg_gmail', releaseId: 'r', version: '1.0.0', consent: installFacts('gmail') }],
+        ]),
+      }),
+    );
+    const installPlugin = vi.fn();
+    const applyPatch = vi.fn();
+    const cancel = new AbortController();
+    const { deps } = harness({
+      installPlugin,
+      settingsGroup: () => ({ applyPatch, readCustomized: () => ({}) }),
+      transfer: {
+        transfer: vi.fn(async ({ onCode, signal }) => {
+          onCode('654321');
+          cancel.abort();
+          expect(signal?.aborted).toBe(true);
+          throw createSetupTransferCancelledError(true);
+        }),
+        createProvider: vi.fn(),
+        createMcpServer: vi.fn(),
+        hasBuiltinKey: () => false,
+        storeBuiltinKey: vi.fn(),
+        pluginInstanceKey: () => null,
+        storePluginSecrets: vi.fn(),
+        generateSshKey: vi.fn(),
+        addSshHost: vi.fn(),
+      },
+    });
+    const events: Array<{ key: string; confirmCode?: string }> = [];
+    await expect(
+      applySetupPlan(
+        {
+          plan,
+          snapshot: source,
+          keys: new Set(['plugin:_root:gmail', 'secrets']),
+          approvedPluginKeys: new Set(['plugin:_root:gmail']),
+          emit: (p) => events.push({ key: p.key, confirmCode: p.confirmCode }),
+          signal: cancel.signal,
+        },
+        deps,
+      ),
+    ).rejects.toThrow('SETUP_TRANSFER_CANCELLED');
+    expect(events.some((e) => e.confirmCode === '654321')).toBe(true);
+    expect(events.at(-1)?.confirmCode).toBeUndefined();
+    expect(installPlugin).not.toHaveBeenCalled();
+    expect(applyPatch).not.toHaveBeenCalled();
   });
 });

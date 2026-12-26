@@ -46,9 +46,13 @@ export async function confirmSetupTransfer(
   prompt: SetupTransferPrompt,
   timeoutMs: number,
   parent: BrowserWindow | null,
+  signal?: AbortSignal,
 ): Promise<boolean> {
+  if (signal?.aborted) return false;
   const { message, detail } = setupTransferPromptText(prompt);
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const window = parent && !parent.isDestroyed() ? parent : null;
@@ -99,5 +103,6 @@ export async function confirmSetupTransfer(
     return false;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }

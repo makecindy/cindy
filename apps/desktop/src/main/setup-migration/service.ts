@@ -42,6 +42,7 @@ import {
 } from './plan.js';
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
+import { isSetupTransferCancelled } from './transfer.js';
 import { setupTransferKeys, type SetupTransferApplyDeps } from './transferApply.js';
 import type { SetupPreviewSkill, TargetSkillFact } from './setupLocalSkillPortsCore.js';
 import { isSetupHostSettings, isSetupHostSkill, SETUP_PROFILE_WRITERS } from './setupWindowHandoffCore.js';
@@ -608,6 +609,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     windowPrompt: GhostInstallConsentPrompt,
     emit: (progress: SetupMigrationProgress) => void,
     continuation?: object,
+    signal?: AbortSignal,
   ): Promise<SetupMigrationApplyResponse> {
     const owner = requireOwner();
     const stored = plans.get(request.planId);
@@ -646,20 +648,29 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     };
     const perform = async (execution?: SetupExecution) => {
       check();
-      const result = await applySetupPlan(
-        { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, emit: progress => {
-          if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
-          emit(progress);
-        } },
-        {
-          ...deps.apply, execution,
-          transfer: deps.transfer(stored.plan.source.deviceId),
-          windowPrompt,
-          settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
-            ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
-          assertCurrent: check,
-        },
-      );
+      let result: Awaited<ReturnType<typeof applySetupPlan>>;
+      try {
+        result = await applySetupPlan(
+          { plan: stored.plan, snapshot: stored.snapshot, keys, approvedPluginKeys, signal, emit: progress => {
+            if (stored.authorize) requireCurrent(owner, stored.scope?.assertDelivery);
+            emit(progress);
+          } },
+          {
+            ...deps.apply, execution,
+            transfer: deps.transfer(stored.plan.source.deviceId),
+            windowPrompt,
+            settingsGroup: (id) => deps.hostClient && HOST_OWNED_SETTINGS_GROUPS.has(id)
+              ? null : deps.settingsGroups.find((group) => group.id === id)?.settings ?? null,
+            assertCurrent: check,
+          },
+        );
+      } catch (error) {
+        if (isSetupTransferCancelled(error)) {
+          if (execution) await execution.cancel().catch(() => {});
+          setupError('SETUP_TRANSFER_CANCELLED', 'Migration cancelled');
+        }
+        throw error;
+      }
       if (execution) {
         await execution.check();
         check();
@@ -796,8 +807,8 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
   }
 
   function applyWindowRequest(raw: unknown, senderId: number, prompt: GhostInstallConsentPrompt,
-    emit: (progress: SetupMigrationProgress) => void, continuation?: object) {
-    return apply(parseApplyRequest(raw), senderId, prompt, emit, continuation);
+    emit: (progress: SetupMigrationProgress) => void, continuation?: object, signal?: AbortSignal) {
+    return apply(parseApplyRequest(raw), senderId, prompt, emit, continuation, signal);
   }
 
   function reserveHostPlan(raw: unknown, senderId: number) {

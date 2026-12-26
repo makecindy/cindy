@@ -11,6 +11,7 @@ export const SETUP_MIGRATION_IPC = {
   SOURCES: 'setup-migration:sources',
   PREVIEW: 'setup-migration:preview',
   APPLY: 'setup-migration:apply',
+  CANCEL: 'setup-migration:cancel',
   STATE: 'setup-migration:state',
   DISMISS: 'setup-migration:dismiss',
   FIRST_RUN_GUIDE: 'setup-migration:first-run-guide',
@@ -320,6 +321,7 @@ export interface SetupMigrationApi {
   sources(): Promise<SetupMigrationSource[]>;
   preview(deviceId: string, options?: { forceRefresh?: boolean }): Promise<SetupMigrationPlan>;
   apply(request: SetupMigrationApplyRequest): Promise<SetupMigrationApplyResponse>;
+  cancel(planId: string): Promise<boolean>;
   state(): Promise<SetupMigrationState>;
   dismiss(request: SetupMigrationDismissRequest): Promise<SetupMigrationState>;
   firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide>;

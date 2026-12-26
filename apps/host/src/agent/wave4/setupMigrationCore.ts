@@ -124,8 +124,8 @@ export function createSetupMigrationHost(input: {
           continues = next;
         },
         retain(retire) { retiring.set(root, { retire }); },
-        window: async op => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
-          deviceId: peer }, grant.signal) as Record<string, unknown>,
+        window: async (op, signal) => await bridge.call({ ...op, channel, ticket: body.ticket, document: registration.document,
+          deviceId: peer }, signal ? AbortSignal.any([grant.signal, signal]) : grant.signal) as Record<string, unknown>,
       }, { link, peer, owner, req, grant });
       committed = true;
       delivery();

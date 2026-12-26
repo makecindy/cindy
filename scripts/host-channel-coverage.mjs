@@ -90,6 +90,11 @@ export const OWNERSHIP_RULES = [
     reason: '原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退',
     channel: /^setup-migration:apply$/,
   },
+  {
+    owner: 'W', kind: 'invoke',
+    reason: '可信窗口中止本窗正在等待另一台电脑确认的迁移请求；只触发本窗内存中的取消信号，实际取消通知与收口仍由原迁移执行方完成',
+    channel: /^setup-migration:cancel$/,
+  },
   { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
   {
