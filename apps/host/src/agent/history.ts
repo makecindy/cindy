@@ -142,12 +142,13 @@ export async function readHostHistoryView(
   const historyDelta = context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
     ? parseHistoryViewDeltaOptions(rawOpts) : null;
   const lazyDetails = rawOpts?.lazyDetails !== false;
+  const retryPending = !isDeviceLinkInvoke() && rawOpts?.retryPending === true;
   let shape: HistoryPageShape | undefined;
   const page = await reader.page(
     sid,
     resolvedBefore,
     lazyDetails,
-    workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : {},
+    workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : { retryPending },
   ).catch((error) => {
     if (isHistoryViewUnavailable(error)) context?.historyView?.disable();
     throw error;

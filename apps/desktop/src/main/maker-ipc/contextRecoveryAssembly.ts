@@ -1,4 +1,5 @@
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
+import { SHARED_TASK_REPLAY_AUTHOR } from './sharedTaskReplay.js';
 import { handoffPreviewText } from './agentHandoff.js';
 import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './contextOverflowRollover.js';
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
@@ -300,6 +301,9 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         {
           signal: recovery?.signal,
           [ACCEPTED_ATTACHMENT_REPLAY]: true,
+          ...(recovery?.sharedTaskAuthor
+            ? { [SHARED_TASK_REPLAY_AUTHOR]: recovery.sharedTaskAuthor }
+            : {}),
           ...(recovery?.continueFromHistory && {
             [ports.PI_CACHE_RECOVERY_EXPECTATION]: recovery.piCacheCompatibility,
             ...(recovery.piCacheCompatibility ? { retryUserClientId: recovery.sourceUserClientId } : {}),

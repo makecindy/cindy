@@ -51,7 +51,7 @@ export function buildMobileHistoryRenderItems(options: {
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
-    build: (rows, streaming) => buildMobileStreamingRenderWindow({
+    build: (rows, streaming, _artifacts, partialWorkBySourceId) => buildMobileStreamingRenderWindow({
       messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
       options: {
         isSessionStreaming: streaming,
@@ -61,6 +61,7 @@ export function buildMobileHistoryRenderItems(options: {
         keepHiddenTurnBoundaries: options.keepHiddenTurnBoundaries,
         preserveSourceOrder: true,
         retainSyntheticTriggers: options.retainSyntheticTriggers,
+        ...(partialWorkBySourceId.size ? { partialWorkBySourceId } : {}),
       }, taskUpdates: options.taskUpdates,
     }).items,
     structure: {

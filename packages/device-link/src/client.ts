@@ -648,7 +648,7 @@ interface PendingReliableMessage {
   ackWaitSocketPath?: 'direct' | 'relay' | null;
   totalAttempts?: number;
   directAckWatch?: { since: number; checkedAt: number; reported: boolean };
-  writtenOnStalledPath?: boolean;
+  ackTimingUnusable?: boolean;
   lastBlockedBy?: 'link' | 'receive-window' | 'recovery-ack' | 'relay-budget' | 'relay-burst' | 'socket' | 'socket-budget' | 'pass-budget'
     | 'direct-buffer';
   path?: DeviceLinkPeerPath;
@@ -3198,6 +3198,19 @@ export class DeviceLinkClient {
   }
 
   private replacePendingWithSkip(peer: PeerTransportState, seq: number, pending: PendingReliableMessage): void {
+    this.swapPayloadForSkip(peer, seq, pending);
+    resetReliableSendRound(pending);
+    pending.sent = false;
+  }
+
+  private replaceAnsweredInvokeWithSkip(peer: PeerTransportState, pending: PendingReliableMessage): void {
+    if (pending.envelope.kind !== 'invoke' || !pending.envelope.id || !pending.writtenPreviously
+      || this.pending.has(pending.envelope.id) || isTransportSkipPayload(pending.envelope.payload)) return;
+    this.swapPayloadForSkip(peer, pending.seq, pending);
+    pending.ackTimingUnusable = true;
+  }
+
+  private swapPayloadForSkip(peer: PeerTransportState, seq: number, pending: PendingReliableMessage): void {
     const skipEnvelope: Envelope = { ...pending.envelope, payload: makeTransportSkipPayload() };
     const prepared = prepareReliablePayload(skipEnvelope.payload);
     const skipBytes = this.measureReservedReliableBytes(skipEnvelope, peer.streamId, seq, undefined, prepared);
@@ -3209,8 +3222,6 @@ export class DeviceLinkClient {
     pending.sendGuard = undefined;
     pending.expiresAt = undefined;
     pending.verifyingPreSend = false;
-    resetReliableSendRound(pending);
-    pending.sent = false;
   }
 
   private replacePendingInvokeResultPayload(
@@ -4782,8 +4793,7 @@ export class DeviceLinkClient {
             this.log.warn(`reliable payload handler failed seq=${nextSeq}; waiting for retry`);
             break;
           }
-          stream.ready.delete(nextSeq);
-          stream.bufferedBytes -= deliveredBytes;
+          this.removeReceiveEntry(stream, nextSeq);
           stream.lastDeliveredSeq = nextSeq;
           this.applyReceiveStreamBase(stream);
           deliveredSinceAck += 1;
@@ -5457,6 +5467,7 @@ export class DeviceLinkClient {
     }
     if (pending.envelope.kind === 'invoke' && pending.envelope.id
       && this.pending.get(pending.envelope.id)?.expireIfOverdue()) return 0;
+    this.replaceAnsweredInvokeWithSkip(peer, pending);
     if (
       !opts?.preSendVerified
       && !pending.sent
@@ -7423,11 +7434,11 @@ export class DeviceLinkClient {
       if (pending.envelope.id) {
         this.discardOutboundRouteAttemptsForId(src, pending.envelope.id);
       }
-      if (!delayed && !pending.writtenOnStalledPath && pending.firstSentAt !== undefined
+      if (!delayed && !pending.ackTimingUnusable && pending.firstSentAt !== undefined
         && pending.bytes <= RELIABLE_RETRY_BYTES_PER_INTERVAL) {
         rttSample = this.monotonicNow() - pending.firstSentAt;
       }
-      if (!pending.writtenOnStalledPath && pending.firstSentAt !== undefined && pending.attempts >= 1) {
+      if (!pending.ackTimingUnusable && pending.firstSentAt !== undefined && pending.attempts >= 1) {
         deliveryStartedAt = Math.min(deliveryStartedAt, pending.firstSentAt);
         deliveryBytes += pending.bytes;
         deliveryMaxAttempts = Math.max(deliveryMaxAttempts, pending.attempts);
@@ -7773,7 +7784,7 @@ export class DeviceLinkClient {
       watch.reported = true;
       peer.directAckProbeAt = now;
       for (const pending of peer.pending.values()) {
-        if (pending.sent) pending.writtenOnStalledPath = true;
+        if (pending.sent) pending.ackTimingUnusable = true;
       }
       this.stallDiagnostics.record('send', { outcome: 'direct-ack-stall', dst: diagnosticRef(dst),
         seq: head.seq, attempts: head.attempts, idleMs: Math.round(now - watch.since), pending: peer.pending.size });
@@ -8759,7 +8770,7 @@ function resetReliableSendRound(pending: PendingReliableMessage): void {
   pending.lastSentAt = 0;
   pending.firstSentAt = undefined;
   pending.directAckWatch = undefined;
-  pending.writtenOnStalledPath = undefined;
+  pending.ackTimingUnusable = undefined;
 }
 
 function isReliableKind(kind: Envelope['kind']): kind is 'invoke' | 'invoke-result' | 'push' {

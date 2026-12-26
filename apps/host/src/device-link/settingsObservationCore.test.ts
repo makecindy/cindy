@@ -14,11 +14,11 @@ const SCOPE = { ownerId: 'owner', profileKey: 'root' };
 const DIGEST = 'a'.repeat(64);
 type World = { version: string; digest: string; owner: string | null; root: string | null; hold: number; held: boolean; onDigest?: () => void };
 
-function harness(hostInstance = 'host-1', shared?: World) {
+function harness(hostInstance = 'host-1', shared?: World, committed?: (version: string | undefined) => void) {
   const world: World = shared ?? { version: 'v1', digest: DIGEST, owner: 'owner', root: 'root', hold: 0, held: false };
   const observation = createSettingsObservation({
     hostInstance, ownerId: () => world.owner, profileKey: () => world.root, holdGeneration: () => world.hold,
-    held: () => world.held, fileVersion: () => world.version,
+    held: () => world.held, fileVersion: () => world.version, committed,
     fileDigest(version) {
       world.onDigest?.();
       return version === world.version ? world.digest : undefined;
@@ -222,4 +222,41 @@ test('closed and unknown captures keep the underlying settings verdict', () => {
   assert.equal(closed.state, 'closed');
   assert.throws(() => h.bound.assertCurrent(closed), /REVOCATION_UNKNOWN|TARGET_CLOSED/);
   assert.throws(() => h.bound.assertCurrent({ state: 'current', target: TARGET, stamp: 'not-json' }), /REVOCATION_UNKNOWN/);
+});
+
+test('each confirmed commit is announced with its file version, and approval, interruption or withdrawal as possibly missed changes', () => {
+  const seen: Array<string | undefined> = [];
+  const h = harness('host-1', undefined, version => { seen.push(version); });
+  const take = () => seen.splice(0);
+  h.observation.retire();
+  const opened = h.begin();
+  assert.deepEqual(take(), []);
+  h.attest(opened.epoch, 1);
+  assert.deepEqual(take(), [undefined]);
+  h.world.version = 'v2';
+  h.commit(opened.epoch, 2, {});
+  h.world.version = 'v3';
+  h.commit(opened.epoch, 3, {});
+  assert.deepEqual(take(), ['v2', 'v3']);
+  assert.throws(() => h.commit(opened.epoch, 5, {}), /PRECONDITION_FAILED/);
+  assert.deepEqual(take(), [undefined]);
+  assert.throws(() => h.commit(opened.epoch, 4, {}), /PRECONDITION_FAILED/);
+  assert.deepEqual(take(), []);
+
+  const ends: Record<string, (epoch: string) => void> = {
+    replaced: () => { h.begin(3); },
+    closed: epoch => { h.observation.receive({ operation: 'close', epoch, handback: true }, h.connection); },
+    withdrawn: () => { h.observation.retire(); },
+    held: () => { h.world.hold++; h.observation.evidence(); },
+    malformed: () => { assert.throws(() => h.observation.receive({ operation: 'unknown' }, h.connection)); },
+    disconnected: () => { h.live.abort(); h.observation.current(); },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const { epoch } = h.open(3);
+    take();
+    end(epoch);
+    assert.deepEqual(take(), [undefined], name);
+    h.observation.retire();
+    take();
+  }
 });
