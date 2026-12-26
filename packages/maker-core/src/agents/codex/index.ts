@@ -6745,6 +6745,10 @@ assertRouteCurrent();
     let reconnectStallErrorStatus: number | undefined;
     let reconnectStallSawServerError = false;
     let reconnectStallAttempt: ReconnectAttempt | null = null;
+    let reconnectUploadPending = false;
+    let compactionReconnectCount = 0;
+    let reconnectStop: { pending: number; retryDue: boolean } | undefined;
+    let reconnectDeadlineExpired = false;
     let reconnectStallCapacitySignal: CodexUpstreamCapacitySignal | null = null;
     let reconnectStallCapacityNoticeEmitted = false;
     let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
@@ -9211,6 +9215,10 @@ assertRouteCurrent();
       reconnectStallErrorStatus = undefined;
       reconnectStallSawServerError = false;
       reconnectStallAttempt = null;
+      reconnectUploadPending = false;
+      compactionReconnectCount = 0;
+      reconnectStop = undefined;
+      reconnectDeadlineExpired = false;
       reconnectStallCapacitySignal = null;
       reconnectStallCapacityNoticeEmitted = false;
       reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
@@ -9250,7 +9258,7 @@ assertRouteCurrent();
       translatorRt.networkRetryNotice = null;
       turnRetryTracker.reset();
       turnStartGeneration += 1;
-      if (reconnectStallTimer && reconnectStallTurnId === turnId) {
+      if (reconnectStallTurnId === turnId) {
         reconnectStallTurnGeneration = turnStartGeneration;
       } else {
         clearReconnectStall();
@@ -9367,12 +9375,44 @@ assertRouteCurrent();
     function deferReconnectStallUntilAwake(): boolean {
       if (unsubscribeReconnectAwake) return true;
       if (!reconnectSleepGate?.hold()) return false;
-      unsubscribeReconnectAwake = reconnectSleepGate.subscribeAwake(() => {
-        unsubscribeReconnectAwake?.();
+      const unsubscribe = reconnectSleepGate.subscribeAwake(() => {
+        if (unsubscribeReconnectAwake !== unsubscribe) return;
+        unsubscribe();
         unsubscribeReconnectAwake = undefined;
-        armReconnectStallSlice();
+        if (reconnectDeadlineExpired) finishDeferredReconnect();
+        else armReconnectStallSlice();
       });
+      unsubscribeReconnectAwake = unsubscribe;
       return true;
+    }
+
+    function finishDeferredReconnect(): void {
+      if (!reconnectDeadlineExpired || !isReconnectStallCurrent()) return;
+      if (reconnectStop) {
+        reconnectStop.retryDue = true;
+        return;
+      }
+      if (deferReconnectStallUntilAwake()) return;
+      reconnectDeadlineExpired = false;
+      const attemptDetail = reconnectStallAttempt
+        ? ` Last reconnect attempt: ${reconnectStallAttempt.attempt}/${reconnectStallAttempt.maxAttempts}.`
+        : '';
+      const message =
+        `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
+        `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
+        `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
+        (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
+        (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
+      interruptTurnForProviderFailure({
+        reason: 'codex_reconnect_stalled',
+        timeoutMs: CODEX_RECONNECT_STALL_TIMEOUT_MS,
+        ignorePendingTools: true,
+        allowPendingTurnStart: !isTurnInFlight,
+        logLabel: 'codex reconnect watchdog tripped — interrupting stalled turn',
+        message: reconnectStallErrorStatus === undefined
+          ? message : `${message} (HTTP ${reconnectStallErrorStatus})`,
+        errorStatus: reconnectStallErrorStatus,
+      });
     }
 
     function armReconnectStallSlice(): void {
@@ -9404,15 +9444,15 @@ assertRouteCurrent();
           clearReconnectStall();
           return;
         }
-        if (deferReconnectStallUntilAwake()) {
-          reconnectStallRemainingMs = 1;
-          return;
-        }
         const stalledThreadId = threadId;
         const stalledTurnGeneration = reconnectStallTurnGeneration;
         const allowPendingTurnStart = !isTurnInFlight;
         const activeCapacity = reconnectStallCapacitySignal;
         if (activeCapacity) {
+          if (deferReconnectStallUntilAwake()) {
+            reconnectStallRemainingMs = 1;
+            return;
+          }
           const capacityTimeoutMs = reconnectStallTimeoutBudgetMs;
           if (
             !isReconnectStallCurrent() ||
@@ -9431,33 +9471,8 @@ assertRouteCurrent();
           });
           return;
         }
-        const attemptDetail = reconnectStallAttempt
-          ? ` Last reconnect attempt: ${reconnectStallAttempt.attempt}/${reconnectStallAttempt.maxAttempts}.`
-          : '';
-        const stalledMessage =
-          `The model connection has been retrying for ${Math.round(CODEX_RECONNECT_STALL_TIMEOUT_MS / 1000)}s ` +
-          `without making progress. The turn was interrupted automatically.${attemptDetail} ` +
-          `Pending tool calls at interruption: ${pendingToolItemIds.size}.` +
-          (reconnectStallSawServerError ? ' An upstream response failed (server_error).' : '') +
-          (pendingToolItemIds.size > 0 ? ' There were unconfirmed tool results when the connection stalled.' : '');
-        const emitStalled = (reason: string, message: string): void => {
-          if (
-            !isReconnectStallCurrent() ||
-            threadId !== stalledThreadId ||
-            reconnectStallTurnGeneration !== stalledTurnGeneration
-          ) return;
-          interruptTurnForProviderFailure({
-            reason,
-            timeoutMs: CODEX_RECONNECT_STALL_TIMEOUT_MS,
-            ignorePendingTools: true,
-            allowPendingTurnStart,
-            logLabel: 'codex reconnect watchdog tripped — interrupting stalled turn',
-            message: reconnectStallErrorStatus === undefined
-              ? message : `${message} (HTTP ${reconnectStallErrorStatus})`,
-            errorStatus: reconnectStallErrorStatus,
-          });
-        };
-        emitStalled('codex_reconnect_stalled', stalledMessage);
+        reconnectDeadlineExpired = true;
+        if (!reconnectUploadPending && compactionReconnectCount === 0) finishDeferredReconnect();
       }, slice);
       (reconnectStallTimer as unknown as { unref?: () => void }).unref?.();
     }
@@ -9471,14 +9486,21 @@ assertRouteCurrent();
     function armReconnectStall(
       turnId = currentTurnId,
       timeoutMs = CODEX_RECONNECT_STALL_TIMEOUT_MS,
+      countCompactionRetry = false,
     ): void {
       if (
         closed ||
         reconnectStallCleanupTurnId !== null ||
         (!isTurnInFlight && !isTurnStartPending) ||
-        !turnId ||
-        compactingTurnIds.has(turnId)
+        !turnId
       ) return;
+      if (reconnectStallTurnId !== turnId) {
+        if (reconnectStallTurnId !== null) clearReconnectStall();
+        reconnectStallTurnId = turnId;
+        reconnectStallTurnGeneration = turnStartGeneration;
+      }
+      if (countCompactionRetry) compactionReconnectCount += 1;
+      if (reconnectDeadlineExpired || (compactingTurnIds.has(turnId) && compactionReconnectCount < 2)) return;
       if (reconnectStallTimer || reconnectStallRemainingMs > 0) {
         if (timeoutMs >= reconnectStallTimeoutBudgetMs) return;
         const liveRemaining =
@@ -9497,8 +9519,6 @@ assertRouteCurrent();
         armReconnectStallSlice();
         return;
       }
-      reconnectStallTurnId = turnId;
-      reconnectStallTurnGeneration = turnStartGeneration;
       reconnectStallTimeoutBudgetMs = timeoutMs;
       reconnectStallRemainingMs = timeoutMs;
       armReconnectStallSlice();
@@ -9512,6 +9532,8 @@ assertRouteCurrent();
       const targetTurnId = opts.turnId || currentTurnId || (isTurnStartPending ? reconnectStallTurnId : null);
       if (!targetTurnId || (!isTurnInFlight && !isTurnStartPending) || compactingTurnIds.has(targetTurnId)) return;
       if (!opts.turnId && pendingToolItemIds.size > 0) return;
+      reconnectDeadlineExpired = false;
+      reconnectUploadPending = false;
       reconnectStallCapacitySignal = signal;
       if (signal.status === 502 || signal.status === 503 || signal.status === 504) {
         reconnectStallErrorStatus = signal.status;
@@ -9540,8 +9562,11 @@ assertRouteCurrent();
       capacitySignal: CodexUpstreamCapacitySignal | null = null,
       timeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS,
     ): void {
-      if (reconnectStallTimer || reconnectStallRemainingMs > 0) return;
       if (
+        reconnectStallTimer ||
+        reconnectStallRemainingMs > 0 ||
+        reconnectDeadlineExpired ||
+        compactionReconnectCount > 0 ||
         closed ||
         reconnectStallCleanupTurnId !== null ||
         !isTurnInFlight ||
@@ -9592,40 +9617,17 @@ assertRouteCurrent();
         isTerminal?: unknown;
         willRetry?: unknown;
         errorStatus?: unknown;
-        reason?: unknown;
-        codexErrorInfo?: unknown;
       } | null | undefined;
-      const message = typeof data?.message === 'string' ? data.message : null;
-      const isNonTerminalRetryError =
-        event.type === 'error' &&
-        data?.isTerminal !== true &&
-        data?.willRetry !== false;
-      const reconnectAttempt =
-        isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
-      const isCapacityNotice =
-        isNonTerminalRetryError &&
-        (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
-      if (reconnectAttempt || isCapacityNotice) {
-        if (isCapacityNotice && !reconnectStallCapacitySignal) {
-          reconnectStallCapacitySignal = {
-            code: 'server_overloaded',
-            ...(typeof data?.errorStatus === 'number' ? { status: data.errorStatus } : {}),
-            observedAt: Date.now(),
-          };
-        }
-        armReconnectStall(
-          currentTurnId,
-          reconnectStallCapacitySignal
-            ? capacityStallTimeoutFor(reconnectStallCapacitySignal)
-            : CODEX_RECONNECT_STALL_TIMEOUT_MS,
-        );
-        if (reconnectStallTurnId) {
-          if (reconnectAttempt) reconnectStallAttempt = reconnectAttempt;
-          if (data?.errorStatus === 502 || data?.errorStatus === 503 || data?.errorStatus === 504) {
+      if (event.type === 'error' && data?.isTerminal !== true && data?.willRetry !== false &&
+          typeof data?.message === 'string' && isReconnectStallCurrent()) {
+        const attempt = parseReconnectAttemptMessage(data.message);
+        if (attempt) {
+          reconnectStallAttempt = attempt;
+          if (data.errorStatus === 502 || data.errorStatus === 503 || data.errorStatus === 504) {
             reconnectStallErrorStatus = data.errorStatus;
           }
+          return;
         }
-        return;
       }
       if (isReconnectRecoveryEvent(event)) {
         translatorRt.networkRetryNotice = null;
@@ -12968,7 +12970,7 @@ assertRouteCurrent();
         }
         if (params.item.type === 'contextCompaction' && !compactingTurnIds.has(params.turnId)) {
           compactingTurnIds.add(params.turnId);
-          if (params.turnId === currentTurnId) {
+          if (params.turnId === currentTurnId || params.turnId === reconnectStallTurnId) {
             clearReconnectStall();
             turnRetryTracker.reset();
           }
@@ -13281,8 +13283,7 @@ assertRouteCurrent();
           hostedSettingsConfirmation?.(params.threadId, undefined);
         }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
-          log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
-          clearReconnectStall();
+          if (isReconnectStallCurrent() && !reconnectStallCapacitySignal) reconnectUploadPending = true;
         }
       },
       error: (params) => {
@@ -13298,6 +13299,7 @@ assertRouteCurrent();
         if (!params.willRetry) reviewEvent?.(params.threadId, params.turnId, 'end');
         let effectiveParams = params;
         let isTerminalError = params.willRetry !== true;
+        let triggersDeferredTimeout = false;
         const isTransportError = params.scope === 'transport';
         if (isTransportError) {
           subscriptionInvalidatedByTransport = true;
@@ -13372,12 +13374,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (
-          !isTerminalError &&
-          targetsCurrentTurn &&
-          parseReconnectAttemptMessage(params.error?.message ?? '') !== null
-        ) {
-          const reconnectTurnId = params.turnId || currentTurnId;
+        const reconnectTurnId = params.turnId || currentTurnId;
+        const isCompacting = compactingTurnIds.has(reconnectTurnId ?? '');
+        const isReconnect = !isTerminalError && targetsCurrentTurn &&
+          parseReconnectAttemptMessage(params.error?.message ?? '') !== null;
+        if (isReconnect) {
           const turnStartedAt = reconnectTurnId ? turnOriginByTurnId.get(reconnectTurnId)?.startedAtMs ?? 0 : 0;
           const observedCapacity =
             reconnectStallCapacitySignal
@@ -13395,7 +13396,7 @@ assertRouteCurrent();
             )?.kind === 'capacity'
               ? { code: 'server_is_overloaded' as const, observedAt: Date.now() }
               : null);
-          if (observedCapacity) {
+          if (observedCapacity && !isCompacting) {
             reconnectStallCapacityNoticeEmitted = true;
             handleObservedUpstreamCapacity(observedCapacity, {
               turnId: reconnectTurnId,
@@ -13409,7 +13410,11 @@ assertRouteCurrent();
               },
             };
           } else {
-            armReconnectStall(reconnectTurnId);
+            if (reconnectStallTurnId === reconnectTurnId && isReconnectStallCurrent()) {
+              reconnectUploadPending = false;
+              triggersDeferredTimeout = reconnectDeadlineExpired;
+            }
+            armReconnectStall(reconnectTurnId, CODEX_RECONNECT_STALL_TIMEOUT_MS, isCompacting);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
               if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
@@ -13428,17 +13433,19 @@ assertRouteCurrent();
           });
           return;
         }
-        if (!isTerminalError && targetsCurrentTurn) {
+        if (!isTerminalError && targetsCurrentTurn && !triggersDeferredTimeout) {
           const rawMessage = params.error?.message ?? '';
           const retrySignals = extractNonSecretErrorSignals(rawMessage);
           const isRateLimitBackoff = retrySignals.errorStatus === 429 || retrySignals.usageLimit;
-          const isCompactionReconnect =
-            compactingTurnIds.has(params.turnId || currentTurnId || '') &&
-            parseReconnectAttemptMessage(rawMessage) !== null;
+          const isCompactionRetry = isCompacting && (
+            isReconnect || parseOverloadError(
+              rawMessage, retrySignals.errorStatus, codexErrorInfoTag(params.error?.codexErrorInfo),
+            )?.kind === 'capacity'
+          );
           if (
             !isAuthRelatedErrorMessage(rawMessage)
             && !isRateLimitBackoff
-            && !isCompactionReconnect
+            && !isCompactionRetry
             && !reconnectStallCapacitySignal
           ) {
             const decision = turnRetryTracker.track(
@@ -13575,6 +13582,7 @@ assertRouteCurrent();
             return progress;
           },
         });
+        if (triggersDeferredTimeout) finishDeferredReconnect();
         if (!isTerminalError) return;
         const terminalTurnId = effectiveParams.turnId || currentTurnId;
         if (turnReplayRetryScheduled) {
@@ -14541,10 +14549,15 @@ assertRouteCurrent();
               reconnectWatchdogNow,
             )
           : null;
-        const reconnectGenerationAtStop = reconnectStallTurnGeneration;
+        const reconnectGenerationAtStop = reconnectStallTurnId === null
+          ? turnStartGeneration
+          : reconnectStallTurnGeneration;
         const reconnectErrorStatusAtStop = reconnectStallErrorStatus;
         const reconnectSawServerErrorAtStop = reconnectStallSawServerError;
         const reconnectAttemptAtStop = reconnectStallAttempt;
+        const stop = reconnectStop ?? (compactingTurnIds.has(turnId) || reconnectUploadPending || reconnectDeadlineExpired
+          ? { pending: 0, retryDue: false }
+          : undefined);
         const reconnectCapacitySignalAtStop = reconnectStallCapacitySignal;
         const reconnectTimeoutBudgetAtStop = reconnectStallTimeoutBudgetMs;
         let watchdogActivityVersionAtStop = 0;
@@ -14565,7 +14578,7 @@ assertRouteCurrent();
           } else {
             restoreUpstreamIdle(upstreamIdleRemainingAtStop);
           }
-          if (reconnectRemainingAtStop !== null && !reconnectStallTimer && reconnectStallRemainingMs <= 0) {
+          if (!stop && !reconnectStallTurnId && reconnectRemainingAtStop !== null) {
             restoreReconnectStall(
               turnId,
               reconnectGenerationAtStop,
@@ -14583,7 +14596,17 @@ assertRouteCurrent();
         turnInterruptOrigins.set(turnId, { source: 'user-stop' });
         dismissAllPending('turn_interrupted', 'deny');
         dismissPendingUserInputForTurn(turnId, 'turn_interrupted');
-        resetUpstreamIdleForTurnEnd();
+        clearUpstreamIdle();
+        pendingToolItemIds.clear();
+        if (stop) {
+          reconnectStop = stop;
+          reconnectStop.pending += 1;
+          stop.retryDue ||= reconnectDeadlineExpired && !!unsubscribeReconnectAwake;
+          unsubscribeReconnectAwake?.();
+          unsubscribeReconnectAwake = undefined;
+        } else {
+          clearReconnectStall();
+        }
         watchdogActivityVersionAtStop = watchdogActivityVersion;
         try {
           const interruptRequest = requestUserInterrupt(turnId);
@@ -14610,8 +14633,16 @@ assertRouteCurrent();
               },
             );
           });
+          if (stop && reconnectStop === stop) clearReconnectStall();
         } catch (error) {
           restoreWatchdogsIfStillRunning();
+          if (stop && reconnectStop === stop && --stop.pending === 0) {
+            reconnectStop = undefined;
+            if (stop.retryDue) finishDeferredReconnect();
+            else if (!reconnectStallTimer && !unsubscribeReconnectAwake && reconnectStallRemainingMs > 0) {
+              armReconnectStallSlice();
+            }
+          }
           if (turnInterruptOrigins.get(turnId)?.source === 'user-stop') {
             turnInterruptOrigins.delete(turnId);
           }

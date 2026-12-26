@@ -35797,6 +35797,226 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } as never);
   }
 
+  it('keeps one reconnect budget when HTTPS retries without a compaction event', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-retry');
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } } },
+      } as never);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ reason: 'codex_reconnect_stalled', isTerminal: true, errorStatus: 502 }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadFork)).toHaveLength(0);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['ordinary', 'before', 'armed', 'repeated', 'tagged'] as const)('bounds repeated compaction retries without timing out silent summarization: %s', async phase => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'compact-retries');
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      const capacity = (message = 'Selected model is at capacity. Please try a different model.') =>
+        handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+          error: { message, codexErrorInfo: 'serverOverloaded' } } as never);
+      if (phase === 'before') capacity();
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (phase === 'tagged') capacity('Reconnecting... 2/5');
+      else emitReconnect(handlers, 2);
+      if (phase === 'armed') capacity();
+      if (phase === 'repeated') {
+        for (let index = 0; index < 6; index += 1) capacity();
+      }
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      if (phase === 'tagged') capacity('Reconnecting... 3/5');
+      else emitReconnect(handlers, 3);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, reconnectAttempt: 3,
+          message: expect.stringContaining('Last reconnect attempt: 3/5.'),
+        }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['rejected', 'timed out'] as const)('keeps the first compaction retry after Stop is %s', async scenario => {
+    vi.useFakeTimers();
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
+    try {
+      turn = await startReconnectTurn(new CodexAgent(createDeps()), 'stop-after-first-compaction-retry');
+      const { host, handle, handlers, seen } = turn;
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      emitReconnect(handlers, 1);
+      host.request.mockImplementationOnce(() => ack.promise);
+      const controller = new AbortController();
+      const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      if (scenario === 'timed out') {
+        controller.abort();
+        await expect(stop).rejects.toThrow('confirmation timed out');
+        ack.resolve({});
+      } else {
+        ack.reject(new Error('interrupt rejected'));
+        await expect(stop).rejects.toThrow('interrupt rejected');
+      }
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      emitReconnect(handlers, 3);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(handle.isTurnRunning?.()).toBe(false);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, reconnectAttempt: 3,
+        }),
+      }));
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(2);
+    } finally {
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it.each([
+    ['first retry', 'rejected'],
+    ['armed', 'rejected'],
+    ['armed', 'timed out'],
+    ['multiple retries', 'rejected'],
+    ['expired', 'rejected'],
+    ['expired', 'timed out'],
+    ['capacity', 'rejected'],
+    ['expired', 'accepted'],
+    ['expired', 'progress'],
+  ] as const)('keeps the compaction deadline when a retry races Stop: %s, %s', async (phase, outcome) => {
+    vi.useFakeTimers();
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
+    try {
+      turn = await startReconnectTurn(new CodexAgent(createDeps()), 'compaction-stop-race');
+      const { host, handle, handlers, seen } = turn;
+      handlers.itemStarted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { id: 'compact', type: 'contextCompaction' } } as never);
+      emitReconnect(handlers, 1);
+      if (phase !== 'first retry') emitReconnect(handlers, 2);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 10_000);
+      host.request.mockImplementationOnce(() => ack.promise);
+      const controller = new AbortController();
+      const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      if (phase === 'capacity') {
+        handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+          error: { message: 'Selected model is at capacity.', codexErrorInfo: 'serverOverloaded' } } as never);
+        await vi.advanceTimersByTimeAsync(30_001);
+      }
+      if (phase === 'expired') await vi.advanceTimersByTimeAsync(10_001);
+      emitReconnect(handlers, phase === 'first retry' ? 2 : 3);
+      if (phase === 'multiple retries') emitReconnect(handlers, 4);
+      if (outcome === 'progress') {
+        handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+      expect(interrupts()).toHaveLength(1);
+      if (outcome === 'accepted') {
+        ack.resolve({});
+        await stop;
+      } else if (outcome === 'timed out') {
+        controller.abort();
+        await expect(stop).rejects.toThrow('confirmation timed out');
+        ack.resolve({});
+      } else {
+        ack.reject(new Error('interrupt rejected'));
+        await expect(stop).rejects.toThrow('interrupt rejected');
+      }
+      if (phase !== 'expired' && phase !== 'capacity') {
+        await vi.advanceTimersByTimeAsync(phase === 'first retry' ? RECONNECT_STALL_MS : 10_000);
+        expect(handle.isTurnRunning?.()).toBe(true);
+        emitReconnect(handlers, phase === 'first retry' ? 3 : phase === 'armed' ? 4 : 5);
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      const stalled = outcome === 'rejected' || outcome === 'timed out';
+      expect(interrupts()).toHaveLength(stalled ? 2 : 1);
+      expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(stalled ? 1 : 0);
+    } finally {
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  });
+
+  it('waits for explicit retry after a slow HTTPS upload outlasts the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-late');
+      const retry = (attempt: number, status: number) => handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: 'Reconnecting... ' + attempt + '/5', additionalDetails: 'PRIVATE_RESPONSE',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } },
+      } as never);
+      retry(1, 503);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      retry(2, 502);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({ isTerminal: false, willRetry: true, errorStatus: 502 }),
+      }));
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error', data: expect.objectContaining({
+          reason: 'codex_reconnect_stalled', isTerminal: true, errorStatus: 502,
+          reconnectAttempt: 2, reconnectMaxAttempts: 5,
+          message: expect.stringMatching(/Last reconnect attempt: 2[/]5.*HTTP 502/),
+        }),
+      }));
+      expect(JSON.stringify(seen)).not.toContain('PRIVATE_RESPONSE');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('discards an expired retry deadline on progress after HTTPS fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers } = await startReconnectTurn(new CodexAgent(createDeps()), 'https-progress');
+      emitReconnect(handlers, 1);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      emitReconnect(handlers, 1);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([true, false])('lets native compaction finish before applying reconnect timeout (reconnect first: %s)', async (reconnectFirst) => {
     vi.useFakeTimers();
     vi.stubEnv('XDT_CODEX_IDLE_TIMEOUT_MS', '600000');
@@ -35920,6 +36140,111 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       await handle.close();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['upload', false, false], ['compaction', false, true],
+    ['upload', true, false], ['compaction', true, false], ['compaction', true, true],
+  ] as const)('holds a deferred %s timeout until awake (held at expiry: %s, recovery: %s)', async (phase, holdAtExpiry, recovery) => {
+    vi.useFakeTimers();
+    let held = false;
+    let onAwake: (() => void) | undefined;
+    const agent = new CodexAgent(createDeps({}, {
+      codexReconnectSleepGate: () => ({
+        now: () => Date.now(),
+        hold: () => held,
+        subscribeAwake: listener => { onAwake = listener; return () => { onAwake = undefined; }; },
+      }),
+    }));
+    const { host, handle, handlers, seen } = await startReconnectTurn(agent, 'deferred-sleep');
+    try {
+      const compact = { threadId: 'start-thread-id', turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } } as const;
+      if (phase === 'compaction') handlers.itemStarted?.(compact);
+      emitReconnect(handlers, 1);
+      if (phase === 'upload') {
+        handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      } else {
+        emitReconnect(handlers, 2);
+      }
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      held = holdAtExpiry;
+      await vi.advanceTimersByTimeAsync(2);
+      held = true;
+      emitReconnect(handlers, 3);
+      emitReconnect(handlers, 4);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(host.request.mock.calls.map(([method]) => method)).not.toContain(Method.TurnInterrupt);
+      expect(onAwake).toBeDefined();
+      if (recovery) handlers.itemCompleted?.(compact);
+      held = false;
+      onAwake?.();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onAwake).toBeUndefined();
+      const expected = recovery ? 0 : 1;
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(expected);
+      expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(expected);
+      expect(handle.isTurnRunning?.()).toBe(recovery);
+    } finally {
+      await handle.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['rejected', false], ['timed out', false], ['no retry', false],
+    ['rejected', true], ['timed out', true],
+  ] as const)('restores only an already triggered wake timeout after Stop: %s, retry during Stop: %s', async (scenario, duringStop) => {
+    vi.useFakeTimers();
+    let held = false;
+    let onAwake: (() => void) | undefined;
+    const agent = new CodexAgent(createDeps({}, {
+      codexReconnectSleepGate: () => ({
+        now: () => Date.now(),
+        hold: () => held,
+        subscribeAwake: listener => { onAwake = listener; return () => { onAwake = undefined; }; },
+      }),
+    }));
+    const ack = deferred<unknown>();
+    let turn: Awaited<ReturnType<typeof startReconnectTurn>> | undefined;
+    try {
+      turn = await startReconnectTurn(agent, 'stop-during-wake');
+      const { host, handle, handlers, seen } = turn;
+      emitReconnect(handlers, 1);
+      handlers.warning?.({ threadId: 'start-thread-id', message: 'Falling back from WebSockets to HTTPS transport' });
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      held = true;
+      if (!duringStop && scenario !== 'no retry') emitReconnect(handlers, 2);
+      host.request.mockImplementationOnce(() => ack.promise);
+      const controller = new AbortController();
+      const stop = handle.requestGracefulStop?.({ signal: controller.signal });
+      expect(onAwake).toBeUndefined();
+      if (duringStop) emitReconnect(handlers, 2);
+      if (scenario === 'timed out') {
+        held = false;
+        controller.abort();
+        await expect(stop).rejects.toThrow('confirmation timed out');
+        ack.resolve({});
+      } else {
+        ack.reject(new Error('interrupt rejected'));
+        await expect(stop).rejects.toThrow('interrupt rejected');
+        expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(1);
+        held = false;
+        onAwake?.();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onAwake).toBeUndefined();
+      const stalled = scenario !== 'no retry';
+      expect(handle.isTurnRunning?.()).toBe(!stalled);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toHaveLength(stalled ? 2 : 1);
+      expect(seen.filter(event => event.type === 'error' && (event.data as { reason?: string }).reason === 'codex_reconnect_stalled')).toHaveLength(stalled ? 1 : 0);
+    } finally {
+      ack.resolve({});
+      try {
+        await turn?.handle.close();
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 
@@ -37078,6 +37403,56 @@ describe('CodexAgent reconnect-stall watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ['response', 'none'], ['notification', 'none'], ['armed', 'none'], ['expired', 'none'], ['different', 'none'],
+    ['response', 'before'], ['notification', 'after'], ['armed', 'after'], ['expired', 'tagged'],
+  ] as const)(
+    'keeps compaction retries only across activation of the same turn: %s, %s', async (phase, capacity) => {
+      vi.useFakeTimers();
+      const start = deferred<{ turn: { id: string } }>();
+      const entered = deferred<void>();
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, method => {
+        if (method !== Method.TurnStart) return method === Method.TurnInterrupt ? {} : undefined;
+        entered.resolve();
+        return start.promise;
+      });
+      const handle = await agent.startSession({ sessionId: 'compact-activation', model: 'gpt-5.4', workingDir: '/repo' });
+      const turn = { id: phase === 'different' ? 'turn-2' : 'turn-1' };
+      try {
+        const sending = handle.send({ type: 'user', content: 'go' });
+        await entered.promise;
+        const handlers = host.getThreadHandlers();
+        if (!handlers) throw new Error('expected thread handlers');
+        const threadId = 'start-thread-id';
+        handlers.itemStarted?.({ threadId, turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } } as never);
+        const overload = (message = 'Selected model is at capacity.') => handlers.error?.({
+          threadId, turnId: 'turn-1', willRetry: true, error: { message, codexErrorInfo: 'serverOverloaded' },
+        } as never);
+        if (capacity === 'before') overload();
+        if (capacity === 'tagged') overload('Reconnecting... 1/5');
+        else emitReconnect(handlers, 1);
+        if (capacity === 'after') overload();
+        if (phase === 'armed' || phase === 'expired' || phase === 'different') emitReconnect(handlers, 2);
+        await vi.advanceTimersByTimeAsync(phase === 'expired' ? RECONNECT_STALL_MS + 1 : 10_000);
+        if (phase === 'notification') handlers.turnStarted?.({ threadId, turn } as never);
+        start.resolve({ turn });
+        await sending;
+        handlers.turnStarted?.({ threadId, turn } as never);
+        if (phase === 'response' || phase === 'notification') emitReconnect(handlers, 2);
+        if (phase !== 'expired') await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+        const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+        expect(interrupts()).toHaveLength(0);
+        emitReconnect(handlers, 3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(interrupts()).toHaveLength(phase === 'different' ? 0 : 1);
+      } finally {
+        start.resolve({ turn });
+        try { await handle.close(); } finally { vi.useRealTimers(); }
+      }
+    },
+  );
 
   it('重连提示早于 turnStarted 且 turn/start 仍 pending 时也会收口并隔离迟到 turn', async () => {
     vi.useFakeTimers();
