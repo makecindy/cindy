@@ -358,7 +358,7 @@ function BotGlanceTabBodyInner({
     return buildSessionSourceLabelMap(sessions, projects, t('ccAgent.sidebar.dialogues'), t('settings.cindyMake.title'), sessionRowKey);
   }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
-  const { tabs: extensions, activeSubTab, body: extensionBody } = useCompanionTabs(ctx, liveBot, state.activeSubTab);
+  const { tabs: extensions, activeSubTab, body: extensionBody } = useCompanionTabs(ctx, liveBot, state.activeSubTab, viewVisible);
 
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {

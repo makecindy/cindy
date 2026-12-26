@@ -1638,8 +1638,10 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     const controls = vi.spyOn(pluginControls, 'usePluginUiControlStates').mockReturnValue([]);
     const pluginView = vi.spyOn(pluginUi, 'PluginUiView').mockImplementation(() => <div data-testid="extension-view" />);
     try {
-      const panel = () => <BotGlanceTabBody
+      const panel = (shellVisible = true, active = true) => <BotGlanceTabBody
         state={{ botId: 'one', activeSubTab: 'plugin:_ns__local__test-ext:a' }}
+        shellVisible={shellVisible}
+        active={active}
         ctx={ctx}
       />;
       const view = render(panel());
@@ -1655,8 +1657,13 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       expect(tab()?.getAttribute('aria-selected')).toBe('true');
       expect(screen.getByTestId('extension-view')).toBeTruthy();
       expect(screen.queryByTestId('bot-glance-subtab-plugin:_ns__local__test-ext:b')).toBeNull();
+      view.rerender(panel(false));
+      expect(controls).toHaveBeenLastCalledWith(expect.any(Array), false);
+      view.rerender(panel(true, false));
+      expect(controls).toHaveBeenLastCalledWith(expect.any(Array), false);
       controls.mockReturnValue([{ visible: false }]);
       view.rerender(panel());
+      expect(controls).toHaveBeenLastCalledWith(expect.any(Array), true);
       expect(tab()).toBeNull();
       expect(screen.queryByTestId('extension-view')).toBeNull();
       expect(screen.getByTestId('bot-glance-subtab-overview').tabIndex).toBe(0);

@@ -67,6 +67,7 @@ export function useCompanionTabs(
   ctx: TabKindHostContext,
   bot: { id: string; deviceId?: string | null; deviceName?: string },
   requested: BotGlanceSubTab = 'overview',
+  viewVisible: boolean,
 ) {
   const ghosts = useInstalledGhosts();
   const local = !!bot.id && !bot.deviceId && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
@@ -76,7 +77,7 @@ export function useCompanionTabs(
     id: tab.contributionId,
     sessionId: ctx.sessionId,
   })), [candidates, ctx.sessionId]);
-  const states = usePluginUiControlStates(interests, local);
+  const states = usePluginUiControlStates(interests, local && viewVisible);
   const tabs = useMemo(
     () => candidates.filter((tab, index) => states[index]?.visible ?? tab.visible).map(tab => {
       const Icon = (tab.icon && icons[tab.icon]) || Blocks;
