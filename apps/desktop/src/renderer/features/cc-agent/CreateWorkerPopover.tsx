@@ -253,6 +253,7 @@ export interface CreateWorkerPopoverProps {
       leadProject?: DraftWorkerLeadProject;
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
+      recheckProjectMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
       onCancel?: () => void;
     };
@@ -2871,7 +2872,11 @@ function CreateWorkerPopoverForm({
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
           projectName={(id) => memberPreparations.get(id)?.projectName}
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
-          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id)
+            ? t('orca.newTaskTeam.recheckMember')
+            : teamEnable?.newTask?.recheckProjectMembers?.has(id)
+              ? t('orca.newTaskTeam.recheckLeadProjectMember')
+              : undefined}
           memberWarning={id => memberPreparations.get(id)?.warning}
           memberNeedsGoal={id => memberPreparations.get(id)?.missingCompanionGoal === true}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
