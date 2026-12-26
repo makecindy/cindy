@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -54,6 +59,8 @@ interface FeishuBotCache {
   ownerOpenId: string | null;
   lifecycleAnnouncement: boolean;
 }
+let credentialRevision = 0;
+const cacheListeners = new Set<(next: FeishuBotCache) => void>();
 let cachedState: FeishuBotCache | null = null;
 subscribeDataOwnerGeneration(() => {
   cachedState = null;
@@ -61,6 +68,7 @@ subscribeDataOwnerGeneration(() => {
 
 export function useFeishuBot(): UseFeishuBotReturn {
   const { t } = useTranslation();
+  const [owner] = useState(getDataOwnerGeneration);
   const [service, setServiceState] = useState<FeishuBotService>(
     () => cachedState?.service ?? 'feishu',
   );
@@ -94,12 +102,19 @@ export function useFeishuBot(): UseFeishuBotReturn {
     ownerOpenId: string | null;
   } | null>(null);
 
-  const reloadState = useCallback(async (): Promise<FeishuBotStatus | undefined> => {
+  const reloadState = useCallback(async (broadcast = false): Promise<FeishuBotStatus | undefined> => {
+    if (!isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
+    const revision = credentialRevision;
     const reloadRequestVersion = ++reloadRequestVersionRef.current;
     const statusPushVersion = statusPushVersionRef.current;
     try {
       const state = await window.electronAPI.feishuBot.getState();
-      if (reloadRequestVersion !== reloadRequestVersionRef.current) return;
+      if (
+        !isDataOwnerGenerationCurrent(requestOwner) ||
+        revision !== credentialRevision ||
+        reloadRequestVersion !== reloadRequestVersionRef.current
+      ) return;
       const nextAppId = state.appId ?? '';
       const nextAppSecret = state.appSecret ?? '';
       const nextService: FeishuBotService = state.service === 'lark' ? 'lark' : 'feishu';
@@ -122,7 +137,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       if (state.appSecret) {
         setAppSecret(state.appSecret);
       }
-      cachedState = {
+      const nextCache: FeishuBotCache = {
         service: nextService,
         appId: nextAppId || cachedState?.appId || '',
         appSecret: nextAppSecret || cachedState?.appSecret || '',
@@ -132,17 +147,40 @@ export function useFeishuBot(): UseFeishuBotReturn {
         ownerOpenId: nextOwnerOpenId,
         lifecycleAnnouncement: state.lifecycleAnnouncement,
       };
+      if (broadcast) {
+        publishCachedState(nextCache);
+      } else {
+        cachedState = nextCache;
+      }
       return nextStatus;
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('getState failed:', msg);
     } finally {
-      setHasLoadedState(true);
+      if (isDataOwnerIdCurrent(owner)) setHasLoadedState(true);
     }
-  }, []);
+  }, [owner]);
+
+  useEffect(() => {
+    const syncFromCache = (next: FeishuBotCache) => {
+      if (!isDataOwnerIdCurrent(owner)) return;
+      setStatus(next.status);
+      setServiceState(next.service);
+      setHasSavedCreds(next.hasSavedCreds);
+      setOwnerOpenId(next.ownerOpenId);
+      setErrorMessage(next.errorMessage);
+      setLifecycleAnnouncementState(next.lifecycleAnnouncement);
+    };
+    cacheListeners.add(syncFromCache);
+    return () => {
+      cacheListeners.delete(syncFromCache);
+    };
+  }, [owner]);
 
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onStatusChange((update) => {
+      if (!isDataOwnerIdCurrent(owner)) return;
       const nextErrorMessage = update.error ?? null;
       statusPushVersionRef.current += 1;
       latestStatusPushRef.current = {
@@ -163,7 +201,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       }
     });
     return unsub;
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     void reloadState();
@@ -171,7 +209,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
 
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onRegistrationStatus((payload) => {
-      if (payload.status !== 'success') return;
+      if (!isDataOwnerIdCurrent(owner) || payload.status !== 'success') return;
       if (payload.appId) {
         setAppIdState(payload.appId);
       }
@@ -190,7 +228,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       void reloadState();
     });
     return unsub;
-  }, [reloadState]);
+  }, [owner, reloadState]);
 
   const setAppId = useCallback(
     (v: string) => {
@@ -202,7 +240,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
   );
 
   const save = useCallback(async () => {
-    if (isSaving) return false;
+    if (isSaving || !isDataOwnerIdCurrent(owner)) return false;
     const trimmedAppId = appId.trim();
     const trimmedSecret = appSecret.trim();
 
@@ -217,6 +255,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
 
     setValidationError(null);
     setIsSaving(true);
+    const requestOwner = getDataOwnerGeneration();
 
     try {
       const { verdict } = await window.electronAPI.feishuBot.save({
@@ -225,15 +264,18 @@ export function useFeishuBot(): UseFeishuBotReturn {
         service,
       });
 
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
+      if (verdict === 'connected' || verdict === 'pending') credentialRevision += 1;
       if (verdict !== 'connected') {
-        await reloadState();
+        await reloadState(true);
+        if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       }
 
       if (verdict === 'connected') {
         setStatus('connected');
         setHasSavedCreds(true);
         setSaveSuccess(true);
-        cachedState = {
+        publishCachedState({
           service,
           appId: trimmedAppId,
           appSecret: trimmedSecret,
@@ -242,7 +284,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
           hasSavedCreds: true,
           ownerOpenId: cachedState?.ownerOpenId ?? null,
           lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
-        };
+        });
         toast.success(t('logic.toasts.feishuBotConnected'));
         if (saveSuccessTimerRef.current) clearTimeout(saveSuccessTimerRef.current);
         saveSuccessTimerRef.current = setTimeout(() => setSaveSuccess(false), 2500);
@@ -261,6 +303,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       toast.error(t('logic.toasts.feishuBotConnectFailed'));
       return false;
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       const msg = err instanceof Error ? err.message : String(err);
       setStatus('error');
       toast.error(t('logic.toasts.feishuBotSaveFailed', { message: msg }));
@@ -268,20 +311,23 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } finally {
       setIsSaving(false);
     }
-  }, [appId, appSecret, isSaving, reloadState, service, t]);
+  }, [appId, appSecret, isSaving, owner, reloadState, service, t]);
 
   const clear = useCallback(async () => {
-    if (isClearing) return;
+    if (isClearing || !isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
     setIsClearing(true);
     try {
       await window.electronAPI.feishuBot.clear();
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
+      credentialRevision += 1;
       setHasSavedCreds(false);
       setOwnerOpenId(null);
       setAppIdState('');
       setAppSecret('');
       setStatus('idle');
       setErrorMessage(null);
-      cachedState = {
+      publishCachedState({
         service,
         appId: '',
         appSecret: '',
@@ -290,24 +336,31 @@ export function useFeishuBot(): UseFeishuBotReturn {
         hasSavedCreds: false,
         ownerOpenId: null,
         lifecycleAnnouncement: cachedState?.lifecycleAnnouncement ?? true,
-      };
+      });
       setFeishuNotificationsEnabled(false);
       toast.success(t('logic.toasts.feishuBotCleared'));
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(t('logic.toasts.feishuBotClearFailed', { message: msg }));
     } finally {
       setIsClearing(false);
     }
-  }, [isClearing, service, t]);
+  }, [isClearing, owner, service, t]);
 
   const reconnect = useCallback(async () => {
-    if (isReconnecting || isClearing) return false;
+    if (isReconnecting || isClearing || !isDataOwnerIdCurrent(owner)) return false;
+    const requestOwner = getDataOwnerGeneration();
+    const revision = credentialRevision;
+    const isCurrent = () =>
+      revision === credentialRevision && isDataOwnerGenerationCurrent(requestOwner);
     setIsReconnecting(true);
     const pushVersion = statusPushVersionRef.current;
     try {
       const { verdict } = await window.electronAPI.feishuBot.reconnect();
-      const refreshedStatus = await reloadState();
+      if (!isCurrent()) return false;
+      const refreshedStatus = await reloadState(true);
+      if (!isCurrent()) return false;
       const liveStatus =
         refreshedStatus ??
         (statusPushVersionRef.current !== pushVersion
@@ -316,7 +369,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       if (!refreshedStatus && statusPushVersionRef.current === pushVersion) {
         setStatus(liveStatus);
         setErrorMessage(null);
-        if (cachedState) cachedState = { ...cachedState, status: liveStatus, errorMessage: null };
+        if (cachedState) publishCachedState({ ...cachedState, status: liveStatus, errorMessage: null });
       }
       if (liveStatus === 'connected') {
         toast.success(t('logic.toasts.feishuBotReconnected'));
@@ -324,6 +377,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       }
       return false;
     } catch (err) {
+      if (!isCurrent()) return false;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('reconnect failed:', msg);
       const pushedStatus = latestStatusPushRef.current?.status;
@@ -343,25 +397,27 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } finally {
       setIsReconnecting(false);
     }
-  }, [isClearing, isReconnecting, reloadState, t]);
+  }, [isClearing, isReconnecting, owner, reloadState, t]);
 
   const setLifecycleAnnouncement = useCallback((enabled: boolean) => {
+    if (!isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
     const version = ++lifecycleWriteVersionRef.current;
     void window.electronAPI.feishuBot.setLifecycleAnnouncement(enabled).then((result) => {
-      if (version !== lifecycleWriteVersionRef.current) return;
+      if (!isDataOwnerGenerationCurrent(requestOwner) || version !== lifecycleWriteVersionRef.current) return;
       if (!result.ok) {
         toast.error(t('ipcError.INTERNAL'));
         return;
       }
       setLifecycleAnnouncementState(enabled);
-      if (cachedState) cachedState = { ...cachedState, lifecycleAnnouncement: enabled };
+      if (cachedState) publishCachedState({ ...cachedState, lifecycleAnnouncement: enabled });
     }).catch((err) => {
-      if (version !== lifecycleWriteVersionRef.current) return;
+      if (!isDataOwnerGenerationCurrent(requestOwner) || version !== lifecycleWriteVersionRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('setLifecycleAnnouncement failed:', msg);
       toast.error(t(mapIpcErrorToI18nKey(err, { fallback: 'ipcError.INTERNAL' })));
     });
-  }, [t]);
+  }, [owner, t]);
 
   const setService = useCallback(
     (nextService: FeishuBotService) => {
@@ -395,4 +451,11 @@ export function useFeishuBot(): UseFeishuBotReturn {
     reconnect,
     clear,
   };
+}
+
+function publishCachedState(next: FeishuBotCache): void {
+  cachedState = next;
+  for (const listener of cacheListeners) {
+    listener(next);
+  }
 }

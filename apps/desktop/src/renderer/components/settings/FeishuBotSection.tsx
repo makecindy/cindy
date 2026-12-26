@@ -168,6 +168,7 @@ export function FeishuBotSectionView({
     clear,
   } = controller;
 
+  const [setupMode, setSetupMode] = useState<'qr' | 'manual'>('qr');
   const [showSecret, setShowSecret] = useState(false);
   const { confirm } = useConfirmDialog();
   const { t } = useTranslation();
@@ -175,6 +176,10 @@ export function FeishuBotSectionView({
   useEffect(() => {
     if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
   }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
+
+  useEffect(() => {
+    if (hasSavedCreds) setSetupMode('qr');
+  }, [hasSavedCreds]);
 
   const showSavedCredentialsCard = shouldShowSavedCredentialsCard(hasSavedCreds);
   const displayStatus = isReconnecting ? 'testing' : status;
@@ -246,7 +251,7 @@ export function FeishuBotSectionView({
           onReconnect={reconnect}
           onClear={handleClearClick}
         />
-      ) : credentialEntry === 'form' ? (
+      ) : credentialEntry === 'form' || setupMode === 'manual' ? (
         <ManualConfig
           services={services}
           service={service}
@@ -263,9 +268,14 @@ export function FeishuBotSectionView({
           canSave={canSave}
           onSave={save}
           onOpenLauncher={openLauncher}
+          onSwitchToQr={credentialEntry === 'qr' ? () => setSetupMode('qr') : undefined}
         />
       ) : (
-        <FeishuBotQrConfig service={service} setService={setService} />
+        <FeishuBotQrConfig
+          service={service}
+          setService={setService}
+          onSwitchToManual={() => setSetupMode('manual')}
+        />
       )}
       <div className="h-px w-full bg-[var(--border-default)]" />
       {defaultSettings}
@@ -424,6 +434,7 @@ function ManualConfig(props: {
   canSave: boolean;
   onSave: () => Promise<boolean>;
   onOpenLauncher: () => void;
+  onSwitchToQr?: () => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -551,6 +562,19 @@ function ManualConfig(props: {
       >
         {t('settings.feishuBot.bind')}
       </Button>
+      {props.onSwitchToQr ? (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            disabled={props.isSaving}
+            data-settings-search-action="Return to Feishu / Lark QR onboarding"
+            onClick={props.onSwitchToQr}
+            className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('settings.feishuBot.qr.switchToQr')}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -581,17 +605,25 @@ export function FeishuBotSettings({
     service,
     setService,
     appId,
+    setAppId,
+    appSecret,
+    setAppSecret,
     status,
     errorMessage,
     hasSavedCreds,
     hasLoadedState,
     ownerOpenId,
+    validationError,
+    isSaving,
     isClearing,
     isReconnecting,
+    save,
     reconnect,
     clear,
   } = useFeishuBot();
 
+  const [setupMode, setSetupMode] = useState<'qr' | 'manual'>('qr');
+  const [showSecret, setShowSecret] = useState(false);
   const nav = useImBotNav();
   const replyTarget = useImReplyTarget('feishu');
   const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
@@ -604,10 +636,15 @@ export function FeishuBotSettings({
   }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
 
   useEffect(() => {
+    if (hasSavedCreds) setSetupMode('qr');
+  }, [hasSavedCreds]);
+
+  useEffect(() => {
     if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
   }, [hasSavedCreds, nav]);
 
   const displayStatus = isReconnecting ? 'testing' : status;
+  const canSave = appId.trim().length > 0 && appSecret.trim().length > 0 && !isSaving;
 
   const handleClearClick = useCallback(async () => {
     const confirmed = await confirm({
@@ -620,7 +657,36 @@ export function FeishuBotSettings({
     await clear();
   }, [confirm, clear, t]);
 
-  const qrConfig = <FeishuBotQrConfig service={service} setService={setService} />;
+  const openLauncher = useCallback(() => {
+    window.electronAPI.openExternal?.(APP_LAUNCHER_URL[service]);
+  }, [service]);
+
+  const setupConfig = setupMode === 'manual' ? (
+    <ManualConfig
+      services={FEISHU_SERVICES}
+      service={service}
+      setService={setService}
+      appId={appId}
+      setAppId={setAppId}
+      appSecret={appSecret}
+      setAppSecret={setAppSecret}
+      showSecret={showSecret}
+      setShowSecret={setShowSecret}
+      validationError={validationError}
+      errorMessage={errorMessage}
+      isSaving={isSaving}
+      canSave={canSave}
+      onSave={save}
+      onOpenLauncher={openLauncher}
+      onSwitchToQr={() => setSetupMode('qr')}
+    />
+  ) : (
+    <FeishuBotQrConfig
+      service={service}
+      setService={setService}
+      onSwitchToManual={() => setSetupMode('manual')}
+    />
+  );
 
   switch (nav.page) {
     case 'groupPermission':
@@ -639,7 +705,7 @@ export function FeishuBotSettings({
     case 'setup':
       return (
         <ImBotSubPage title={t('settings.imBot.ways.personalSetupTitle')} description={t('settings.feishuBot.description')}>
-          <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
+          <ImBotBlockCard>{setupConfig}</ImBotBlockCard>
         </ImBotSubPage>
       );
   }
@@ -647,7 +713,7 @@ export function FeishuBotSettings({
   if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
     return (
       <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
-        <ImBotBlockCard>{qrConfig}</ImBotBlockCard>
+        <ImBotBlockCard>{setupConfig}</ImBotBlockCard>
       </ImBotPersonalWay>
     );
   }
