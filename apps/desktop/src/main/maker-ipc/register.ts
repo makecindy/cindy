@@ -17250,14 +17250,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             message: steerOutcome.message,
           };
         }
-        steerFallbackReason = steerOutcome.steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY';
+        steerFallbackReason = steerOutcome.steerFallbackReason;
       }
       const reconnectTarget = localSessionTool ? maker.getSession(targetSessionId) : undefined;
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
       const sharedClaude = targetAgentKind === 'claude-code' && !dbRow.remoteHostId
         && isProviderShareAgentDeviceId(dbRow.agentDeviceId);
-      if (sharedClaude || params.channelGuestInput === true || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || verifiedTaskReceipt || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+      const requiresQueue = sharedClaude || params.channelGuestInput === true || params.silent === true
+        || params.expiresAtMs !== undefined || params.files?.length || params.contextFiles?.length || params.forceQueue
+        || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || verifiedTaskReceipt
+        || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX)
+        || explicitClientId?.startsWith('bot-authorization-resume:');
+      const dispatchBlocked = (!requiresQueue || params.delivery === 'steer') && (
+        deferredRouteUntilIdle || sharedReconnectTarget || inputCoordinator.shouldQueueNewTurn(targetSessionId)
+        || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)
+      );
+      if (requiresQueue || dispatchBlocked) {
+        if (params.delivery === 'steer' && dispatchBlocked) steerFallbackReason ??= 'INPUT_BOUNDARY_BUSY';
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')

@@ -6253,7 +6253,7 @@ export class AgentInputCoordinator {
 
   private emit(sessionId: string): void {
     const state = this.states.get(sessionId);
-    if (state && (state.recovery || this.idleHeads.has(state))) this.observeIdleHead(sessionId, state);
+    if (state && (state.pendingQueue.length || this.idleHeads.has(state))) this.observeIdleHead(sessionId, state);
     if (this.remoteAutoBridgeWaits.has(sessionId)
       && !state?.pendingQueue.some(item => item.held !== true && item.origin?.kind === 'orca' && item.origin.autoBridge === true)) {
       this.releaseRemoteAutoBridgeWait(sessionId);

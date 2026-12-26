@@ -2705,6 +2705,23 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
     expect(second.recovery).not.toEqual(first.recovery);
   });
+  it('counts idle time before the first inspection when a deferred drain has not run', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const h = createHarness(), sid = 'delayed-drain';
+      h.coordinator.enqueue(sid, makeItem('first', 'work', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'work' },
+      }), { deferDrain: true });
+      vi.setSystemTime(Date.now() + 61_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({ queuedMessageId: 'first', reason: 'dispatch_blocked' });
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('tracks only a continuously idle visible head and rechecks admission once', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
