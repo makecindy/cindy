@@ -51,7 +51,7 @@ export function useSessionImportJob(acceptJob: AcceptJob) {
   }, [acceptJob]);
 
   const clear = useCallback(() => {
-    pending.current = null;
+    if (pending.current && !pending.current.starting) pending.current = null;
     setJob(null);
   }, []);
 

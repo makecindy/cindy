@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { BotModelRoute } from '../../../shared/botModelChain.js';
+import { readExplicitBotModelChain } from '../../maker-host/bot-model-chain-settingsCore.js';
 import {
   createTeammateManagementCore,
   type TeammateManagementCorePorts,
@@ -455,5 +457,32 @@ describe('teammateManagementCore', () => {
     const laneCore = createTeammateManagementCore(makePorts({ isChannelLaneNonOwner: () => true }).ports);
     expect(await laneCore.deleteTeammate({ callerSessionId: 's1', teammateId: 'bot-grok', confirmName: 'Grok', keepLocalProject: false }))
       .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it('reports legacy chain-only profiles as overrides using the stored capabilities', async () => {
+    const legacyRoute: BotModelRoute = { harness: 'pi', providerId: 'legacy-provider', model: 'legacy-model', effort: 'high', fastMode: false };
+    const defaultRoute: BotModelRoute = { harness: 'claude', providerId: null, model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
+    const { ports } = makePorts({
+      readProfile: async (botId) => (botId === 'bot-grok' ? makeProfile({
+        capabilities: {
+          ...makeProfile().capabilities,
+          modelChain: [legacyRoute],
+          modelChainOverride: null,
+          modelOverride: null,
+        },
+        modelConfig: { modelChain: [legacyRoute] },
+      }) : null),
+      readExplicitModelChain: readExplicitBotModelChain,
+      readEffectiveModelChain: async (config) => readExplicitBotModelChain(config) ?? [defaultRoute],
+    });
+    const result = await createTeammateManagementCore(ports).manageProfile({
+      callerSessionId: 't1',
+      teammateId: 'bot-grok',
+      operation: { action: 'get' },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      model: { source: 'override', candidates: [legacyRoute] },
+    });
   });
 });

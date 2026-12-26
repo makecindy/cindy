@@ -138,7 +138,56 @@ class RequestBodyAbortedError extends Error {
   }
 }
 
-async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promise<Buffer> {
+function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | undefined): boolean {
+  const declaredBytes = Number(contentLength);
+  if (!Number.isSafeInteger(declaredBytes) || declaredBytes <= MAX_REQUEST_BODY_BYTES) return false;
+  const prefix = Buffer.concat(chunks).toString('utf8');
+  let depth = 0;
+  let contentsDepth = 0;
+  let contentsKeyEnd = -1;
+  let completeContentEnd = -1;
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i];
+    if (ch === '"') {
+      const start = i;
+      for (i++; i < prefix.length; i++) {
+        if (prefix[i] === '\\') i++;
+        else if (prefix[i] === '"') break;
+      }
+      if (depth === 1 && prefix.slice(start, i + 1) === '"contents"') contentsKeyEnd = i + 1;
+    } else if (ch === '{' || ch === '[') {
+      if (depth === 1 && ch === '[' && contentsKeyEnd >= 0
+        && prefix.slice(contentsKeyEnd, i).trim() === ':') contentsDepth = depth + 1;
+      depth++;
+    } else if (ch === '}' || ch === ']') {
+      if (contentsDepth && depth === contentsDepth + 1 && ch === '}') completeContentEnd = i + 1;
+      if (depth === contentsDepth) break;
+      depth--;
+    }
+  }
+  if (completeContentEnd < 0) return false;
+  let parsed: { contents?: Array<{ parts?: Array<{ inlineData?: { mimeType?: unknown; data?: unknown } }> }> };
+  try {
+    parsed = JSON.parse(`${prefix.slice(0, completeContentEnd)}]}`) as typeof parsed;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed.contents)) return false;
+  let mediaBytes = 0;
+  for (const content of parsed.contents) {
+    if (!Array.isArray(content?.parts)) continue;
+    for (const part of content.parts) {
+      const media = part?.inlineData;
+      if (typeof media?.data === 'string' && typeof media.mimeType === 'string'
+        && /^(?:image|audio|video)\//.test(media.mimeType)) {
+        mediaBytes += Buffer.byteLength(media.data, 'utf8');
+      }
+    }
+  }
+  return mediaBytes > 0 && declaredBytes - mediaBytes <= MAX_REQUEST_BODY_BYTES;
+}
+
+async function readRequestBody(req: IncomingMessage, signal: AbortSignal, isGemini: boolean): Promise<Buffer> {
   if (signal.aborted) throw new RequestBodyAbortedError();
   const onAbort = () => {
     req.destroy(new RequestBodyAbortedError());
@@ -147,12 +196,15 @@ async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promi
   const chunks: Buffer[] = [];
   let total = 0;
   try {
-    for await (const chunk of req) {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       if (signal.aborted) throw new RequestBodyAbortedError();
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
       total += buf.length;
       if (total > MAX_REQUEST_BODY_BYTES) {
-        throw new Error('Request body exceeds maximum allowed size');
+        const mediaLimit = isGemini && geminiMediaExplainsBodyLimit(chunks, req.headers['content-length']);
+        throw new Error(mediaLimit
+          ? 'Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size'
+          : 'Request body exceeds maximum allowed size');
       }
       chunks.push(buf);
     }
@@ -275,6 +327,7 @@ export async function openPluginHarnessModelProxy(
   let closed = false;
   let closePromise: Promise<void> | null = null;
   const activeControllers = new Set<AbortController>();
+  const rejectedBodies = new Set<IncomingMessage>();
   const isGemini = route.protocol === 'google-generative-ai';
   const expectedPath = route.protocol === 'google-generative-ai' ? null : allowedInferencePath(route.protocol);
 
@@ -284,6 +337,8 @@ export async function openPluginHarnessModelProxy(
     closed = true;
     for (const controller of activeControllers) controller.abort();
     activeControllers.clear();
+    for (const req of rejectedBodies) req.destroy();
+    rejectedBodies.clear();
     closePromise = new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeIdleConnections?.();
@@ -398,13 +453,18 @@ export async function openPluginHarnessModelProxy(
     try {
       let rawBody: Buffer;
       try {
-        rawBody = await readRequestBody(req, controller.signal);
+        rawBody = await readRequestBody(req, controller.signal, isGemini);
       } catch (error) {
         if (closed || controller.signal.aborted || error instanceof RequestBodyAbortedError) {
           if (!res.headersSent && !res.destroyed) {
             sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
           }
           return;
+        }
+        if (!req.destroyed && !req.readableEnded) {
+          rejectedBodies.add(req);
+          req.once('close', () => rejectedBodies.delete(req));
+          req.resume();
         }
         sendJson(res, 413, { error: { message: error instanceof Error ? error.message : 'Payload too large' } });
         return;

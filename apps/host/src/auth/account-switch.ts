@@ -41,6 +41,7 @@ import {
   HOST_REFRESH_REPLACEMENT_RETRY_LIMIT,
 } from './refresh.mjs';
 import { assertHostSessionRegion } from './region-policy.ts';
+import { assertRequestCurrent } from '../agent/profile-hold.ts';
 
 export const RUNNING_TURNS_CONFIRMATION_REQUIRED = 'RUNNING_TURNS_CONFIRMATION_REQUIRED';
 
@@ -754,6 +755,7 @@ export function createHostAccountSwitcher(deps: HostAccountSwitcherDeps) {
         const store = await deps.openStore();
         const previousSessionRaw = store.read(AUTH_SESSION_KEY);
         const { pair, realm } = await preflightTargetAccount(store, parsedKey, current?.ownerId ?? null);
+        assertRequestCurrent();
 
         await commitAndActivateAccount({
           store,

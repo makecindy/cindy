@@ -98,6 +98,7 @@ export interface HostCoordinatorQueueDeps {
   hasAssistantProgressAfter?: Deps['hasAssistantProgressAfter'];
   getRecoveryContextSnapshot?: Deps['getRecoveryContextSnapshot'];
   hasPendingCredentialSwitch?: Deps['hasPendingCredentialSwitch'];
+  hasPendingAgentSwitch?: (sessionId: string) => boolean;
   rewindPersistedUserMessageAfterClear?: Deps['rewindPersistedUserMessageAfterClear'];
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
   loadClearBoundary?: Deps['loadClearBoundary'];
@@ -274,6 +275,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     isAwaitingBackgroundTasks: id => getPendingSessionRuntimeMutation(id) === null
       && deps.getMaker()?.getSession(id)?.isAwaitingBackgroundTasks?.() === true,
+    hasPendingAgentSwitch: id => deps.hasPendingAgentSwitch?.(id) === true,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },

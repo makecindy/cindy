@@ -5549,6 +5549,10 @@ export class PiAgent extends BaseAgent {
       );
       sessionTransport = transport;
       onRuntimeStartAttempted();
+      const outstandingToolUseIdsForTerminalError = (): string[] =>
+        ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+          ? [...ctx.toolNamesByCallId.keys()]
+          : [];
       proc = new PiRpcProcess({
         transport,
         localExtensionDiagnostics: !remote,
@@ -5959,6 +5963,7 @@ export class PiAgent extends BaseAgent {
         onDisconnect: (reason) => {
           rpcDisconnected = true;
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
             pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
@@ -5969,6 +5974,7 @@ export class PiAgent extends BaseAgent {
                 message: `pi RPC disconnected (${reason}); tool outcome is unknown`,
                 reason: 'pi-rpc-disconnected', isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0 ? { unconfirmedToolUseIds } : {}),
               },
               source: 'pi',
             });
@@ -5986,9 +5992,7 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
-          const unconfirmedToolUseIds = !remote && ctx.isStreaming && ctx.pendingHostTurnStartToken === null
-            ? [...ctx.toolNamesByCallId.keys()]
-            : [];
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           piProcessExited = true;
           clearPiSubagentRefreshTimer();
           void deferProxyDisposalForDetachedRuns();
