@@ -489,7 +489,7 @@ describe('community submission', () => {
     harness.entry!.contentSha256 = 'c'.repeat(64);
     harness.operation.mockResolvedValueOnce(operation('publishing'));
     await host.submitContribution('prepared-2');
-    expect((await finished('prepared-2')).errorCode).toBe('INTERNAL');
+    expect((await finished('prepared-2')).errorCode).toBe('CONTRIBUTION_PENDING_OTHER_PACKAGE');
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toHaveLength(1);

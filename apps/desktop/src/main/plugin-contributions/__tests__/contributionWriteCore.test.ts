@@ -14,6 +14,10 @@ const harness = vi.hoisted(() => ({
   fetch: vi.fn(),
   discover: vi.fn(),
   refresh: vi.fn(),
+  delay: vi.fn(async (_ms?: number) => undefined),
+}));
+vi.mock('node:timers/promises', () => ({
+  setTimeout: harness.delay,
 }));
 vi.mock('electron', () => ({
   app: { getVersion: () => '1.0.0' },
@@ -189,5 +193,113 @@ it.each(['lose lease', 'lose reply'])('keeps the original submission identity af
     }
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('reports distinct error codes for other-package pending commits and unconfirmed results without re-committing', async () => {
+  const summary = { preparedId: 'p1', instanceId: 'hello', pluginId: null, ghostId: 'hello',
+    name: 'Hello', description: '', version: '1.0.0', sha256: sha, sizeBytes: bytes.length, expiresAt: at };
+  const previousRequest = { sizeBytes: bytes.length, sha256: sha, source: 'manual' as const,
+    target: { ghostId: 'hello', pluginId: null, version: '1.0.0', expectedRelease: null } };
+  const makePending = (): PendingCommit => ({
+    operationId: 'operation-1',
+    request: previousRequest,
+    instanceId: 'hello',
+    installationDir: 'original',
+    approvalToken: 'approved',
+    contentSha256: sha,
+  });
+  const makeSubmission = (version = '1.0.0', contentSha256 = sha): Submission => ({
+    prepared: { ...summary, version },
+    request: { ...previousRequest, target: { ...previousRequest.target, version } },
+    stage: 'prepared',
+    operation: null,
+    errorCode: null,
+    controller: new AbortController(),
+    entry: {
+      summary: { ...summary, version },
+      owner: 'A',
+      directory: 'unused',
+      filePath: 'unused',
+      approvalToken: 'approved',
+      installationDir: 'original',
+      contentSha256,
+      publishingSourceKey: 'local',
+      pinned: true,
+      idempotencyKey: 'key',
+      expiresAt: 0,
+    },
+  });
+
+  const commit = vi.fn();
+  const prepare = vi.fn();
+  const clearPendingCommit = vi.fn();
+  const readOther = vi.fn(async () => operation('awaiting_upload'));
+  await expect(executeContributionSubmit(makeSubmission('1.0.1', 'c'.repeat(64)), {
+    api: { detail: vi.fn(), operation: readOther },
+    writer: () => ({ prepare, commit }),
+    assertContributionOwner() {},
+    assertPreparedInstallation() {},
+    assertClientPublishingTarget() {},
+    assertWritableInstance() {},
+    pendingCommits: () => [makePending()],
+    writePendingCommits: vi.fn(),
+    clearPendingCommit,
+    endpoint: () => 'https://plugin.test',
+    development: false,
+    putLocalFile: vi.fn(),
+  })).rejects.toMatchObject({ code: 'CONTRIBUTION_PENDING_OTHER_PACKAGE' });
+  expect(clearPendingCommit).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+
+  const readUnconfirmed = vi.fn(async () => operation('awaiting_upload'));
+  harness.delay.mockClear();
+  await expect(executeContributionSubmit(makeSubmission(), {
+    api: { detail: vi.fn(), operation: readUnconfirmed },
+    writer: () => ({ prepare, commit }),
+    assertContributionOwner() {},
+    assertPreparedInstallation() {},
+    assertClientPublishingTarget() {},
+    assertWritableInstance() {},
+    pendingCommits: () => [makePending()],
+    writePendingCommits: vi.fn(),
+    clearPendingCommit,
+    endpoint: () => 'https://plugin.test',
+    development: false,
+    putLocalFile: vi.fn(),
+  })).rejects.toMatchObject({ code: 'CONTRIBUTION_RESULT_UNCONFIRMED' });
+  expect(readUnconfirmed).toHaveBeenCalledTimes(9);
+  expect(harness.delay.mock.calls.map(([ms]) => ms)).toEqual([1000, 2000, 3000, 4000, 5000, 5000, 5000, 5000]);
+  expect(commit).not.toHaveBeenCalled();
+  expect(prepare).not.toHaveBeenCalled();
+  expect(clearPendingCommit).not.toHaveBeenCalled();
+
+  for (const [status, expectedCode] of [
+    ['failed', 'CONTRIBUTION_IDEMPOTENCY_CONFLICT'],
+    ['expired', 'CONTRIBUTION_IDEMPOTENCY_CONFLICT'],
+    ['succeeded', 'CONTRIBUTION_REVISION_STALE'],
+  ] as const) {
+    clearPendingCommit.mockClear();
+    commit.mockClear();
+    prepare.mockClear();
+    const readTerminalOther = vi.fn(async () => operation(status));
+    await expect(executeContributionSubmit(makeSubmission('1.0.1', 'c'.repeat(64)), {
+      api: { detail: vi.fn(), operation: readTerminalOther },
+      writer: () => ({ prepare, commit }),
+      assertContributionOwner() {},
+      assertPreparedInstallation() {},
+      assertClientPublishingTarget() {},
+      assertWritableInstance() {},
+      pendingCommits: () => [makePending()],
+      writePendingCommits: vi.fn(),
+      clearPendingCommit,
+      endpoint: () => 'https://plugin.test',
+      development: false,
+      putLocalFile: vi.fn(),
+    })).rejects.toMatchObject({ code: expectedCode });
+    expect(clearPendingCommit).toHaveBeenCalledExactlyOnceWith('A', 'operation-1');
+    expect(commit).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
   }
 });
