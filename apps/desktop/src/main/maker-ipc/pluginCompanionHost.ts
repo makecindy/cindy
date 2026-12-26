@@ -1,3 +1,4 @@
+import { readCompanionProjects } from '../../../../host/src/plugins/pluginCompanionProjectsCore.js';
 import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
 import type { PluginCompanionAdapter } from '../cindy-brain/pluginCompanionSlot.js';
 import type { BotReadIdentity } from '../../shared/botReadStateStorage.js';
@@ -94,6 +95,21 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
       return [...localCompanions, ...remoteCompanions];
     },
 
+    projects(companionId, guard) {
+      return readCompanionProjects(guard, () => isLocal(companionId, guard), async () => {
+        const [{ botLinkedProjectAccess }, { inspectSidebarHiddenProjectKeys }] = await Promise.all([
+          import('./botLinkedProjects.js'),
+          import('../sidebarSettingsStoreCore.js'),
+        ]);
+        guard();
+        const access = await botLinkedProjectAccess(companionId);
+        guard();
+        const options = await access.read();
+        const hiddenKeys = inspectSidebarHiddenProjectKeys();
+        if (!hiddenKeys) throw Object.assign(new Error('Sidebar settings are unavailable'), { code: 'PRECONDITION_FAILED' });
+        return { options, hiddenKeys };
+      });
+    },
     async avatar(companionId, guard) {
       const local = (await localSources(guard)).find(source => source.id === companionId);
       const actor = local ? null : remote.actor(companionId);

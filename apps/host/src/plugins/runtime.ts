@@ -842,6 +842,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ...(options.deviceLink ? { remoteDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
+    profileDir: options.profileDir,
     ownerRoot: () => root(),
     getGhost,
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

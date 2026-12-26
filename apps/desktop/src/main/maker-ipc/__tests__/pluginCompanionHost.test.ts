@@ -62,6 +62,34 @@ const deps = (remote?: PluginCompanionRemoteDeps) => ({
 const refOf = (sessionId: string, requestId: string) => createHash('sha256').update(`${sessionId}\n${requestId}`).digest('hex').slice(0, 32);
 const answering = { ghostId: 'office', guard: () => {} };
 
+const sidebarSettings = vi.hoisted(() => ({ hiddenProjectKeys: ['local:/hidden'] as readonly string[] | null }));
+vi.mock('../../sidebarSettingsStoreCore.js', () => ({
+  inspectSidebarHiddenProjectKeys: () => sidebarSettings.hiddenProjectKeys,
+}));
+
+vi.mock('../botLinkedProjects.js', () => ({
+  botLinkedProjectAccess: async (id: string) => ({
+    read: async () => [
+      { name: id, path: '/local', linked: true, available: true },
+      { name: 'hidden', path: '/hidden', linked: true, available: true },
+      { name: 'missing', path: '/missing', linked: true, available: false },
+      { name: 'other', path: '/other', linked: false, available: true },
+      { name: 'remote', path: '/remote', linked: true, deviceId: 'far', available: false },
+    ],
+  }),
+}));
+
+it('only exposes visible available linked local projects of a visible local companion', async () => {
+  const host = createPluginCompanionHost(deps());
+  sidebarSettings.hiddenProjectKeys = ['local:/hidden'];
+  expect(await host.projects('ada', answering.guard)).toEqual([{ name: 'ada', path: '/local', available: true }]);
+  sidebarSettings.hiddenProjectKeys = null;
+  await expect(host.projects('ada', answering.guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  sidebarSettings.hiddenProjectKeys = ['local:/hidden'];
+  await expect(host.projects('far', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+  await expect(host.projects('gone', answering.guard)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });
+});
+
 beforeEach(() => {
   mocks.sources = [source('ada'), source('bo', { needsAttention: true }), source('gone', { hiddenAt: 1 }), source('far')];
   mocks.activities.clear();

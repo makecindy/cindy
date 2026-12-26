@@ -1894,5 +1894,16 @@ describe('sidebarSettingsStore', () => {
       expect(catalogChanged).toHaveBeenCalledTimes(1);
       unsubscribe();
     });
+
+    it('treats missing scoped settings as empty for secondary cloud owners while failing closed when malformed', async () => {
+      await import('../sidebarSettingsStore');
+      const { inspectSidebarHiddenProjectKeys } = await import('../sidebarSettingsStoreCore');
+      harness.legacyClaimOwner = 'other';
+      harness.session.mode = 'cloud';
+      harness.session.dataOwnerId = 'owner-b';
+      expect(inspectSidebarHiddenProjectKeys()).toEqual([]);
+      harness.legacyClaimOwner = 'current';
+      expect(inspectSidebarHiddenProjectKeys()).toBeNull();
+    });
   });
 });

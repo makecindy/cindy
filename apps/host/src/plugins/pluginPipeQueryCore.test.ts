@@ -1,3 +1,4 @@
+import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { promiseHooks } from 'node:v8';
 import { assertSessionNotRestarting, SessionRestartInProgressError, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { updateGhostPrefsForRelocation } from '../../../desktop/src/main/cindy-brain/ghostPreferenceRelocation.js';
@@ -763,6 +764,33 @@ test('companions-request serves local directory plus companions homed elsewhere 
     await fullPage.send('send', { type: 'companions-request', kind: 'unwatch', subscriptionId: watchRes.data.subscriptionId }),
     { ok: true, data: { stopped: true } },
   );
+
+  const projects = { type: 'companions-request', kind: 'projects', companionId: 'bot-alpha' };
+  const home = botProfileDir(ownerDir, 'bot-alpha');
+  const local = path.join(f.profile, 'linked-local');
+  const hiddenDir = path.join(f.profile, 'linked-hidden');
+  const missingDir = path.join(f.profile, 'linked-missing');
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(local);
+  await fs.mkdir(hiddenDir);
+  await fs.writeFile(path.join(ownerDir, 'sidebar-settings.json'), JSON.stringify({
+    hiddenProjectKeys: [`local:${hiddenDir}`],
+  }));
+  await fs.writeFile(path.join(home, 'workbench.json'), JSON.stringify({
+    directories: [
+      { path: local },
+      { path: hiddenDir },
+      { path: missingDir },
+      { path: '/remote', deviceId: 'far' },
+    ],
+  }));
+  assert.deepEqual(await fullPage.send('send', projects), {
+    ok: true, data: { projects: [{ name: 'linked-local', path: local, available: true }] },
+  });
+  const denied = await roPage.send('send', projects) as { error: { code: string } };
+  assert.equal(denied.error.code, 'PERMISSION_DENIED');
+  const remote = await fullPage.send('send', { ...projects, companionId: 'bot-shadowed' }) as { error: { code: string } };
+  assert.equal(remote.error.code, 'TARGET_UNAVAILABLE');
 
   const roAnswer = await roPage.send('send', {
     type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
@@ -2915,6 +2943,7 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
       async avatar() { return { src: null, fallback: 'A' }; },
       async reply() { return null; },
       async history() { return null; },
+      async projects() { return []; },
     },
     targets: {
       store() { throw new Error('unused'); },

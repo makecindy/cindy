@@ -147,6 +147,7 @@ async function setup(t: TestContext, options: { ports?: boolean; showTaskPrefere
     execution: () => execution,
     hostRequests: { media: () => null, machineStatus: async () => { throw new Error('unexpected'); }, warn() {} },
     modelRouteSources,
+    profileDir: profile,
     ownerRoot: () => profile,
     getGhost: id => (id === PLUGIN ? ghost : null),
     availableGhosts: () => [ghost],

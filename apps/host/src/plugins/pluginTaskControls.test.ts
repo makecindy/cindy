@@ -142,6 +142,7 @@ async function fixture(t: TestContext, opts: {
     },
     taskWindow: () => opts.window,
     modelRouteSources: () => ({ localViews: async () => catalogViews(), localAgents: () => ['claude-code', 'codex'] }),
+    profileDir: profile,
     ownerRoot: () => profile,
     getGhost: id => ghosts.get(id) ?? null,
     availableGhosts: () => [...ghosts.values()],
