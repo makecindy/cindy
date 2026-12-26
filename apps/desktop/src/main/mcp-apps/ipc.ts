@@ -53,6 +53,7 @@ import { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteMcpAppViews } from './remoteViews.js';
 import { viewPackagesEnabled } from './viewPackage.js';
 import { createAnswerPluginCall } from './answerPluginCall.js';
+import { parsePluginSelectionArgs } from './pluginSelectionCore.js';
 import { createComposerSnapshotReceiver, type ComposerSnapshotDelivery } from './composerSnapshotCore.js';
 import { runPluginSurfaceTool } from '../mcp-integrations/plugin-app-registry.js';
 import {
@@ -297,7 +298,7 @@ export function registerMcpAppsIpc(
           : entry?.host.contributions?.find(contribution => contribution.id === action.id);
         if (!entry || !declaration?.tool) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
         const position = 'position' in declaration ? declaration.position : undefined;
-        if (action.selection !== undefined && position !== 'message.selection') throw new Error('MCP_APP_INVALID_REQUEST');
+        const selectionArgs = parsePluginSelectionArgs(position, action);
         const ownerId = position === 'composer.attachment' ? getActiveAppSession().dataOwnerId : null;
         const cleanup = (paths: string[]) => ownerId
           ? cleanupOwnedUnpersistedStagedChatAttachments({ ownerId, filePaths: paths }) : Promise.resolve();
@@ -341,7 +342,7 @@ export function registerMcpAppsIpc(
             if (typeof action.value !== 'string' || !allowed) throw new Error('MCP_APP_INVALID_REQUEST');
             value = action.value;
           }
-          const args: Record<string, unknown> = { ...declaration.arguments, ...(value === undefined ? {} : { value }) };
+          const args: Record<string, unknown> = { ...declaration.arguments, ...selectionArgs, ...(value === undefined ? {} : { value }) };
           let attachmentBytes: Uint8Array | undefined;
           const stage = async (name: string, buffer: Buffer, mimeType: string) => {
             await assertCurrent();
@@ -373,10 +374,6 @@ export function registerMcpAppsIpc(
                   file as { name: string; mimeType: string })) throw new Error('MCP_APP_INVALID_REQUEST');
             args.attachment = { name: file.name, size: file.size, mimeType: file.mimeType };
             attachmentBytes = Uint8Array.from(file.bytes);
-          } else if (position === 'message.selection') {
-            if (typeof action.selection !== 'string' || !action.selection.trim() || action.selection.length > 128000 ||
-                action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
-            args.selection = action.selection;
           } else if (action.input !== undefined || action.requestId !== undefined) throw new Error('MCP_APP_INVALID_REQUEST');
           signal.throwIfAborted();
           const result = await host.callPluginAction(caller, sessionId, { id: action.id, config: entry.config,
