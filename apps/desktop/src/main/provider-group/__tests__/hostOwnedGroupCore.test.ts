@@ -10,11 +10,13 @@ import { setHostClientMode } from '../../host-client-mode.js';
 import { createGroupFastPolicyStore } from '../fastPolicyStore.js';
 import { isDesktopProviderGroupHostOwned } from '../hostOwnedGroup.desktop.js';
 import {
+  canDeliverHostGroupChangedToWindow,
   createHostGroupChangedBridge,
   deliverHostGroupChangedToWindows,
   hostOwnedGroupWrite,
   type HostGroupChangePayload,
   type HostGroupPushWindow,
+  type HostGroupWindowDeliveryCheck,
 } from '../hostOwnedGroupCore.js';
 import {
   createProviderGroupCutover,
@@ -241,6 +243,71 @@ describe('provider-group:changed bridge and window delivery', () => {
     expect(catalogChanged).toHaveBeenCalledTimes(3);
     expect(groupChanged).toHaveBeenCalledTimes(1);
     expect(groupChanged).toHaveBeenCalledWith('anthropic');
+  });
+
+  it('evaluates window delivery eligibility for destroyed, prewarmed, sidebar, and app windows', () => {
+    const cases: Array<{ name: string; input: HostGroupWindowDeliveryCheck; expected: boolean }> = [
+      {
+        name: 'trusted main app window',
+        input: { destroyed: false, prewarmed: false, sidebar: false, trustedApp: true, trustedRenderer: false },
+        expected: true,
+      },
+      {
+        name: 'untrusted non-sidebar window even if trustedRenderer is true',
+        input: { destroyed: false, prewarmed: false, sidebar: false, trustedApp: false, trustedRenderer: true },
+        expected: false,
+      },
+      {
+        name: 'trusted sidebar window',
+        input: { destroyed: false, prewarmed: false, sidebar: true, trustedApp: false, trustedRenderer: true },
+        expected: true,
+      },
+      {
+        name: 'untrusted sidebar window even if trustedApp is true',
+        input: { destroyed: false, prewarmed: false, sidebar: true, trustedApp: true, trustedRenderer: false },
+        expected: false,
+      },
+      {
+        name: 'prewarmed app window',
+        input: { destroyed: false, prewarmed: true, sidebar: false, trustedApp: true, trustedRenderer: true },
+        expected: false,
+      },
+      {
+        name: 'prewarmed sidebar window',
+        input: { destroyed: false, prewarmed: true, sidebar: true, trustedApp: true, trustedRenderer: true },
+        expected: false,
+      },
+      {
+        name: 'destroyed app window',
+        input: { destroyed: true, prewarmed: false, sidebar: false, trustedApp: true, trustedRenderer: true },
+        expected: false,
+      },
+      {
+        name: 'destroyed sidebar window',
+        input: { destroyed: true, prewarmed: false, sidebar: true, trustedApp: true, trustedRenderer: true },
+        expected: false,
+      },
+    ];
+    for (const item of cases) {
+      expect(canDeliverHostGroupChangedToWindow(item.input), item.name).toBe(item.expected);
+    }
+
+    const received: string[] = [];
+    const live = cases.map(item => ({
+      name: item.name,
+      check: item.input,
+      webContents: { send() { received.push(item.name); } },
+    }));
+    const count = deliverHostGroupChangedToWindows({
+      channel: PROVIDER_GROUP_IPC.CHANGED,
+      payload: { providerId: 'openai' },
+      ownerStamp: OWNER_A,
+      windows: live,
+      acceptsWindow: win => canDeliverHostGroupChangedToWindow(win.check),
+      currentOwner: () => OWNER_A,
+    });
+    expect(count).toBe(2);
+    expect(received).toEqual(['trusted main app window', 'trusted sidebar window']);
   });
 
   it('delivers to trusted main and sidebar windows, skips untrusted ones, and halts if owner changes mid-loop', () => {

@@ -164,6 +164,9 @@ it('gates every legacy-only provider group registration on the one cutover flag 
     expect(entry.split(call).length - 1, call).toBe(1);
   }
   const pgDir = path.join(desktopMain, 'provider-group');
+  const cutoverDesktop = read(path.join(pgDir, 'providerGroupCutover.desktop.ts'));
+  expect(cutoverDesktop).not.toMatch(/providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)/);
+  expect(cutoverDesktop).toContain('canDeliverHostGroupChangedToWindow(');
   const predicate = read(path.join(pgDir, 'hostOwnedGroup.desktop.ts'));
   expect(predicate).not.toMatch(/from ['"]electron['"]/);
   expect(predicate).toContain('isProviderGroupHostOwned(isHostClientMode(), HOST_IPC_ENTRIES)');

@@ -18,6 +18,20 @@ export interface HostGroupPushWindow {
   webContents: { send(channel: string, ...args: unknown[]): void };
 }
 
+export interface HostGroupWindowDeliveryCheck {
+  destroyed: boolean;
+  prewarmed: boolean;
+  sidebar: boolean;
+  trustedApp: boolean;
+  trustedRenderer: boolean;
+}
+
+export function canDeliverHostGroupChangedToWindow(input: HostGroupWindowDeliveryCheck): boolean {
+  if (input.destroyed || input.prewarmed) return false;
+  if (input.sidebar) return input.trustedRenderer;
+  return input.trustedApp;
+}
+
 export function hostOwnedGroupWrite<A extends unknown[], R>(
   isHostOwned: () => boolean,
   write: (...args: A) => Promise<R>,
