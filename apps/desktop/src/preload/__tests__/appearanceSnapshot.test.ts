@@ -50,7 +50,7 @@ describe.each(['sidebar', 'resource'])('%s appearance startup', (kind) => {
     mocks.sendSync.mockImplementation((channel) =>
       channel === 'appearance-settings:get-sync' ? DEFAULT_APPEARANCE_SETTINGS : null,
     );
-    vi.stubGlobal('window', { location: { search: '?sidebarWindow=1' } });
+    vi.stubGlobal('window', { location: { search: '?sidebarWindow=1' }, addEventListener: vi.fn() });
     if (kind === 'sidebar') await import('../sidebarWindowPreload');
     else await import('../resourceUsagePreload');
     bridge = mocks.expose.mock.calls.at(-1)![1].appearanceSettings;
