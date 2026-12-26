@@ -11,11 +11,13 @@ import {
   parseRemoteMediaUrl,
   REMOTE_MEDIA_SCHEME,
 } from '../../shared/remoteMediaUrl';
+import { isSvgPreviewUrl } from '../../shared/svgPreviewUrl';
 import { parseRangeHeader } from '../videoProtocol';
 import * as blobStore from '../cindy-media/blobStore.desktop';
 import * as ledger from '../cindy-media/ledger';
 import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-media/rangeResponse';
 import { restrictSvg } from '../cindy-media/svgDocument';
+import { svgPreviewResponder } from '../cindy-media/svgPreview.desktop';
 import { remoteInvoke } from './index';
 import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
@@ -1102,9 +1104,22 @@ export const remoteMediaSchemePrivilege: CustomScheme = {
 
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
-export function registerRemoteMediaProtocolHandler(): void {
+async function previewRemoteSvg(original: Response, svgPreviews: typeof svgPreviewResponder): Promise<Response> {
+  if (!original.ok || !original.body) return original;
+  const reader = original.body.getReader();
+  try {
+    return await svgPreviews.fromBytes(await collectStreamWithLimit(reader, REMOTE_IMAGE_MAX_BYTES));
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    log.warn(`remote SVG preview failed: ${String(err)}`);
+    return new Response(null, { status: 502 });
+  }
+}
+
+export function registerRemoteMediaProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(REMOTE_MEDIA_SCHEME, async (request) => {
     const response = await handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
+    if (isSvgPreviewUrl(request.url)) return previewRemoteSvg(response, svgPreviews);
     return parseRemoteMediaUrl(request.url)?.origUrl.startsWith('cindy-media:') ? restrictSvg(response) : response;
   });
   if (!sweepTimer) {
