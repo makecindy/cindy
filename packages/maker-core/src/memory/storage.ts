@@ -392,7 +392,7 @@ export class MemoryStorage {
           let updated: string;
           if (heading) {
             const headingTitle = heading.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
-            updated = headingTitle === cleanTitle
+            updated = cleanTitle === current.frontmatter.title || headingTitle === cleanTitle
               ? trimmedBody
               : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}`;
           } else {
