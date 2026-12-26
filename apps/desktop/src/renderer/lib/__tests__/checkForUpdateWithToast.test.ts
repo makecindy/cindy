@@ -34,6 +34,7 @@ describe('checkForUpdateWithToast', () => {
     checkForUpdate = vi.fn();
     relaunchToUpdate = vi.fn();
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      appVersion: '0.1.190',
       checkForUpdate,
       relaunchToUpdate,
       onUpdateStatus: (cb: StatusListener) => {
@@ -183,5 +184,50 @@ describe('checkForUpdateWithToast', () => {
     );
     expect(requestUpdateStatusSync).toHaveBeenCalledTimes(1);
     expect(listeners.size).toBe(0);
+  });
+
+  it('describes a same-version Apple silicon patch without presenting the current version as newer', async () => {
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementation(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    const pending = checkForUpdateWithToast(translate);
+
+    emitStatus({ status: 'downloading', version: '0.1.190', progress: 0 });
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      'titleBar.updateCheckToast.downloading',
+      { duration: 4500 },
+    );
+
+    emitStatus({ status: 'ready', version: '0.1.190' });
+    resolveCheck({ result: 'ready' });
+    await pending;
+
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      'update.banner.nativeBuildTitle',
+      { duration: 4500 },
+    );
+  });
+
+  it('warns about a ready update that needs a prerequisite instead of claiming restart applies', async () => {
+    (window.electronAPI as unknown as { getUpdateStatus: ReturnType<typeof vi.fn> }).getUpdateStatus =
+      vi.fn().mockResolvedValue({
+        status: 'ready',
+        version: '0.1.192',
+        errorCode: 'linux_installation_unsupported',
+      });
+    checkForUpdate.mockResolvedValueOnce({ result: 'ready' });
+
+    await checkForUpdateWithToast(translate, { version: '0.1.192' });
+
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      'update.linuxInstallation.description',
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
+    expect(requestUpdateStatusSync).toHaveBeenCalledTimes(1);
   });
 });

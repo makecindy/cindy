@@ -354,10 +354,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
       const storeWithRunning = remoteSessionStore as {
         isSessionRunning?: (id: string, devId?: string) => boolean;
+        isSessionStarting?: (id: string) => boolean;
         getPendingInteractions?: (id: string, devId?: string) => unknown[];
       };
       for (const task of tasks) {
-        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
+        if (storeWithRunning.isSessionStarting?.(task.id) ||
+            storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
             schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)?.running) {
           runningIds.add(task.id);
         }
@@ -366,14 +368,13 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
         tasks,
         {
           runningSessionIds: runningIds,
-          getLiveActivity: (id, devId) =>
-            remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
+          getLiveActivity: (id, devId) => storeWithRunning.isSessionStarting?.(id)
+            ? null : remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
           hasPendingInteraction: (id) =>
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
           isDeviceOnline,
           isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
           getAutoRuns,
-          getScheduleInfo: (task) => schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id),
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
