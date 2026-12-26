@@ -901,7 +901,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const owner = getDataOwnerGeneration();
     const attemptKey = JSON.stringify([group.id, rootId, sourceMessage.id, text]);
     const input = { text, clientId: richReplyClientId(attemptKey),
-      mentions: botGroupRichAnswerMentions({ authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
+      mentions: botGroupRichAnswerMentions({ assistantEnabled: group.assistantEnabled, authorKind: sourceMessage.authorKind, authorBotId: sourceMessage.authorBotId, members }) };
     onSendStart({ ...input, attachments: [], quote: null });
     try {
       const result = await api().reply({ groupId: group.id, rootId, ...input, skipRootAuthorInference: true });
@@ -913,7 +913,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (isDataOwnerGenerationCurrent(owner)) onSendSettled(input.clientId, { ok: false });
       return false;
     }
-  }, [group.id, members, onSendSettled, onSendStart, onSent, readOnly, rootId, sharing]);
+  }, [group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, readOnly, rootId, sharing]);
   const quoteSourceMap = useMemo(
     () => new Map(quoteSources.map((message) => [message.id, message])),
     [quoteSources],

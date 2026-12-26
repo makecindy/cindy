@@ -7226,7 +7226,7 @@
         "description": "令 Agent 藉 ADB 察看並操作已連之 Android 裝置",
         "toggleAria": "切換代操 Android",
         "refresh": "再察",
-        "toggleHint": "及於此機，僅於新開之 Agent 會話生效",
+        "toggleHint": "施於此機諸案。新開 Agent 會話用今之設定，支援熱同步之方行會話俟閒或下一輪自動同步更易。",
         "status": {
           "checking": "方察 ADB 之狀…",
           "disabled": "代操 Android 未啟。啟之則偵測 ADB 與裝置。",
@@ -7364,7 +7364,7 @@
           "windowsHint": "Windows 無須另授系統權限。使用時請令目標應用見於當前活動桌面，Agent 將接管前臺操作。",
           "linuxHint": "Linux 無須 macOS 之 TCC 授權；請確保當前桌面會話許可視窗讀取與輸入自動化。"
         },
-        "toggleHint": "此開關僅於此後新開之 Agent 會話生效；方行之 Agent 會話不受其擾。",
+        "toggleHint": "新開 Agent 會話用今之設定，支援熱同步之方行會話俟閒或下一輪自動同步更易；不支援自動更新之會話需新開會話。",
         "noProjectHint": "自案中差事開「規制」，可為該案開關徑操此機。",
         "update": {
           "available": "新版 v{{version}} 已出，更新後若系統權限失效，須重新授權。",
@@ -15146,7 +15146,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能作不呼叫工具之純言談回覆，他群成員提問則無以應答。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型，或改群成員之權限。"
         }
       },
       "settings": {
@@ -25468,6 +25469,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而後繼續",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，請再試餘項。",
@@ -28164,6 +28167,7 @@
       "SETUP_TRANSFER_BUSY": "那台電腦正在處理另一個遷移請求，請稍後再試",
       "SETUP_TRANSFER_INVALID": "無法辨識那台電腦的回覆",
       "SETUP_SOURCE_OUTDATED": "那台電腦的 Cindy 版本過舊，更新後才能複製",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本機未能連上。請察本機之連線，而後再試。",
       "SETUP_SOURCE_UNAVAILABLE": "那台電腦現在沒有回應",
       "SSH_AUTHORIZE_FAILED": "那台電腦沒能把新金鑰加到這台伺服器上",
       "SSH_KEYGEN_FAILED": "這台電腦沒能產生 SSH 金鑰（需要系統內建的 ssh-keygen）",

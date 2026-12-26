@@ -781,7 +781,7 @@ import {
 } from './voice-input/powerReleaseNotifier';
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
-import { startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
@@ -1413,7 +1413,7 @@ import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
-  configuredEngineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
+  configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
@@ -4438,6 +4438,15 @@ if (!hostClientMode) {
   );
 }
 
+function syncEngineRootProcessMarkers(): void {
+  try {
+    registerEngineRootMarkers(engineRoot());
+  } catch {
+    registerEngineRootMarkers('');
+  }
+}
+
+syncEngineRootProcessMarkers();
 void reapHistoricalClaudeOrphans().catch((err: unknown) => {
   createLogger('claude-orphan-reaper').warn('initial reap threw', { error: String(err) });
 });
@@ -8973,6 +8982,7 @@ const registerIpcHandlers = () => {
         if (directory === undefined) continue;
         try {
           selectInitialEngineRoot(directory);
+          syncEngineRootProcessMarkers();
           break;
         } catch {
           console.warn('Initial managed engine directory unavailable');

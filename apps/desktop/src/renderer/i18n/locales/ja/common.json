@@ -7226,7 +7226,7 @@
         "description": "Agent が ADB 経由で接続済みの Android デバイスを確認し、操作できます",
         "toggleAria": "Android 自動操作を切り替える",
         "refresh": "再確認",
-        "toggleHint": "このパソコン全体に適用され、新しく開始する Agent セッションでのみ有効です。",
+        "toggleHint": "このパソコン全体に適用されます。新規の Agent セッションは現在の設定を使用し、対応エンジンの実行中セッションにもアイドル時または次のターンで変更が自動同期されます。",
         "status": {
           "checking": "ADB の状態を確認しています…",
           "disabled": "Android 自動操作はオフです。オンにすると ADB とデバイスを検出します。",
@@ -7364,7 +7364,7 @@
           "windowsHint": "Windows では追加のシステム権限は不要です。Agent が作業している間は、対象アプリを現在のアクティブなデスクトップ上で表示したままにしてください。",
           "linuxHint": "Linux では macOS の TCC 権限は使いません。現在のデスクトップセッションでウィンドウ取得と入力自動化が許可されていることを確認してください。"
         },
-        "toggleHint": "この切り替えは、以降に開始した Agent セッションにのみ反映されます。実行中のセッションには影響しません。",
+        "toggleHint": "新規の Agent セッションは現在の設定を使用し、対応エンジンの実行中セッションにもアイドル時または次のターンで変更が自動同期されます。自動更新に対応していないセッションは、新しいセッションを開始してください。",
         "noProjectHint": "プロジェクトのタスクから「設定」を開くと、そのプロジェクトのコンピュータ直接操作を切り替えられます。",
         "update": {
           "available": "新しいバージョン v{{version}} が利用可能です。更新後、システム権限の再許可が必要になる場合があります。",
@@ -15146,7 +15146,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} のパソコンでオンラインの Cindy が見つかりません。\nパソコンで Cindy を開いて接続してからもう一度お試しください。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} はこのグループで使うパソコンをまだ選んでいません。\nパソコンを選ぶと、このリクエストが自動で再開されます。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} がこのグループに選んだパソコンがオフラインです。\nそのパソコンの Cindy をオンラインにするか、別のパソコンを選んでください。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはツールを使わない返信に対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えるか、グループメンバーの権限を変更してください。"
         }
       },
       "settings": {
@@ -25468,6 +25469,8 @@
         "saveChanges": "変更を保存",
         "saving": "保存中…",
         "saved": "保存済み",
+        "openSession": "タスクへ移動",
+        "openSessionAria": "{{name}} のタスクへ移動",
         "saveAndContinue": "保存して続行",
         "editingMember": "{{name}} を編集中",
         "remainingChanges": "一部の変更を保存しました。残りの変更を再試行してください。",
@@ -28034,6 +28037,7 @@
       "SETUP_TRANSFER_BUSY": "もう一方のパソコンが別の移行リクエストを処理中です。しばらくしてから再試行してください",
       "SETUP_TRANSFER_INVALID": "もう一方のパソコンの応答を読み取れません",
       "SETUP_SOURCE_OUTDATED": "コピーするには、もう一方のパソコンの Cindy を更新してください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "このコンピューターは接続できませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "もう一方のパソコンが応答していません",
       "SSH_AUTHORIZE_FAILED": "もう一方のパソコンが新しいキーをこのサーバーに追加できませんでした",
       "SSH_KEYGEN_FAILED": "このパソコンで SSH キーを作成できませんでした（ssh-keygen が必要です）",
