@@ -6,6 +6,7 @@ import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from './native-tool-catalog-source.js';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
+import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
 import {
   compactModelRequestForPlugin,
   lifecyclePayloadForPlugin,
@@ -66,7 +67,6 @@ const SENSITIVE_CREDENTIAL_SELECTOR_GLOBS = [...new Set(
 )];
 
 export const CINDY_BRIDGE_EXTENSION_FILENAME = "cindy-bridge.ts";
-export const CINDY_PI_WINDOW_STATUS = 'cindy:request-window';
 export const CINDY_PI_PLAN_CALL_STATUS = 'cindy:plan-call';
 export const CINDY_PI_QUESTION_SELECT_STATUS = 'cindy:question-select';
 export const CINDY_PI_TEXT_ONLY_INPUT_PREFIX = '[CINDY_TEXT_ONLY_INPUT]:';
@@ -5814,8 +5814,11 @@ export default async function cindyBridge(piApi: any) {
 
     const config = field === 'contents' ? payload.config : undefined;
     const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
-    const reserve = Math.min(Math.ceil(window / 8), 4096,
+    const outputReserve = Math.min(Math.ceil(window / 8), 4096,
       Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : 4096);
+    const thinkingBudget = payload.thinking?.type === 'enabled' ? payload.thinking.budget_tokens : undefined;
+    const reserve = Number.isSafeInteger(thinkingBudget) && thinkingBudget > 0
+      ? Math.max(outputReserve, thinkingBudget + 1) : outputReserve;
     function measure(messages: any[]) {
       let images = 0;
       let separatorAllowance = 0;

@@ -2616,6 +2616,30 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it('keeps the Anthropic output ceiling above fixed thinking or aborts before sending', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const ctx = { model: { api: 'anthropic-messages', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const thinking = { type: 'enabled', budget_tokens: 16384 };
+    const result = { type: 'tool_result', tool_use_id: 'a', content: '界'.repeat(8000) };
+    const messages = [{ role: 'user', content: [result] }];
+    const payload = { system: '界'.repeat(19000), messages, max_tokens: 32000, thinking };
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    const next = await prepare(payload);
+    expect(next.thinking).toBe(thinking);
+    expect(next.max_tokens).toBeGreaterThan(thinking.budget_tokens);
+    expect(next.max_tokens).toBeLessThanOrEqual(ctx.model.contextWindow - payload.system.length * 2);
+    expect(next.messages[0].content[0].content).toContain('Tool output shortened');
+    expect(result.content).toBe('界'.repeat(8000));
+    expect(await prepare(next)).toBe(next);
+    const adaptive = await prepare({ ...payload, thinking: { type: 'adaptive' } });
+    expect(adaptive.messages).toBe(messages);
+    expect(adaptive.max_tokens).toBeLessThan(thinking.budget_tokens);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    await prepare({ ...payload, system: '界'.repeat(25000) });
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.abort).toHaveBeenCalledTimes(1);
+  });
+
   it('counts instructions, schemas, images and output while retaining structured result parts', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const image = { type: 'input_image', image_url: 'data:image/png;base64,' + 'a'.repeat(100000) };
