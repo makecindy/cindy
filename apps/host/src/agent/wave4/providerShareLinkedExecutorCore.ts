@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SharingExecutorInput } from '@cindy/agent-net';
-import { MAX_GRANT_LIFETIME_MS, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
+import { MAX_GRANT_LIFETIME_MS, certificatePolicyValid, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { signature, verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetClient, AgentNetClientError } from '@cindy/agent-net-relay/client';
 import { providerShareGuestPeer } from '@cindy/device-link';
@@ -195,7 +195,12 @@ export function createProviderShareLinkedExecutorCore(live: () => LinkedExecutor
       }
       const buildNext = () => {
         check();
-        const plain = { ...previous, issuedAt: Math.max(Math.min(client.proofNow(), Date.now()), previous.issuedAt), executors };
+        const now = Date.now();
+        const calibrated = Math.max(Math.min(client.proofNow(), now), previous.issuedAt);
+        // A stale negative offset can predate a new certificate before the relay can correct the clock.
+        const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
+          ? calibrated : Math.max(now, previous.issuedAt);
+        const plain = { ...previous, issuedAt, executors };
         const signed = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
         if (!verifyDelegation(route.rootPublicKey, signed)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
         return signed;

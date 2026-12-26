@@ -11,7 +11,7 @@ import { AgentNetSharingClient, AgentNetSharingError, AgentNetSharingTransport,
   type AgentNetAppSocket, type SharingExecutorInput } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, delegationPayload,
+import { MAX_GRANT_LIFETIME_MS, agentNetMediaBinding, agentNetSharingSubject, certificatePolicyValid, delegationPayload,
   type Delegation, type DelegationRequest } from '@cindy/agent-net-protocol';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -717,7 +717,12 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
       executors.push({ certificate: executorCertificate, generation, expiresAt });
       const buildUpdated = () => {
         s.guard();
-        const plain = { ...delegation, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), delegation.issuedAt), executors };
+        const now = Date.now();
+        const calibrated = Math.max(Math.min(api.proofNow(), now), delegation.issuedAt);
+        // A stale negative offset can predate a new certificate before the relay can correct the clock.
+        const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
+          ? calibrated : Math.max(now, delegation.issuedAt);
+        const plain = { ...delegation, issuedAt, executors };
         const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
         if (!verifyDelegation(api.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
         return next;
