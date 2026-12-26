@@ -558,7 +558,7 @@ export async function runModelGroupBeforeSend(
       const targetIsAccountless = modelGroupCandidateAccountId(alignment.targetKey) === undefined;
       const targetMatchesLive = alignment.targetKey === liveKey
         || (targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === alignment.targetKey
-          && liveKey !== binding.pickedKey);
+          && (liveKey !== binding.pickedKey || !baselineMatchesRow));
       if (!targetMatchesLive
         && !(targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === alignment.targetKey
           && liveKey === binding.pickedKey)) return { switched: false };
@@ -997,7 +997,7 @@ export async function runModelGroupBeforeSend(
           const retire = ports.assertRouteCurrent
             ? ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget, ports.assertRouteCurrent)
             : ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, retireTarget);
-          await retire?.catch((error) => {
+          const retired = await retire?.catch((error) => {
             ports.assertRouteCurrent?.();
             log.warn('model group failed to retire scheduled baseline after switch', {
               sessionId,
@@ -1007,6 +1007,11 @@ export async function runModelGroupBeforeSend(
             bindingBlocked = true;
             throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
           });
+          if (retired === false) {
+            unsavedRetirement = true;
+            bindingBlocked = true;
+            throwIpcError('HARNESS_SWITCH_NOT_READY', 'The scheduled model has not been retired; retry the send');
+          }
         }
         if (!commitRoute()) {
           bindingBlocked = true;
