@@ -132,10 +132,10 @@ const installedWithHistory: PluginMarketDetail = {
   namespace: null,
   installState: 'installed',
   updates: [
-    { version: detail.version, publishedAt: '2026-09-07T12:00:00Z', releaseNotes: 'Newest release notes' },
-    { version: '0.9.0', publishedAt: '2026-08-23T12:00:00Z', releaseNotes: 'Historical release notes A' },
-    { version: '0.8.0', publishedAt: '2026-07-22T12:00:00Z', releaseNotes: 'Historical release notes B' },
-    { version: '0.7.0', publishedAt: '2026-06-21T12:00:00Z', releaseNotes: 'Historical release notes C' },
+    { version: detail.version, publishedAt: new Date('2026-09-07T00:00').toISOString(), releaseNotes: 'Newest release notes' },
+    { version: '0.9.0', publishedAt: new Date('2026-08-23T23:59').toISOString(), releaseNotes: 'Historical release notes A' },
+    { version: '0.8.0', publishedAt: new Date('2026-07-22T00:00').toISOString(), releaseNotes: 'Historical release notes B' },
+    { version: '0.7.0', publishedAt: new Date('2026-06-21T23:59').toISOString(), releaseNotes: 'Historical release notes C' },
   ],
 };
 

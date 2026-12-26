@@ -998,7 +998,7 @@ function GhostCardCanvas({
   useLayoutEffect(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
-    if (appliedBusyActionRef.current && appliedBusyActionRef.current !== busyRef.current?.actionId) {
+    if (appliedBusyActionRef.current && (appliedBusyActionRef.current !== busyRef.current?.actionId || !busyRef.current?.label)) {
       syncCardDocument(false, true);
       measureHeight();
     } else if (busyRef.current) {

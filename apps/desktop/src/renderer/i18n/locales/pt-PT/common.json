@@ -2845,7 +2845,18 @@
         "importWriteError": "Não foi possível guardar o tema. Verifique o espaço em disco e as permissões.",
         "importInternalError": "Não foi possível ler ou processar o ficheiro. Tente selecioná-lo novamente.",
         "openDirFailed": "Falha ao abrir a pasta: {{error}}",
-        "refreshed": "Temas locais atualizados"
+        "refreshed": "Temas locais atualizados",
+        "installed": "Temas importados",
+        "installedNote": "Remova os temas um de cada vez. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote só são eliminados depois de o último tema desse pacote ser removido.",
+        "remove": "Remover {{name}} ({{type}})",
+        "removeConfirm": "Remover {{name}} ({{type}})?",
+        "removeDetail": "Apenas este tema é removido. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote são eliminados quando não resta nenhum tema desse pacote.",
+        "removeConfirmAction": "Remover tema",
+        "removeSuccess": "{{name}} ({{type}}) removido",
+        "removeFailed": "Não foi possível remover {{name}} ({{type}}). Verifique as permissões da pasta de temas e tente novamente.",
+        "removeNotFound": "{{name}} ({{type}}) já não está instalado. A lista foi atualizada.",
+        "removeBusy": "Está em curso outra alteração de tema. Tente novamente dentro de momentos.",
+        "removeInvalid": "Este tema não pode ser removido daqui."
       },
       "font": {
         "reset": "Repor predefinição",
@@ -6112,6 +6123,10 @@
         "reset": "Repor predefinição",
         "unavailable": "O diretório selecionado está indisponível. As novas conversas utilizam temporariamente um diretório gerido pela Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respostas do computador para o WeChat",
+        "hint": "Quando ativado, as respostas finais dos turnos iniciados no computador numa conversa pessoal do WeChat associada também são enviadas ao contacto do WeChat correspondente. O progresso, as chamadas de ferramentas e os erros não são sincronizados."
+      },
       "unbind": {
         "title": "Desassociar WeChat pessoal?",
         "description": "A desassociação interrompe as mensagens, remove as credenciais locais do WeChat e limpa as tarefas por concluir. As tarefas existentes da Cindy, o histórico e os anexos guardados são mantidos.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Falha na desassociação. Tente novamente mais tarde.",
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "As novas conversas do WeChat utilizam agora o diretório predefinido",
-        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente."
+        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do computador. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas são enviadas pelo amigo associado",
@@ -7351,7 +7367,7 @@
         "description": "Permitir que os Agents inspecionem e operem um dispositivo Android ligado através de ADB",
         "toggleAria": "Ativar ou desativar automatização Android",
         "refresh": "Verificar novamente",
-        "toggleHint": "Aplica-se a todo o computador, apenas a novas sessões de Agent.",
+        "toggleHint": "Aplica-se a todo este computador. As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte.",
         "status": {
           "checking": "A verificar o estado do ADB…",
           "disabled": "A automatização Android está desativada. Ative-a para detetar o ADB e os dispositivos.",
@@ -7489,7 +7505,7 @@
           "windowsHint": "O Windows não requer permissões adicionais do sistema. Mantenha a aplicação de destino visível no ambiente de trabalho ativo enquanto o Agent trabalha.",
           "linuxHint": "O Linux não utiliza as permissões TCC do macOS; certifique-se de que a sessão atual do ambiente de trabalho permite a inspeção de janelas e a automatização de entrada."
         },
-        "toggleHint": "Esta opção aplica-se apenas a sessões do Agent iniciadas posteriormente; não afeta uma sessão já em execução.",
+        "toggleHint": "As novas sessões do Agent usam a definição atual e as sessões em execução compatíveis sincronizam as alterações quando ficam inativas ou no turno seguinte. As sessões sem atualização automática precisam de uma nova sessão.",
         "noProjectHint": "Abra as Definições a partir de uma tarefa de projeto para ativar ou desativar o controlo direto do computador nesse projeto.",
         "update": {
           "available": "Nova versão v{{version}} disponível. Poderá ter de voltar a conceder permissões do sistema após a atualização.",
@@ -10853,7 +10869,6 @@
         "debugTitle": "Confirmar identidade de depuração Cindy",
         "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com a sua identidade pessoal atual aos pedidos que enviar para os domínios abaixo. Confirme que este é o plugin que acabou de criar. Se não confirmar, o plugin é instalado na mesma, mas sem identidade de depuração.",
         "debugHostsLabel": "Domínios que recebem o token de depuração",
-        "typedIdLabel": "Introduza o identificador do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar e utilizar identidade de depuração",
@@ -13898,6 +13913,14 @@
         "unified": "Unificado",
         "split": "Dividido"
       },
+      "addComment": "Adicionar comentário",
+      "removeComment": "Eliminar comentário",
+      "oldSide": "Anterior",
+      "newSide": "Novo",
+      "requestChanges": "Altere o código de acordo com os comentários seguintes.",
+      "commentFailed": "Falha ao enviar. Verifique a tarefa e tente novamente.",
+      "clearComments": "Limpar após enviar",
+      "sendComments": "Enviar comentários",
       "noNewlineAtEof": "\\ Sem nova linha no fim do ficheiro",
       "commitMenu": {
         "loading": "A carregar commits…",
@@ -14604,6 +14627,7 @@
       "doneCount_one": "{{count}} concluído",
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
+      "silentTasks": "Tarefas silenciosas",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -15334,7 +15358,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite responder sem ferramentas. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele, ou alterar as permissões para os membros do grupo."
         }
       },
       "settings": {
@@ -19109,6 +19134,7 @@
         "overflowDescriptionRemote": "Esta tarefa remota já utiliza {{used}} / {{total}} do contexto do modelo mais pequeno (cerca de {{pct}}%), pelo que Cindy não pode mudar em segurança. Mantenha o modelo atual ou inicie uma nova tarefa antes de escolher este modelo."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Manter o modelo atual",
         "engineNotReady": "Motor alterado, mas o novo motor não arrancou; voltará a tentar quando enviar uma mensagem",
         "waitingForCompaction": "A aguardar o fim da compactação do contexto para mudar de modelo…",
         "failed": "Falha ao alterar o motor; alteração não aplicada",
@@ -20900,6 +20926,11 @@
       "openInCurrentWindow": "Abrir na janela atual",
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
+    },
+    "draftFrame": {
+      "defaultTitle": "Rascunho",
+      "copy": "Copiar",
+      "copied": "Copiado"
     },
     "ghostSummon": {
       "directiveLabel": "Diretiva acrescentada para o modelo",
@@ -25878,6 +25909,8 @@
         "saveChanges": "Guardar alterações",
         "saving": "A guardar…",
         "saved": "Guardado",
+        "openSession": "Ir para a tarefa",
+        "openSessionAria": "Ir para a tarefa de {{name}}",
         "saveAndContinue": "Guardar e continuar",
         "editingMember": "A editar {{name}}",
         "remainingChanges": "Algumas alterações foram guardadas. Tente guardar as restantes novamente.",
@@ -28493,6 +28526,7 @@
       "SETUP_TRANSFER_BUSY": "O outro computador está a tratar outro pedido. Tente novamente daqui a pouco",
       "SETUP_TRANSFER_INVALID": "Não foi possível ler a resposta do outro computador",
       "SETUP_SOURCE_OUTDATED": "Atualize o Cindy no outro computador para copiar isto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este computador não conseguiu ligar-se. Verifique a ligação deste computador e tente novamente.",
       "SETUP_SOURCE_UNAVAILABLE": "O outro computador não está a responder",
       "SSH_AUTHORIZE_FAILED": "O outro computador não conseguiu adicionar a nova chave a este servidor",
       "SSH_KEYGEN_FAILED": "Este computador não conseguiu criar uma chave SSH (é necessário o ssh-keygen)",
@@ -30382,5 +30416,11 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
+  }
+,
+  "rendererOomRecovery": {
+    "close": "Fechar",
+    "message": "A janela foi recuperada automaticamente depois de ficar sem memória. As tarefas em curso foram mantidas.",
+    "return": "Voltar à tarefa original"
   }
 }

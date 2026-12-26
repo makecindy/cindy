@@ -47,8 +47,7 @@ function pastedValues(text: string) {
 }
 
 function csvRows(text: string, delimiter?: RegExp): string[][] {
-  const first = delimiter ? '' : text.split(/\r\n?|\n/).find(line => line.trim()) ?? '';
-  const separator = delimiter ?? (first.includes('\t') ? /\t/ : first.includes(';') && !first.includes(',') ? /;/ : /,/);
+  const separator = delimiter ?? detectedSeparator(text);
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -81,6 +80,39 @@ function csvRows(text: string, delimiter?: RegExp): string[][] {
   if (quoted) throw new Error('Invalid CSV');
   rows.push([...row, field.trim()]);
   return rows;
+}
+
+function detectedSeparator(text: string): RegExp {
+  let hasTab = false;
+  let hasComma = false;
+  let hasSemicolon = false;
+  let quoted = false;
+  let hasContent = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charAt(i);
+    if (char === '"') {
+      if (quoted && text[i + 1] === '"') {
+        hasContent = true;
+        i++;
+      } else quoted = !quoted;
+    } else if (!quoted && (char === '\r' || char === '\n')) {
+      if (hasContent) break;
+      hasTab = false;
+      hasComma = false;
+      hasSemicolon = false;
+      if (char === '\r' && text[i + 1] === '\n') i++;
+    } else {
+      if (quoted) {
+        if (char.trim()) hasContent = true;
+      } else if (char === '\t') hasTab = true;
+      else if (char === ',') hasComma = true;
+      else if (char === ';') hasSemicolon = true;
+      else if (char.trim()) hasContent = true;
+    }
+  }
+  if (hasTab) return /\t/;
+  if (hasSemicolon && !hasComma) return /;/;
+  return /,/;
 }
 
 async function excelRows(data: ArrayBuffer) {
