@@ -5,6 +5,7 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   update: vi.fn(),
   tick: vi.fn(),
+  remotePlatform: undefined as string | undefined,
   request: vi.fn(),
   privacy: false,
   hostMute: false,
@@ -32,7 +33,11 @@ vi.mock("../../modules/cindy-remote-presentation/src", () => ({
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: { trace: (stage: string, code?: string) => void }) {
+    constructor(options: {
+      trace: (stage: string, code?: string) => void;
+      remotePlatform?: string;
+    }) {
+      h.remotePlatform = options.remotePlatform;
       h.trace = options.trace;
     }
     tick = h.tick;
@@ -68,6 +73,8 @@ function Probe({ focused = true }: { focused?: boolean }) {
   return null;
 }
 beforeEach(() => {
+  h.remotePlatform = undefined;
+  caps.platform = "darwin";
   h.privacy = false;
   h.hostMute = false;
   caps.privacyScreen = false;
@@ -78,6 +85,14 @@ beforeEach(() => {
   h.tick.mockReset().mockResolvedValue(undefined);
   h.request.mockReset().mockResolvedValue({ enabled: true });
   root = createRoot(document.createElement("div"));
+});
+
+it("uses the negotiated host platform when configuring clipboard sync", async () => {
+  await act(async () => root.render(createElement(Probe)));
+  expect(h.remotePlatform).toBe("darwin");
+  caps.platform = "win32";
+  await act(async () => root.render(createElement(Probe)));
+  expect(h.remotePlatform).toBe("win32");
 });
 
 it("privacy requests cannot clear a mute failure, and mute success clears its own failure", async () => {

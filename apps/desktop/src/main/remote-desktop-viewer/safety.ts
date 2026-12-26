@@ -29,10 +29,6 @@ function clipboardDigest(c: RemoteClipboardContent): string {
     .digest('hex');
 }
 
-function macTextDigest(content: RemoteClipboardContent): string | undefined {
-  return content.text ? clipboardDigest({ text: content.text }) : undefined;
-}
-
 export type ViewerClipboardFailure = ClipboardSyncFailure;
 
 export function viewerClipboardFailure(error: unknown, failures: number): ViewerClipboardFailure {
@@ -92,7 +88,7 @@ export class ViewerSafety {
   recordMacPaste(json: string): void {
     const content = parseClipboardContent(json);
     const localDigest = clipboardDigest(content);
-    const remoteDigest = macTextDigest(content) ?? localDigest;
+    const remoteDigest = content.text ? clipboardDigest({ text: content.text }) : localDigest;
     const { local, remote } = this.baseline;
     this.baseline = { local, remote, localDigest, remoteDigest };
     this.shareClipboardWrite('manual');
@@ -285,9 +281,7 @@ export class ViewerSafety {
           }
         },
         digest: (json) => clipboardDigest(parseClipboardContent(json)),
-        remoteWriteDigest: caps.platform === 'darwin'
-          ? (json) => macTextDigest(parseClipboardContent(json))
-          : undefined,
+        remotePlatform: caps.platform,
       },
       baseline,
     );
