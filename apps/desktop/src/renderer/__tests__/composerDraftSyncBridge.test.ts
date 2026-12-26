@@ -4260,6 +4260,64 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it.each(['confirmed', 'rejected', 'before edit', 'during write'])(
+    'retires only the original replay when staging fails before the first list returns: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = 'edit-before-first-list';
+      const key = ownerPrefix + sessionKey;
+      const updatedAt = Date.now() - 1000;
+      const original = plainTextToComposerDocument('old replay');
+      const edited = plainTextToComposerDocument('confirmed edit');
+      const concurrent = plainTextToComposerDocument('other window');
+      const saveReplay = (text: JSONContent) => expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+        v: 1, text, updatedAt, missingHostHandler: true,
+      })).toBe(true);
+      saveReplay(original);
+      const options = { isKnownLocalSession: () => true };
+      const bridge = createBridge(options);
+      const draft = {
+        sessionKey, text: 'confirmed edit', richDoc: edited, richDocText: 'confirmed edit',
+        attachments: [], revision: 2, updatedAt: Date.now(),
+      };
+      localList.mockImplementationOnce(async () => {
+        if (mode === 'before edit') saveReplay(concurrent);
+        activeText.set(sessionKey, edited);
+        const quota = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+          throw new DOMException('quota', 'QuotaExceededError');
+        });
+        try {
+          bridge.stageLocalTextEdit(sessionKey, edited);
+          expect(quota).toHaveBeenCalled();
+        } finally {
+          quota.mockRestore();
+        }
+        localMutate.mockImplementationOnce(async () => {
+          if (mode === 'during write') saveReplay(concurrent);
+          return mode === 'rejected'
+            ? { applied: false, revision: 1, draft: null }
+            : { applied: true, revision: 2, draft };
+        });
+        await bridge.pushText(sessionKey, edited);
+        return { revision: 1, drafts: [], clearedBySessionKey: {} };
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(localMutate).toHaveBeenCalledOnce();
+      const surviving = mode === 'rejected' ? original : concurrent;
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual(
+        mode === 'confirmed' ? [] : [{ sessionId: sessionKey, text: surviving, updatedAt }],
+      );
+
+      bridge.resetForTest();
+      activeText.clear();
+      localList.mockResolvedValueOnce({ revision: 2, drafts: mode === 'rejected' ? [] : [draft] });
+      await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey)).toEqual(mode === 'confirmed' ? edited : surviving);
+    },
+  );
+
   it.each([
     'local-nonempty',
     'local-same-as-host',
