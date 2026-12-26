@@ -11,7 +11,8 @@ import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
+import { commandStepImages, generatedImageStepImages, latestWorkFoldImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -74,7 +75,7 @@ const child = vi.fn(({ item }: any) => React.createElement('span', null, item.ke
 const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
   'button', { 'data-testid': 'process-media', 'data-url': media.url, onClick: onOpen }, 'Open image',
 ));
-const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
+const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'collectMobileFoldImages', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
 const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkToolActivityRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
   useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
@@ -82,7 +83,7 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   backgroundBashResultIndicatesRunning, parseMessageToolUse,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
-  readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
+  commandStepImages, latestWorkFoldImages, userImageTileHeight, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
   ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),

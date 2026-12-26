@@ -12,6 +12,8 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { TeammateProcess } from '@/session/TeammateProcess';
+import { commandStepImages, latestWorkFoldImages } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { workStepStatusKey } from '@/session/WorkTimeline';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
@@ -111,7 +113,7 @@ const {
   ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
-    ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
+    ['collectMobileFoldImages', 'WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
     'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureUnmeasuredRef = { current: new Set() }) {',
@@ -195,6 +197,9 @@ const {
     projectLiveMobileWorkActivities,
     projectRunningMobileToolActivities,
     collectDeferredRunningMobileToolLines,
+    commandStepImages,
+    latestWorkFoldImages,
+    userImageTileHeight,
   },
 );
 
