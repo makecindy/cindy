@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { SCHEDULE_STATUS } from './_enums.js';
 import { deviceScope, readDeviceShape, readOnDevices } from './_devices.js';
-import type { SchedulerMcpDeps } from '../types.js';
+import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
 export function filterSchedulesByText(rows: unknown, query: string | undefined): unknown {
@@ -63,6 +63,10 @@ const COMPACT_SCHEDULE_KEYS = [
   'intervalMs',
   'timezone',
   'manual',
+  'nextFireAt',
+  'lastFiredAt',
+  'lastRunStatus',
+  'expireAt',
   'targetSessionId',
   'workingDir',
   'agentKind',
@@ -74,23 +78,36 @@ const COMPACT_SCHEDULE_KEYS = [
   'modelGroupId',
   'modelSelectionWarning',
   'prTrigger',
-  'nextFireAt',
-  'lastFiredAt',
-  'lastRunStatus',
   'silentWhenIdle',
   'groupDelivery',
   'notify',
-  'expireAt',
 ] as const;
 
-export function compactSchedules(rows: unknown): unknown {
-  if (!Array.isArray(rows)) return rows;
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 50;
+const MAX_FIELD_CHARS = 256;
+const SUMMARY_VALUE_BUDGET = 1024;
+
+function compactSchedules(rows: unknown[], bounded: boolean): unknown[] {
   return rows.map((row) => {
     if (!row || typeof row !== 'object') return row;
     const schedule = row as Record<string, unknown>;
     const summary: Record<string, unknown> = {};
+    const truncatedFields: string[] = [];
+    let remaining = SUMMARY_VALUE_BUDGET;
     for (const key of COMPACT_SCHEDULE_KEYS) {
-      if (schedule[key] !== undefined) summary[key] = schedule[key];
+      const value = schedule[key];
+      if (value === undefined) continue;
+      const size = bounded ? JSON.stringify(value, null, 2).length : 0;
+      if (key === 'id' || size <= Math.min(remaining, MAX_FIELD_CHARS)) {
+        summary[key] = value;
+        remaining -= size;
+      } else {
+        truncatedFields.push(key);
+        if (key === 'name' && typeof value === 'string') {
+          summary.name = Array.from(value.slice(0, 120)).slice(0, 60).join('') + '…';
+        }
+      }
     }
     if (typeof schedule.prompt === 'string') summary.promptChars = schedule.prompt.length;
     if (schedule.preRunHook && typeof schedule.preRunHook === 'object') {
@@ -99,19 +116,44 @@ export function compactSchedules(rows: unknown): unknown {
     if (schedule.scriptConfig && typeof schedule.scriptConfig === 'object') {
       summary.hasScriptConfig = true;
     }
+    if (truncatedFields.length) summary.truncatedFields = truncatedFields;
     return summary;
   });
+}
+
+function schedulePage(rows: unknown[], offset: number, limit: number, compact: boolean) {
+  const sorted = [...rows] as Array<{ id: string; createdAt?: number }>;
+  sorted.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.id.localeCompare(b.id));
+  const selected = sorted.slice(offset, offset + limit);
+  const next = offset + selected.length;
+  const hasMore = next < sorted.length;
+  return {
+    data: compact ? compactSchedules(selected, true) : selected,
+    page: {
+      total: sorted.length,
+      offset,
+      limit,
+      hasMore,
+      nextOffset: hasMore ? next : null,
+      compact,
+      ...(compact ? { detail: '摘要省略 prompt、脚本等正文，truncatedFields 标出因长度限制缩短或省略的字段。完整内容用 schedule_get 按 id 读取。' } : {}),
+    },
+  };
 }
 
 export function registerScheduleListTool(
   registry: SchedulerToolRegistry,
   deps: SchedulerMcpDeps,
+  getSessionContext?: () => LiziMcpSessionContext,
 ): void {
   registry.register({
     name: 'schedule_list',
     category: 'scheduler',
     description:
-      '列出定时任务。' + deviceScope(deps, '默认只列本机的（与本机 GUI 列表同源同形）；定时任务保存在各自的电脑上，要确认「有没有 / 是否在跑」须传 device="all" 把其它电脑一并查到，结果按电脑分组，没查到的电脑会写明原因（partial=true 时不能断言不存在）') + '。可按 status（active / paused / expired）、targetSessionId（精确匹配绑定任务 id）和 query（按名称、提示词、绑定任务 id、工作目录、检查脚本命令做文本匹配，如 PR 链接）筛选。默认返回 Schedule[] 完整字段；数量较多时推荐传 compact=true 只返回关键摘要（省略长 prompt / 脚本正文），需要详情再对单条调 schedule_get。',
+      '列出定时任务，默认每台电脑返回 10 条摘要，完整正文用 schedule_get 按 id 读取。' +
+      deviceScope(deps, '默认仅本机。查所有电脑传 device="all"，每组独立分页，partial=true 时有电脑未查到，不能断言不存在。') +
+      '先按 status、targetSessionId 和 query 筛选，再按创建时间倒序、id 升序分页。page.total 为匹配总数，' +
+      'page.hasMore=true 时保持筛选条件，将 page.nextOffset 传给 offset 继续查该电脑。',
     inputShape: {
       status: z
         .enum(SCHEDULE_STATUS)
@@ -128,28 +170,32 @@ export function registerScheduleListTool(
         .min(1)
         .max(512)
         .optional()
-        .describe('文本筛选（不区分大小写的子串匹配），如 PR 链接、任务 id 或名称片段。'),
-      compact: z
-        .boolean()
-        .optional()
-        .describe('true = 返回轻量摘要（省略 prompt / preRunHook / scriptConfig 正文，防止列表过大触发输出溢出）；省略或 false = 返回完整 Schedule[]。'),
+        .describe('按 id、名称、提示词、绑定任务 id、PR 链接、工作目录或脚本命令做不区分大小写的子串匹配。'),
+      compact: z.boolean().optional().describe('默认 true，摘要省略提示词和脚本正文。false 返回本页完整字段，可能很大。'),
+      limit: z.number().int().min(1).max(MAX_LIMIT).optional().describe('每台电脑每页条数，默认 10，最多 50。'),
+      offset: z.number().int().min(0).optional().describe('每台电脑跳过的匹配条数，默认 0。'),
       ...readDeviceShape(deps),
     },
-    handler: async ({ status, targetSessionId, query, compact, device }) =>
-      readOnDevices(
+    handler: async ({ status, targetSessionId, query, compact, device, limit, offset }) => {
+      const legacyPlugin = getSessionContext?.().hostCaller?.kind === 'plugin'
+        && limit === undefined && offset === undefined;
+      const filter = status ? { status } : undefined;
+      return readOnDevices(
         deps,
         device,
-        (scheduler) => scheduler.list(status ? { status } : undefined),
+        (scheduler) => scheduler.list(filter),
         {
           op: 'list',
-          args: [status ? { status } : undefined],
+          args: [filter],
           map: (rows, deviceIds) => {
             const byTarget = filterSchedulesByTargetSession(rows, targetSessionId, deviceIds);
             const filtered = filterSchedulesByText(byTarget, query);
-            return compact ? compactSchedules(filtered) : filtered;
+            return legacyPlugin && compact && Array.isArray(filtered) ? compactSchedules(filtered, false) : filtered;
           },
+          paginate: legacyPlugin ? undefined : rows => schedulePage(rows, offset ?? 0, limit ?? DEFAULT_LIMIT, compact ?? true),
         },
         deps.remote ? { note: '仅本机；其它电脑用 device="all"。' } : {},
-      ),
+      );
+    },
   });
 }

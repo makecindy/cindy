@@ -935,7 +935,10 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
   assert.deepEqual(body(await agent.call('read_host_logs', { device: 'host-dev-1', lines: 5 })),
     { ok: true, entries: [], options: { lines: 5 }, scope: 'local' });
   assert.equal(body(await agent.call('get_plugin_runtime_status', { plugin_id: 'demo' })).pluginId, 'demo');
-  assert.deepEqual(body(await schedules.call('schedule_list', {})), { ok: true, data: [], scope: 'local' });
+  const { page, ...localSchedules } = body(await schedules.call('schedule_list', {}));
+  assert.deepEqual(localSchedules, { ok: true, data: [], scope: 'local' });
+  assert.deepEqual(page, { total: 0, offset: 0, limit: 10, hasMore: false, nextOffset: null, compact: true, detail: page.detail });
+  assert.match(page.detail, /schedule_get/);
 
   const describeTools = async (provider, names) => {
     const server = provider.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: profile, sessionId: 's0' }).instance;
