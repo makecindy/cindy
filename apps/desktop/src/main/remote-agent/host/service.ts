@@ -30,6 +30,8 @@ import {
   supportsPluginEngineHostToolsOnly,
   isPluginEngineOfferedToGuests,
 } from '../../maker-host/pluginEngineRemoteUse.js';
+import { isHostedPluginEngineSessionDispatchable } from '../../plugin-engine-accounts/agent.js';
+import { onPluginEngineAccountsChanged } from '../../plugin-engine-accounts/runtime.js';
 import type { Maker } from '@cindy/maker-core';
 import { hostedStartOptions, startHostedAfterFastPolicy, type HostedContextWindowBudgetResolver } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
@@ -101,6 +103,7 @@ let stopDirectModelWatch: (() => void) | undefined;
 let stopDirectGroupWatch: (() => void) | undefined;
 let stopDirectSettingsWatch: (() => void) | undefined;
 let stopLimitsRetentionWatch: (() => void) | undefined;
+let stopPluginAccountWatch: (() => void) | undefined;
 let guestHomeRetentionSweeper: GuestHomeRetentionSweeper | undefined;
 let directRouteSweep: ReturnType<typeof setInterval> | undefined;
 let stopDelegationChecks: (() => void) | undefined;
@@ -947,6 +950,8 @@ export function installRemoteAgentHost(options: {
         return isPluginEngineOfferedRemotely(providerId)
           && (model === undefined || remoteModelAccess.allows(providerId, model));
       },
+      isSessionCurrent: (providerId, hostSessionId) =>
+        isHostedPluginEngineSessionDispatchable(providerId, hostSessionId),
       assertBudget: (providerId, controller) => {
         if (!isProviderSharePeer(controller)) return;
         const access = ownedProviderShareGuestAccess(controller);
@@ -2024,6 +2029,10 @@ export function installRemoteAgentHost(options: {
       void guestHomeRetentionSweeper?.trigger();
     }
   });
+  stopPluginAccountWatch?.();
+  stopPluginAccountWatch = onPluginEngineAccountsChanged((_providerId, change) => {
+    if (!change && host === current) void current.revalidateModelAccess();
+  });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
     ownerScope: providerShareOwnerKey,
@@ -2079,6 +2088,8 @@ export function disposeRemoteAgentHost(): void {
   stopDirectSettingsWatch = undefined;
   stopLimitsRetentionWatch?.();
   stopLimitsRetentionWatch = undefined;
+  stopPluginAccountWatch?.();
+  stopPluginAccountWatch = undefined;
   guestHomeRetentionSweeper?.dispose();
   guestHomeRetentionSweeper = undefined;
   stopFastPolicySync?.();

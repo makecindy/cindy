@@ -1,4 +1,5 @@
 import { isPluginEngineEffort, type PluginEnginePrefsInput, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isValidPluginEngineKey, PLUGIN_ENGINE_KEY_MAX } from '../../shared/pluginEngineProviderId.js';
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import {
@@ -27,7 +28,7 @@ interface PluginEnginePrefsFile {
   engines: Record<string, PluginEnginePrefs>;
 }
 
-export const PLUGIN_ENGINE_PREFS_KEY_MAX = 200;
+export const PLUGIN_ENGINE_PREFS_KEY_MAX = PLUGIN_ENGINE_KEY_MAX;
 export const PLUGIN_ENGINE_PREFS_NAME_MAX = 64;
 export const PLUGIN_ENGINE_PREFS_MODELS_MAX = 200;
 export const PLUGIN_ENGINE_PREFS_MODEL_ID_MAX = 256;
@@ -38,9 +39,7 @@ const log = desktopMakerLogger.child('plugin-engine-prefs-store');
 const listeners = new Set<() => void>();
 
 export function isPluginEnginePrefsKey(key: unknown): key is string {
-  if (typeof key !== 'string' || key.length === 0 || key.length > PLUGIN_ENGINE_PREFS_KEY_MAX) return false;
-  const separator = key.lastIndexOf(':');
-  return separator > 0 && separator < key.length - 1;
+  return isValidPluginEngineKey(key);
 }
 
 function normalizeName(raw: unknown): string | undefined {

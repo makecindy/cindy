@@ -8,6 +8,7 @@ import {
 } from '@cindy/maker-shared/branding';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
@@ -37,7 +38,7 @@ import {
 } from '../../../shared/subscriptionAccounts';
 import { GoogleAiMonthlyCreditsPanel } from './GoogleAiPlanBanner';
 import { cardIcon } from './ProviderRow';
-import type { PlacementTarget } from './SubscriptionPlacement';
+import { confirmRemoteExposureAdd, isRemoteExposureRequiredError, type PlacementTarget } from './SubscriptionPlacement';
 import { SignInPlacementChoice } from './SubscriptionSignInChoices';
 import { subscriptionAccountErrorKey } from './subscriptionAccountErrors';
 
@@ -158,6 +159,7 @@ export function GoogleGeminiSubscriptionStep({
   onDone,
 }: GoogleGeminiSubscriptionStepProps) {
   const { t } = useTranslation();
+  const { confirm } = useConfirmDialog();
   const [pathMode, setPathMode] = useState<GoogleSubscriptionPathMode>(
     onUseApiKey ? initialMode : 'antigravity',
   );
@@ -429,13 +431,28 @@ export function GoogleGeminiSubscriptionStep({
   useEffect(() => () => cancelGoogleSignIn(), [cancelGoogleSignIn]);
 
   const startGoogleSignIn = useCallback(
-    async (placement: { mode: 'add'; providerId: string } | { mode: 'create' }) => {
+    async function runGoogleSignIn(placement: { mode: 'add'; providerId: string; allowRemoteExposure?: boolean } | { mode: 'create' }) {
       if (!engine || !browserMethod || activeLoginRef.current) return;
       const api = window.electronAPI?.subscriptionAccounts;
       if (!api?.command) return;
 
-      const loginKey = crypto.randomUUID();
       const commandProviderId = placement.mode === 'add' ? placement.providerId : engine.providerId;
+      const targetEngine = placement.mode === 'add'
+        ? (placement.providerId === engine.providerId
+            ? engine
+            : separateEngines.find((item) => item.providerId === placement.providerId))
+        : undefined;
+      const alreadyConfirmed = placement.mode === 'add' && placement.allowRemoteExposure === true;
+      const warnRemote = placement.mode === 'add' && !alreadyConfirmed && targetEngine?.remoteUse?.enabled === true;
+      const allowRemoteExposure = alreadyConfirmed || warnRemote;
+      if (warnRemote) {
+        const confirmed = await confirmRemoteExposureAdd(confirm, t, {
+          name: targetEngine.name,
+          shareSupported: targetEngine.remoteUse?.shareSupported === true,
+        });
+        if (!confirmed || !isCurrent() || activeLoginRef.current) return;
+      }
+      const loginKey = crypto.randomUUID();
       const login = { providerId: commandProviderId, loginKey };
       activeLoginRef.current = login;
       setSigningIn(true);
@@ -445,6 +462,7 @@ export function GoogleGeminiSubscriptionStep({
           providerId: commandProviderId,
           loginKey,
           methodId: browserMethod.id,
+          ...(placement.mode === 'add' && allowRemoteExposure ? { allowRemoteExposure: true } : {}),
         });
         if (activeLoginRef.current !== login || !isCurrent()) return;
         activeLoginRef.current = null;
@@ -458,6 +476,15 @@ export function GoogleGeminiSubscriptionStep({
         if (activeLoginRef.current !== login || !isCurrent()) return;
         activeLoginRef.current = null;
         setSigningIn(false);
+        if (placement.mode === 'add' && !allowRemoteExposure && isRemoteExposureRequiredError(error)) {
+          const confirmed = await confirmRemoteExposureAdd(confirm, t, {
+            name: targetEngine?.name ?? GOOGLE_GEMINI_SUBSCRIPTION_NAME,
+            shareSupported: targetEngine?.remoteUse?.shareSupported ?? engine.remoteUse?.shareSupported === true,
+          });
+          if (!confirmed || !isCurrent() || activeLoginRef.current) return;
+          await runGoogleSignIn({ ...placement, allowRemoteExposure: true });
+          return;
+        }
         const key = subscriptionAccountErrorKey(error);
         if (key) {
           toast.error(t(key));
@@ -469,7 +496,7 @@ export function GoogleGeminiSubscriptionStep({
         setAccountReadAttempt((value) => value + 1);
       }
     },
-    [browserMethod, engine, isCurrent, onDone, t],
+    [browserMethod, confirm, engine, isCurrent, onDone, separateEngines, t],
   );
 
   const basePool = engineProviderId ? pools.get(engineProviderId) : undefined;

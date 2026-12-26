@@ -560,7 +560,9 @@ export function createHostService(deps) {
         return { status: 200, body: null };
     }
     if (url.pathname === '/api/plugin-engines/usage') {
-        return { status: 200, body: await deps.pluginEngines.usage(body.key, body.task) };
+        const startHoldGen = deps.holdGeneration?.();
+        const canWrite = () => !deps.profileHold?.() && (startHoldGen === undefined || deps.holdGeneration?.() === startHoldGen);
+        return { status: 200, body: await deps.pluginEngines.usage(body.key, body.task, { canWrite }) };
     }
     if (url.pathname === '/api/plugin-engines/set-remote-use') {
         if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');

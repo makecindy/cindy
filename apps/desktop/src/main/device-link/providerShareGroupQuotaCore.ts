@@ -1,3 +1,4 @@
+import { scrubSharedQuotaLabel } from '@cindy/device-link';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS, PROVIDER_SHARE_CAPACITY_TIER } from '../../shared/providerShareInsights.js';
 import type {
   ProviderShareQuotaAccount,
@@ -22,6 +23,8 @@ export interface ProviderShareGroupQuotaSources {
   quotaAccounts: Pick<ProviderShareQuotaAccounts, 'accounts' | 'captureScope' | 'reader'>;
   readGroup(providerId: string): Pick<ProviderGroupConfig, 'members'> | null;
   remoteAccounts(deviceId: string, providerId: string): Promise<ProviderShareQuotaAccountResult>;
+  pluginEngineQuotaConfig?(providerId: string): string;
+  isPluginEngineQuotaConfigCompatible?(before: string, after: string): boolean;
 }
 
 function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuotaAccount {
@@ -52,7 +55,7 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
         const models = sanitizeWindowModels(window.models);
         return {
           kind: window.kind,
-          label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
+          label: scrubSharedQuotaLabel(window.label),
           remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
           resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
           windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
@@ -90,6 +93,19 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
   const { quotaAccounts } = sources;
   function readShareGroup(providerId: string) {
     return pluginEngineKeyFromProviderId(providerId) ? null : sources.readGroup(providerId);
+  }
+
+  function readQuotaConfigKey(providerId: string): string {
+    if (pluginEngineKeyFromProviderId(providerId) && sources.pluginEngineQuotaConfig) {
+      return sources.pluginEngineQuotaConfig(providerId);
+    }
+    return JSON.stringify(readShareGroup(providerId));
+  }
+
+  function isQuotaConfigCompatible(providerId: string, before: string, after: string): boolean {
+    if (before === after) return true;
+    if (!pluginEngineKeyFromProviderId(providerId)) return false;
+    return sources.isPluginEngineQuotaConfigCompatible?.(before, after) ?? false;
   }
 
   async function readGroupQuota(providerId: string, assertCurrent: () => void) {
@@ -144,7 +160,7 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
   return async function readProviderShareQuota(providerId: string) {
     const scope = quotaAccounts.captureScope();
     const { assertCurrent } = scope;
-    const config = JSON.stringify(readShareGroup(providerId));
+    const config = readQuotaConfigKey(providerId);
     const key = JSON.stringify([providerId, config]);
     const { value: result } = await quotaAccounts.reader.read(
       {
@@ -165,7 +181,7 @@ export function createProviderShareGroupQuotaReader(sources: ProviderShareGroupQ
       throw error;
     });
     assertCurrent();
-    if (config !== JSON.stringify(readShareGroup(providerId)))
+    if (!isQuotaConfigCompatible(providerId, config, readQuotaConfigKey(providerId)))
       throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
     return result;
   };

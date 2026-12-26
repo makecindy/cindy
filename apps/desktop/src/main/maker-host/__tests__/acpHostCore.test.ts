@@ -42,6 +42,15 @@ const fakeSessions = vi.hoisted((): Array<{
   backgroundActive: boolean;
 }> => []);
 const startGate = vi.hoisted((): { wait: Promise<void> | null } => ({ wait: null }));
+const suspendedEngineKeys = vi.hoisted(() => new Set<string>());
+
+vi.mock('../plugin-engine-prefs-store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../plugin-engine-prefs-store.js')>();
+  return {
+    ...actual,
+    readPluginEnginePrefs: (key: string) => (suspendedEngineKeys.has(key) ? { ...actual.readPluginEnginePrefs(key), suspended: true as const } : actual.readPluginEnginePrefs(key)),
+  };
+});
 
 vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
@@ -70,6 +79,7 @@ afterEach(() => {
   fakeSessions.length = 0;
   capturedDeps.length = 0;
   startGate.wait = null;
+  suspendedEngineKeys.clear();
   resetPluginEngineSessionsForTests();
   _resetCodexProcessRegistryForTests();
 });
@@ -367,6 +377,8 @@ describe('plugin engine turn tracking', () => {
       const remoteUse = createPluginEngineRemoteUse({
         isRemoteProviderInvocationAllowed: () => true,
         setRemoteProviderInvocationEnabled: async () => {},
+        listSeparateProviderSuffixes: () => [],
+        guestSharingSupported: true,
       });
       expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
       expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
@@ -451,6 +463,8 @@ describe('plugin engine turn tracking', () => {
       const remoteUse = createPluginEngineRemoteUse({
         isRemoteProviderInvocationAllowed: () => true,
         setRemoteProviderInvocationEnabled: saved,
+        listSeparateProviderSuffixes: () => [],
+        guestSharingSupported: true,
       });
       expect(remoteUse.pluginEngineRemoteUse(harness as never)).toEqual({ supported: false, enabled: false, shareSupported: false });
       expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(false);
@@ -458,11 +472,144 @@ describe('plugin engine turn tracking', () => {
       expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
       await expect(remoteUse.setPluginEngineRemoteUse('grok-acp:grok', true)).rejects.toThrow('PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED');
       await remoteUse.setPluginEngineRemoteUse('grok-acp:grok', false);
-      expect(saved).toHaveBeenCalledExactlyOnceWith('acp-plugin:grok-acp:grok', false);
+      expect(saved).toHaveBeenCalledExactlyOnceWith('acp-plugin:grok-acp:grok', false, undefined);
 
       listSpy.mockReturnValue([{ ...harness, models: [{ id: 'grok-4.6', name: 'Grok 4.6' }] } as never]);
       expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
       expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('tracks remote use, guest sharing, hostToolsOnly, and suspension independently for active separate plugin providers', async () => {
+    const baseKey = 'agy-acp:agy';
+    const keyA = `${baseKey}~aaaa1111`;
+    const keyB = `${baseKey}~bbbb2222`;
+    const idBase = `acp-plugin:${baseKey}`;
+    const idA = `acp-plugin:${keyA}`;
+    const idB = `acp-plugin:${keyB}`;
+    let activeSuffixes = ['aaaa1111', 'bbbb2222'];
+    const allowed = new Set<string>([idBase]);
+    const harness: Record<string, unknown> = {
+      key: baseKey,
+      availability: { state: 'available' },
+      remoteWorkspace: true,
+      guestWorkspace: true,
+      hostToolsOnly: true,
+      accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+      models: [{ id: 'gemini-pro', name: 'Gemini Pro' }],
+    };
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([harness as never]);
+    const saved = vi.fn(async (providerId: string, enabled: boolean, options?: { assertAllowed?: () => void }) => {
+      if (enabled) options?.assertAllowed?.();
+      if (enabled) allowed.add(providerId);
+      else allowed.delete(providerId);
+    });
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: (providerId) => allowed.has(providerId),
+        setRemoteProviderInvocationEnabled: saved,
+        listSeparateProviderSuffixes: (engineKey) => (engineKey === baseKey ? activeSuffixes : []),
+        guestSharingSupported: true,
+      });
+
+      expect(remoteUse.pluginEngineRemoteUse(harness as never)).toEqual({ supported: true, enabled: true, shareSupported: true });
+      expect(remoteUse.pluginEngineRemoteUse(harness as never, keyA)).toEqual({ supported: true, enabled: false, shareSupported: true });
+      expect(remoteUse.pluginEngineRemoteUse(harness as never, `${baseKey}~zzzz9999`)).toEqual({ supported: false, enabled: false, shareSupported: false });
+      expect(remoteUse.pluginEngineRemoteUse(harness as never, `${baseKey}~bad`)).toEqual({ supported: false, enabled: false, shareSupported: false });
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests(idA)).toBe(false);
+      expect(remoteUse.supportsPluginEngineHostToolsOnly(idA)).toBe(true);
+      expect(remoteUse.supportsPluginEngineHostToolsOnly(`acp-plugin:${baseKey}~zzzz9999`)).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedRemotely(`${idA}@openai`)).toBe(false);
+
+      await expect(remoteUse.setPluginEngineRemoteUse(`${baseKey}~zzzz9999`, true)).rejects.toThrow('disabled or removed');
+      await expect(remoteUse.setPluginEngineRemoteUse(`${baseKey}~bad`, true)).rejects.toThrow('Unknown plugin engine');
+      await expect(remoteUse.setPluginEngineRemoteUse(`${baseKey}~zzzz9999`, false)).resolves.toEqual({ supported: false, enabled: false, shareSupported: false });
+
+      allowed.delete(idBase);
+      expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
+      await expect(remoteUse.setPluginEngineRemoteUse(keyA, true)).resolves.toEqual({ supported: true, enabled: true, shareSupported: true });
+      expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests(idA)).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idB)).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idBase)).toBe(false);
+
+      suspendedEngineKeys.add(baseKey);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests(idA)).toBe(true);
+      suspendedEngineKeys.add(keyA);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(false);
+      expect(remoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
+      suspendedEngineKeys.delete(baseKey);
+      allowed.add(idBase);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idBase)).toBe(true);
+      suspendedEngineKeys.delete(keyA);
+
+      listSpy.mockReturnValue([{ ...harness, availability: { state: 'unavailable' } } as never]);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(false);
+      listSpy.mockReturnValue([{ ...harness, boundByokModels: ['gemini-pro'] } as never]);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(false);
+      listSpy.mockReturnValue([{ ...harness, accounts: { methods: [] } } as never]);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idA)).toBe(false);
+
+      listSpy.mockReturnValue([harness as never]);
+      saved.mockImplementationOnce(async (providerId, enabled, options) => {
+        activeSuffixes = ['aaaa1111'];
+        if (enabled) options?.assertAllowed?.();
+        if (enabled) allowed.add(providerId);
+      });
+      await expect(remoteUse.setPluginEngineRemoteUse(keyB, true)).rejects.toThrow('disabled or removed');
+      expect(allowed.has(idB)).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedRemotely(idB)).toBe(false);
+
+      const hostOnlyRemoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: (providerId) => allowed.has(providerId),
+        setRemoteProviderInvocationEnabled: saved,
+        listSeparateProviderSuffixes: (engineKey) => (engineKey === baseKey ? activeSuffixes : []),
+        guestSharingSupported: false,
+      });
+      expect(hostOnlyRemoteUse.pluginEngineRemoteUse(harness as never, keyA)).toEqual({
+        supported: true,
+        enabled: true,
+        shareSupported: false,
+      });
+      expect(hostOnlyRemoteUse.isPluginEngineOfferedRemotely(idA)).toBe(true);
+      expect(hostOnlyRemoteUse.isPluginEngineOfferedToGuests(idA)).toBe(false);
+
+      const baseId = `acp-plugin:${baseKey}`;
+      let unpooledBaseAllowed = false;
+      const droppedHarness = { ...harness, accounts: { methods: [] } };
+      listSpy.mockReturnValue([droppedHarness as never]);
+      const guardedRemoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: (providerId) => allowed.has(providerId),
+        setRemoteProviderInvocationEnabled: async (providerId, enabled, options) => {
+          if (enabled) options?.assertAllowed?.();
+          if (enabled) allowed.add(providerId);
+          else allowed.delete(providerId);
+        },
+        listSeparateProviderSuffixes: (engineKey) => (engineKey === baseKey ? activeSuffixes : []),
+        isUnpooledBaseAllowed: () => unpooledBaseAllowed,
+        guestSharingSupported: true,
+      });
+      allowed.add(baseId);
+      expect(guardedRemoteUse.pluginEngineRemoteUse(droppedHarness as never, baseKey)).toEqual({
+        supported: false,
+        enabled: false,
+        shareSupported: false,
+      });
+      expect(guardedRemoteUse.isPluginEngineOfferedRemotely(baseId)).toBe(false);
+      expect(guardedRemoteUse.isPluginEngineOfferedToGuests(baseId)).toBe(false);
+      expect(guardedRemoteUse.hasPluginEngineOfferedRemotely()).toBe(false);
+      await expect(guardedRemoteUse.setPluginEngineRemoteUse(baseKey, true)).rejects.toThrow('disabled or removed');
+      await guardedRemoteUse.setPluginEngineRemoteUse(baseKey, false);
+      expect(allowed.has(baseId)).toBe(false);
+
+      unpooledBaseAllowed = true;
+      allowed.add(baseId);
+      expect(guardedRemoteUse.isPluginEngineOfferedToGuests(baseId)).toBe(true);
     } finally {
       listSpy.mockRestore();
     }

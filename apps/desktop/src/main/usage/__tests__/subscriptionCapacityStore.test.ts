@@ -913,4 +913,68 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 600 }))
       .toMatchObject({ status: 'ready', sampleCount: 1, fullUsd: 75 });
   });
+
+  it('drops pending debounced and flushed saves when a canWrite guard becomes false', () => {
+    vi.useFakeTimers();
+    try {
+      const target = path.join(tmpDir, 'guarded-capacity.json');
+      const store = new SubscriptionCapacityStore(() => target, 500);
+      const now = Date.UTC(2026, 11, 2, 12);
+      let writable = true;
+      store.observeQuota({
+        accountScopeKey: 'plugin:eng:a',
+        poolKey: CAPACITY_WEEKLY_POOL_KEY,
+        usedPercent: 6,
+        windowMinutes: 10_080,
+        resetsAtMs: now + 604_800_000,
+        atMs: now,
+      }, () => writable);
+      writable = false;
+      vi.advanceTimersByTime(600);
+      store.flush();
+      expect(fs.existsSync(target)).toBe(false);
+
+      writable = true;
+      let holdGen = 1;
+      const startGen = holdGen;
+      store.reconcileGooglePlan('plugin:antigravity:agy:a', 'a@example.com', 'pro', now, () => holdGen === startGen);
+      holdGen = 2;
+      store.flush();
+      expect(fs.existsSync(target)).toBe(false);
+
+      const nextGen = holdGen;
+      store.reconcileGooglePlan('plugin:antigravity:agy:a', 'a@example.com', 'ultra', now + 100, () => holdGen === nextGen);
+      store.flush();
+      expect(fs.existsSync(target)).toBe(true);
+
+      const batchTarget = path.join(tmpDir, 'partial-guarded-capacity.json');
+      const batchStore = new SubscriptionCapacityStore(() => batchTarget, 500);
+      let firstWritable = true;
+      let secondWritable = true;
+      batchStore.observeQuota({
+        accountScopeKey: 'plugin:eng:a',
+        poolKey: CAPACITY_WEEKLY_POOL_KEY,
+        usedPercent: 10,
+        windowMinutes: 10_080,
+        resetsAtMs: now + 604_800_000,
+        atMs: now,
+      }, () => firstWritable);
+      batchStore.observeQuota({
+        accountScopeKey: 'plugin:eng:default',
+        poolKey: CAPACITY_WEEKLY_POOL_KEY,
+        usedPercent: 20,
+        windowMinutes: 10_080,
+        resetsAtMs: now + 604_800_000,
+        atMs: now,
+      }, () => secondWritable);
+      secondWritable = false;
+      vi.advanceTimersByTime(600);
+      const reloaded = new SubscriptionCapacityStore(() => batchTarget, 500);
+      expect(reloaded.readPoolRecords('plugin:eng:a')).toHaveLength(1);
+      expect(reloaded.readPoolRecords('plugin:eng:default')).toHaveLength(0);
+      firstWritable = false;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

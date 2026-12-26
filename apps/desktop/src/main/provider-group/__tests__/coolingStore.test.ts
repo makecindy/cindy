@@ -18,6 +18,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (name: string) => path.join(caseDir, name),
   activeOwnerScopeKey: () => caseDir,
+  isAppSessionBoundaryPending: () => false,
 }));
 
 const coolingStore = await import('../coolingStore.js');
@@ -248,5 +249,30 @@ describe('writeProviderGroupCooling (real file)', () => {
     vi.resetModules();
     const restarted = await import('../coolingStore.js');
     expect(restarted.readPluginEngineAccountCooling()).toEqual({ [engine]: { accB: { 'model:gemini-4-neon': until } } });
+  });
+
+  it('keeps plugin engine cooling on disk when canWrite flips false while waiting for the write lock', async () => {
+    const until = Date.now() + 3_600_000;
+    const engine = '_root__cindy-antigravity-acp:agy';
+    const file = path.join(caseDir, 'plugin-engine-account-cooling.json');
+    await coolingStore.writePluginEngineAccountCooling({ [engine]: { accA: { 'model:demo': until } } });
+    const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
+    let writable = true;
+    let checks = 0;
+    let queuedClear!: Promise<void>;
+    await withCrossProcessLock(`${file}.lock`, { label: 'test-hold', waitMs: 5_000 }, async () => {
+      queuedClear = coolingStore.clearPluginEngineAccountCooling(engine, 'accA', ['model:demo'], () => {
+        checks += 1;
+        return writable;
+      });
+      await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(2));
+      writable = false;
+    });
+    await queuedClear;
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).cooling).toEqual({ [engine]: { accA: { 'model:demo': until } } });
+
+    await coolingStore.clearPluginEngineAccountCooling(engine, 'accA', ['model:demo'], () => true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(coolingStore.readPluginEngineAccountCooling()).toEqual({});
   });
 });

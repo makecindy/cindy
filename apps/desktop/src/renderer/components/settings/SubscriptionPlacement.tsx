@@ -24,9 +24,51 @@ import { useProvidersPageApi } from './providersPageApi';
 export interface PlacementTarget {
   id: string;
   name: string;
+  remoteEnabled?: boolean;
+  shareSupported?: boolean;
+}
+
+const REMOTE_EXPOSURE_CONFIRMATION_REQUIRED = 'target_remote_access_confirmation_required';
+
+export function isRemoteExposureRequiredError(error: unknown): boolean {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'PRECONDITION_FAILED' && ipc.message === REMOTE_EXPOSURE_CONFIRMATION_REQUIRED;
+}
+
+export async function confirmRemoteExposureAdd(
+  confirm: ReturnType<typeof useConfirmDialog>['confirm'],
+  t: ReturnType<typeof useTranslation>['t'],
+  target: Pick<PlacementTarget, 'name' | 'shareSupported'>,
+): Promise<boolean> {
+  return confirm({
+    title: t('subscriptionAccounts.placement.addTitle', { target: target.name }),
+    description: t(
+      target.shareSupported
+        ? 'subscriptionAccounts.placement.addSharedDescription'
+        : 'subscriptionAccounts.placement.addRemoteDescription',
+      { target: target.name },
+    ),
+    confirmText: t('subscriptionAccounts.placement.signInContinue'),
+  });
+}
+
+function placementDescription(
+  t: ReturnType<typeof useTranslation>['t'],
+  kind: 'move' | 'merge',
+  target: PlacementTarget | null,
+  remoteEnabled: boolean,
+): string {
+  if (!target || !remoteEnabled) {
+    return t(kind === 'move' ? 'subscriptionAccounts.placement.moveDescription' : 'subscriptionAccounts.placement.mergeDescription');
+  }
+  const key = kind === 'move'
+    ? (target.shareSupported ? 'subscriptionAccounts.placement.moveSharedDescription' : 'subscriptionAccounts.placement.moveRemoteDescription')
+    : (target.shareSupported ? 'subscriptionAccounts.placement.mergeSharedDescription' : 'subscriptionAccounts.placement.mergeRemoteDescription');
+  return t(key, { target: target.name });
 }
 
 export function placementErrorKey(error: unknown): string {
+  if (isRemoteExposureRequiredError(error)) return 'subscriptionAccounts.placement.remoteExposureRequired';
   const code = extractIpcError(error)?.code;
   return code === 'UNSUPPORTED_CAPABILITY' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
     ? 'subscriptionAccounts.placement.needsUpdate'
@@ -112,20 +154,43 @@ export function useMoveSubscriptionAccount(providerId: string, onDone?: () => vo
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   return async (account: { id: string; name: string }, target: PlacementTarget | null) => {
+    const title = target
+      ? t('subscriptionAccounts.placement.moveTitle', { name: account.name, target: target.name })
+      : t('subscriptionAccounts.placement.takeOutTitle', { name: account.name });
+    const confirmText = t('subscriptionAccounts.placement.moveConfirm');
+    const warnRemote = target?.remoteEnabled === true;
     const ok = await confirm({
-      title: target
-        ? t('subscriptionAccounts.placement.moveTitle', { name: account.name, target: target.name })
-        : t('subscriptionAccounts.placement.takeOutTitle', { name: account.name }),
-      description: t('subscriptionAccounts.placement.moveDescription'),
-      confirmText: t('subscriptionAccounts.placement.moveConfirm'),
+      title,
+      description: placementDescription(t, 'move', target, warnRemote),
+      confirmText,
     });
     if (!ok) return;
+    const send = (allowRemoteExposure: boolean) => pageApi.subscriptionAccounts.command({
+      action: 'place',
+      providerId,
+      accountId: account.id,
+      target: target?.id ?? null,
+      ...(allowRemoteExposure ? { allowRemoteExposure: true } : {}),
+    });
     try {
-      await pageApi.subscriptionAccounts.command({
-        action: 'place', providerId, accountId: account.id, target: target?.id ?? null,
-      });
+      await send(warnRemote);
       onDone?.();
     } catch (error) {
+      if (!warnRemote && target && isRemoteExposureRequiredError(error)) {
+        const retryOk = await confirm({
+          title,
+          description: placementDescription(t, 'move', target, true),
+          confirmText,
+        });
+        if (!retryOk) return;
+        try {
+          await send(true);
+          onDone?.();
+        } catch (retryError) {
+          toast.error(t(placementErrorKey(retryError)));
+        }
+        return;
+      }
       toast.error(t(placementErrorKey(error)));
     }
   };
@@ -160,17 +225,26 @@ export function MergeProviderButton({
   const [merging, setMerging] = useState(false);
   if (targets.length === 0 && mixedTargets.length === 0) return null;
   const merge = async (target: PlacementTarget, apiKeyName?: string) => {
+    const title = t('subscriptionAccounts.placement.mergeTitle', { name: providerName, target: target.name });
+    const confirmText = t('subscriptionAccounts.placement.mergeConfirm');
+    const warnRemote = apiKeyName === undefined && target.remoteEnabled === true;
     const ok = await confirm({
-      title: t('subscriptionAccounts.placement.mergeTitle', { name: providerName, target: target.name }),
-      description: apiKeyName === undefined ? t('subscriptionAccounts.placement.mergeDescription')
+      title,
+      description: apiKeyName === undefined ? placementDescription(t, 'merge', target, warnRemote)
         : t('openAiAccountGroup.mergeDescription', { apiKey: apiKeyName, target: target.name }),
-      confirmText: t('subscriptionAccounts.placement.mergeConfirm'),
+      confirmText,
     });
     if (!ok) return;
+    const sendMerge = (allowRemoteExposure: boolean) => pageApi.subscriptionAccounts.command({
+      action: 'merge',
+      providerId,
+      target: target.id,
+      ...(allowRemoteExposure ? { allowRemoteExposure: true } : {}),
+    });
     setMerging(true);
     try {
       if (apiKeyName === undefined) {
-        await pageApi.subscriptionAccounts.command({ action: 'merge', providerId, target: target.id });
+        await sendMerge(warnRemote);
       } else {
         const result = await pageApi.providerGroup.command({
           action: 'account-merge', providerId, targetProviderId: target.id,
@@ -182,6 +256,21 @@ export function MergeProviderButton({
       }
       onDone?.();
     } catch (error) {
+      if (apiKeyName === undefined && !warnRemote && isRemoteExposureRequiredError(error)) {
+        const retryOk = await confirm({
+          title,
+          description: placementDescription(t, 'merge', target, true),
+          confirmText,
+        });
+        if (!retryOk) return;
+        try {
+          await sendMerge(true);
+          onDone?.();
+        } catch (retryError) {
+          toast.error(t(placementErrorKey(retryError)));
+        }
+        return;
+      }
       toast.error(t(placementErrorKey(error)));
     } finally {
       setMerging(false);

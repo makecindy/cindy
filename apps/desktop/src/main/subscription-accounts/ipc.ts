@@ -53,6 +53,7 @@ const KNOWN_FAILURE_REASONS = new Set([
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
+  'target_remote_access_confirmation_required', 'remote_access_revoke_failed',
 ]);
 
 function isOwnComputerContext(context: DeviceLinkInvokeContext | null): boolean {
@@ -183,6 +184,8 @@ export function registerSubscriptionAccountsIpc(): void {
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not verify the selected subscription login');
       }
     }
+    if (context && !isOwnComputerContext(context))
+      throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
     const command = parseSubscriptionAccountCommand(raw, !context);
     if (context && 'secret' in command && command.secret !== undefined)
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
@@ -207,6 +210,9 @@ export function registerSubscriptionAccountsIpc(): void {
         });
       }
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
+      if (reason === 'target_remote_access_confirmation_required') {
+        throwIpcError('PRECONDITION_FAILED', 'target_remote_access_confirmation_required');
+      }
       if (!context && isPluginEngineProviderIdShape(command.providerId)
         && (command.action === 'login' || command.action === 'add' || command.action === 'create')) {
         if (error instanceof PluginAccountLoginError)
