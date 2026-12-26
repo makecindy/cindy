@@ -333,6 +333,311 @@ describe('active-catalog discovered augment', () => {
     }
   });
 
+  it('keeps MiniMax plan specs when the published catalog carries the bundled metered preset', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const config = {
+      id: 'minimax-plan-published', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: providerPresetOAuthRuntimes(preset),
+    };
+    try {
+      setActiveCatalog(mergeWithBundled(BUNDLED_CATALOG), { authorityCatalog: BUNDLED_CATALOG });
+      setCustomProviderConfigs([config]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        expect(getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models[agent]!.find(model => model.id === id)).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+        });
+      }
+    } finally {
+      setCustomProviderConfigs([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it.each([undefined, 262_144])('keeps MiniMax plan specs for a lean OAuth seed with Codex ceiling %s', ceiling => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const leanPreset = {
+      ...preset,
+      runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+        agent,
+        runtime && { ...runtime, models: runtime.models.map(model => ({
+          id: model.id, name: model.name,
+          ...(agent === 'codex' && ceiling ? { contextWindowMax: ceiling } : {}),
+        })) },
+      ])),
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [leanPreset] };
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      const activePreset = getActiveCatalog().presets!.find(item => item.id === 'minimax-cn')!;
+      const config = {
+        id: 'minimax-plan-lean', name: 'MiniMax',
+        auth: { method: 'oauth' as const, oauth: providerPresetOAuth(activePreset.id)! },
+        runtimes: providerPresetOAuthRuntimes(activePreset),
+      };
+      setCustomProviderConfigs([config]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        expect(getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models[agent]!.find(model => model.id === id)).toMatchObject({
+          ...(agent === 'codex' && ceiling
+            ? { contextWindow: ceiling, contextWindowMax: ceiling }
+            : { contextWindow: 1_000_000 }),
+          maxOutput: 524_288, supportsImageInput: true,
+        });
+      }
+    } finally {
+      setCustomProviderConfigs([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('honors explicit MiniMax overrides in the published preset', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const config = {
+      id: 'minimax-plan-overrides', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: providerPresetOAuthRuntimes(preset),
+    };
+    const projected = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: {
+            'claude-code': {
+              ...preset.runtimes['claude-code']!,
+              models: [{ id, name: id, ...model }],
+            },
+          },
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        setCustomProviderConfigs([config]);
+        return getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models['claude-code']!.find(entry => entry.id === id)!;
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    expect(projected({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    })).toMatchObject({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    })).toMatchObject({
+      contextWindow: 204_800, supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: false, maxOutputTokens: 131_072,
+    })).toMatchObject({
+      contextWindow: 204_800, maxOutput: 131_072, supportsImageInput: false,
+    });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: false,
+      discoveredMetadata: { contextWindowMax: 262_144 },
+    })).toMatchObject({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    });
+  });
+
+  it('keeps published MiniMax image capabilities and OAuth plan windows when preset omits top-level contextWindow', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const baseUrl = preset.runtimes['claude-code']!.baseUrl;
+    const route = { baseUrl, wireProtocol: 'anthropic-messages' as const };
+    const apiKeyConfig = {
+      id: 'minimax-apikey', name: 'MiniMax API',
+      auth: { method: 'apiKey' as const },
+      runtimes: {
+        'claude-code': {
+          catalogPresetId: 'minimax-cn',
+          baseUrl,
+          wireProtocol: 'anthropic-messages' as const,
+          models: [{ id, name: id }],
+        },
+        codex: {
+          catalogPresetId: 'minimax-cn',
+          baseUrl: preset.runtimes.codex!.baseUrl,
+          wireProtocol: preset.runtimes.codex!.wireProtocol,
+          models: [{ id, name: id }],
+        },
+        pi: {
+          catalogPresetId: 'minimax-cn',
+          baseUrl: preset.runtimes.pi!.baseUrl,
+          wireProtocol: preset.runtimes.pi!.wireProtocol,
+          models: [{ id, name: id }],
+        },
+      },
+    };
+    const projectApiKey = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: {
+            'claude-code': {
+              ...preset.runtimes['claude-code']!,
+              models: [{ id, name: id, route, ...model }],
+            },
+            codex: {
+              ...preset.runtimes.codex!,
+              models: [{ id, name: id, ...model }],
+            },
+            pi: {
+              ...preset.runtimes.pi!,
+              models: [{ id, name: id, route, ...model }],
+            },
+          },
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        setCustomProviderConfigs([apiKeyConfig]);
+        const provider = getActiveCatalog().providers.find(item => item.id === apiKeyConfig.id)!;
+        return {
+          'claude-code': provider.models['claude-code']!.find(entry => entry.id === id)!,
+          codex: provider.models.codex!.find(entry => entry.id === id)!,
+          pi: provider.models.pi!.find(entry => entry.id === id)!,
+        };
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    const projectOAuth = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+            agent,
+            runtime && { ...runtime, models: [{ id, name: id, ...model }] },
+          ])),
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        const activePreset = getActiveCatalog().presets!.find(item => item.id === 'minimax-cn')!;
+        const oauthConfig = {
+          id: 'minimax-oauth-new', name: 'MiniMax OAuth',
+          auth: { method: 'oauth' as const, oauth: providerPresetOAuth(activePreset.id)! },
+          runtimes: providerPresetOAuthRuntimes(activePreset),
+        };
+        setCustomProviderConfigs([oauthConfig]);
+        const provider = getActiveCatalog().providers.find(item => item.id === oauthConfig.id)!;
+        return (['claude-code', 'codex', 'pi'] as const).map(agent => ({
+          agent,
+          entry: provider.models[agent]!.find(entry => entry.id === id)!,
+        }));
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    for (const model of [
+      { discoveredMetadata: { supportsImageInput: true } },
+      { modalities: { input: ['text', 'image'], output: ['text'] } },
+      { discoveredMetadata: { modalities: { input: ['text', 'image'], output: ['text'] } } },
+    ]) {
+      const apiKey = projectApiKey(model);
+      expect(apiKey['claude-code']).toMatchObject({
+        contextWindow: 204_800,
+        supportsImageInput: true,
+        modalities: { input: ['text', 'image'], output: ['text'] },
+      });
+      expect(apiKey.codex).toMatchObject({ contextWindow: 204_800 });
+      expect(apiKey.pi).toMatchObject({ contextWindow: 204_800, supportsImageInput: true });
+      for (const { entry } of projectOAuth(model)) {
+        expect(entry).toMatchObject({
+          contextWindow: 1_000_000,
+          maxOutput: 524_288,
+          supportsImageInput: true,
+        });
+      }
+    }
+    for (const model of [
+      { discoveredMetadata: { supportsImageInput: false } },
+      { modalities: { input: ['text'], output: ['text'] } },
+      { discoveredMetadata: { modalities: { input: ['text'], output: ['text'] } } },
+    ]) {
+      const apiKey = projectApiKey(model);
+      expect(apiKey['claude-code']).toMatchObject({
+        contextWindow: 204_800,
+        supportsImageInput: false,
+      });
+      expect(apiKey.codex).toMatchObject({ contextWindow: 204_800 });
+      expect(apiKey.pi).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+      for (const { entry } of projectOAuth(model)) {
+        expect(entry).toMatchObject({
+          contextWindow: 1_000_000,
+          maxOutput: 524_288,
+          supportsImageInput: false,
+        });
+      }
+    }
+    const apiKeyTopTrue = projectApiKey({ supportsImageInput: true });
+    expect(apiKeyTopTrue['claude-code']).toMatchObject({
+      contextWindow: 204_800,
+      supportsImageInput: true,
+    });
+    for (const { entry } of projectOAuth({ supportsImageInput: true })) {
+      expect(entry).toMatchObject({
+        contextWindow: 1_000_000,
+        maxOutput: 524_288,
+        supportsImageInput: true,
+      });
+    }
+    const apiKeyTopFalse = projectApiKey({ supportsImageInput: false });
+    expect(apiKeyTopFalse['claude-code']).toMatchObject({
+      contextWindow: 204_800,
+      supportsImageInput: false,
+    });
+    for (const { entry } of projectOAuth({ supportsImageInput: false })) {
+      expect(entry).toMatchObject({
+        contextWindow: 1_000_000,
+        maxOutput: 524_288,
+        supportsImageInput: false,
+      });
+    }
+  });
+
+  it('keeps a saved MiniMax context window when supportsImageInput is not declared', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)['claude-code']!;
+    const config = {
+      id: 'minimax-plan-saved', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: {
+        'claude-code': {
+          ...runtime, catalogPresetId: 'minimax-cn',
+          models: [{ id, name: id, api: 'anthropic-messages' as const, contextWindow: 204_800 }],
+        },
+      },
+    };
+    expect(buildUserProvider(config, {
+      presets: BUNDLED_CATALOG.presets,
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }).models['claude-code']?.find(entry => entry.id === id)).toMatchObject({
+      contextWindow: 204_800, supportsImageInput: true,
+    });
+    const edited = structuredClone(config);
+    expect(applyCustomModelEdit(edited, 'claude-code', id, {
+      kind: 'interface', api: 'auto', profile: false,
+    })).toBe(true);
+    expect(edited.runtimes['claude-code']!.models[0]).toMatchObject({ contextWindow: 204_800 });
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);
