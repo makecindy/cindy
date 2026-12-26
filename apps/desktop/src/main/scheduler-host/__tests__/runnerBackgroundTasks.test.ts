@@ -206,6 +206,7 @@ function createRunnerHarness(session: Session, overrides: Partial<ConstructorPar
     recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   } as unknown as Maker;
   const runner = new MakerScheduleRunner({
+    readSessionRuntimeProfile: async () => null,
     maker,
     getDb: () => ({}) as never,
     notifier,

@@ -3364,6 +3364,7 @@ const hostScheduler = createHostScheduler({
       ...options, assertSelectionCurrent,
     }),
   readAutoReviewHistory: id => inputQueue.readAutoReviewHistory(id),
+  readSessionRuntimeProfile: id => runtimeSelection.readSessionRuntimeProfiles(id),
   prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
   recoverBoundModelGroup: (...args) => runtimeSelection.recoverBoundScheduleModelGroup(...args),
   quietArchive: {

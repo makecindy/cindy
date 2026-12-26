@@ -191,6 +191,7 @@ function setup(first: ModelGroupCandidate, second: ModelGroupCandidate, options:
     logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
     modelGroupStart: sessionStart,
     resolveModelSelection: async choice => choice,
+    readSessionRuntimeProfile: async () => null,
     checkModelRoute: options.checkModelRoute,
     admitPluginEngine: options.admitPluginEngine ?? (async route => ({ model: route.model, effort: route.effort ?? '' })),
     applyPiModelSelectionUnderLock: vi.fn(async () => { throw new Error('unexpected Pi rewrite'); }),

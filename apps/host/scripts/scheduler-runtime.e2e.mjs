@@ -99,7 +99,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       const notifier = { notify: async (_schedule, run) => { notices.push(run); } };
       return {
         notifier,
-        promptRunner: new MakerScheduleRunner({ ...deps, notifier }, {}),
+        promptRunner: new MakerScheduleRunner({ ...deps, notifier, readSessionRuntimeProfile: async () => null }, {}),
         scriptRunner: new ScriptScheduleRunner({ ...deps, notifier,
           broker: new SchedulerScriptCapabilityBroker({}, {
             findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
@@ -462,6 +462,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   hostScheduler = createHostScheduler({
+    readSessionRuntimeProfile: async () => null,
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,

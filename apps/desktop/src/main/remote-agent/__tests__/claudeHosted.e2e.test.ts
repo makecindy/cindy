@@ -2545,6 +2545,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           const markResult = vi.fn();
           const turnActive = vi.fn();
           const runner = new MakerScheduleRunner({
+            readSessionRuntimeProfile: async () => null,
             maker: {
               getSession: () => live,
               getSessionMeta: async () => ({ ...row, agentKind: 'claude-code', workDir: project }),
