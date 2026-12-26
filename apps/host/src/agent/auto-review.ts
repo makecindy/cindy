@@ -27,6 +27,7 @@ export const HOST_UTILITY_PROFILE_CHAIN_UNWIRED = 'The Host does not read the ut
 export function createHostAutoReview(options: {
   userDataDir: string;
   getMaker(): Maker;
+  hasQueuedWorkerUserInput?: AutoReviewDelegate['hasQueuedWorkerUserInput'];
   gateway?: HostGateway | null;
   reportGatewayKeyRejected?(key: string): void;
   providerConfig: ReturnType<typeof createHostProviderConfig>;
@@ -120,6 +121,7 @@ export function createHostAutoReview(options: {
     };
   };
   let contextResolver: AutoReviewDelegate['prepareRequest'];
+  reviewAutoPermissionAction.hasQueuedWorkerUserInput = options.hasQueuedWorkerUserInput;
   reviewAutoPermissionAction.prepareRequest = async request => {
     if (!contextResolver) throw new Error('Authorization context is not ready');
     return contextResolver(request);

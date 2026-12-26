@@ -4866,6 +4866,25 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
 
+  it('checks queued Worker input again on a cached approval without changing the turn intent', async () => {
+    let pending = false;
+    const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {
+      hasQueuedWorkerUserInput: (id: string) => id === 's1' && pending,
+    });
+    const handle = await start('auto', review);
+    try {
+      await handle.send({ type: 'user', content: 'Write the result.' });
+      const action = { kind: 'exec' as const, command: './runtime/node lab/preflight.cjs', cwd };
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      pending = true;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'ask' });
+      pending = false;
+      expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
+      expect(review).toHaveBeenCalledOnce();
+      expect(review.mock.calls[0][0].userIntent).toBe('Write the result.');
+    } finally { await handle.close(); }
+  });
+
   it('re-resolves Host plugin scope before cached approvals and blocks revocation', async () => {
     let active = true;
     const review = Object.assign(vi.fn(async (_request: AutoReviewRequest) => ({ verdict: 'allow' as const })), {

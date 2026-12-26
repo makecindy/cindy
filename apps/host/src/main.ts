@@ -2372,6 +2372,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       orca: ownerOrca,
       readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
+      hasQueuedWorkerUserInput: id => inputQueue.hasQueuedWorkerUserInput(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       profileHoldGeneration: inputQueue.profileHoldGeneration,

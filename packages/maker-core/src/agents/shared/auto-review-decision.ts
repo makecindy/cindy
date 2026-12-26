@@ -307,6 +307,7 @@ export interface AutoReviewDirectAsk {
 export type AutoReviewDelegate = ((request: AutoReviewRequest) => Promise<AutoReviewDecision | null>) & {
   prepareRequest?: (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
   reportDirectAsk?: (request: AutoReviewRequest, ask: AutoReviewDirectAsk) => void;
+  hasQueuedWorkerUserInput?: (sessionId: string) => boolean;
 };
 
 export async function withAutoReviewContext(
@@ -334,6 +335,11 @@ export async function withAutoReviewContext(
           policyReason: true,
         };
       }
+    }
+    if (decision.verdict === 'allow' && request.sessionId
+      && request.action.kind !== 'read' && request.action.kind !== 'session-state'
+      && delegate?.hasQueuedWorkerUserInput?.(request.sessionId)) {
+      return finalize({ verdict: 'ask' });
     }
     return finalize(decision);
   } catch (error) {
