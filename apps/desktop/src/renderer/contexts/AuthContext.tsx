@@ -597,11 +597,17 @@ export function AuthProvider({
       if (action.type === 'start-browser') {
         setLoginState({ step: 'browser-redirect', label: action.label });
       }
+      const stateVersion = authStateVersionRef.current;
       const result = await authServiceRef.current!.dispatchLoginAction(action);
       if (operation !== loginOperationRef.current) {
         return { success: false, code: 'AUTH_FLOW_SUPERSEDED', state: null };
       }
-      if ((action.type === 'back' || action.type === 'reset') && result.success && localSessionBlock) {
+      if (
+        (action.type === 'back' || action.type === 'reset') &&
+        result.success &&
+        localSessionBlock &&
+        authStateVersionRef.current === stateVersion
+      ) {
         setLocalSessionBlock(undefined);
         setRecoveringSession(false);
       }

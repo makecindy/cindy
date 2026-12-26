@@ -2,6 +2,7 @@
 import { openFirstRunGuide, parkFirstRunGuide, getFirstRunGuideState } from '@/features/first-run-guide/firstRunGuideStore';
 
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { GuestRoute } from '@/components/auth/GuestRoute';
 import { LocalDbGate } from '@/components/auth/LocalDbGate';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AuthState, DesktopLoginActionResult } from '@/lib/authService';
@@ -111,6 +112,84 @@ describe('initial auth decision', () => {
     isCanary: false, deviceId: 'device', hasAccountDeletionReceipt: false,
     accountDeletionRestored: false, credentialStoreUnavailable: false,
   };
+  it.each([true, false])('enters local mode from GuestRoute when reset unlocks a stable local boundary (online=%s)', async (online) => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.initialize.mockResolvedValue({
+      ...signedOut, localSessionBlock: 'other-instance', recoveringSession: true,
+    });
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, mode: 'local', dataOwnerId: 'local', ownerGeneration: 2, canEnterApp: true });
+      return online
+        ? {
+            success: true,
+            state: {
+              step: 'identifier',
+              providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+            },
+          }
+        : {
+            success: false,
+            code: 'AUTH_REQUEST_FAILED',
+            state: { step: 'error', code: 'AUTH_REQUEST_FAILED', recoverTo: 'identifier' },
+          };
+    });
+    function RetryButton() {
+      const auth = useAuth();
+      return (
+        <button onClick={() => void auth.dispatchLoginAction({ type: 'reset' })}>
+          {auth.localSessionBlock ?? 'none'}
+        </button>
+      );
+    }
+    render(
+      <AuthProvider>
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route path="/login" element={<GuestRoute />}>
+              <Route index element={<RetryButton />} />
+            </Route>
+            <Route path="/" element={<div>local-home</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthProvider>,
+    );
+    const retry = await screen.findByRole('button', { name: 'other-instance' });
+    fireEvent.click(retry);
+    expect(await screen.findByText('local-home')).toBeTruthy();
+  });
+
+  it('keeps a newer lock push when reset resolves with stale closure state', async () => {
+    let push!: (state: AuthState) => void;
+    mocks.service.onAuthStateChange.mockImplementation((listener) => {
+      push = listener;
+      return () => {};
+    });
+    mocks.service.initialize.mockResolvedValue({
+      ...signedOut, localSessionBlock: 'other-instance', recoveringSession: true,
+    });
+    const hook = renderHook(() => useAuth(), { wrapper: AuthProvider });
+    await waitFor(() => expect(hook.result.current.localSessionBlock).toBe('other-instance'));
+    mocks.service.dispatchLoginAction.mockImplementationOnce(async () => {
+      push({ ...signedOut, ownerGeneration: 2, localSessionBlock: 'unavailable', recoveringSession: true });
+      return {
+        success: true,
+        state: {
+          step: 'identifier',
+          providers: { region: 'global', attribution: 'email', email: true, phone: false, social: [] },
+        },
+      };
+    });
+    await act(async () => {
+      await hook.result.current.dispatchLoginAction({ type: 'reset' });
+    });
+    expect(hook.result.current.localSessionBlock).toBe('unavailable');
+    expect(hook.result.current.recoveringSession).toBe(true);
+  });
+
   it('returns to sign-in when reset finds no saved session and sends no auth event', async () => {
     mocks.service.initialize.mockRejectedValue(new Error(
       "Error invoking remote method 'auth:initialize': Error: Ghost skill projection boundary lock is busy or unavailable",

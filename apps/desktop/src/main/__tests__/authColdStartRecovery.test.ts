@@ -314,7 +314,7 @@ function setup(random = 0, useRealSnapshots = false) {
     assertInstanceAuthMutationAllowed: () => {},
     onStartupFallback,
     assertLifecycleWriteCurrent: vi.fn(),
-    isGhostSkillProjectionBoundaryStableForOwner: () => false,
+    isGhostSkillProjectionBoundaryStableForOwner: vi.fn<(ownerId: string | null) => boolean>(() => false),
     withGhostSkillProjectionOwnerCommit: async (hooks: {
       assertTransitionCurrent(): void;
       prepareTransition(input: { ownerChanged: boolean }): Promise<void>;
@@ -593,6 +593,49 @@ describe('saved login recovery after startup network failure', () => {
     await expect(h.reset()).resolves.toMatchObject({ success: false, code: 'CREDENTIAL_STORE_UNAVAILABLE' });
     expect(h.state().localSessionBlock).toBeUndefined();
     expect(h.loadProviders).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { mode: 'local', online: true },
+    { mode: 'local', online: false },
+    { mode: 'first-use', online: false },
+    { mode: 'revoked', online: false },
+  ] as const)('notifies renderer when a blocked $mode boundary becomes stable on reset (online=$online)', async ({ mode, online }) => {
+    const h = setup(0, true);
+    if (mode === 'local') {
+      h.saved.session = null;
+      h.deps.getActiveAppSession.mockReturnValue({ mode: 'local', dataOwnerId: 'test-local' });
+    } else if (mode === 'first-use') {
+      h.saved.session = null;
+    } else {
+      h.request.mockResolvedValue({
+        ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } },
+      });
+      h.clear.mockImplementation(async () => { h.saved.session = null; });
+    }
+    const block = mode === 'first-use' ? 'unavailable' : 'other-instance';
+    const busy = Object.assign(new Error('boundary busy'), { localSessionBlock: block });
+    h.deps.onStartupFallback.mockRejectedValueOnce(busy);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(startup).resolves.toMatchObject({
+      mode: 'signed-out', canEnterApp: false, localSessionBlock: block, recoveringSession: true,
+    });
+    const pushed: unknown[] = [];
+    h.deps.notifyRenderer.mockClear();
+    h.deps.notifyRenderer.mockImplementation(() => { pushed.push(h.state()); });
+    h.deps.isGhostSkillProjectionBoundaryStableForOwner.mockReturnValue(true);
+    if (!online) h.loadProviders.mockRejectedValueOnce(new Error('offline'));
+    const resetResult = await h.reset();
+    expect(resetResult.success).toBe(online);
+    const expected = mode === 'local'
+      ? { mode: 'local', dataOwnerId: 'test-local', canEnterApp: true, recoveringSession: false }
+      : { mode: 'signed-out', canEnterApp: false, recoveringSession: false };
+    expect(pushed.length).toBeGreaterThan(0);
+    expect(pushed.at(-1)).toMatchObject(expected);
+    expect((pushed.at(-1) as { localSessionBlock?: string }).localSessionBlock).toBeUndefined();
+    expect(h.state()).toMatchObject(expected);
+    expect(h.state().localSessionBlock).toBeUndefined();
   });
 
   it.each(['back', 'discover'])('keeps a locked local session out of the app after %s', async (action) => {

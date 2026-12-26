@@ -2753,6 +2753,7 @@ async function recoverAccountFreeOwnerAtStartup(
     captureLocalBlock?: boolean;
   } = {},
 ): Promise<void> {
+  const hadLocalSessionBlock = Boolean(opts.captureLocalBlock && localSessionBlock);
   if (opts.captureLocalBlock && mode !== 'local') localSessionBlock = undefined;
   const startEpoch = authStateEpoch;
   const timeoutStillCurrent = opts.coldStartTimeoutRecovery
@@ -2775,6 +2776,7 @@ async function recoverAccountFreeOwnerAtStartup(
       }
     }
     requestStableOwnerPostCommit('owner-already-stable');
+    if (hadLocalSessionBlock) notifyRenderer();
     return;
   }
   await withAccountFreeOwnerCommit({
@@ -3431,12 +3433,16 @@ function nudgeColdStartNetworkRecovery(): boolean {
 }
 
 function startColdStartRecoveryTask(run: () => Promise<AuthState>): Promise<AuthState> {
+  const clearedLocalSessionBlock = localSessionBlock !== undefined;
   localSessionBlock = undefined;
   coldStartRecoveryActive = true;
   coldStartGateTimedOut = false;
   ensureColdStartNetworkWatch();
   const task = run().finally(() => {
-    const shouldNotify = coldStartGateTimedOut && accessToken === null && !coldStartRecoveryStopped;
+    const shouldNotify =
+      accessToken === null &&
+      !coldStartRecoveryStopped &&
+      (coldStartGateTimedOut || (clearedLocalSessionBlock && localSessionBlock === undefined));
     clearColdStartNetworkWatch();
     coldStartTimeoutFallbacks.clear();
     if (coldStartAuthInFlight === task) {
