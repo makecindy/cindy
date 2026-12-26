@@ -6,6 +6,7 @@
   "wechatBot:get-state": "fa7ba004e7785340",
   "wechatBot:reset-working-directory": "4f4f7772d736dc61",
   "wechatBot:set-companion": "959ff7fb79e54a7b",
+  "wechatBot:set-sync-desktop-replies": "86ab1daa162ee069",
   "wechatBot:unbind": "76b617401c8dc3a4",
   "wecomGroupNotification:clear": "902695dce2faa2fe",
   "wecomGroupNotification:get-state": "fd13bb07fed307bd",

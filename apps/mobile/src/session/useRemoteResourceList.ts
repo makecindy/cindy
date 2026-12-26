@@ -1,8 +1,8 @@
 import { REMOTE_DISPLAY_REUSE_MS } from '@/device-link/remoteResourceAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
@@ -50,12 +50,12 @@ function releaseHeldTopics(held: HeldTopicSubscriptions): void {
 
 function scheduleHeldTopicsRelease(held: HeldTopicSubscriptions): void {
   if (held.releases.length === 0) return;
-  if (AppState.currentState !== 'active') {
+  if (getEffectiveAppState() !== 'active') {
     releaseHeldTopics(held);
     return;
   }
   if (held.graceTimer !== null) return;
-  held.graceAppListener = AppState.addEventListener('change', (nextState) => {
+  held.graceAppListener = subscribeAppForegroundState((nextState) => {
     if (nextState !== 'active') releaseHeldTopics(held);
   });
   held.graceTimer = setTimeout(() => {
@@ -179,7 +179,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const subscriptionAtStart = subscriptionStamp();
     const signal = focusController.current.signal;
     const current = () => !run.isStale() && !signal.aborted && generation.current === expected
-      && bindingRef.current === binding && active.current && AppState.currentState === 'active';
+      && bindingRef.current === binding && active.current && getEffectiveAppState() === 'active';
     const retryOnly = run.reasons.every(reason => reason === 'retry');
     const focusOnly = run.reasons.every(reason => reason === 'focus' || reason === 'retry') && settledRef.current;
     const readChangedHosts = run.reasons.includes('changed-host')
@@ -311,13 +311,13 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
       if (payload.collectionId !== collectionId || !targets.some(host => host.deviceId === deviceId)) return;
       validatedHosts.current.delete(deviceId);
       changedHosts.current.set(deviceId, Symbol());
-      if (active.current && AppState.currentState === 'active') {
+      if (active.current && getEffectiveAppState() === 'active') {
         void requestRefresh({ reason: 'changed-host' });
       } else {
         changes.current++;
       }
     });
-    const app = AppState.addEventListener('change', next => { if (next !== 'active') changes.current++; });
+    const app = subscribeAppForegroundState(next => { if (next !== 'active') changes.current++; });
     return () => { off(); app.remove(); };
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
@@ -329,10 +329,10 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     const start = () => {
-      active.current = AppState.currentState === 'active';
+      active.current = getEffectiveAppState() === 'active';
       focusController.current = new AbortController();
       recovery.current = createRemoteReadRecovery(() => { void requestRefresh({ reason: 'retry' }); },
-        () => active.current && status === 'online' && AppState.currentState === 'active');
+        () => active.current && status === 'online' && getEffectiveAppState() === 'active');
       if (active.current && (
         validatedRead.current !== readKey
         || targets.some(host => changedHosts.current.has(host.deviceId))
@@ -345,7 +345,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const stop = () => { active.current = false; generation.current += 1;
       focusController.current.abort(); recovery.current?.dispose(); };
     start();
-    const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
+    const foreground = subscribeAppForegroundState((value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
   }, [collectionId, enabled, read, readKey, requestRefresh, status, targets]));
   const sessionsTopicsRef = useRef<HeldTopicSubscriptions>({
@@ -428,7 +428,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     }
     if (held.scopeKey !== targetsScopeKey) releaseHeldTopics(held);
     const sync = () => {
-      if (AppState.currentState === 'active') {
+      if (getEffectiveAppState() === 'active') {
         if (!held.releases.length) {
           held.scopeKey = targetsScopeKey;
           held.releases = targets.map(target => startFocusedTopicSubscription({
@@ -440,7 +440,7 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     };
     let cancelled = false;
     queueMicrotask(() => { if (!cancelled) sync(); });
-    const foreground = AppState.addEventListener('change', sync);
+    const foreground = subscribeAppForegroundState(sync);
     return () => {
       cancelled = true;
       foreground.remove();

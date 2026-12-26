@@ -43,6 +43,7 @@ import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
   isStreamInterruptedErrorMessage,
 } from '../shared/stream-interrupt-error.js';
+import { isUpstreamAccountModelDenial } from '../shared/upstream-account-model-denial.js';
 import { isRemoteCompactEncryptedContentError, REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON } from '../shared/remote-compact-encrypted-error.js';
 import { commandExecutionDisplayInput, type CommandExecutionDisplayInput } from './command-display.js';
 import { annotateSandboxInitFailure } from './sandbox-init-failure.js';
@@ -754,6 +755,7 @@ export function isCodexAccessRejectedError(
 
 function hasModelRejection(text: string, status: number | undefined): boolean {
   if (status === 403 && /\buser not allowed to access model\b/i.test(text)) return true;
+  if ((status === 400 || status === 403) && isUpstreamAccountModelDenial(text)) return true;
   if (status !== 403 && /\bThe '[^'\r\n]{1,128}' model is not supported when using Codex with a ChatGPT account\b/i.test(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -821,7 +823,7 @@ function codexModelUnavailableHttpStatus(
 }
 
 function hasExplicitModelAccessDenial(text: string): boolean {
-  if (/\buser not allowed to access model\b/i.test(text)) return true;
+  if (/\buser not allowed to access model\b/i.test(text) || isUpstreamAccountModelDenial(text)) return true;
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end < start) return false;
@@ -909,7 +911,7 @@ export function classifyCodexError(
       rawMessage,
     );
   const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
-  const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
+  const upstreamStatus = gatewayStatus === 402 || gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)

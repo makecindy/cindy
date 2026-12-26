@@ -270,6 +270,25 @@ describe('Pi model changes under the session lock', () => {
       by, reason, from: previousRoute, to: { model: target, providerId: 'openai' },
     });
   });
+
+  it('records a scheduled model selection as coming from the scheduler', async () => {
+    const { applyScheduledRuntimeModelSelection } = await import('../scheduledRuntimeModelSelection.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
+    const { select, row, live, catalog } = await selectPoolModel('hot');
+    Object.assign(catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    const previousRoute = { model: current, providerId: 'openai' };
+    const applyRuntimeSelection = (sessionId: string, model: string, providerId: string | null | undefined,
+      selection: Parameters<typeof select>[4], options: Parameters<typeof select>[5]) =>
+      select(sessionId, model, providerId, undefined, selection, options);
+    const result = await applyScheduledRuntimeModelSelection(applyRuntimeSelection, row.id, {
+      agentKind: 'pi', model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    expect(result).toBeUndefined();
+    expect(live.model).toBe(target);
+    expect(peekSessionRouteChange(row.id)).toMatchObject({
+      by: 'scheduler', reason: 'scheduled', from: previousRoute, to: { model: target, providerId: 'openai' },
+    });
+  });
 });
 
 describe('remembering a local model', () => {
@@ -1922,6 +1941,26 @@ describe('switching away from a deleted custom provider connection', () => {
       });
     },
   );
+
+  it('rebuilds a cold Pi task switching away from a deleted legacy xAI custom connection', async () => {
+    for (const contextTokens of [190_000, 0]) {
+      const f = setupDeletedCustomFixture({
+        currentProviderId: 'custom:xai',
+        contextTokens,
+        contextWindow: 500_000,
+        targetWindow: 200_000,
+      });
+      await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue implementing feature X');
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: null,
+        contextWindow: 200_000,
+      });
+    }
+  });
 
   it.each([
     { entry: 'local' as const, contextTokens: 0, expectRebuild: true },
