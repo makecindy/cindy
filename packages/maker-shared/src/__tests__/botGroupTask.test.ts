@@ -383,6 +383,32 @@ describe('live group task card (revision 2)', () => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
   });
 
+  it.each([
+    String.raw`Matches \*.log at https://a.test/*`,
+    String.raw`Matches \*.log and \*.txt at https://a.test/a__b*`,
+    String.raw`Find \**/logs at https://a.test/**`,
+    String.raw`Pick \_tmp at https://a.test/path_`,
+    String.raw`Pick \__tmp at https://a.test/path__`,
+    String.raw`Match \~~old at https://a.test/path~~`,
+    String.raw`查询 \*.log 见 https://a.test/*后续`,
+    String.raw`Files \*.ts in https://a.test/?q=*.ts&filter=*.`,
+  ])('keeps escaped patterns and literal URL suffixes (case %#)', (reply) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(reply);
+  });
+
+  it.each([
+    [String.raw`See \\*PR https://a.test/42*`, String.raw`See \PR https://a.test/42`],
+    [String.raw`See \\\*.log at https://a.test/*`, String.raw`See \\*.log at https://a.test/*`],
+    [String.raw`See \\\\**PR https://a.test/a__b**!`, String.raw`See \\PR https://a.test/a__b!`],
+    [String.raw`See \\\__name at https://a.test/x__`, String.raw`See \\__name at https://a.test/x__`],
+    [String.raw`*Find \*.log at https://a.test/x*`, String.raw`Find \*.log at https://a.test/x`],
+    [String.raw`**Find \**/logs at https://a.test/x**`, String.raw`Find \**/logs at https://a.test/x`],
+    [String.raw`Files [\*.log](guide) at https://a.test/*[docs](r)`, String.raw`Files \*.log at https://a.test/*docs`],
+    [String.raw`\*.log https://a.test/* **next https://b.test/b**`, String.raw`\*.log https://a.test/* next https://b.test/b`],
+  ])('separates escaped markers from real URL emphasis (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
   it('keeps the text after a long link touching a bold URL', () => {
     const reply = '**Created https://a.test/x**[docs](' + 'guide/'.repeat(20) + 'index) **ready**';
     expect(botGroupLiveTaskReplyLine(reply)).toBe('Created https://a.test/xdocs ready');

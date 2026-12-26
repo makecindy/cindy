@@ -357,7 +357,7 @@ function plainReplyLine(input: string): string {
   let cursor = 0;
   let afterUrl = -1;
   const tokens =
-    /https?:\/\/(?:(?!\]\(|https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\[\\!`(\[\]$]|<|\$+|!?\[|\]|`+/gi;
+    /https?:\/\/(?:(?!\]\(|https?:\/\/)[^\s`<>"'，。！？；：、）】》」』”’—–…])+|\\(?:[\\!`(\[\]$]|\*+|_+|~+)|<|\$+|!?\[|\]|`+/gi;
   const ends = replyDelimiterEnds(scanWithMaskedUrlDollars, tokens);
   while (cursor < input.length) {
     tokens.lastIndex = cursor;
@@ -412,6 +412,10 @@ function plainReplyLine(input: string): string {
     }
     if (token === '\\`' || token === '\\\\') {
       parts.push(keep(token.charAt(1)));
+      continue;
+    }
+    if (token.startsWith('\\') && /[*_~]/.test(token.charAt(1))) {
+      parts.push(keep(token));
       continue;
     }
     if (token.startsWith('`')) {
