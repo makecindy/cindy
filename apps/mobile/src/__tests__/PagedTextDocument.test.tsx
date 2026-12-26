@@ -172,6 +172,16 @@ describe('PagedTextDocument paging context', () => {
     expect(captured.props?.text).not.toContain('L0001 ');
   });
 
+  it('reads each page only once when opening at a line on the third page', async () => {
+    const file = fixture(blockLines(70).join('\n') + '\n');
+    const open = vi.spyOn(file, 'open');
+    await renderDocument(await openTextPages(file), 70);
+    await flush();
+    expect(captured.props?.page.number).toBe(3);
+    expect(captured.props?.lineNumbers?.[captured.props.initialLine! - 1]).toBe(70);
+    expect(open).toHaveBeenCalledTimes(3);
+  });
+
   it('passes the local source line to a rendered markdown page', async () => {
     const lines = blockLines(70);
     const pages = await openTextPages(fixture(lines.join('\n') + '\n'));

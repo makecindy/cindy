@@ -107,7 +107,7 @@ export async function locateTextPageLine(
   pages: TextPreviewPages,
   targetLine: number,
   signal?: AbortSignal,
-): Promise<TextPageLinePosition | null> {
+): Promise<(TextPageLinePosition & { text: string; firstLine: number }) | null> {
   if (!Number.isSafeInteger(targetLine) || targetLine <= 0) return null;
   let firstLine = 1;
   for (let page = 0; page < pages.count; page++) {
@@ -122,11 +122,11 @@ export async function locateTextPageLine(
       if (current.continued) continue;
       if (phantomTail) {
         if (page === pages.count - 1 && line === targetLine) {
-          return { page, line: targetLine - firstLine + 1, row };
+          return { page, text, firstLine, line: targetLine - firstLine + 1, row };
         }
         continue;
       }
-      if (line === targetLine) return { page, line: targetLine - firstLine + 1, row };
+      if (line === targetLine) return { page, text, firstLine, line: targetLine - firstLine + 1, row };
       line += 1;
     }
     let newlineCount = 0;

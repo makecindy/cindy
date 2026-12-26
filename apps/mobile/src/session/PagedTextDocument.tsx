@@ -36,7 +36,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<TextPageLinePosition | null>(null);
   const [locating, setLocating] = useState(() => Number.isSafeInteger(initialLine) && (initialLine ?? 0) > 0);
-  const [loaded, setLoaded] = useState<{ index: number; text: string; firstLine: number } | null>(null);
+  const [loaded, setLoaded] = useState<{ pages: TextPreviewPages; index: number; text: string; firstLine: number } | null>(null);
   const [htmlUrl, setHtmlUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState<'page' | 'html' | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -63,17 +63,21 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
       position => {
         if (!active) return;
         setTarget(position);
-        if (position) setIndex(position.page);
+        if (position) {
+          setLoaded({ pages, index: position.page, text: position.text, firstLine: position.firstLine });
+          setIndex(position.page);
+        }
         setLocating(false);
       },
       () => { if (active) setLocating(false); },
     );
     return () => { active = false; abort.abort(); };
   }, [initialLine, pages]);
-  const text = index === 0 ? pages.first : loaded?.index === index ? loaded.text : null;
+  const currentPage = loaded?.pages === pages && loaded.index === index ? loaded : null;
+  const text = index === 0 ? pages.first : currentPage?.text ?? null;
   const rows = useMemo(() => (text === null || rendered ? undefined : textPageRows(text)), [text, rendered]);
   const lines = useMemo(() => rows?.map(row => row.text), [rows]);
-  const firstLine = index === 0 ? 1 : loaded?.index === index ? loaded.firstLine : 0;
+  const firstLine = index === 0 ? 1 : currentPage?.firstLine ?? 0;
   const lineNumbers = useMemo(() => {
     if (!rows) return undefined;
     const numbers: (number | null)[] = [];
@@ -90,16 +94,16 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
     return numbers;
   }, [rows, firstLine, text]);
   useEffect(() => {
-    if (index === 0) return;
+    if (index === 0 || currentPage) return;
     let active = true;
     void readTextPage(pages.file, index)
       .then(async pageText => {
         const pageFirstLine = await lineStarts.firstLine(index);
-        if (active) setLoaded({ index, text: pageText, firstLine: pageFirstLine });
+        if (active) setLoaded({ pages, index, text: pageText, firstLine: pageFirstLine });
       })
       .catch(() => { if (active) setFailed('page'); });
     return () => { active = false; };
-  }, [index, pages, lineStarts]);
+  }, [index, pages, lineStarts, currentPage]);
   useEffect(() => {
     if (!findOpen) return;
     if (!query) {
