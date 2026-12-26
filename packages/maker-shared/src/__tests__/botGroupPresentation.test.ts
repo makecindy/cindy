@@ -1137,6 +1137,28 @@ describe('group @ mention candidate sorting', () => {
     ...overrides,
   });
 
+  it('finds the original prefix across Greek sigma forms in the directory and mention picker', () => {
+    const prefix = mk({ botId: 'prefix', name: 'ΚΟΣΜΟΣ' });
+    const exact = mk({ botId: 'exact', name: 'κος' });
+    const other = mk({ botId: 'other', name: 'ΚΟΤ' });
+    const roster = [prefix, other, exact];
+    const directory = createBotGroupMemberSearch(roster, member => member.name);
+    const mentions = createBotGroupMentionSearch(roster);
+
+    for (const query of ['ΚΟΣ', 'κοσ', 'κος']) {
+      expect(directory(query)).toEqual([exact, prefix]);
+      expect(mentions(query)).toEqual([exact, prefix]);
+    }
+  });
+
+  it('matches a sigma at the end of a copied alias prefix without changing the name', () => {
+    const member = { ...mk({ botId: 'alias', name: 'Team' }), aliases: ['ΚΟΣΜΟΣ'] };
+    const matches = createBotGroupMentionSearch([member])('ΚΟΣ');
+
+    expect(matches).toEqual([member]);
+    expect(matches[0]?.name).toBe('Team');
+  });
+
   it('orders the group assistant, own and other buddies, managers including self, and other members', () => {
     const roster = [
       mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
