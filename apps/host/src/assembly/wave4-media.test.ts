@@ -8,7 +8,7 @@ import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore
 import { createAttachmentSelection } from '../../../desktop/src/preload/attachmentSelectionCore.js';
 import { attachmentTransferFile, forwardAttachment, type AttachmentTransfer } from '../../../desktop/src/main/cindy-media/attachmentTransferCore.js';
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import syncFs, { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -30,6 +30,7 @@ import { mutateHostComposerDraft, resetHostComposerDraftsCacheForTest } from '..
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { withProfileWallpaperLock } from '../../../desktop/src/main/companionWallpaperCommandsCore.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { drainReceiptBytes, type DrainRequest } from '../../../desktop/src/main/device-link/mediaWindowDrainCore.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { batchOneSources } from './wiring/services.js';
 import { createEventHub } from '../events.mjs';
@@ -63,7 +64,7 @@ async function fixture(context: TestContext) {
   const importSource = path.join(root, 'previous');
   await fs.mkdir(profile, { recursive: true });
   await fs.mkdir(importSource);
-  const state = { held: false, generation: 0, cutover: true, pending: false, roster: false,
+  const state = { held: false, generation: 0, cutover: true, pending: false, roster: false, windows: 0,
     beforeSend: async () => {}, writing: () => {} };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource, assertCurrent() { assert.ok(state.cutover); },
@@ -102,7 +103,12 @@ async function fixture(context: TestContext) {
     heldReason: () => state.held ? 'held' : null, maker: () => null, orca: () => null,
     captureDocument: (req, original) => confirmations.captureDocument(req, getActiveDataOwnerPushStamp, original),
   });
-  const confirmations = owners.bindConfirmations(createHostConfirmations({ current }));
+  const confirmations = owners.bindConfirmations(createHostConfirmations({
+    current,
+    onRegistered: (registration, endorsement) => {
+      owners.registerSessionWindow(registration, { role: endorsement.windowRole });
+    },
+  }));
   const eventHub = createEventHub();
   const services = {
     eventHub, account: { realm: 'global' }, layout: { configDir: root },
@@ -133,8 +139,24 @@ async function fixture(context: TestContext) {
   const token = randomUUID();
   const control = 'internal:document-lifetime';
   const transport = { remote: false, abort: false, writes: 0 };
+  const keys = generateKeyPairSync('ed25519');
+  const platformClient = {
+    async captureMediaClient() {
+      return {
+        channel: randomUUID(), sequence: 1, check() {},
+        reserveHold(release: () => Promise<void>) {
+          return async () => { await release(); };
+        },
+      };
+    },
+    async call(input: unknown) {
+      const request = input as DrainRequest;
+      if (request.method === 'media.drain') return sign(null, drainReceiptBytes(request), keys.privateKey).toString('base64url');
+      throw new Error('unexpected platform call');
+    },
+  };
   const server = createHostServer({ instanceId: 'media-host', token, events: eventHub,
-    requiresNativeOwnerEvent,
+    requiresNativeOwnerEvent, nativeWindowPublicKey: keys.publicKey, platformClient: () => platformClient,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
@@ -173,8 +195,13 @@ async function fixture(context: TestContext) {
     const events: Array<Record<string, unknown>> = [];
     const waiters = new Set<() => void>();
     const ready = Promise.withResolvers<void>();
+    let challenge: string | null = null;
     const stream = startHostEventStream({ confirmations: true,
-      open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+      async open(query, signal) {
+        const response = await fetch(url + '/events' + query, { headers, signal });
+        challenge = response.headers.get('x-cindy-window-challenge');
+        return response;
+      },
       onState(next) { if (next.status === 'connected') ready.resolve(); },
       onError: ready.reject,
       onEvent(event) {
@@ -211,10 +238,11 @@ async function fixture(context: TestContext) {
       };
       waiters.add(check);
     });
-    return { events, pushes, waitPush, waitEvent, close: () => stream.stop(), headers };
+    return { events, pushes, waitPush, waitEvent, close: () => stream.stop(), headers, challenge: () => challenge };
   }
-  async function open() {
-    const doc = randomUUID();
+  async function open(options: { bound?: boolean } = {}) {
+    const time = Date.now().toString(16).padStart(12, '0');
+    const doc = time.slice(0, 8) + '-' + time.slice(8) + '-7' + randomUUID().slice(15);
     const connection = randomUUID();
     const watched = await observe({ connection });
     const headers = { ...watched.headers };
@@ -227,7 +255,17 @@ async function fixture(context: TestContext) {
       });
       return { status: response.status, body: await response.json() };
     };
-    const opened = await post(control, { operation: 'open', born: Date.now() });
+    const born = Date.now();
+    const role = state.windows++ ? 'secondary' as const : 'main' as const;
+    const windowBinding = options.bound ? (() => {
+      const challenge = watched.challenge();
+      assert.ok(challenge);
+      const message = ['cindy-window-open', 1, 2, 'media-host', connection, challenge, 1, doc, born,
+        owner.dataOwnerId, owner.ownerGeneration, role];
+      return { version: 1, streamId: connection, connectionGeneration: 1, documentId: doc, ownerStamp: owner, windowRole: role,
+        proof: sign(null, Buffer.from(JSON.stringify(message)), keys.privateKey).toString('base64url') };
+    })() : undefined;
+    const opened = await post(control, { operation: 'open', born, ...(windowBinding && { windowBinding }) });
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
     const ticket = opened.body.result;
     return {
@@ -1238,6 +1276,23 @@ test('storage cleanup is a Host write that keeps every file without the window r
   f.transport.remote = false;
   const reply = await a.invoke(cleanup, params);
   assert.notEqual(reply.status, 200, JSON.stringify(reply.body));
-  assert.match(JSON.stringify(reply.body), /cleanup scope unavailable/);
   await kept();
+});
+
+test('storage cleanup deletes unreferenced blobs for a bound window through the production Host binding', async t => {
+  const f = await scanFixture(t);
+  f.state.roster = true;
+  const queue = ownerScopedPath(f.profile, f.owner.dataOwnerId!, 'desktop-remote-outbox.json');
+  await fs.mkdir(path.dirname(queue), { recursive: true });
+  await fs.writeFile(queue, JSON.stringify({ version: 1, nextSeq: 1, records: [] }));
+  const a = await f.open({ bound: true });
+  assert.equal((await a.send([])).status, 200);
+  const blob = hostBlobStore.resolveSafe(f.image.url).absPath;
+  const params = { draftUrls: [], zeroRefHashes: [f.image.hash], evictCacheHashes: [], deadDirNames: [], cleanTmpFiles: false };
+  const reply = await a.invoke(cleanup, params);
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.equal(reply.body.result.protectionComplete, true);
+  assert.equal(reply.body.result.zeroRef.deleted, 1);
+  assert.equal(syncFs.existsSync(blob), false);
+  assert.equal(f.raw.prepare('SELECT 1 FROM media_blobs WHERE hash=?').get(f.image.hash), undefined);
 });

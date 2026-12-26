@@ -2102,6 +2102,23 @@ it('labels usage with catalog display names and folds route variants together', 
   expect(series.tokens[0]).toEqual([200, 100, 100, 0]);
 });
 
+it('keeps OpenRouter Auto Router separate from Cindy auto in usage labels and series', () => {
+  const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
+  const days = dayKeysEndingAt('2026-10-11', 1);
+  const row = (agentKind: string, model: string, tokens: number) =>
+    ({ day: '2026-10-11', agentKind, model, tokens, money: money(1), apiMoney: money(0), subscriptionEstimateMoney: money(1) });
+  const names = modelDisplayNames([
+    { id: 'openrouter', models: { pi: [{ id: 'openrouter/auto', name: 'Auto Router' }, { id: 'auto', name: 'Auto' }] } },
+    { id: 'xd', models: { pi: [{ id: 'auto', name: 'Auto' }] } },
+  ] as never);
+  const payload = { todayKey: '2026-10-11', modelDaily: [
+    row('pi', 'openrouter/auto', 60), row('pi', 'auto', 40),
+  ] } as unknown as UsageHistoryPayload;
+  const series = usageScope(payload, days, [], names).modelSeries!;
+  expect(series.models.map((m) => m.name)).toEqual(['Auto Router', 'auto']);
+  expect(series.tokens[0]).toEqual([60, 40, 0]);
+});
+
 it('includes auxiliary tokens in widget totals without inventing a Claude harness', () => {
   const money = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
   const payload = { modelDaily: [{ day: '2026-11-17', agentKind: 'auxiliary', model: 'helper',

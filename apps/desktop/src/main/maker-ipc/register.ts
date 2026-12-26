@@ -23645,7 +23645,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await beforeMutation?.();
         await refreshAutoModelGroupRoutes({ waitRemote: true });
         await beforeMutation?.();
-        const resolved = await desktopModelGroupRuntime.resolver.resolve({
+        const resolved = await resolveModelGroupWithRemoteRecheck(desktopModelGroupRuntime, {
           selection: { type: 'route', id: modelGroup },
           ...(meta?.remoteHostId ? { sshHostId: meta.remoteHostId } : {}),
           context: {
@@ -24605,7 +24605,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             };
           }
           await refreshAutoModelGroupRoutes({ waitRemote: true });
-          const resolved = await desktopModelGroupRuntime.resolver.resolve({
+          const resolved = await resolveModelGroupWithRemoteRecheck(desktopModelGroupRuntime, {
             selection: { type: 'route', id: requestedModelGroup },
             ...(workerRow?.remoteHostId ? { sshHostId: workerRow.remoteHostId } : {}),
             context: {
@@ -28068,17 +28068,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const pluginLink = deviceLinkInvoke ? getDeviceLinkInvokeContext() : null;
       const isPluginInput = deviceLinkInvoke && !pluginLink?.sharedTask
         && (item as Partial<AgentInputQueuedMessage> | null)?.createOpts?.agentKind === 'acp';
-      if (isPluginInput && !pluginLink) {
+      if (isPluginInput && !pluginLink?.controllerDeviceId) {
         throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
       }
-      const assertPluginEngineInput = (row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined) => {
+      const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
+      const assertPluginEngineInput = (row: Awaited<ReturnType<typeof getInputSessionRow>> | undefined): 'companion' | 'worker' => {
         if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        if (row?.agentKind === 'acp' && row.source === 'bot' && row.companion?.role === 'canonical'
+          && row.orcaRole == null && row.orcaRemoteLead == null
+          && !isScopedPeer(pluginLink?.controllerDeviceId) && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
+          return 'companion';
+        }
         const origin = parseOrcaRemoteLead(row?.orcaRemoteLead);
         if (row?.agentKind !== 'acp' || !origin || origin.releasedAt !== undefined || origin.leadDeviceId !== pluginLink?.controllerDeviceId) {
           throwIpcError('PERMISSION_DENIED', 'Plugin engine input requires the Worker Lead computer');
         }
+        return 'worker';
       };
-      const parsed = await prepareSharedTaskInput(sid, requireQueuedMessage(item));
       const sendTrace = deviceLinkInvoke ? beginRemoteSendTrace(sid, parsed.clientId) : undefined;
       if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
       assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
@@ -28319,7 +28325,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (isPluginInput) {
           projection = await withSendToSessionLock(sid, async () => {
-            assertPluginEngineInput(await getInputSessionRow(sid));
+            const target = assertPluginEngineInput(await getInputSessionRow(sid));
+            if (target === 'companion') return enqueueInput(queuedForCoordinator);
             return enqueueInput({
               ...queuedForCoordinator,
               createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },

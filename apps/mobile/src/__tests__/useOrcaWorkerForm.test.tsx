@@ -1448,10 +1448,11 @@ it('creates a Worker with the selected shared plugin even when the Lead uses ano
     await act(async () => { latest!.modelPicker.openPicker(); });
     expect(latest!.modelPicker.pluginEngines?.engines).toEqual([expect.objectContaining({ providerId, deviceId })]);
     await act(async () => { latest!.modelPicker.pluginEngines!.onOpen(); });
-    expect(catalogInvoke.mock.calls.map(([, , [request]]) => request.op)).toEqual(['locations', 'read', 'locations', 'read']);
+    expect(catalogInvoke.mock.calls.map(([, , [request]]) => request.op)).toEqual(['locations', 'read']);
     act(() => { latest!.modelPicker.pluginEngines!.onSelect({ providerId, deviceId, modelId: 'deepseek' }); });
     act(() => { latest!.modelPicker.close(); });
     await act(async () => { latest!.modelPicker.openPicker(); });
+    expect(catalogInvoke.mock.calls.map(([, , [request]]) => request.op)).toEqual(['locations', 'read', 'locations', 'read']);
     expect(latest!.modelPicker.pluginEngines?.active).toMatchObject({ providerId, deviceId, modelId: 'deepseek' });
     expect(buildOrcaEnableOptions(latest!.submission)).toMatchObject({ workerAgent: 'acp', providerId, agentDeviceId: deviceId });
     await createOrcaWorker(maker, 'lead', latest!.submission, []);
