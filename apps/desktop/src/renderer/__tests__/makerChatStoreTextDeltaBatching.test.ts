@@ -6176,6 +6176,64 @@ describe('makerChatStore text delta batching', () => {
     expect(settled).toHaveBeenCalledWith(scenario === 'echo');
   });
 
+  it('keeps a remote queued message visible when it dispatches behind a paused head', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      tokenUsage: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      isRunning: true,
+    });
+    const paused = { ...activeTurnRecoveryItem('paused first', 'paused-1'), held: true as const };
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [paused],
+      queueHoldPerMessage: true,
+    }));
+    let queued: AgentInputQueuedMessage | undefined;
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:enqueue') {
+        queued = args[1] as AgentInputQueuedMessage;
+        return projection(SESSION_ID, {
+          pendingQueue: [paused, queued],
+          queueHoldPerMessage: true,
+        });
+      }
+      if (channel === 'maker:input:get-projection') {
+        return projection(SESSION_ID, {
+          pendingQueue: [paused],
+          queueHoldPerMessage: true,
+        });
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+
+    await expect(
+      makerChatStore.sendMessage(
+        SESSION_ID,
+        'dispatched behind paused',
+        MODEL,
+        EFFORT,
+        PERMISSION_MODE,
+        WORKING_DIR,
+      ),
+    ).resolves.toBe(true);
+    const clientId = queued?.clientId;
+    expect(clientId).toBeTruthy();
+
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [paused],
+      queueHoldPerMessage: true,
+    }));
+
+    const snapshot = makerChatStore.getSnapshot(SESSION_ID);
+    expect(snapshot.pendingQueue.map((item) => item.clientId)).toEqual(['paused-1']);
+    expect(snapshot.messages).toEqual([
+      expect.objectContaining({ clientId, content: 'dispatched behind paused', isPendingPersist: true }),
+    ]);
+  });
+
   it.each(['delete', 'structured miss', 'occupied projection', 'legacy miss', 'v1 retry', 'legacy history'] as const)(
     'keeps remote outbox FIFO and the original client ID on %s', async (scenario) => {
       remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
