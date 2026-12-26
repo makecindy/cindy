@@ -1810,9 +1810,8 @@ describe('installQuitHandler', () => {
     ]);
     const { app, BrowserWindow } = await import('electron');
     const send = vi.fn();
-    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([
-      { isDestroyed: () => false, webContents: { send } } as unknown as Electron.BrowserWindow,
-    ]);
+    const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, webContents: { send } });
+    const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([win as unknown as Electron.BrowserWindow]);
     try {
       const { installQuitHandler, onFatalShutdown } = await freshLifecycle();
       const fatal = vi.fn();
