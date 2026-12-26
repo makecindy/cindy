@@ -7483,6 +7483,32 @@ describe('makerChatStore text delta batching', () => {
     expect(sent).toEqual([saved!.clientId, saved!.clientId]);
   });
 
+  it.each(['queue', 'auto'] as const)(
+    'rehydrates a %s send with its pending delivery proof and unconfirmed outbox origin',
+    async deliveryMode => {
+      const saved: DesktopRemoteOutboxMessageRecord = {
+        kind: 'message', id: 'saved-proof', sessionId: SESSION_ID, deviceId: 'device-1', clientId: 'auto-receipt',
+        localSeq: 1, createdAt: 1, updatedAt: 1, deliveryMode, state: 'confirming',
+        needsDeliveryProof: true,
+        queued: { clientId: 'auto-receipt', content: 'check auto receipt', createdAt: new Date(1).toISOString() },
+      };
+      makerChatStore.purgeSession(SESSION_ID);
+      makerChatStore.__teardownGlobalListeners();
+      makerChatStore.initGlobalListeners();
+      makerChatStore.rehydratePersistedRemoteOptimisticSend(saved);
+      onDeviceLinkStatusChanged?.({ status: 'online' });
+      makerChatStore.resumeRemoteOptimisticSends(SESSION_ID);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(deviceLinkInvoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
+      expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toMatchObject([{
+        clientId: 'auto-receipt',
+        remoteDelivery: { state: 'unconfirmed' },
+      }]);
+      expect(remoteProjectsStore.hasUnverifiedOutboxOrigin(SESSION_ID, 'device-1', 'auto-receipt')).toBe(true);
+    },
+  );
+
   describe('returning a companion home with an unconfirmed outbox message', () => {
     beforeEach(() => resetDesktopRemoteOutboxForTest());
     afterEach(() => resetDesktopRemoteOutboxForTest());

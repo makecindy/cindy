@@ -28081,10 +28081,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertLocalCodexImageInput(sid, parsed.createOpts);
         assertCurrentInputGeneration();
       }
+      const autoSteerRequested =
+        opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+          && (opts as { autoSteer?: unknown }).autoSteer === true
+          && !parsed.origin
+          && parsed.silent !== true
+          && !parsed.botTaskCoordination;
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
         parsed,
-        deviceLinkInvoke && parsed.durableDelivery === true
+        deviceLinkInvoke && parsed.durableDelivery === true && !autoSteerRequested
           ? {
               deferRemoteOssMaterialization: true,
               peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId,
@@ -28143,13 +28149,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertCurrentInputGeneration();
         assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
         sendTrace?.stage('recheck');
-        const autoSteerRequested =
-          opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
-            && (opts as { autoSteer?: unknown }).autoSteer === true
-            && !parsed.origin
-            && parsed.silent !== true
-            && !parsed.botTaskCoordination;
-
         if (parsed.durableDelivery) {
           await awaitAgentInputQueueSnapshotPersistence(sid);
           const persisted = await remoteInputClientIdWasPersisted(sid, parsed.clientId);

@@ -12865,7 +12865,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   const sessionId = record.sessionId;
   if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
   trackPersistedRemoteOutboxMessage(record);
-  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  const awaitingProof = record.deliveryMode !== 'steer' && record.needsDeliveryProof;
   if (awaitingProof && !isScopedPeer(record.deviceId)) {
     remoteProjectsStore.restoreUnconfirmedOutboxOrigin(record.deviceId, sessionId, record.clientId, record.companionId);
   } else {

@@ -823,6 +823,7 @@ interface SessionInputState {
   retractedSteerUuids: Set<string>;
   lastStopPreservedQueue: boolean;
   lastStopPauseQueue: boolean;
+  lastStopBoundary: { preservedQueue: boolean; pauseQueue: boolean } | null;
   queuePaused: boolean;
   orcaReportsStopped?: boolean;
   queuePausedByRestore: boolean;
@@ -953,6 +954,7 @@ function createInitialInputState(
     retractedSteerUuids: new Set(),
     lastStopPreservedQueue: false,
     lastStopPauseQueue: false,
+    lastStopBoundary: null,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -2529,11 +2531,22 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     const generationBefore = state.generation;
     const clearBoundaryBefore = state.clearBoundaryMs;
+    const stopBoundaryBefore = state.lastStopBoundary;
     const isSameInputBoundary = () => {
       const currentState = this.states.get(sessionId);
       return currentState === state
         && currentState.generation === generationBefore
         && currentState.clearBoundaryMs === clearBoundaryBefore;
+    };
+    const stopBoundarySinceStart = () =>
+      state.lastStopBoundary !== stopBoundaryBefore ? state.lastStopBoundary : null;
+    const applyStopBoundaryPause = () => {
+      const stopBoundary = stopBoundarySinceStart();
+      if (stopBoundary?.preservedQueue && stopBoundary.pauseQueue) {
+        state.queuePaused = true;
+        state.queuePausedByRestore = false;
+      }
+      return stopBoundary;
     };
     const hasStoppedQueue = () =>
       state.queuePaused || state.pendingQueue.some((queued) => queued.held === true);
@@ -2552,7 +2565,8 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
       const queuedItem = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
-      if (!hasStoppedQueue() && queuedItem) {
+      const stopBoundary = applyStopBoundaryPause();
+      if (!stopBoundary && !hasStoppedQueue() && queuedItem) {
         const observed = await this.steerObserved(sessionId, queuedItem, {
           removeFromQueue: true,
           touchUserSend: true,
@@ -2586,6 +2600,10 @@ export class AgentInputCoordinator {
         return { projection, delivery };
       }
       if (observed.policyBlocked || !isSameInputBoundary()) {
+        return { projection: this.getProjection(sessionId), delivery: 'queued' };
+      }
+      const stopBoundary = applyStopBoundaryPause();
+      if (stopBoundary && !stopBoundary.preservedQueue) {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
     }
@@ -3917,6 +3935,10 @@ export class AgentInputCoordinator {
     const preserveQueue = opts?.keepQueue === true;
     state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
+    state.lastStopBoundary = {
+      preservedQueue: state.lastStopPreservedQueue,
+      pauseQueue: state.lastStopPauseQueue,
+    };
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') {
       this.blockAutomaticOrcaReports(state);

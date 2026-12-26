@@ -362,6 +362,26 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
   getSessionFsSnapshot?: () => Promise<{ planModeEnabled?: boolean } | null>;
   codexImageRoute?: CodexImageRoute;
+  materializeQueuedOssAttachmentsDeferred?: (
+    sid: string,
+    item: AgentInputQueuedMessage,
+    opts?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  ) => Promise<{
+    item: AgentInputQueuedMessage;
+    cleanupAfterAcceptance?: () => void;
+    cleanupBeforeAcceptance?: () => Promise<void>;
+    cleanupLocalMaterialization?: () => Promise<void>;
+    materializedParts?: Array<{ refs: readonly string[]; cleanup: () => void | Promise<void> }>;
+  }>;
+  registerQueuedAttachmentOwnership?: (
+    sid: string,
+    clientId: string,
+    cleanupLocalMaterialization: (() => Promise<void>) | undefined,
+    options: { cleanupAfterDurable?: () => void; parts?: unknown },
+  ) => string | null;
+  discardSpecificQueuedAttachmentOwnership?: (sid: string, clientId: string, ownerId: string) => Promise<void> | void;
+  markQueuedAttachmentDurableAfterSnapshot?: (sid: string, clientId: string, ownerId: string | null) => void;
+  queuedAttachmentOwnership?: { activateCurrentOwner: (sid: string, clientId: string, ownerId: string) => void };
 } = {}) {
   const { remote = true, mobile = false, resumeInterruptedScheduleRun = async () => null } = options;
   const noop = () => undefined;
@@ -421,7 +441,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
-    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    materializeQueuedOssAttachmentsDeferred: options.materializeQueuedOssAttachmentsDeferred
+      ?? ((_sid: string, item: AgentInputQueuedMessage) => ({ item })),
     hydrateQueuedAgentReferences: sameItem,
     stampTurnUiLanguage: sameItem,
     stampTrustedDesktopQueuedOrigin,
@@ -432,14 +453,16 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),
-    queuedAttachmentOwnership: { activateCurrentOwner: noop },
+    queuedAttachmentOwnership: options.queuedAttachmentOwnership ?? { activateCurrentOwner: noop },
+    registerQueuedAttachmentOwnership: options.registerQueuedAttachmentOwnership ?? noop,
+    discardSpecificQueuedAttachmentOwnership: options.discardSpecificQueuedAttachmentOwnership ?? noop,
+    markQueuedAttachmentDurableAfterSnapshot: options.markQueuedAttachmentDurableAfterSnapshot ?? noop,
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
     ...Object.fromEntries([
       'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent', 'withSessionPermissionChange',
       'assertRemoteInputClearNotInFlight',
       'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
-      'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
-      'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
+      'assertExpectedRemoteInputClearBoundary',
     ].map(name => [name, noop])),
   };
   type EnqueueHandler = (event: object, sid: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<AgentInputProjection>;
