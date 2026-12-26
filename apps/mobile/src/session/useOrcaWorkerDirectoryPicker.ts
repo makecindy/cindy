@@ -55,6 +55,7 @@ export function useOrcaWorkerDirectoryPicker(params: {
     setPage('workspace');
   }, []);
   const close = useCallback(() => {
+    if (!owner.current) return;
     returnToForm.current = owner.current;
     owner.current = null;
     seq.current += 1;
@@ -104,7 +105,12 @@ export function useOrcaWorkerDirectoryPicker(params: {
   }, [isCurrent, load]);
   return {
     page, openPicker, openDirectoryPicker: () => { openPicker(); browse(); }, close, closed, choose, browse, load,
-    back: () => { seq.current += 1; setLoading(false); setPage('workspace'); },
+    back: () => {
+      if (!owner.current) return;
+      seq.current += 1;
+      setLoading(false);
+      setPage('workspace');
+    },
     path: directory?.resolvedPath ?? '', parent: directory?.parent ?? null,
     entries: filterRemoteDirectoryEntries((directory?.entries ?? []).filter(entry => entry.kind !== 'file'), showHidden),
     drives: normalizeRemoteDirectoryDrives(directory?.drives),
