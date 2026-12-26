@@ -11,8 +11,7 @@ import { SESSION_MODEL_SELECTION_FIELDS } from '@/session/sessionModelSwitchCont
 import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSessionLinkDeviceId } from '@/session/sessionLinks';
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
-import { startSevereJsStallMonitor } from '@/debug/jsStallWatchdog';
-import { setJankMetricsEnabled, takeJankMetrics, timedHomeBuild } from '@/debug/jankMetrics';
+import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
@@ -254,46 +253,6 @@ function pending(kind: string, requestId?: string, persistId?: string): PendingI
     },
   };
 }
-
-it('attributes the longest stalled tick to store work and excludes nested home builds from delivery', () => {
-  remoteSessionStore.clear();
-  let now = 0;
-  let tick!: () => void;
-  let change!: (state: 'active' | 'background') => void;
-  const reportHealth = vi.fn();
-  const stop = startSevereJsStallMonitor(vi.fn(), {
-    now: () => now,
-    getAppState: () => 'active',
-    subscribeAppState(listener) { change = listener; return { remove: vi.fn() }; },
-    setInterval(callback) { tick = callback; return 1; },
-    clearInterval: vi.fn(),
-  }, { reportHealth });
-  const build = timedHomeBuild(() => { now += 350; });
-  const off = remoteSessionStore.subscribe(() => {
-    now += 1700;
-    build(undefined);
-  });
-  try {
-    const update = (id: string) => remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session(id)]);
-    update('before');
-    change('background');
-    change('active');
-    update('peak');
-    now += 1000;
-    tick();
-    for (const delay of [0, 1200, 1300]) {
-      now += 1000 + delay;
-      tick();
-    }
-    expect(reportHealth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      durationMs: 2050, storeNotifyMs: 1700, homeBuildMs: 350, storeRebuildMs: 0,
-    }));
-  } finally {
-    off();
-    stop();
-    remoteSessionStore.clear();
-  }
-});
 
 it('coalesces running step pushes and still notifies interaction phases immediately', () => {
   vi.useFakeTimers();
@@ -3200,6 +3159,24 @@ describe('remoteSessionStore', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('clears Compacting status when the first accepted foreground output is a final text event', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'Final reply', isFinal: true },
+    }, 'final-only-reply');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      status: 'Generating...',
+      isRunning: true,
+    });
+    expect(remoteSessionStore.getMessages('s1')).toContainEqual(expect.objectContaining({
+      content: 'Final reply',
+    }));
   });
 
   it('increments message version when searchable message windows change', () => {

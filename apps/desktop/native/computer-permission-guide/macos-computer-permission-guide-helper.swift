@@ -1119,7 +1119,7 @@ private final class PermissionCardController: NSViewController {
         }
         let wholeMacNote = usesAppPicker && permission == .accessibility
         let recordingTitle = pickerVisible ? copy.pickerDropTitle : copy.pickerTitle
-        let addTitle = wholeMacNote ? copy.controlAddTitle : recordingTitle
+        let addTitle = wholeMacNote && !pickerVisible ? copy.controlAddTitle : recordingTitle
         let title: String
         let subtitle: String
         switch mode {
@@ -1168,7 +1168,7 @@ private final class PermissionCardController: NSViewController {
         subtitleLabel.isHidden = subtitleLabel.stringValue.isEmpty
         appRow.completed = mode == .complete
         appRow.dragEnabled = mode != .complete && (!wholeMacNote || pickerVisible)
-        appRow.showRemoteHint(for: mode, highlightDrag: !usesAppPicker || (pickerVisible && !wholeMacNote && !copiedPath),
+        appRow.showRemoteHint(for: mode, highlightDrag: !usesAppPicker || (pickerVisible && !copiedPath),
                               help: mode == .complete ? nil : titleLabel.stringValue)
         appRow.alphaValue = mode == .dropping ? 0.4 : 1
         updateTokenMotion()
