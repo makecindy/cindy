@@ -248,19 +248,24 @@ export function writePersistedLocalComposerDraftReplay(
   }
 }
 
-export function updateMissingHostDraft(key: string, text?: JSONContent | null, through?: number): void {
+export function updateMissingHostDraft(key: string, text?: JSONContent | null, through?: number): number | undefined {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
     const raw = store?.getItem(storageKey);
     const staged = raw && parseStored(raw);
-    if (!store || !staged) return;
+    if (!store || !staged) return undefined;
     if (text === undefined) {
       if (staged.missingHostHandler && (through === undefined || staged.updatedAt <= through)) store.removeItem(storageKey);
-    } else if (JSON.stringify(staged.text) === JSON.stringify(text)) {
-      store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
+      return undefined;
     }
+    if (JSON.stringify(staged.text) === JSON.stringify(text)) {
+      store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
+      return staged.updatedAt;
+    }
+    return undefined;
   } catch {
+    return undefined;
   }
 }
 

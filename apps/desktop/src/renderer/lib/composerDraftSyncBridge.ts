@@ -3001,6 +3001,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             remainingReconciliations.delete(entry);
             continue;
           }
+          const key = prefix + entry.sessionId;
+          const revKey = hostRevisionKey(key);
+          const reconciliationWrite: DraftTextWrite = {
+            textDoc: entry.text,
+            plain,
+            richKey: JSON.stringify(entry.text),
+            updatedAt: entry.updatedAt,
+          };
+          inFlightTextByKey.set(key, reconciliationWrite);
           try {
             const setTextRes = await invokeLocalDraftMutation(api, {
               op: 'setText',
@@ -3032,25 +3041,36 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               };
               listedDrafts.set(entry.sessionKey, mergedDraft);
               maxRevision = Math.max(maxRevision, mergedDraft.revision);
+              if (!isLocalClearPending(revKey) || queuedLocalTextByKey.has(key)) {
+                lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, mergedDraft.revision));
+                if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, mergedDraft.revision);
+              }
               entry.retire();
               remainingReconciliations.delete(entry);
               if (
-                (request !== listRequest || staleRevisionReconciliations.length > 0) &&
-                isLocalProjection(entry.sessionId, prefix + entry.sessionId)
+                (request !== listRequest || staleRevisionReconciliations.length > 0 || queuedLocalTextByKey.has(key)) &&
+                isLocalProjection(entry.sessionId, key)
               ) {
                 applyRecord(mergedDraft, 'hydrate');
               }
             } else if (setTextRes.draft) {
               listedDrafts.set(entry.sessionKey, setTextRes.draft);
               maxRevision = Math.max(maxRevision, setTextRes.draft.revision);
+              if (!isLocalClearPending(revKey) || queuedLocalTextByKey.has(key)) {
+                lastRevisionByKey.set(
+                  revKey,
+                  Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision, setTextRes.draft.revision),
+                );
+                if (!isLocalClearPending(revKey)) observeLiveHostDraft(revKey, setTextRes.draft.revision);
+              }
               if (
                 setTextRes.draft.text.trim().length > 0 ||
                 setTextRes.draft.revision >= listedDraft.revision
               ) {
                 entry.retire();
                 if (
-                  (request !== listRequest || staleRevisionReconciliations.length > 0) &&
-                  isLocalProjection(entry.sessionId, prefix + entry.sessionId)
+                  (request !== listRequest || staleRevisionReconciliations.length > 0 || queuedLocalTextByKey.has(key)) &&
+                  isLocalProjection(entry.sessionId, key)
                 ) {
                   applyRecord(setTextRes.draft, 'hydrate');
                 }
@@ -3061,6 +3081,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               remainingReconciliations.delete(entry);
             } else {
               listedDrafts.delete(entry.sessionKey);
+              if (queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key)) {
+                lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision));
+              }
               if (setTextRes.clearedAt !== undefined) {
                 reconciledClearedBySessionKey = {
                   ...(reconciledClearedBySessionKey ?? {}),
@@ -3089,6 +3112,29 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             preserveUnreconciledTextKeys.add(entry.sessionKey);
             remainingReconciliations.delete(entry);
             log.warn('legacy composer draft attachment reconciliation failed', err);
+          } finally {
+            if (inFlightTextByKey.get(key) === reconciliationWrite) inFlightTextByKey.delete(key);
+            if (isOwnerGenerationCurrent(ownerId, generation)) {
+              if (queuedLocalTextByKey.has(key)) {
+                const nextLocal = queuedLocalTextByKey.get(key)!;
+                queuedLocalTextByKey.delete(key);
+                const queuedOwnerCurrent = nextLocal.localOwner
+                  ? isDataOwnerGenerationCurrent(nextLocal.localOwner)
+                  : !usesDesktopDraftOwnerStamp();
+                if (queuedOwnerCurrent) {
+                  void pushText(entry.sessionId, nextLocal.textDoc, { allowDuringIme: nextLocal.allowDuringIme });
+                }
+              } else {
+                const nextDirty = dirtyRemoteTextByKey.get(key);
+                if (
+                  nextDirty &&
+                  !isRemoteDeviceUnsupported(nextDirty.deviceId) &&
+                  resolveTarget(entry.sessionId)?.kind === 'remote'
+                ) {
+                  void pushText(entry.sessionId, nextDirty.textDoc);
+                }
+              }
+            }
           }
         }
       }
@@ -3599,7 +3645,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     } catch (err) {
       if (target.kind === 'local' && missingHostDraftHandler(err) &&
           isRequestOwnerCurrent(ownerAtStart, generation, localOwner, target) && isClearEpochCurrent(key, clearEpochAtStart)) {
-        updateMissingHostDraft(key, textDoc);
+        const markedAt = updateMissingHostDraft(key, textDoc);
+        if (markedAt !== undefined && textDoc) {
+          initialReplayByKey.set(key, { sessionId: localKey, text: textDoc, updatedAt: markedAt });
+        }
         if (window.electronAPI?.hostClientMode &&
             localKey !== NEW_MAKER_DRAFT_KEY && !parseRemoteNewMakerDraftKey(localKey) &&
             !pendingLegacySessions.has(localKey) &&
