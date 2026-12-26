@@ -184,6 +184,7 @@ export function PluginScheduleDraft({
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
     pushRefreshActive,
     discoverAll: picker && remoteSupported,
+    refreshOnDiscoveryOpen: true,
     invoke: link.invoke,
     remoteCatalogs,
     keepDeviceIds: draft.modelAgentDeviceId ? [draft.modelAgentDeviceId] : [],
@@ -198,8 +199,7 @@ export function PluginScheduleDraft({
   );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
-    if (remoteSupported) remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh, remoteSupported]);
+  }, [pluginEngines.refresh]);
   useEffect(
     () => () => {
       alive.current = false;

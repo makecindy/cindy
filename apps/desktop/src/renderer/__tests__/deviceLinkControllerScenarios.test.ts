@@ -338,6 +338,24 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
     makerChatStore.purgeSession(sessionId);
   });
 
+  it.each(['error', 'needs-interaction'] as const)('recovers a background %s attention arriving during restore', (phase) => {
+    const sessionId = sid();
+    const active = { id: sessionId, status: 'active' } as Session;
+    const activity = phase === 'error'
+      ? { sessionId, phase, attention: true, errorOccurredAtMs: Date.now(), lastActivityAtMs: Date.now() }
+      : { sessionId, phase, attention: true, interactionKind: 'permission' };
+    const replay = vi.fn(() => host.push('local-db:sessions:activity', activity));
+    setRemoteSessionBootstrapRetryImpl(replay);
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    host.hostPatch(sessionId, { status: 'archived' });
+    host.hostPatch(sessionId, { status: 'active' });
+    host.push('local-db:sessions:activity', activity);
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)).toBeUndefined();
+    remoteProjectsStore.setDeviceSessions(DEVICE_ID, host.deviceName, [active]);
+    expect(replay).toHaveBeenCalledWith(DEVICE_ID, 'resubscribe');
+    expect(getRemoteSessionActivity(sessionId, DEVICE_ID)?.phase).toBe(phase);
+  });
+
   it('consumes identity-free list invalidation without overriding a verified home or deleting old companion history', async () => {
     const canonical = sid();
     const ordinary = sid();

@@ -142,10 +142,13 @@ export function useCompanionCloudScrollback(input: {
   clearedAtMs: number | null;
 }): CompanionCloudScrollbackState {
   const cloud = useCompanionCloud();
-  const eligible = input.enabled && isCompanionCloudScrollbackEligible(cloud, input.botId);
-  const localPrunedBefore = eligible && input.botId
+  const baseEligible = input.enabled && isCompanionCloudScrollbackEligible(cloud, input.botId);
+  const prunedBefore = baseEligible && input.botId
     ? cloud.actors.find((candidate) => candidate.externalId === input.botId)?.localPrunedBefore
     : undefined;
+  const clearedCoversPruned = input.clearedAtMs !== null && prunedBefore !== undefined && prunedBefore <= input.clearedAtMs;
+  const eligible = baseEligible && !clearedCoversPruned;
+  const localPrunedBefore = eligible ? prunedBefore : undefined;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [exhausted, setExhausted] = useState(false);

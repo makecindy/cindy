@@ -364,7 +364,7 @@ type RemoteTerminalSessionTombstone = {
   deviceId: string;
   sessionId: string;
   status: 'deleted' | 'archived';
-  missedCompletion?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
+  missedAttention?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
 };
 
 const remoteTerminalSessionTombstones = new Map<string, RemoteTerminalSessionTombstone>();
@@ -396,7 +396,7 @@ function takeArchivedRemoteTombstone(sessionId: string, deviceId: string): boole
   const tombstone = remoteTerminalSessionTombstones.get(key);
   if (tombstone?.status !== 'archived') return false;
   remoteTerminalSessionTombstones.delete(key);
-  const missed = tombstone.missedCompletion;
+  const missed = tombstone.missedAttention;
   return !!missed && isDataOwnerGenerationCurrent(missed.owner) &&
     remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === missed.lifecycleEpoch;
 }
@@ -9992,7 +9992,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
-        phase?: unknown;
         attention?: unknown;
       } | null;
       const inboundSid = inboundPayload?.sessionId;
@@ -10020,12 +10019,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           requestRemoteReseed(push.deviceId);
         } else if (
           push.channel === 'local-db:sessions:activity' &&
-          inboundPayload?.phase === 'completed' && inboundPayload.attention === true &&
+          inboundPayload?.attention === true &&
           !isScopedPeer(push.deviceId)
         ) {
           const tombstone = remoteTerminalSessionTombstones.get(remoteActionableActivityKey(inboundSid, push.deviceId));
           if (tombstone?.status === 'archived') {
-            tombstone.missedCompletion = {
+            tombstone.missedAttention = {
               owner: getDataOwnerGeneration(),
               lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId),
             };

@@ -23,6 +23,7 @@ import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
   canDiscardUncreatedSession,
+  canRefineDurableOutboxText,
   captureOutboxTimelineAnchor,
   createDurableOutbox,
   DURABLE_OUTBOX_PREFIX,
@@ -4893,5 +4894,316 @@ describe('voice text polished after release', () => {
       [spoken, spoken, spoken],
       ['Keep this message.', 'Keep this message.', 'Keep this message.'],
     ]);
+  });
+
+  it('freezes voice refinement once an atomic createSessionAndEnqueue request may have reached the host', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-atomic-ambiguous'),
+      creation: {
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '/dialogues/s1',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: spoken,
+        },
+        deviceName: 'Mac',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    };
+    const sentRequests: Array<{ text?: string }> = [];
+    let attempt = 0;
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'alice',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => store.getSnapshot(),
+      connectionEpochFor: () => 1,
+      maker: () => ({
+        createSessionAndEnqueue: async (req: { firstMessage?: { text?: string } }) => {
+          attempt += 1;
+          sentRequests.push({ text: req.firstMessage?.text });
+          if (attempt === 1) throw new DeviceLinkError('INVOKE_TIMEOUT', 'response lost');
+          return {
+            status: 'accepted',
+            sessionId: record.item.sessionId,
+            workDir: '/dialogues/s1',
+            projection: { ...projection(record.item.clientId, 'accepted'), inputDeliveryVersion: 1 as const, accepted: true },
+          };
+        },
+      }) as never,
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      createSessionAndEnqueue: handlers.createSessionAndEnqueue,
+      session: async () => null,
+      retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+
+    const afterFailure = store.getSnapshot()[0]!;
+    expect(afterFailure.creation?.hostCreateStarted).toBe(true);
+    expect(afterFailure.creation?.atomicEnqueueStarted).toBe(true);
+    expect(isDurableOutboxUnsent(afterFailure)).toBe(true);
+    expect(needsHostCreation(afterFailure)).toBe(true);
+    expect(canRefineDurableOutboxText(afterFailure)).toBe(false);
+
+    await polishReturns(afterFailure, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+
+    expect(sentRequests).toEqual([{ text: spoken }, { text: spoken }]);
+    const settled = store.getSnapshot()[0]!;
+    expect(settled.state).toBe('host-owned');
+    expect(settled.item.text).toBe(spoken);
+    expect(settled.creation?.draft.firstMessage).toBe(spoken);
+  });
+
+  it('preserves voice refinement through real atomic creation handler when pre-send backpressure rejects before dispatch', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-atomic-presend-backpressure'),
+      creation: {
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '/dialogues/s1',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: spoken,
+        },
+        deviceName: 'Mac',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    };
+    const sentRequests: Array<{ text?: string }> = [];
+    let attempt = 0;
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'alice',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => store.getSnapshot(),
+      connectionEpochFor: () => 1,
+      maker: () => ({
+        createSessionAndEnqueue: async (req: { firstMessage?: { text?: string } }) => {
+          attempt += 1;
+          sentRequests.push({ text: req.firstMessage?.text });
+          if (attempt === 1) throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+          return {
+            status: 'accepted',
+            sessionId: record.item.sessionId,
+            workDir: '/dialogues/s1',
+            projection: { ...projection(record.item.clientId, 'accepted'), inputDeliveryVersion: 1 as const, accepted: true },
+          };
+        },
+      }) as never,
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      createSessionAndEnqueue: handlers.createSessionAndEnqueue,
+      session: async () => null,
+      retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+
+    const afterBackpressure = store.getSnapshot()[0]!;
+    expect(afterBackpressure.creation?.atomicEnqueueStarted).toBeUndefined();
+    expect(canRefineDurableOutboxText(afterBackpressure)).toBe(true);
+
+    await polishReturns(afterBackpressure, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+
+    expect(sentRequests).toEqual([{ text: spoken }, { text: 'Keep this message.' }]);
+    const settled = store.getSnapshot()[0]!;
+    expect(settled.state).toBe('host-owned');
+    expect(settled.item.text).toBe('Keep this message.');
+    expect(settled.creation?.draft.firstMessage).toBe('Keep this message.');
+  });
+
+  it('keeps voice text frozen across manual retry and non-atomic fallback after an ambiguous atomic failure', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-atomic-fallback-frozen'),
+      creation: {
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '/dialogues/s1',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: spoken,
+        },
+        deviceName: 'Mac',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    };
+    let attempt = 0;
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'alice',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => store.getSnapshot(),
+      connectionEpochFor: () => 1,
+      confirmAgentAuth: async () => ({ unauthenticated: false, fresh: null as never }),
+      maker: () => ({
+        createSessionAndEnqueue: async () => {
+          attempt += 1;
+          if (attempt === 1) throw new Error('response lost');
+          throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'atomic unsupported');
+        },
+        createSession: async (opts: { id?: string; workingDir?: string }) => ({
+          sessionId: opts.id ?? record.item.sessionId,
+          session: { id: opts.id ?? record.item.sessionId, workingDir: opts.workingDir ?? '/dialogues/s1', status: 'active', source: null },
+        }),
+      }) as never,
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      createSessionAndEnqueue: handlers.createSessionAndEnqueue,
+      createMissingSession: handlers.createMissingSession,
+      session: async () => null,
+      retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+
+    const failed = store.getSnapshot()[0]!;
+    expect(failed.state).toBe('failed');
+    expect(failed.creation?.atomicEnqueueStarted).toBe(true);
+    const retryPatch = retryCreationPatch(failed);
+    expect(retryPatch?.creation?.atomicEnqueueStarted).toBe(true);
+    await store.update(failed, retryPatch!);
+
+    await polishReturns(store.getSnapshot()[0]!, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: spoken }),
+      prepared: expect.objectContaining({ text: spoken }),
+      creation: expect.objectContaining({
+        atomicEnqueueStarted: true,
+        draft: expect.objectContaining({ firstMessage: spoken }),
+      }),
+    }));
+  });
+
+  it.each([
+    { label: 'CHANNEL_NOT_ALLOWED', error: new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'atomic unsupported') },
+    { label: 'UNSUPPORTED_CAPABILITY', error: new Error('UNSUPPORTED_CAPABILITY') },
+  ])('still applies late voice refinement on non-atomic fallback after atomic $label refusal', async ({ label, error }) => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message(`voice-atomic-${label.toLowerCase()}`),
+      creation: {
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '/dialogues/s1',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: spoken,
+        },
+        deviceName: 'Mac',
+        needsHostCreation: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    };
+    const handlers = createMobileOutboxCreationHandlers({
+      ownerAccountKey: 'alice',
+      isCurrent: () => true,
+      canRun: () => true,
+      hidden: () => false,
+      getRecords: () => store.getSnapshot(),
+      connectionEpochFor: () => 1,
+      confirmAgentAuth: async () => ({ unauthenticated: false, fresh: null as never }),
+      maker: () => ({
+        createSessionAndEnqueue: async () => {
+          throw error;
+        },
+        createSession: async (opts: { id?: string; workingDir?: string }) => {
+          await polishReturns(record, 'Keep this message.');
+          return {
+            sessionId: opts.id ?? record.item.sessionId,
+            session: { id: opts.id ?? record.item.sessionId, workingDir: opts.workingDir ?? '/dialogues/s1', status: 'active', source: null },
+          };
+        },
+      }) as never,
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      createSessionAndEnqueue: handlers.createSessionAndEnqueue,
+      createMissingSession: handlers.createMissingSession,
+      session: async () => null,
+      retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+      creation: expect.objectContaining({
+        hostCreateStarted: true,
+        atomicEnqueueStarted: undefined,
+        draft: expect.objectContaining({ firstMessage: 'Keep this message.' }),
+      }),
+    }));
+  });
+
+  it('clears atomicEnqueueStarted when retiring a deleted uncreated session into an editable draft', () => {
+    const record: DurableOutboxRecord = {
+      ...message('voice-atomic-deleted'),
+      creation: {
+        draft: {
+          agentKind: 'codex',
+          workspaceKind: 'dialogue',
+          workingDir: '/dialogues/s1',
+          model: 'gpt-5',
+          providerId: 'openai',
+          effort: 'medium',
+          permissionMode: 'ask',
+          fastMode: false,
+          firstMessage: spoken,
+        },
+        deviceName: 'Mac',
+        needsHostCreation: true,
+        hostCreateStarted: true,
+        atomicEnqueueStarted: true,
+        planModeArm: false,
+        restorePermissionMode: null,
+      },
+    };
+    const retired = deletedSessionCreationDraft(record);
+    expect(retired.creation.hostCreateStarted).toBeUndefined();
+    expect(retired.creation.atomicEnqueueStarted).toBeUndefined();
+    expect(cancelledCreationDraft(record).creation.atomicEnqueueStarted).toBeUndefined();
   });
 });

@@ -1,19 +1,21 @@
 diff --git a/react-native.js b/react-native.js
-index 229f09a8230ab24079d471f65d28d36908f0f2ea..895afe7eba8cf397eff330824e6cadc1076a3a23 100644
+index 229f09a8230ab24079d471f65d28d36908f0f2ea..2e1be0826e0293b8f8dc3b441f664c0036d278c9 100644
 --- a/react-native.js
 +++ b/react-native.js
-@@ -2398,6 +2398,10 @@ function advanceCurrentInitialScrollSession(ctx, options) {
+@@ -2398,6 +2398,12 @@ function advanceCurrentInitialScrollSession(ctx, options) {
  }
  
  // src/utils/checkAllSizesKnown.ts
 +function isItemSizeSettled(state, itemKey) {
-+  var _a3, _b;
-+  return state.sizesKnown.has(itemKey) || ((_b = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(state.containerItemKeys.get(itemKey))) == null ? void 0 : _b.itemKey) === itemKey;
++  var _a3;
++  if (state.sizesKnown.has(itemKey)) return true;
++  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(itemKey);
++  return invalid !== void 0 && invalid.containerId === state.containerItemKeys.get(itemKey);
 +}
  function checkAllSizesKnown(state, start, end) {
    if (start == null || end == null || start < 0 || end < start) {
      return false;
-@@ -2408,7 +2412,7 @@ function checkAllSizesKnown(state, start, end) {
+@@ -2408,7 +2414,7 @@ function checkAllSizesKnown(state, start, end) {
      if (index !== void 0 && index >= start && index <= end) {
        hasMountedIndex = true;
        const id = getId(state, index);
@@ -22,7 +24,7 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..895afe7eba8cf397eff330824e6cadc1
          return false;
        }
      }
-@@ -2931,7 +2935,7 @@ function evaluateBootstrapInitialScroll(ctx) {
+@@ -2931,7 +2937,7 @@ function evaluateBootstrapInitialScroll(ctx) {
    const areVisibleIndicesMeasured = visibleIndices.length > 0 && visibleIndices.every((index) => {
      var _a4;
      const id = (_a4 = state.idCache[index]) != null ? _a4 : getId(state, index);
@@ -31,54 +33,77 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..895afe7eba8cf397eff330824e6cadc1
    });
    const previousResolvedOffset = bootstrapInitialScroll.previousResolvedOffset;
    const previousVisibleIndices = bootstrapInitialScroll.visibleIndices;
-@@ -4753,6 +4757,46 @@ function updateItemSizes(ctx, measurement) {
+@@ -4403,6 +4409,13 @@ function calculateItemsInView(ctx, params = {}) {
+           pendingRemoval.push(i);
+         }
+       }
++      if (state.invalidSizes) {
++        for (const itemKey of state.invalidSizes.keys()) {
++          if (!keyExtractor || !indexByKey.has(itemKey)) {
++            clearInvalidItemSize(state, itemKey);
++          }
++        }
++      }
+     }
+     const scrollTargetPinnedRange = state.scrollTargetPinnedRange;
+     let scrollTargetPinnedStart = 0;
+@@ -4753,6 +4766,55 @@ function updateItemSizes(ctx, measurement) {
      updateItemSizesBatch(ctx, [measurement]);
    }
  }
 +var INVALID_SIZE_RETRY_DELAYS = [16, 32, 64];
-+function clearInvalidItemSize(state, containerId) {
++function clearInvalidItemSize(state, itemKey) {
 +  var _a3;
-+  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(containerId);
++  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(itemKey);
 +  if (invalid) {
 +    clearTimeout(invalid.timeout);
 +    state.timeouts.delete(invalid.timeout);
-+    state.invalidSizes.delete(containerId);
++    state.invalidSizes.delete(itemKey);
 +  }
 +}
 +function handleInvalidItemSize(ctx, { containerId, itemKey }) {
-+  var _a3, _b;
++  var _a3, _b, _c;
 +  const state = ctx.state;
 +  const didMeasureUserScrollAnchorResetItem = !!((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.delete(itemKey));
 +  if (containerId === void 0) return { didMeasureUserScrollAnchorResetItem };
-+  let invalid = (_b = state.invalidSizes) == null ? void 0 : _b.get(containerId);
-+  const isFirst = (invalid == null ? void 0 : invalid.itemKey) !== itemKey;
++  let invalid = (_b = state.invalidSizes) == null ? void 0 : _b.get(itemKey);
++  const isFirst = (invalid == null ? void 0 : invalid.containerId) !== containerId;
 +  if (isFirst) {
-+    clearInvalidItemSize(state, containerId);
-+    invalid = { itemKey, retries: 0, timeout: void 0 };
++    const retries = (_c = invalid == null ? void 0 : invalid.retries) != null ? _c : 0;
++    clearInvalidItemSize(state, itemKey);
++    invalid = { containerId, retries, timeout: void 0 };
 +    state.invalidSizes || (state.invalidSizes = /* @__PURE__ */ new Map());
-+    state.invalidSizes.set(containerId, invalid);
++    state.invalidSizes.set(itemKey, invalid);
 +  }
 +  if (invalid.retries < INVALID_SIZE_RETRY_DELAYS.length && !state.timeouts.has(invalid.timeout)) {
 +    const timeout = setTimeout(() => {
 +      var _a4, _b2, _c;
 +      state.timeouts.delete(timeout);
-+      if (state.containerItemKeys.get(itemKey) !== containerId) {
-+        clearInvalidItemSize(state, containerId);
-+        return;
-+      }
++      if (state.containerItemKeys.get(itemKey) !== containerId) return;
++      invalid.retries++;
 +      (_c = (_b2 = (_a4 = ctx.viewRefs.get(containerId)) == null ? void 0 : _a4.current) == null ? void 0 : _b2.measure) == null ? void 0 : _c.call(_b2, (_x, _y, width, height) => {
 +        updateItemSizes(ctx, { containerId, itemKey, size: { height, width } });
 +      });
-+    }, INVALID_SIZE_RETRY_DELAYS[invalid.retries++]);
++    }, INVALID_SIZE_RETRY_DELAYS[invalid.retries]);
 +    invalid.timeout = timeout;
 +    state.timeouts.add(timeout);
 +  }
 +  return { didMeasureUserScrollAnchorResetItem, needsRecalculate: isFirst && !state.sizesKnown.has(itemKey) };
 +}
++function resetInvalidItemSizes(ctx) {
++  var _a3;
++  const state = ctx.state;
++  for (const [itemKey, { containerId }] of Array.from((_a3 = state.invalidSizes) != null ? _a3 : [])) {
++    clearInvalidItemSize(state, itemKey);
++    if (state.containerItemKeys.get(itemKey) === containerId) {
++      handleInvalidItemSize(ctx, { containerId, itemKey });
++    }
++  }
++}
  function updateItemSizesBatch(ctx, measurements) {
    var _a3;
    const state = ctx.state;
-@@ -4760,6 +4804,12 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4760,6 +4822,12 @@ function updateItemSizesBatch(ctx, measurements) {
    for (const measurement of measurements) {
      const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
      if (ownsMeasuredItem) {
@@ -87,26 +112,39 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..895afe7eba8cf397eff330824e6cadc1
 +        mergeItemSizeUpdateResult(result, handleInvalidItemSize(ctx, measurement));
 +        continue;
 +      }
-+      clearInvalidItemSize(state, measurement.containerId);
++      clearInvalidItemSize(state, measurement.itemKey);
        const index = state.indexByKey.get(measurement.itemKey);
        const itemData = index === void 0 ? void 0 : (_a3 = state.props.data) == null ? void 0 : _a3[index];
        const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+@@ -7431,6 +7499,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       isFirst,
+       props: { data }
+     } = state;
++    if (state.committedDataKey !== dataKey) {
++      resetInvalidItemSizes(ctx);
++      state.committedDataKey = dataKey;
++    }
+     const didAllocateContainers = data.length > 0 && doInitialAllocateContainers(ctx);
+     if (!didAllocateContainers && !isFirst && (didDataChange || didColumnsChange)) {
+       checkResetContainers(ctx, data, { didColumnsChange });
 diff --git a/react-native.mjs b/react-native.mjs
-index c2e0f3823f524e31e2105a5fbda76be78c926226..b5783069252aca94375ecc868a86eb2842d590da 100644
+index c2e0f3823f524e31e2105a5fbda76be78c926226..e813c2b70a6844cf79126078056e4345519be9da 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
-@@ -2377,6 +2377,10 @@ function advanceCurrentInitialScrollSession(ctx, options) {
+@@ -2377,6 +2377,12 @@ function advanceCurrentInitialScrollSession(ctx, options) {
  }
  
  // src/utils/checkAllSizesKnown.ts
 +function isItemSizeSettled(state, itemKey) {
-+  var _a3, _b;
-+  return state.sizesKnown.has(itemKey) || ((_b = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(state.containerItemKeys.get(itemKey))) == null ? void 0 : _b.itemKey) === itemKey;
++  var _a3;
++  if (state.sizesKnown.has(itemKey)) return true;
++  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(itemKey);
++  return invalid !== void 0 && invalid.containerId === state.containerItemKeys.get(itemKey);
 +}
  function checkAllSizesKnown(state, start, end) {
    if (start == null || end == null || start < 0 || end < start) {
      return false;
-@@ -2387,7 +2391,7 @@ function checkAllSizesKnown(state, start, end) {
+@@ -2387,7 +2393,7 @@ function checkAllSizesKnown(state, start, end) {
      if (index !== void 0 && index >= start && index <= end) {
        hasMountedIndex = true;
        const id = getId(state, index);
@@ -115,7 +153,7 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..b5783069252aca94375ecc868a86eb28
          return false;
        }
      }
-@@ -2910,7 +2914,7 @@ function evaluateBootstrapInitialScroll(ctx) {
+@@ -2910,7 +2916,7 @@ function evaluateBootstrapInitialScroll(ctx) {
    const areVisibleIndicesMeasured = visibleIndices.length > 0 && visibleIndices.every((index) => {
      var _a4;
      const id = (_a4 = state.idCache[index]) != null ? _a4 : getId(state, index);
@@ -124,54 +162,77 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..b5783069252aca94375ecc868a86eb28
    });
    const previousResolvedOffset = bootstrapInitialScroll.previousResolvedOffset;
    const previousVisibleIndices = bootstrapInitialScroll.visibleIndices;
-@@ -4732,6 +4736,46 @@ function updateItemSizes(ctx, measurement) {
+@@ -4382,6 +4388,13 @@ function calculateItemsInView(ctx, params = {}) {
+           pendingRemoval.push(i);
+         }
+       }
++      if (state.invalidSizes) {
++        for (const itemKey of state.invalidSizes.keys()) {
++          if (!keyExtractor || !indexByKey.has(itemKey)) {
++            clearInvalidItemSize(state, itemKey);
++          }
++        }
++      }
+     }
+     const scrollTargetPinnedRange = state.scrollTargetPinnedRange;
+     let scrollTargetPinnedStart = 0;
+@@ -4732,6 +4745,55 @@ function updateItemSizes(ctx, measurement) {
      updateItemSizesBatch(ctx, [measurement]);
    }
  }
 +var INVALID_SIZE_RETRY_DELAYS = [16, 32, 64];
-+function clearInvalidItemSize(state, containerId) {
++function clearInvalidItemSize(state, itemKey) {
 +  var _a3;
-+  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(containerId);
++  const invalid = (_a3 = state.invalidSizes) == null ? void 0 : _a3.get(itemKey);
 +  if (invalid) {
 +    clearTimeout(invalid.timeout);
 +    state.timeouts.delete(invalid.timeout);
-+    state.invalidSizes.delete(containerId);
++    state.invalidSizes.delete(itemKey);
 +  }
 +}
 +function handleInvalidItemSize(ctx, { containerId, itemKey }) {
-+  var _a3, _b;
++  var _a3, _b, _c;
 +  const state = ctx.state;
 +  const didMeasureUserScrollAnchorResetItem = !!((_a3 = state.userScrollAnchorReset) == null ? void 0 : _a3.keys.delete(itemKey));
 +  if (containerId === void 0) return { didMeasureUserScrollAnchorResetItem };
-+  let invalid = (_b = state.invalidSizes) == null ? void 0 : _b.get(containerId);
-+  const isFirst = (invalid == null ? void 0 : invalid.itemKey) !== itemKey;
++  let invalid = (_b = state.invalidSizes) == null ? void 0 : _b.get(itemKey);
++  const isFirst = (invalid == null ? void 0 : invalid.containerId) !== containerId;
 +  if (isFirst) {
-+    clearInvalidItemSize(state, containerId);
-+    invalid = { itemKey, retries: 0, timeout: void 0 };
++    const retries = (_c = invalid == null ? void 0 : invalid.retries) != null ? _c : 0;
++    clearInvalidItemSize(state, itemKey);
++    invalid = { containerId, retries, timeout: void 0 };
 +    state.invalidSizes || (state.invalidSizes = /* @__PURE__ */ new Map());
-+    state.invalidSizes.set(containerId, invalid);
++    state.invalidSizes.set(itemKey, invalid);
 +  }
 +  if (invalid.retries < INVALID_SIZE_RETRY_DELAYS.length && !state.timeouts.has(invalid.timeout)) {
 +    const timeout = setTimeout(() => {
 +      var _a4, _b2, _c;
 +      state.timeouts.delete(timeout);
-+      if (state.containerItemKeys.get(itemKey) !== containerId) {
-+        clearInvalidItemSize(state, containerId);
-+        return;
-+      }
++      if (state.containerItemKeys.get(itemKey) !== containerId) return;
++      invalid.retries++;
 +      (_c = (_b2 = (_a4 = ctx.viewRefs.get(containerId)) == null ? void 0 : _a4.current) == null ? void 0 : _b2.measure) == null ? void 0 : _c.call(_b2, (_x, _y, width, height) => {
 +        updateItemSizes(ctx, { containerId, itemKey, size: { height, width } });
 +      });
-+    }, INVALID_SIZE_RETRY_DELAYS[invalid.retries++]);
++    }, INVALID_SIZE_RETRY_DELAYS[invalid.retries]);
 +    invalid.timeout = timeout;
 +    state.timeouts.add(timeout);
 +  }
 +  return { didMeasureUserScrollAnchorResetItem, needsRecalculate: isFirst && !state.sizesKnown.has(itemKey) };
 +}
++function resetInvalidItemSizes(ctx) {
++  var _a3;
++  const state = ctx.state;
++  for (const [itemKey, { containerId }] of Array.from((_a3 = state.invalidSizes) != null ? _a3 : [])) {
++    clearInvalidItemSize(state, itemKey);
++    if (state.containerItemKeys.get(itemKey) === containerId) {
++      handleInvalidItemSize(ctx, { containerId, itemKey });
++    }
++  }
++}
  function updateItemSizesBatch(ctx, measurements) {
    var _a3;
    const state = ctx.state;
-@@ -4739,6 +4783,12 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4739,6 +4801,12 @@ function updateItemSizesBatch(ctx, measurements) {
    for (const measurement of measurements) {
      const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
      if (ownsMeasuredItem) {
@@ -180,7 +241,18 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..b5783069252aca94375ecc868a86eb28
 +        mergeItemSizeUpdateResult(result, handleInvalidItemSize(ctx, measurement));
 +        continue;
 +      }
-+      clearInvalidItemSize(state, measurement.containerId);
++      clearInvalidItemSize(state, measurement.itemKey);
        const index = state.indexByKey.get(measurement.itemKey);
        const itemData = index === void 0 ? void 0 : (_a3 = state.props.data) == null ? void 0 : _a3[index];
        const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+@@ -7410,6 +7478,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       isFirst,
+       props: { data }
+     } = state;
++    if (state.committedDataKey !== dataKey) {
++      resetInvalidItemSizes(ctx);
++      state.committedDataKey = dataKey;
++    }
+     const didAllocateContainers = data.length > 0 && doInitialAllocateContainers(ctx);
+     if (!didAllocateContainers && !isFirst && (didDataChange || didColumnsChange)) {
+       checkResetContainers(ctx, data, { didColumnsChange });

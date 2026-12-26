@@ -621,11 +621,14 @@ describe('task action dispatch authorization', () => {
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
 
-  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+  it.each(['before group replies', 'inline group reply slot', 'legacy plugin reply slot', 'current', 'revoked after restore'] as const)(
     'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
       const sid = 'target';
       const item = makeItem('queued-before-upgrade', 'Approved body', {
-        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        origin: {
+          kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body',
+          ...(version === 'legacy plugin reply slot' ? { pluginReply: { pluginId: 'plugin-a' } } : {}),
+        },
         taskActionRequiresAuthorization: true,
       });
       const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
@@ -666,7 +669,9 @@ describe('task action dispatch authorization', () => {
         } else {
           const textDigest = version === 'before group replies'
             ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
-            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+            : version === 'legacy plugin reply slot'
+              ? '21a0d093f1d7fd4500be820f4e50451dc5a5cacaea5435793e05802ba851a69f'
+              : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
           sqlite.prepare('INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, 1)').run(sid, JSON.stringify([
             item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
             { type: 'queue-user-paused', version: 1 },
@@ -1528,6 +1533,80 @@ describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task
       message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
     });
     expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('INPUT_ENQUEUE remote ACP companion input', () => {
+  const sid = 'companion-chat';
+  const canonical = {
+    clearedAt: null, agentKind: 'acp', source: 'bot', companion: { id: 'bot-1', role: 'canonical' },
+    orcaRole: null, orcaRemoteLead: null,
+  };
+  function companionInput() {
+    const item = makeItem('companion-input', 'Hello');
+    item.createOpts.agentKind = 'acp';
+    item.createOpts.providerId = 'acp-plugin:fixture:engine';
+    return item;
+  }
+
+  it('accepts a canonical conversation once and keeps its ACP route on a desktop retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow: async () => canonical });
+    const item = companionInput();
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    expect(accept).toHaveBeenCalledOnce();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: item.clientId, createOpts: item.createOpts }),
+    ]);
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { orcaRole: 'worker' },
+    { orcaRole: 'lead' },
+    { orcaRemoteLead: '{' },
+    { companion: null },
+    { companion: { id: 'bot-1', role: 'history' } },
+    { source: 'user' },
+    { agentKind: 'pi' },
+  ] as const)('rejects a session outside the canonical ACP case (%j)', async patch => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      getInputSessionRow: async () => ({ ...canonical, ...patch }),
+    });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing controller', 'scoped peer', 'Orca input'])('does not admit %s as ordinary companion input', async scenario => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: scenario === 'scoped peer' ? sharedTaskHostPeer('share', 'host') :
+        scenario === 'missing controller' ? '' : 'desktop',
+      getInputSessionRow: async () => canonical,
+    });
+    const item = companionInput();
+    if (scenario === 'Orca input') item.origin = makeOrcaBatchItem(item.clientId, item.text).origin;
+    await expect(enqueue({}, sid, item)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('rechecks the companion role under the send lock before enqueue', async () => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const getInputSessionRow = vi.fn().mockResolvedValueOnce(canonical).mockResolvedValueOnce(canonical)
+      .mockResolvedValue({ ...canonical, orcaRole: 'worker' });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(getInputSessionRow).toHaveBeenCalledTimes(3);
+    expect(accept).not.toHaveBeenCalled();
   });
 });
 
