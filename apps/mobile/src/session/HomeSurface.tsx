@@ -956,7 +956,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const runDisclosure = disclosure.run;
   const prepareListDisclosure = disclosure.prepare;
   const animateListChange = useCallback((apply: () => void) => runDisclosure(apply, { nested: true }), [runDisclosure]);
-  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice();
+  const replayNoticeVisible = active && screenFocused && homeAppActive;
+  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice(replayNoticeVisible);
   const scheduleIndexRef = useRef<ReadonlyMap<string, RemoteSessionScheduleInfo>>(new Map());
   const taskListModeRef = useRef<'tasks' | 'inbox'>('tasks');
   const unresponsiveDevicesRef = useRef<ReadonlySet<string>>(new Set());
@@ -5147,7 +5148,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     </WallpaperContext.Provider>
   );
   const homeListOverlays = (<>
-      {replayNotice && active && screenFocused && homeAppActive ? (
+      {replayNotice && replayNoticeVisible ? (
         <View pointerEvents="none" style={[styles.replayNotice, {
           bottom: insets.bottom + (newSessionInSystemBar || newSessionInHeader ? spacing.lg : LEGACY_HOME_LIST_BOTTOM_RESERVE),
         }]}>
