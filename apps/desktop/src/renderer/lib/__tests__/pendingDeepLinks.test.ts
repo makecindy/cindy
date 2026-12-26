@@ -42,3 +42,18 @@ it('leaves pending ask links for the main window when a secondary window starts 
   }
   expect(takePendingDeepLink()).toEqual({ type: 'ask', plugin: 'cindy-github', namespace: null });
 });
+
+it.each([
+  ['repeated prompt', ['prompt=hello', 'prompt=hello', 'prompt=hello'], [{ type: 'ask', prompt: 'hello' }]],
+  ['changed prompt', ['prompt=old', 'prompt=new'], [{ type: 'ask', prompt: 'new' }]],
+  ['repeated plugin', ['plugin=missing', 'plugin=missing', 'plugin=missing'], [{ type: 'ask', plugin: 'missing' }]],
+  ['changed plugin after prompt', ['prompt=hello', 'plugin=first', 'plugin=second'], [
+    { type: 'ask', prompt: 'hello' }, { type: 'ask', plugin: 'second' },
+  ]],
+  ['new prompt after plugin', ['prompt=old', 'plugin=first', 'prompt=new'], [{ type: 'ask', prompt: 'new' }]],
+] as const)('delivers only the effective startup ask links for %s', async (_, queries, expected) => {
+  for (const query of queries) handleIncomingDeepLink(`cindy://ask?${query}`, 'open-url');
+  const receive = vi.fn();
+  await drainPendingDeepLinks(async () => takePendingDeepLink(), receive);
+  expect(receive.mock.calls.map(([payload]) => payload)).toEqual(expected);
+});

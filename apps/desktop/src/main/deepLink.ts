@@ -298,7 +298,7 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
-const precedingAskLinks: DeepLinkAskPayload[] = [];
+let precedingAskPrompt: DeepLinkAskPayload | null = null;
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
@@ -508,9 +508,10 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   if (!windowReady || payload.type === 'provider-import' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'plugin' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' || payload.type === 'ask') {
     if (pendingDeepLink?.type === 'ask' && payload.type === 'ask') {
-      precedingAskLinks.push(pendingDeepLink);
+      if (payload.prompt) precedingAskPrompt = null;
+      else if (pendingDeepLink.prompt) precedingAskPrompt = pendingDeepLink;
     } else if (pendingDeepLink) {
-      precedingAskLinks.length = 0;
+      precedingAskPrompt = null;
       if (pendingDeepLink.type === 'provider-import') {
         cancelProviderImport(pendingDeepLink.importId);
       }
@@ -543,8 +544,11 @@ export function takePendingDeepLinkFromRenderer(
 export function takePendingDeepLink(): DeepLinkPayload | null {
   const invitation = pendingChatInvitations.shift();
   if (invitation) return invitation;
-  const ask = precedingAskLinks.shift();
-  if (ask) return ask;
+  if (precedingAskPrompt) {
+    const ask = precedingAskPrompt;
+    precedingAskPrompt = null;
+    return ask;
+  }
   if (!pendingDeepLink) return null;
   const payload = pendingDeepLink;
   const owner = pendingDeepLinkOwner;
