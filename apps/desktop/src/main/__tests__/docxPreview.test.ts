@@ -387,6 +387,46 @@ describe('readDocxPreview', () => {
     );
   });
 
+  async function previewBody(body: string) {
+    const zip = new JSZip();
+    zip.file('word/document.xml', `<w:document><w:body>${body}</w:body></w:document>`);
+    const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+    return parseDocxBufferInWorker(bytes, { fork: inProcessFork });
+  }
+
+  it.each(['br', 'cr', 'tab'])('bounds repeated w:%s entries', async (tag) => {
+    const controls = `<w:${tag}/>`.repeat(500_000);
+    const data = await previewBody(`<w:p><w:r><w:t>A</w:t>${controls}<w:t>B</w:t></w:r></w:p>`);
+    expect(data.truncated).toBe(true);
+    expect(data.blocks).toEqual([{ kind: 'paragraph', text: 'A' }]);
+  });
+
+  it('counts inline controls and cell paragraph separators toward the character limit', async () => {
+    const prefix = 'A'.repeat(499_994);
+    const data = await previewBody(
+      `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>${prefix}</w:t><w:tab/><w:t>B</w:t></w:r></w:p>` +
+        '<w:p><w:r><w:t>C</w:t><w:br/><w:t>DE</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+    );
+    expect(data.truncated).toBe(true);
+    expect(data.blocks).toEqual([{ kind: 'table', rows: [[`${prefix}\tB\nC\nD`]] }]);
+  });
+
+  it('rejects an unclosed paragraph inside a table cell', async () => {
+    const body = '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>X</w:t></w:r></w:tc></w:tr></w:tbl>';
+    expect(await codeOf(previewBody(body))).toBe('INVALID_PARAMS');
+  });
+
+  it.each(['<w:t>oops', '<w:tab ', '<w:br>', '<w:t>oops</w:r><w:r><w:t>next</w:t>'])(
+    'rejects malformed run content %s and still previews the next document',
+    async (content) => {
+      expect(await codeOf(previewBody(`<w:p><w:r>${content}</w:r></w:p>`))).toBe('INVALID_PARAMS');
+      expect(await previewBody('<w:p><w:r><w:t>OK</w:t></w:r></w:p>')).toEqual({
+        blocks: [{ kind: 'paragraph', text: 'OK' }],
+        truncated: false,
+      });
+    },
+  );
+
   it('truncates large document output at bounded block text limits', async () => {
     let seed = 0x12345678;
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';

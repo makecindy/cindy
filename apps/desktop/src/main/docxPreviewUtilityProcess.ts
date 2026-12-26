@@ -356,7 +356,7 @@ function iterateElements(
   while ((match = pattern.exec(xml))) {
     if (match.index < cursor) continue;
     const range = findElementRange(xml, match.index, tag);
-    if (!range) break;
+    if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
     const openTag = xml.slice(match.index, range.contentStart);
     const content = xml.slice(range.contentStart, range.contentEnd);
     cursor = range.end;
@@ -376,30 +376,32 @@ function stripIgnoredElements(xml: string): string {
 function extractRunText(xml: string, ctx: ParseContext): string {
   let text = '';
   const tokenPattern = /<w:(t|tab|br|cr)(?=[\s/>])/g;
+  const closingTag = /<\/w:(t|tab|br|cr)\s*>/y;
   let match: RegExpExecArray | null;
   while ((match = tokenPattern.exec(xml))) {
     const tagEnd = xml.indexOf('>', match.index);
-    if (tagEnd < 0) break;
+    if (tagEnd < 0 || xml.slice(match.index, tagEnd).includes('<', 1)) {
+      throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+    }
+    tokenPattern.lastIndex = tagEnd + 1;
     const tag = match[1];
-    const selfClosing = xml[tagEnd - 1] === '/';
-    if (tag !== 't') {
-      text += tag === 'tab' ? '\t' : '\n';
-      tokenPattern.lastIndex = tagEnd + 1;
+    let decoded = tag === 'tab' ? '\t' : '\n';
+    if (xml[tagEnd - 1] !== '/') {
+      const closeIndex = xml.indexOf('<', tagEnd + 1);
+      closingTag.lastIndex = closeIndex;
+      if (closeIndex < 0 || closingTag.exec(xml)?.[1] !== tag) {
+        throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
+      }
+      tokenPattern.lastIndex = closingTag.lastIndex;
+      if (tag === 't') decoded = decodeXmlEntities(xml.slice(tagEnd + 1, closeIndex));
+    } else if (tag === 't') {
       continue;
     }
-    if (selfClosing) {
-      tokenPattern.lastIndex = tagEnd + 1;
-      continue;
-    }
-    const closeIndex = xml.indexOf('</w:t>', tagEnd + 1);
-    if (closeIndex < 0) break;
-    tokenPattern.lastIndex = closeIndex + '</w:t>'.length;
     ctx.textEntries += 1;
     if (ctx.textEntries > MAX_DOCX_TEXT_ENTRIES) {
       ctx.truncated = true;
       break;
     }
-    const decoded = decodeXmlEntities(xml.slice(tagEnd + 1, closeIndex));
     const remaining = MAX_DOCX_TEXT_LENGTH - ctx.textLength;
     if (decoded.length > remaining) {
       text += decoded.slice(0, Math.max(0, remaining));
@@ -490,8 +492,12 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
   const parts: string[] = [];
   iterateElements(cellXml, 'p', (_openTag, content) => {
     if (ctx.truncated) return false;
+    // Reserve the newline inserted by join only between nonempty paragraphs.
+    const separator = parts.length > 0 ? 1 : 0;
+    ctx.textLength += separator;
     const text = extractParagraphText(content, ctx);
     if (text) parts.push(text);
+    else ctx.textLength -= separator;
     return undefined;
   });
   return parts.join('\n');
