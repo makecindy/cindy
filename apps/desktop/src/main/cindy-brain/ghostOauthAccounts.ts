@@ -1704,7 +1704,6 @@ export class GhostOauthAccountManager {
     decl: GhostOauthDecl,
   ): boolean {
     if (!row.reused) return row.status === 'connected';
-    // 来源暂时读不出时保留用户选择，不能据此判定复用账号已失效。
     let unreadable = false;
     const source = this.resolveReusableAccount(instanceKey, secretKey, decl, row.reused, (instance, key) => {
       try {
