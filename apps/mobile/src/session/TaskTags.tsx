@@ -983,6 +983,7 @@ export function TaskTagsPanel({
     <View
       style={{
         width: '100%',
+        flexShrink: expanded ? 1 : 0,
         paddingVertical: spacing.sm,
         borderTopWidth: 1,
         borderBottomWidth: 1,
@@ -1122,7 +1123,7 @@ export function TaskTagsPanel({
           </Pressable>
         </ScrollView>
       ) : (
-        <View ref={viewportRef} collapsable={false}>
+        <View ref={viewportRef} collapsable={false} style={{ flexShrink: 1, minHeight: 44 }}>
           <ScrollView
             ref={listRef}
             nestedScrollEnabled
