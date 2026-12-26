@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { claudeCompanyTokens } from '../companyTokenFacts';
+import { projectUsage } from '../companyTokenQueue';
 
 import {
   __resetActiveLedgerCurrencyForTesting,
   setActiveLedgerCurrency,
 } from '../ledgerCurrency';
 import type { ModelUsageDeltaEntry } from '../modelUsageDelta';
-import { resolveClaudeTurnCostSinks } from '../turnCostCalculator';
+import { buildClaudeTurnUsageDetails, hasNonStandardObservedSegment, resolveClaudeTurnCostSinks } from '../turnCostCalculator';
 import type {
   ModelPriceQuote,
   ModelPricingCatalog,
@@ -114,5 +116,485 @@ describe('turn cost routing regression', () => {
     } finally {
       __resetActiveLedgerCurrencyForTesting();
     }
+  });
+  it('deduplicates a complete auto request when SDK and proxy use different model keys', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 367_849,
+        outputTokensDelta: 5_303,
+        cacheReadTokensDelta: 611_840,
+      })],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 367_849,
+        outputTokens: 5_303,
+        cacheReadTokens: 611_840,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: {
+        inputTokens: 367_849,
+        outputTokens: 5_303,
+        cacheReadTokens: 611_840,
+        cacheCreateTokens: 0,
+      },
+    });
+  });
+
+
+
+  it('reports the observed company model once while keeping Auto display attribution', () => {
+    const { perModel } = resolveClaudeTurnCostSinks(
+      [delta({ model: 'auto', inputTokensDelta: 100, outputTokensDelta: 20 })], null,
+      { providerId: 'custom-provider', billingRoute: 'provider-api', accessKind: 'api', region: 'global', selectedModel: 'auto' },
+      [{
+        id: 'claude:1:__main__', model: 'gpt-5', inputTokens: 100, outputTokens: 20,
+        cacheReadTokens: 0, cacheCreateTokens: 0, complete: true,
+      }], true,
+    );
+    expect(perModel.map(row => row.model)).toEqual(['auto']);
+    const samples = claudeCompanyTokens(perModel);
+    const day = '2026-12-23';
+    expect(samples.map(row => projectUsage(new Set(['gpt-5']), day, row.model, row))).toEqual([
+      { model: 'gpt-5', day, input: 100, output: 20, cacheRead: 0, cacheWrite: 0 },
+    ]);
+    expect(projectUsage(new Set(), day, samples[0]!.model, samples[0]!)).toBeNull();
+    expect(claudeCompanyTokens([{ ...perModel[0]!, source: 'gateway' }])).toEqual([]);
+  });
+
+  it('keeps observed concrete-model pricing when aliasing auto usage', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 1_000_000,
+      })],
+      pricing(quote('group/auto-deepseek-v4-1-flash', 2, 5)),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'gateway',
+      money: { amount: 2, kind: 'actual-cost' },
+    });
+  });
+
+  it('keeps observed SDK cost when auto and concrete model deltas overlap', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 3 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'sdk',
+      money: { amount: 3, kind: 'actual-cost' },
+    });
+    expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+  });
+  it('keeps the observed model for gateway discount restoration', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 1_000_000,
+      })],
+      pricing({
+        ...quote('group/auto-deepseek-v4-1-flash', 2, 5),
+        costDiscount: 0.2,
+      }),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+    const details = buildClaudeTurnUsageDetails(
+      undefined,
+      [delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 })],
+      'fallback',
+      result.perModel,
+    );
+
+    expect(result.perModel[0]?.money?.amount).toBeCloseTo(1.6, 8);
+    expect(details?.perModelCost).toMatchObject([
+      { model: 'group/auto-deepseek-v4-1-flash', money: { amount: 1.6 } },
+    ]);
+    expect(details?.perModelTokens).toMatchObject([
+      { model: 'group/auto-deepseek-v4-1-flash', inputTokens: 1_000_000 },
+    ]);
+  });
+
+  it('matches non-standard segments through the observed pricing model after auto aliasing', () => {
+    expect(hasNonStandardObservedSegment(
+      [{
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        priceVariant: 'priority',
+      }],
+      ['auto/deepseek-v4.1-flash', 'group/auto-deepseek-v4-1-flash'],
+    )).toBe(true);
+  });
+it('keeps opaque observed auto aliases out of SDK cost fallback', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 3 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+        opaqueModelIds: ['group/auto-deepseek-v4-1-flash'],
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      source: 'reference',
+      money: null,
+    });
+    expect(result.turnMoney).toBeNull();
+  });
+  it('adds independent Auto and concrete-model SDK costs when observed segments cover both requests', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: 1 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 2_000_000, costUsdDelta: 2 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 3_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: { inputTokens: 3_000_000 },
+      money: { amount: 3, kind: 'actual-cost' },
+      source: 'sdk',
+    });
+  });
+  it.each([
+    { autoCost: 1, concreteCost: 2, outputTokensDelta: 0, unpriced: false },
+    { autoCost: 1, concreteCost: 2, outputTokensDelta: 100_000, unpriced: false },
+    { autoCost: 0, concreteCost: 2, outputTokensDelta: 100_000, unpriced: true },
+    { autoCost: 1, concreteCost: 0, outputTokensDelta: 100_000, unpriced: true },
+    { autoCost: 0, concreteCost: 2, outputTokensDelta: 0, unpriced: true },
+  ])('tracks SDK coverage for Auto and concrete backfills %#', ({ autoCost, concreteCost, outputTokensDelta, unpriced }) => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_000_000, costUsdDelta: autoCost }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', outputTokensDelta, costUsdDelta: concreteCost }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(outputTokensDelta ? 2 : 1);
+    if (outputTokensDelta) {
+      expect(result.perModel[1]).toMatchObject({ deltas: { inputTokens: 0, outputTokens: outputTokensDelta } });
+    }
+    expect(result.perModel[0]).toMatchObject({
+      model: 'auto/deepseek-v4.1-flash',
+      deltas: { inputTokens: 1_000_000, outputTokens: 0 },
+      money: { amount: autoCost + concreteCost, kind: 'actual-cost' },
+      source: 'sdk',
+    });
+    expect(result.perModel.some(item => item.unpriced)).toBe(unpriced);
+    const details = buildClaudeTurnUsageDetails(
+      { input_tokens: 1_000_000, output_tokens: outputTokensDelta }, undefined, 'auto', result.perModel,
+    );
+    expect(details?.totalTokens).toBe(1_000_000 + outputTokensDelta);
+    expect(Boolean(details?.hasUnpricedUsage)).toBe(unpriced);
+  });
+
+  it('does not mark a residual unpriced when SDK cost covers the cumulative target', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+      ],
+      null,
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        accessKind: 'api',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(false);
+    expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+  });
+  it('keeps a gateway-priced residual unpriced when SDK cost is not the monetary source', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+      ],
+      pricing(quote('auto/deepseek-v4.1-flash', 2, 0)),
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+  });
+  it.each([
+    { inputTokens: 1_000_000, source: 'reference', unpriced: true },
+    { inputTokens: 0, source: 'sdk', unpriced: false },
+  ] as const)('uses the settled $source row for Auto coverage with $inputTokens observed input tokens', ({ inputTokens, source, unpriced }) => {
+    const providerQuote: ModelPriceQuote = {
+      ...quote('gpt-5.5', 2, 0),
+      providerId: 'custom-provider',
+      source: 'provider-reference',
+      ...(inputTokens ? { inputTokenPriceBands: [{ minInputTokens: 0, maxInputTokens: 1_000_001 }] } : {}),
+    };
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+        delta({ model: 'gpt-5.5', inputTokensDelta: 1_500_000, costUsdDelta: 3 }),
+      ],
+      { 'custom-provider': { 'gpt-5.5': providerQuote } },
+      {
+        providerId: 'custom-provider',
+        billingRoute: 'provider-api',
+        region: 'global',
+        selectedModel: 'auto',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'gpt-5.5',
+        inputTokens,
+        ...(inputTokens === 0 ? { costUsd: 3 } : {}),
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+
+    expect(result.perModel[0]).toMatchObject({ source, deltas: { inputTokens } });
+    if (source === 'sdk') expect(result.turnMoney).toMatchObject({ amount: 3, currency: 'USD' });
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(unpriced);
+  });
+  it('marks a positive residual as unpriced after duplicate Auto snapshots are merged', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [
+        delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000 }),
+        delta({ model: 'group/auto-deepseek-v4-1-flash', inputTokensDelta: 1_500_000 }),
+      ],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [{
+        id: 'claude:1:__main__',
+        model: 'group/auto-deepseek-v4-1-flash',
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreateTokens: 0,
+        complete: true,
+      }],
+      true,
+    );
+    const details = buildClaudeTurnUsageDetails(
+      undefined,
+      [delta({ model: 'auto/deepseek-v4.1-flash', inputTokensDelta: 1_500_000 })],
+      'fallback',
+      result.perModel,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      result.perModel.some(item => item.unpriced === true),
+    );
+
+    expect(result.perModel.some(item => item.unpriced === true)).toBe(true);
+    expect(details?.hasUnpricedUsage).toBe(true);
+  });
+  it('deduplicates aggregate auto usage across independent main requests', () => {
+    const result = resolveClaudeTurnCostSinks(
+      [delta({
+        model: 'auto/deepseek-v4.1-flash',
+        inputTokensDelta: 200,
+        outputTokensDelta: 20,
+      })],
+      null,
+      {
+        providerId: 'xd',
+        billingRoute: 'xd-gateway',
+        region: 'global',
+        selectedModel: 'auto/deepseek-v4.1-flash',
+      },
+      [
+        {
+          id: 'claude:1:__main__',
+          model: 'group/auto-deepseek-v4-1-flash',
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          complete: true,
+        },
+        {
+          id: 'claude:2:__main__',
+          model: 'group/auto-deepseek-v4-1-flash',
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheCreateTokens: 0,
+          complete: true,
+        },
+      ],
+      true,
+    );
+
+    expect(result.perModel).toHaveLength(1);
+    expect(result.perModel[0]?.deltas).toEqual({
+      inputTokens: 200,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      cacheCreateTokens: 0,
+    });
   });
 });

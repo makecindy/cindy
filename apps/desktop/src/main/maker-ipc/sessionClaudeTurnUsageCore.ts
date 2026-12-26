@@ -1,4 +1,4 @@
-import { companyModelTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
+import { claudeCompanyTokens, takeCompanyTurn } from '../usage/companyTokenFacts.js';
 import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -35,6 +35,7 @@ import {
   computePriceQuoteTurnMoney,
   normalizeTurnUsageSegments,
   normalizeModelIdForPricing,
+  hasNonStandardObservedSegment,
   resolveClaudeTurnCostSinks,
   sumTurnUsageSegments,
   type BillingRoute,
@@ -346,7 +347,7 @@ export function recordSessionClaudeTurnUsage(
             (explicitProviderBillingRoute === 'provider-api' && turnContext.isUserProviderRoute) ||
             explicitProviderBillingRoute === 'subscription') ? takeCompanyTurn(turnContext) : undefined;
         if (companyUsage && (billingRoute === 'subscription' || billingRoute === 'provider-api')) {
-          companyUsage(perModel.filter(m => m.source !== 'gateway').map(m => companyModelTokens(m.model, m.deltas)));
+          companyUsage(claudeCompanyTokens(perModel));
         }
         for (const m of perModel) {
           const isSubscriptionValueRow = m.source === 'subscription';
@@ -355,15 +356,15 @@ export function recordSessionClaudeTurnUsage(
                 ? getCodexProviderSubscriptionValuePrice(sessionProviderForBilling, m.model, pricing, undefined, undefined, 'claude-code')
                 : undefined) ?? getSubscriptionValuePriceFor('claude-code', m.model, pricing))
             : undefined;
-          const hasNonStandardObservedSegment = claudeUsageSegments?.some(segment =>
-            normalizeModelIdForPricing(segment.model) === m.model &&
-            (segment.ambiguousPriceVariant || (segment.priceVariant && segment.priceVariant !== 'standard') || Boolean(segment.cacheCreate1hTokens)),
-          ) === true;
+          const hasNonStandardObservedSegmentForTurn = hasNonStandardObservedSegment(
+            claudeUsageSegments,
+            [m.model, m.pricingModel],
+          );
           const subscriptionEstimate =
             isSubscriptionValueRow
               ? m.segments && m.segments.length > 0
                 ? computePriceQuoteTurnMoney(m.deltas, subscriptionQuote, m.segments)
-                : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegment
+                : (m.segments === undefined || claudeUsageSegmentsComplete) && !hasNonStandardObservedSegmentForTurn
                   ? computePriceQuoteTurnMoney(
                       wholeTurnStaysBelowFirstBand(m.deltas, subscriptionQuote)
                         ? m.deltas
@@ -377,7 +378,7 @@ export function recordSessionClaudeTurnUsage(
           }
           if (
             !m.money &&
-            hasNonStandardObservedSegment &&
+            hasNonStandardObservedSegmentForTurn &&
             m.deltas.inputTokens + m.deltas.outputTokens + m.deltas.cacheReadTokens + m.deltas.cacheCreateTokens > 0
           ) {
             hasUnpricedNonStandardUsage = true;

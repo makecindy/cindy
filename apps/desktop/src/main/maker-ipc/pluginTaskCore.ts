@@ -371,12 +371,23 @@ function referenceMoneyForTurnTokenEntries(
   return { rows, unpriced };
 }
 
+function isAutoAttribution(value: unknown): boolean {
+  const model = trimmedNonEmpty(value);
+  return model === 'auto' || model?.startsWith('auto/') === true;
+}
+
 function fallbackReferenceMoneyForTurnDetails(
   details: Record<string, unknown>,
   registry: ModelRegistry | null | undefined,
   at: Date,
   sessionMaxRequestInputTokens?: number,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
+  if (
+    details.hasUnpricedUsage === true &&
+    (isAutoAttribution(details.model) || (Array.isArray(details.models) && details.models.some(isAutoAttribution)))
+  ) {
+    return { rows: [], unpriced: true };
+  }
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
     entries,

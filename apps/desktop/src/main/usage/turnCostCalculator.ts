@@ -27,7 +27,7 @@ import {
 } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { isSubscriptionDirectRoute, isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
-import type { ModelUsageDeltaEntry } from './modelUsageDelta.js';
+import { modelUsageTokenCount, type ModelUsageDeltaEntry } from './modelUsageDelta.js';
 
 export interface TurnTokenDeltas {
   inputTokens: number;
@@ -160,6 +160,99 @@ function isClaudeSubagentSegmentId(segmentId: string | undefined): boolean {
   );
 }
 
+type AutoUsageModelAlias = {
+  from: string;
+  to: string;
+  delta: ModelUsageDeltaEntry;
+  sdkComplete: boolean;
+};
+
+function usageDeltaTokens(delta: ModelUsageDeltaEntry): TurnTokenDeltas {
+  return {
+    inputTokens: delta.inputTokensDelta,
+    outputTokens: delta.outputTokensDelta,
+    cacheReadTokens: delta.cacheReadTokensDelta,
+    cacheCreateTokens: delta.cacheCreateTokensDelta,
+  };
+}
+
+function addUsageTokenDeltas(left: TurnTokenDeltas, right: TurnTokenDeltas): TurnTokenDeltas {
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    cacheReadTokens: left.cacheReadTokens + right.cacheReadTokens,
+    cacheCreateTokens: left.cacheCreateTokens + right.cacheCreateTokens,
+  };
+}
+
+function usageTokenDeltasEqual(left: TurnTokenDeltas, right: TurnTokenDeltas): boolean {
+  return left.inputTokens === right.inputTokens &&
+    left.outputTokens === right.outputTokens &&
+    left.cacheReadTokens === right.cacheReadTokens &&
+    left.cacheCreateTokens === right.cacheCreateTokens;
+}
+
+function usageTokenDeltasAtLeast(left: TurnTokenDeltas, right: TurnTokenDeltas): boolean {
+  return left.inputTokens >= right.inputTokens &&
+    left.outputTokens >= right.outputTokens &&
+    left.cacheReadTokens >= right.cacheReadTokens &&
+    left.cacheCreateTokens >= right.cacheCreateTokens;
+}
+
+function autoUsageModelAlias(
+  modelDeltas: readonly ModelUsageDeltaEntry[],
+  usageSegments: readonly TurnUsageSegment[],
+  selectedModel: string | undefined,
+  usageSegmentsComplete: boolean,
+): AutoUsageModelAlias | undefined {
+  if (
+    !usageSegmentsComplete ||
+    !selectedModel ||
+    (selectedModel !== 'auto' && !selectedModel.startsWith('auto/'))
+  ) return undefined;
+  const observedModels = new Set(usageSegments.map(segment => normalizeModelIdForPricing(segment.model)));
+  if (observedModels.size !== 1 || observedModels.has(selectedModel) || observedModels.has('unknown')) return undefined;
+  if (usageSegments.some(segment => isClaudeSubagentSegmentId(segment.id))) return undefined;
+  const observedModel = [...observedModels][0]!;
+  const selectedDelta = modelDeltas.find(
+    delta => normalizeModelIdForPricing(delta.model) === selectedModel,
+  );
+  const observedDelta = modelDeltas.find(
+    delta => normalizeModelIdForPricing(delta.model) === observedModel,
+  );
+  if (!selectedDelta) return undefined;
+  const observedTokens = sumTurnUsageSegments(usageSegments);
+  const selectedTokens = usageDeltaTokens(selectedDelta);
+  const alias = { from: observedModel, to: selectedModel };
+  const matchesSelected = usageTokenDeltasEqual(observedTokens, selectedTokens);
+  if (!observedDelta) {
+    return matchesSelected ? { ...alias, delta: selectedDelta, sdkComplete: selectedDelta.costUsdDelta > 0 } : undefined;
+  }
+  const concreteTokens = usageDeltaTokens(observedDelta);
+  const total = addUsageTokenDeltas(selectedTokens, concreteTokens);
+  const matchesTotal = usageTokenDeltasEqual(observedTokens, total);
+  const duplicate = !matchesTotal && usageTokenDeltasEqual(selectedTokens, concreteTokens) &&
+    usageTokenDeltasAtLeast(selectedTokens, observedTokens);
+  if (!matchesTotal && !duplicate && !matchesSelected) return undefined;
+  const tokens = duplicate ? selectedTokens : total;
+  const costUsdDelta = duplicate
+    ? Math.max(selectedDelta.costUsdDelta, observedDelta.costUsdDelta)
+    : selectedDelta.costUsdDelta + observedDelta.costUsdDelta;
+  return {
+    ...alias,
+    sdkComplete: duplicate ? costUsdDelta > 0 : [selectedDelta, observedDelta].every(
+      delta => modelUsageTokenCount(delta) === 0 || delta.costUsdDelta > 0,
+    ),
+    delta: {
+      ...selectedDelta,
+      costUsdDelta,
+      inputTokensDelta: tokens.inputTokens,
+      outputTokensDelta: tokens.outputTokens,
+      cacheReadTokensDelta: tokens.cacheReadTokens,
+      cacheCreateTokensDelta: tokens.cacheCreateTokens,
+    },
+  };
+}
 function defaultWireProtocolForAgent(agent: AgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return 'openai-chat';
@@ -319,6 +412,23 @@ export interface TurnCostResolution {
   model: string;
   money: RegionalMoney | null;
   source: TurnCostSource;
+}
+
+export function hasNonStandardObservedSegment(
+  segments: readonly TurnUsageSegment[] | undefined,
+  models: readonly (string | undefined)[],
+): boolean {
+  const normalizedModels = new Set(
+    models
+      .filter((model): model is string => Boolean(model))
+      .map(normalizeModelIdForPricing),
+  );
+  return segments?.some(segment =>
+    normalizedModels.has(normalizeModelIdForPricing(segment.model)) &&
+    (segment.ambiguousPriceVariant ||
+      (segment.priceVariant && segment.priceVariant !== 'standard') ||
+      Boolean(segment.cacheCreate1hTokens)),
+  ) === true;
 }
 
 export function normalizeModelIdForPricing(model: string | null | undefined): string {
@@ -488,10 +598,12 @@ export function resolveTurnCost(args: {
   sdkCostDelta?: number;
   pricing: ModelPricingCatalog | null | undefined;
   context: TurnPricingContext;
+  pricingModel?: string;
   segments?: readonly TurnUsageSegment[];
 }): TurnCostResolution {
-  const { rawModel, agent = 'claude-code', tokens, sdkCostDelta, pricing, context, segments } = args;
+  const { rawModel, agent = 'claude-code', tokens, sdkCostDelta, pricing, context, segments, pricingModel: rawPricingModel } = args;
   const model = normalizeModelIdForPricing(rawModel);
+  const pricingModel = normalizeModelIdForPricing(rawPricingModel ?? rawModel);
 
   if (
     context.billingRoute === 'subscription' ||
@@ -501,7 +613,7 @@ export function resolveTurnCost(args: {
   }
 
   if (context.billingRoute === 'xd-gateway') {
-    const quote = getModelPriceQuote(pricing, 'xd', model);
+    const quote = getModelPriceQuote(pricing, 'xd', pricingModel);
     if (!quote) {
       return { model, money: null, source: 'sdk-fallback' };
     }
@@ -521,8 +633,8 @@ export function resolveTurnCost(args: {
     candidate !== undefined &&
     context.opaqueModelIds?.some((id) => normalizeModelIdForPricing(id) === candidate) === true;
   const isSelectedOpaque = context.opaqueModelId === true || isOpaqueId(selectedModel);
-  const isOpaqueModel = isSelectedOpaque || isOpaqueId(model);
-  const providerQuoteModel = isSelectedOpaque && selectedModel ? selectedModel : model;
+  const isOpaqueModel = isSelectedOpaque || isOpaqueId(model) || isOpaqueId(pricingModel);
+  const providerQuoteModel = isSelectedOpaque && selectedModel ? selectedModel : pricingModel;
   const providerQuote =
     context.billingRoute === 'provider-api'
       ? getModelPriceQuote(pricing, context.providerId, providerQuoteModel, agent)
@@ -581,6 +693,8 @@ export function resolveTurnCost(args: {
 
 export interface ResolvedModelCost {
   model: string;
+  pricingModel?: string;
+  unpriced?: boolean;
   money: RegionalMoney | null;
   source: TurnCostSource;
   deltas: TurnTokenDeltas;
@@ -652,7 +766,11 @@ export function resolveClaudeTurnCostSinks(
   type ScopedDelta = ModelUsageDeltaEntry & {
     segments?: TurnUsageSegment[];
     isMainRequest: boolean;
+    pricingModel?: string;
   };
+  const autoModelAlias = usageSegments === undefined
+    ? undefined
+    : autoUsageModelAlias(modelDeltas, usageSegments, selectedModel, usageSegmentsComplete);
   const effectiveDeltas: ScopedDelta[] =
     usageSegments === undefined
       ? (() => {
@@ -675,7 +793,8 @@ export function resolveClaudeTurnCostSinks(
           let hasExplicitClaudeMain = false;
           let hasExplicitClaudeSubagent = false;
           for (const segment of usageSegments) {
-            const model = normalizeModelIdForPricing(segment.model);
+            const rawModel = normalizeModelIdForPricing(segment.model);
+            const model = autoModelAlias?.from === rawModel ? autoModelAlias.to : rawModel;
             const group = observedByModel.get(model) ?? {
               main: { all: [], priceable: [] },
               subagent: { all: [], priceable: [] },
@@ -694,8 +813,12 @@ export function resolveClaudeTurnCostSinks(
             observedByModel.set(model, group);
           }
           const cumulativeByModel = new Map(
-            modelDeltas.map((delta) => [normalizeModelIdForPricing(delta.model), delta]),
+            modelDeltas.map(delta => [normalizeModelIdForPricing(delta.model), delta]),
           );
+          if (autoModelAlias) {
+            cumulativeByModel.delete(autoModelAlias.from);
+            cumulativeByModel.set(autoModelAlias.to, autoModelAlias.delta);
+          }
           const models = new Set([...observedByModel.keys(), ...cumulativeByModel.keys()]);
           const hasSelectedModelInTurn = selectedModel !== undefined && models.has(selectedModel);
           const values: ScopedDelta[] = [];
@@ -705,6 +828,7 @@ export function resolveClaudeTurnCostSinks(
             priceableSegments: TurnUsageSegment[],
             initialCost: number,
             isMainRequest: boolean,
+            pricingModel?: string,
           ) => {
             const priceableTotals = sumTurnUsageSegments(priceableSegments);
             let remainingCost = initialCost;
@@ -718,6 +842,7 @@ export function resolveClaudeTurnCostSinks(
                 cacheCreateTokensDelta: priceableTotals.cacheCreateTokens,
                 segments: priceableSegments,
                 isMainRequest,
+                ...(pricingModel ? { pricingModel } : {}),
               });
               remainingCost = 0;
             }
@@ -746,6 +871,7 @@ export function resolveClaudeTurnCostSinks(
                 ...residual,
                 segments: [],
                 isMainRequest,
+                ...(pricingModel ? { pricingModel } : {}),
               });
             }
           };
@@ -832,12 +958,14 @@ export function resolveClaudeTurnCostSinks(
                       : hasSelectedModelInTurn
                         ? model === selectedModel
                         : models.size <= 1;
+            const pricingModel = autoModelAlias?.to === model ? autoModelAlias.from : undefined;
             pushBucket(
               model,
               target,
               priceableSegments,
               cumulative?.costUsdDelta ?? 0,
               isMainRequest,
+              pricingModel,
             );
           }
           return values;
@@ -856,12 +984,14 @@ export function resolveClaudeTurnCostSinks(
       rawModel: delta.model,
       tokens,
       sdkCostDelta: delta.costUsdDelta,
+      pricingModel: delta.pricingModel,
       pricing,
       context: delta.isMainRequest ? context : subagentContext,
       segments: delta.segments,
     });
     perModel.push({
       model: resolved.model,
+      ...(delta.pricingModel ? { pricingModel: delta.pricingModel } : {}),
       money: resolved.money,
       source: resolved.source,
       deltas: tokens,
@@ -870,6 +1000,13 @@ export function resolveClaudeTurnCostSinks(
     if (resolved.money && resolved.money.amount > 0) {
       (resolved.money.kind === 'actual-cost' ? actualMoney : estimatedMoney).push(resolved.money);
     }
+  }
+  if (autoModelAlias) {
+    const aliasRows = perModel.filter(item => item.pricingModel === autoModelAlias.from);
+    const residual = aliasRows.find(item => item.segments?.length === 0);
+    const sdkRow = aliasRows.find(item => item.source === 'sdk');
+    if (sdkRow && !autoModelAlias.sdkComplete) (residual ?? sdkRow).unpriced = true;
+    if (!sdkRow && residual) residual.unpriced = true;
   }
   const actualByCurrency = sumMoneyByCurrency(actualMoney);
   return {
@@ -945,7 +1082,7 @@ export function buildClaudeTurnUsageDetails(
   const uniqueModels = hasModelUsageDeltas ? [...new Set(deltas!.map((delta) => delta.model))] : undefined;
   const perModelCost = perModel
     ?.filter(item => item.money && item.money.amount > 0)
-    .map(item => ({ model: item.model, money: item.money!, ...claudeModelBilling(item, billing) }));
+    .map(item => ({ model: item.pricingModel ?? item.model, money: item.money!, ...claudeModelBilling(item, billing) }));
   return buildTurnUsageDetails({
     ...billing,
     inputTokens: hasModelUsageDeltas
@@ -962,9 +1099,10 @@ export function buildClaudeTurnUsageDetails(
       : usage?.cache_creation_input_tokens,
     model: uniqueModels?.length === 1 ? uniqueModels[0] : hasModelUsageDeltas ? undefined : fallbackModel,
     models: uniqueModels,
-    perModelTokens: perModel?.map(item => ({ model: item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
+    perModelTokens: perModel?.map(item => ({ model: item.pricingModel ?? item.model, ...item.deltas, ...claudeModelBilling(item, billing) })),
     perModelCost: perModelCost && perModelCost.length > 0 ? perModelCost : undefined,
-    ...(hasUnpricedUsage ? { hasUnpricedUsage: true } : {}),
+    ...(hasUnpricedUsage || perModel?.some(item => item.unpriced && (!item.money || item.source === 'sdk'))
+      ? { hasUnpricedUsage: true } : {}),
     durationMs,
     turnDurationMs,
     trace,
