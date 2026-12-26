@@ -466,6 +466,18 @@ export function createHostGithubService(deps: GithubHostDeps) {
       return result.status === 'missing' && !gh.ok && ['gh-timeout', 'gh-exec-failed'].includes(gh.reason)
         ? { status: 'network' as const, source: 'gh-cli' as const } : result;
     },
+    async readLocalToken(ctx: Context): Promise<string | null> {
+      const op = admit(ctx);
+      const gh = await op.readGh();
+      op.check();
+      if (gh.ok && gh.token) return gh.token;
+      const appToken = await op.readApp(undefined, !deps.held()).catch(() => null);
+      op.check();
+      if (appToken) return appToken;
+      const fallback = await op.readFallback().catch(() => null);
+      op.check();
+      return fallback;
+    },
     starCheck: (ctx: Context) => star(ctx, false),
     starAdd: (ctx: Context) => star(ctx, true),
     appStatus: (ctx: Context) => admit(ctx).status(),

@@ -164,7 +164,9 @@ const unsupported = (entry: HostIpcEntry) => createIpcError(
 );
 
 const PLUGIN_APPROVAL_PATHS = new Set([
+  hostIpcPath('ghosts:github-release'),
   hostIpcPath('ghosts:install'),
+  hostIpcPath('ghosts:install-github-release'),
   hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
@@ -1437,6 +1439,7 @@ export function registerHostIpcProxies(input: {
   readonly trackCaptureDocument?: (track: (event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => CallerDocument) => void;
   readonly isFocusedSender?: (event: IpcMainInvokeEvent) => boolean;
   readonly aliases?: readonly HostIpcChannelAlias[];
+  readonly openGithubSignIn?: () => boolean;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -1563,6 +1566,9 @@ export function registerHostIpcProxies(input: {
       admit(event);
       if (entry.channel === 'maker:schedule:feishu-delivery' && (args[1] !== undefined || args.length > 2)) {
         throw createIpcError('INVALID_PARAMS', 'Delivery confirmation is unavailable in Host client mode');
+      }
+      if ((entry.channel === 'ghosts:install-github-release' || entry.channel === 'ghosts:github-release') && args[0] === 'sign-in') {
+        return input.openGithubSignIn ? input.openGithubSignIn() : false;
       }
       const current = currentDocument(event.sender);
       input.proxy.captureWindow?.(event, current, entry.channel === 'setup-migration:first-run-guide');

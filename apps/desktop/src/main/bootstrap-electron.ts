@@ -613,6 +613,7 @@ import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPlug
 import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { openGithubSignIn } from './git-context/githubSetupIpc.js';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { createHostSetupSkillPorts } from './setup-migration/setupHostSkillPortsCore';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -2083,7 +2084,10 @@ function installHostClientMode(): boolean {
       const doc = capturePickerDocument?.(sender);
       return doc && !doc.signal.aborted ? doc.id : null;
     },
-    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
+      else win.webContents.send(channel, payload);
+    },
     watchWindow: (win, onCancel) => {
       win.once('closed', onCancel);
       onWebContentsEvent(win.webContents, 'did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
@@ -2455,6 +2459,7 @@ function installHostClientMode(): boolean {
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
+    openGithubSignIn,
     nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
