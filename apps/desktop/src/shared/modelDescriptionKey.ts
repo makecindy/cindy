@@ -1,4 +1,4 @@
-import { classifyModel } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, classifyModel } from '@cindy/model-providers';
 import { stripFlattenedVendor } from '@cindy/model-providers/model-identity';
 
 const families: ReadonlyArray<readonly [RegExp, string]> = [
@@ -64,6 +64,12 @@ const categoryKeys: Readonly<Record<string, string>> = {
   realtime: 'realtime', embedding: 'embedding', compression: 'compression',
 };
 
+const xdRouteIds = new Set(
+  BUNDLED_CATALOG.modelRegistry?.models
+    .filter(({ id }) => id.startsWith('xd/'))
+    .flatMap(({ routes }) => routes.map(({ modelId }) => modelId.toLowerCase())),
+);
+
 function familyDescriptionKey(id: string): string | undefined {
   return families.find(([pattern]) => pattern.test(id))?.[1];
 }
@@ -81,6 +87,9 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
   const id = model.id.toLowerCase().split('/').at(-1) ?? '';
   const exact = familyDescriptionKey(id);
   if (exact || !model.id.startsWith('xd/')) return exact;
+  const routed = stripFlattenedVendor(id, (candidate, vendor) =>
+    xdRouteIds.has(`${vendor}/${candidate}`) && familyDescriptionKey(candidate) !== undefined);
+  if (routed !== id) return familyDescriptionKey(routed);
   const unflattened = stripFlattenedVendor(id, (candidate) => familyDescriptionKey(candidate) !== undefined);
   return familyDescriptionKey(unflattened);
 }

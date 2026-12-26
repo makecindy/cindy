@@ -72,6 +72,16 @@ describe('local model descriptions', () => {
     expect(modelDescriptionKey({ id })).toBe(expected);
   });
 
+  it('uses the Kimi K3 route description for its flattened XD ID', () => {
+    const t = i18n.getFixedT('zh-CN');
+    const description = localizedModelDescription({ id: 'xd/moonshot-kimi-k3' }, t);
+    expect(description).toBe(localizedModelDescription({ id: 'moonshot/kimi-k3' }, t));
+    expect(description).toBe(localizedModelDescription({ id: 'xd/moonshotai-kimi-k3' }, t));
+    expect(description).toBe(cn.modelDescriptions.readingAndWriting);
+    expect(localizedModelDescription({ id: 'moonshot-kimi-code/k3.2-flash' }, t))
+      .toBe(cn.modelDescriptions.coding);
+  });
+
   it('keeps the long-context variant warning instead of replacing it with a general blurb', () => {
     const t = i18n.getFixedT('zh-CN');
     expect(localizedModelDescription({ id: 'chatgpt/gpt-5.6-sol[1m]' }, t)).toBe(cn.modelDescriptions.longContext);
