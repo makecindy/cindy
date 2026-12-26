@@ -2,6 +2,7 @@ import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { remoteAccessProviderId } from './mergedProviderPool.js';
+import { supportsRemoteProviderInvocation } from '../../shared/piGoogleAiUltra.js';
 
 interface RemoteProviderAccessPrefs {
   allowedProviders: Record<string, true>;
@@ -15,11 +16,12 @@ const DEFAULTS: RemoteProviderAccessPrefs = {
 };
 const MAX_ENTRIES = 4096;
 
-function providerSet(source: unknown): Record<string, true> {
+function providerSet(source: unknown, filter?: (providerId: string) => boolean): Record<string, true> {
   const out: Record<string, true> = {};
   if (source && typeof source === 'object' && !Array.isArray(source)) {
     for (const [providerId, enabled] of Object.entries(source as Record<string, unknown>)) {
       if (enabled !== true || !providerId) continue;
+      if (filter && !filter(providerId)) continue;
       if (Object.keys(out).length >= MAX_ENTRIES) break;
       out[providerId] = true;
     }
@@ -32,7 +34,7 @@ export function normalizeRemoteProviderAccessPrefs(raw: unknown): RemoteProvider
     ? raw as { allowedProviders?: unknown; disabledProviders?: unknown; defaultOpen?: unknown; defaultOpenReverted?: unknown }
     : {};
   return {
-    allowedProviders: providerSet(value.allowedProviders),
+    allowedProviders: providerSet(value.allowedProviders, (providerId) => supportsRemoteProviderInvocation(remoteAccessProviderId(providerId))),
     disabledProviders: providerSet(value.disabledProviders),
     defaultOpen: value.defaultOpen === true,
     defaultOpenReverted: value.defaultOpenReverted === true,
@@ -77,13 +79,18 @@ export function createRemoteProviderAccessStore(ports: RemoteProviderAccessStore
 
   function isRemoteProviderInvocationAllowed(providerId: string): boolean {
     if (!providerId) return false;
+    const canonicalId = remoteAccessProviderId(providerId);
+    if (!supportsRemoteProviderInvocation(canonicalId)) return false;
     store.invalidateIfChanged(60_000);
-    return store.read().allowedProviders[remoteAccessProviderId(providerId)] === true;
+    return store.read().allowedProviders[canonicalId] === true;
   }
 
   async function setRemoteProviderInvocationEnabled(providerId: string, enabled: boolean): Promise<void> {
     return ports.withAvailabilityPolicyMutation(providerId, async () => {
       if (!providerId) return;
+      if (enabled && !supportsRemoteProviderInvocation(remoteAccessProviderId(providerId))) {
+        throw new Error('provider does not support remote access');
+      }
       store.invalidateIfChanged();
       const prefs = store.read();
       const allowedProviders = { ...prefs.allowedProviders };
