@@ -243,6 +243,7 @@ export interface CreateWorkerPopoverProps {
   appendMemberRuntime?: WorkerTeamViewProps['existingMemberRuntime'];
   appendMemberIdentityReadOnlyReason?: string;
   appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
+  appendMemberOpenSession?: WorkerTeamViewProps['onOpenExistingMemberSession'];
   teamEnable?: {
     remoteFirstTeam?: boolean;
     leadName: string;
@@ -378,6 +379,7 @@ function CreateWorkerPopoverForm({
   appendTeam,
   appendTeamLimits,
   appendMemberArchive,
+  appendMemberOpenSession,
   appendMemberEdit,
   appendMemberRuntime,
   appendMemberIdentityReadOnlyReason,
@@ -2826,6 +2828,8 @@ function CreateWorkerPopoverForm({
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
+          existingLeadSessionId={appendTeam ? leadSessionId : undefined}
+          onOpenExistingMemberSession={appendTeam ? appendMemberOpenSession : undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}

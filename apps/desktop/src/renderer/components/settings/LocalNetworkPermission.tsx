@@ -1,44 +1,15 @@
 import { Network } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { useLocalNetworkAccess } from '@/hooks/useLocalNetworkAccess';
 import { ComputerPermissionList, ComputerPermissionRow } from './ComputerPermissionRow';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
+import { useLocalNetworkPermission } from './useLocalNetworkPermission';
 
 export function LocalNetworkPermission() {
   const { t } = useTranslation();
-  const {
-    state,
-    requesting,
-    prompted,
-    openedSettings,
-    separateWindowRetry,
-    appBundlePath,
-    failed,
-    request,
-    openSettings,
-    revealApp,
-  } = useLocalNetworkAccess({ poll: true });
-  if (!state || (state.access !== 'granted' && state.access !== 'denied')) return null;
-  const granted = state.access === 'granted';
-  const appName = appBundlePath?.split('/').pop();
-
-  const actionLabel = requesting
-    ? t('remoteDesktop.permissionChecking')
-    : granted
-      ? t('remoteDesktop.permissionGranted')
-      : separateWindowRetry
-        ? t('remoteDesktop.openPermissionInNewWindow')
-        : openedSettings || prompted
-          ? t('remoteDesktop.openPermissionSettings')
-          : t('sidebar.localNetwork.allow');
-
-  const hintText = openedSettings
-    ? t('settings.devices.localNetwork.settingsHint')
-    : prompted
-      ? t('settings.devices.localNetwork.promptedHint')
-      : t('settings.devices.localNetwork.deniedHint');
-
+  const permission = useLocalNetworkPermission();
+  if (!permission) return null;
+  const { granted, pending, actionLabel, hint, failed, act, app } = permission;
   return (
     <div
       data-setting-id={remoteControlSettings.localNetwork.id}
@@ -49,20 +20,17 @@ export function LocalNetworkPermission() {
           label={t('settings.devices.localNetwork.label')}
           icon={<Network size={14} strokeWidth={2} />}
           granted={granted}
-          pending={requesting}
+          pending={pending}
           actionLabel={actionLabel}
-          onAction={() => {
-            if (granted) return;
-            void (openedSettings || prompted ? openSettings() : request());
-          }}
+          onAction={act}
         />
       </ComputerPermissionList>
       {!granted && (
         <p role="status" className="text-12 leading-[1.5] text-[var(--text-secondary)]">
-          {hintText}
+          {hint}
         </p>
       )}
-      {!granted && openedSettings && appBundlePath && appName && (
+      {app && (
         <Button
           variant="secondary"
           size="sm"
@@ -71,10 +39,10 @@ export function LocalNetworkPermission() {
           type="button"
           className="max-w-full self-start"
           data-settings-search-action="Reveals the running Cindy application in Finder"
-          title={appBundlePath}
-          onClick={() => void revealApp()}
+          title={app.path}
+          onClick={app.reveal}
         >
-          <span className="truncate">{t('remoteDesktop.revealCurrentApp', { app: appName })}</span>
+          <span className="truncate">{t('remoteDesktop.revealCurrentApp', { app: app.name })}</span>
         </Button>
       )}
       {failed && (

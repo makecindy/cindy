@@ -1,1 +1,1 @@
-export { isQuotaExhaustedErrorMessage } from '../../shared/providerErrors';
+export { isQuotaExhaustedErrorMessage, providerLimitFromMessage } from '../../shared/providerErrors';

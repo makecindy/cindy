@@ -140,6 +140,7 @@ async function fixture(t: TestContext) {
       warn() {},
     },
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    profileDir: profile,
     ownerRoot: () => profile,
     getGhost: id => (id === PLUGIN ? ghost() : null),
     availableGhosts: () => [ghost()],

@@ -1091,6 +1091,7 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       await fs.mkdir(projectDir, { recursive: true });
       db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
       expect(await measure(id, 'subproject')).toEqual(borrowed);
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, borrower);
       expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
       const finishBoundary = beginAppSessionBoundary();
       try {
@@ -1130,6 +1131,44 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
   } finally {
     load.mockRestore();
     trusted.mockRestore();
+  }
+}, 30_000);
+
+it('reports sanitized git summary and hint when remote worker full checkout fails', async () => {
+  const source = await reserve();
+  const open: OpenOwnedWorker = {
+    sessionId: 'remote-checkout-fails', workerId: 'worker-checkout-fails', teamId: 'team', leadSessionId: 'lead',
+    action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, title: 'Worker',
+    lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  const secretPath = path.join(source.repo, 'private', 'secret.txt');
+  failure.createWorktreeOverride = async (...args: unknown[]) => {
+    const options = args[1] as { onRollbackConfirmed?: () => void } | undefined;
+    options?.onRollbackConfirmed?.();
+    return {
+      ok: false,
+      error: {
+        kind: 'unknown',
+        message: '操作失败',
+        rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_remote_secret`,
+        hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      },
+    };
+  };
+  try {
+    await withOwnedWorkerReceiver(async (receive) => {
+      const receipt = await receive(open);
+      expect(receipt).toMatchObject({
+        state: 'abandoned',
+        creationFailure: expect.stringContaining('fatal: unable to read sha1 file of <path>'),
+      });
+      const failureText = (receipt as { creationFailure?: string }).creationFailure ?? '';
+      expect(failureText).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+      expect(failureText).not.toContain(secretPath);
+      expect(failureText).not.toContain('ghp_remote_secret');
+    });
+  } finally {
+    failure.createWorktreeOverride = null;
   }
 }, 30_000);
 

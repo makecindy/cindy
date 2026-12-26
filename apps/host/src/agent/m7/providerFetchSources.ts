@@ -35,11 +35,16 @@ function provider(id: string) {
   return getActiveCatalog().providers.find(p => p.id === runtimeCustomProviderId(id) && p.source === 'user');
 }
 
-function configuration(id: string) {
+function configurationSnapshot(id: string): string | null {
   const row = getCurrentDbClientSnapshot()?.client.withMemberDatabase?.(db =>
     db.prepare('SELECT rowid, * FROM custom_providers WHERE id = ?').get(storedCustomProviderId(id)));
-  if (!row || isProviderRouteMutationInProgress(id)) refused();
-  return JSON.stringify([row, getProviderRouteCredentialRevision(id)]);
+  return row ? JSON.stringify([row, getProviderRouteCredentialRevision(id)]) : null;
+}
+
+function configuration(id: string) {
+  const value = configurationSnapshot(id);
+  if (!value || isProviderRouteMutationInProgress(id)) refused();
+  return value;
 }
 
 function supportedApi(api: string | undefined) {
@@ -81,8 +86,9 @@ export function createProviderFetchSources(ports: Ports) {
     if (previous && slot === 'connection') throwIpcError('PRECONDITION_FAILED', 'Connection test already running');
     previous?.controller.abort();
     const op = { id, controller: new AbortController() };
-    const signature = savedId && configuration(savedId);
+    const signature = savedId ? configuration(savedId) : null;
     const verifyConfig = () => { if (savedId && signature !== configuration(savedId)) refused(); };
+    const configCurrentForSnapshot = () => !!savedId && signature !== null && configurationSnapshot(savedId) === signature;
     doc.slots.set(slot, op);
     const signal = AbortSignal.any([caller.signal, op.controller.signal]);
     const originals = new Map<string, string | null>();
@@ -120,7 +126,7 @@ export function createProviderFetchSources(ports: Ports) {
     const release = () => { if (doc.slots.get(slot) === op) doc.slots.delete(slot); };
     caller.onReplyFinished?.(release);
     const finish = () => { if (!caller.onReplyFinished) release(); };
-    return { doc, signal, admit, reply, verifyConfig, outbound, oauth, models, finish };
+    return { doc, signal, admit, reply, verifyConfig, configCurrentForSnapshot, outbound, oauth, models, finish };
   }
 
   return {
@@ -147,7 +153,7 @@ export function createProviderFetchSources(ports: Ports) {
           throwIpcError('INVALID_PARAMS', 'A saved OAuth provider is required');
         const headers = id ? { ...ports.readHeaders(id, input.agent), ...input.headers } : input.headers;
         const spec = route ? { ...input, baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
-          catalogPresetId: route.catalogPresetId, wireProtocol: route.wireProtocol ?? input.wireProtocol,
+          catalogPresetId: route.catalogPresetId, wireProtocol: input.wireProtocol ?? route.wireProtocol,
           apiKey: input.apiKey ?? (saved?.auth.method === 'apiKey' ? ports.readKey(id!, input.agent) : null),
           headers, redirect: 'error' as const } : input;
         const result = saved && id && saved.auth.method === 'oauth'
@@ -157,7 +163,12 @@ export function createProviderFetchSources(ports: Ports) {
         request.reply();
         if (!result.ok || !id) return result;
         const verify = () => { request.doc.original(); request.verifyConfig(); };
-        bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => { try { verify(); return true; } catch { return false; } });
+        bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => {
+          try {
+            request.doc.original();
+            return request.configCurrentForSnapshot();
+          } catch { return false; }
+        });
         const receipt = randomUUID();
         for (const [key, ticket] of receipts) {
           if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);

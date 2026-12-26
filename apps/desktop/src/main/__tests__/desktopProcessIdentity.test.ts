@@ -2,6 +2,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  isDesktopProcessAbsent,
   isReusedDesktopInstancePid,
   readDesktopProcessIdentity,
   readWindowsDesktopProcessIdentityNative,
@@ -10,6 +11,20 @@ import {
 const windowsIdentity = { startedAtMs: 100_000, executablePath: 'C:\\Programs\\Cindy\\Cindy.exe' };
 
 describe('desktop process identity probes', () => {
+  it('calls a process absent only from a complete Windows listing that includes this process', () => {
+    expect(isDesktopProcessAbsent(4242, 'win32', () => new Set([4, process.pid]))).toBe(true);
+    expect(isDesktopProcessAbsent(4242, 'win32', () => new Set([4, 4242, process.pid]))).toBe(false);
+    expect(isDesktopProcessAbsent(4242, 'win32', () => new Set([4]))).toBe(false);
+    expect(isDesktopProcessAbsent(4242, 'win32', () => null)).toBe(false);
+    expect(isDesktopProcessAbsent(4242, 'darwin', () => new Set([process.pid]))).toBe(false);
+  });
+
+  it.runIf(process.platform === 'win32')('finds protected system processes through the native listing', () => {
+    expect(isDesktopProcessAbsent(4)).toBe(false);
+    expect(isDesktopProcessAbsent(process.pid)).toBe(false);
+    expect(isDesktopProcessAbsent(0xfffffffc)).toBe(true);
+  });
+
   it('reads only OS creation time and executable from a hidden, bounded Windows query', async () => {
     const run = vi.fn(async () => ({ stdout: JSON.stringify(windowsIdentity) }));
     expect(await readDesktopProcessIdentity(4242, 'win32', run)).toEqual(windowsIdentity);

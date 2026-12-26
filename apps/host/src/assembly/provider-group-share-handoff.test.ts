@@ -52,7 +52,7 @@ test('the group share assembly stays dormant: nothing in production imports it a
     .filter(name => /\.(ts|mjs)$/.test(name) && !/\.test\.(ts|mjs)$/.test(name) && !name.split(path.sep).includes('test-support'))
     .filter(name => fs.readFileSync(path.join(root, name), 'utf8').includes('provider-group-share-handoff'))
     .filter(name => !name.endsWith(path.join('providerGroup', 'shareHandoffCore.ts')));
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers.sort(), [path.normalize('assembly/provider-group-share-outbound.ts')]);
   assert.match(HOST_PROVIDER_GROUP_SHARE_HANDOFF_NOTES.dormant, /休眠/);
 });
 

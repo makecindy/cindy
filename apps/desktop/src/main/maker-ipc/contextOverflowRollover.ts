@@ -31,6 +31,7 @@ import {
 export { SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE, SharedMemoryScrubBlockedError };
 import { decideCindyCompression } from './cindyContextCompression.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import {
   buildHandoff,
   buildUserReplayHandoff,
@@ -378,6 +379,15 @@ export function planContextOverflowRollover(
   };
 }
 
+function sharedTaskReplayAuthor(
+  plan: Extract<OverflowRolloverPlan, { action: 'rebuild' }>,
+): AgentInputQueuedMessage['sharedTaskAuthor'] | undefined {
+  const author = plan.sourceUserAgentMeta?.sharedTaskAuthor;
+  return author && typeof author === 'object' && !Array.isArray(author)
+    ? author as AgentInputQueuedMessage['sharedTaskAuthor']
+    : undefined;
+}
+
 function replayDeviceNote(agentMeta: Record<string, unknown> | null | undefined) {
   const device = readMessageSourceDevice(agentMeta);
   return device ? buildClientEnvironmentNote({ device }) : null;
@@ -565,13 +575,18 @@ export interface ContextOverflowRolloverDeps {
     sessionId: string,
     content: unknown,
     agentFacingWireContent?: unknown,
-    recovery?: { signal?: AbortSignal; continueFromHistory?: false } | {
+    recovery?: {
+      signal?: AbortSignal;
+      continueFromHistory?: false;
+      sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
+    } | {
       signal?: AbortSignal;
       continueFromHistory: true;
       piCacheCompatibility?: PiCacheCompatibility;
       sourceUserContent: unknown;
       sourceUserClientId: string;
       sourceCapabilitySelectionText: string;
+      sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     },
   ): Promise<{ accepted: boolean }>;
   getRecoveryAbortSignal?(sessionId: string, skippedInput?: ClaimedOversizedInput): AbortSignal;
@@ -866,6 +881,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         );
         const sourceText = typeof sourceWire === 'string' ? sourceWire : sourceWire.content;
         const input = replayWireWithSourceNotes(sourceWire, plan, sendToSession);
+        const guestAuthor = sharedTaskReplayAuthor(plan);
         const replay = await deps.replayUserMessage(
           sessionId,
           plan.sourceUserContent,
@@ -878,6 +894,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             sourceUserClientId: plan.sourceUserClientId,
             sourceCapabilitySelectionText:
               typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
+            ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
           },
         );
         signal?.throwIfAborted();
@@ -997,6 +1014,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       }
       if (checkExternalOwner && deps.hasExternalRecoveryOwner?.(sessionId)) return false;
       const input = oversized ? undefined : replayWireWithSourceNotes(sourceWire, plan, sendToSession);
+      const guestAuthor = sharedTaskReplayAuthor(plan);
       const replay = await deps.replayUserMessage(
         sessionId,
         oversized ? CODEX_HISTORY_CONTINUE_MESSAGE : plan.sourceUserContent,
@@ -1007,7 +1025,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
           sourceUserContent: plan.sourceUserContent,
           sourceUserClientId: plan.sourceUserClientId,
           sourceCapabilitySelectionText: typeof sourceText === 'string' ? sourceText : extractPlainText(sourceText),
-        } : { signal },
+          ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}),
+        } : { signal, ...(guestAuthor ? { sharedTaskAuthor: guestAuthor } : {}) },
       );
       signal?.throwIfAborted();
       if (!replay.accepted) {

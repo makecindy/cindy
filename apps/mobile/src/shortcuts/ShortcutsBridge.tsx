@@ -9,6 +9,7 @@ import { useChatClient } from '@/chat/useChatServer';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { useSelfHostedRelay } from '@/device-link/selfHostedRelay';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
@@ -412,7 +413,7 @@ export function ShortcutsRuntimeBridge() {
 
 export function ShortcutsForegroundBridge() {
   const auth = useAuth();
-  const deviceLink = useDeviceLink();
+  const deviceLink = useDeviceLinkActions();
   const chatApi = useChatClient();
   const router = useRouter();
   const segments = useSegments();
