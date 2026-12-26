@@ -862,6 +862,22 @@ it('keeps the last complete local relay settings when quit interrupts the final 
   await expectLocalRelayAfterRestart(47820);
 });
 
+it.each(['disable-host', 'use-official'] as const)('keeps the listener stopped when %s interrupts a local relay restart', async type => {
+  await runningLocalRelay();
+  const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();
+  const entered = deferred<void>();
+  h.startServer.mockClear().mockImplementationOnce(() => { entered.resolve(); return starting.promise; });
+  const saving = saveLocalRelay(47822).catch((error: Error) => error.message);
+  await entered.promise;
+  const stopping = command({ type });
+  await vi.advanceTimersByTimeAsync(0);
+  starting.resolve({ port: 47822, close: vi.fn(async () => {}) });
+  const [result] = await Promise.all([saving, stopping]);
+  expect(getState()).toMatchObject({ mode: 'official', host: { enabled: false, running: false } });
+  expect(h.startServer).toHaveBeenCalledOnce();
+  expect(result).toBe('PRECONDITION_FAILED');
+});
+
 it('does not let an older interrupted restart overwrite a newer local relay save', async () => {
   await runningLocalRelay();
   const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();

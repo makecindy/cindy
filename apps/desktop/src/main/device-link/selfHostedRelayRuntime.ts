@@ -405,12 +405,13 @@ async function startHost(config: RelayConfig): Promise<RelayServerHandle | null>
   const life = relayLife;
   const assertOwner = captureOwner();
   const runnerEpoch = hostRunnerEpoch;
+  const saveEpoch = localRelaySaveEpoch;
   const useAgentNet = readDeviceLinkSettings().agentNetEnabled === true || !!(config.host.relayId && readRelaySecrets(config.host.relayId)?.agentNet);
   const key = `${config.host.port}:${config.host.listenAll}:${config.host.externalUrl ?? ''}:${useAgentNet}`;
   if (host && hostKey === key) return host;
   await stopHost(false);
   assertOwner();
-  if (!relayAlive(life)) return null;
+  if (!relayAlive(life) || saveEpoch !== localRelaySaveEpoch) return null;
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
@@ -1091,7 +1092,7 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
   }
   const saveEpoch = ++localRelaySaveEpoch;
   const assertSaving = () => {
-    if (saveEpoch !== localRelaySaveEpoch) throwIpcError('PRECONDITION_FAILED', 'A newer local relay save replaced this one');
+    if (saveEpoch !== localRelaySaveEpoch) throwIpcError('PRECONDITION_FAILED', 'The local relay changed while saving');
   };
   await leaveCurrent();
   assertOwner();
@@ -1170,6 +1171,7 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
 
 async function useOfficial(): Promise<CommandResult> {
   const assertOwner = captureOwner();
+  localRelaySaveEpoch += 1;
   cancelJoin();
   const config = readRelayConfig();
   const origin = activeRelayOrigin();
@@ -1429,6 +1431,7 @@ async function joinAgentNetOnly(input: {
 
 async function retireHost(): Promise<void> {
   const assertOwner = captureOwner();
+  localRelaySaveEpoch += 1;
   await stopHost(true);
   assertOwner();
   stopPairing();
@@ -1964,6 +1967,7 @@ async function useDeployment(relayId: string): Promise<CommandResult> {
   const deployment = findDeployment(config, relayId);
   if (!deployment?.complete || !readRelaySecrets(deployment.relayId)) return { state: getState(), error: 'NO_DEPLOYMENT' };
   if (config.active?.relayId === relayId) return { state: getState() };
+  localRelaySaveEpoch += 1;
   if (config.host.enabled) await stopHost(false);
   assertOwner();
   await leaveCurrent();
