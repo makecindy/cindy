@@ -7,11 +7,11 @@ import type * as BlobStore from '../cindy-media/blobStore.desktop.js';
 import type { createImageCacheStore } from '../imageCacheStore.js';
 
 export function createGhostAttachmentResolver(
-  blobs: Pick<typeof BlobStore, 'getBlobsRoot' | 'parseBlobUrl' | 'resolveHashRef'>,
-  images: Pick<ReturnType<typeof createImageCacheStore>, 'resolveSessionImageLenient'>,
+  blobs: Pick<typeof BlobStore, 'getBlobsRoot' | 'parseBlobUrl' | 'resolveHashRef' | 'supportedMime'>,
+  images: Pick<ReturnType<typeof createImageCacheStore>, 'resolveSessionImageLenient' | 'getCacheRoot'>,
 ) {
 const { getBlobsRoot, parseBlobUrl, resolveHashRef } = blobs;
-const { resolveSessionImageLenient } = images;
+const { resolveSessionImageLenient, getCacheRoot } = images;
 const RESIZE_CACHE_MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
   '.png': 'image/png',
@@ -60,9 +60,20 @@ function resolveCindyMediaBlob(
 
 function resolveGhostAttachmentUrl(
   input: string,
-): { absPath: string; mimeType: string; blobHash?: string } {
+): { absPath: string; mimeType: string; blobHash?: string; sourceSessionId?: string } {
   try {
-    return resolveSessionImageLenient(input);
+    const resolved = resolveSessionImageLenient(input);
+    if (blobs.supportedMime(resolved.mimeType)) return resolved;
+    const parts = path.relative(path.resolve(getCacheRoot()), resolved.absPath).split(path.sep);
+    if (parts.length === 2 && parts.every(part => part && part !== '..')) {
+      try {
+        const expected = path.join(fs.realpathSync.native(getCacheRoot()), ...parts);
+        if (fs.realpathSync.native(resolved.absPath) === expected) {
+          return { ...resolved, sourceSessionId: parts[0] };
+        }
+      } catch {}
+    }
+    return resolved;
   } catch (err) {
     if (typeof input === 'string' && !input.includes('\0')) {
       const blob = resolveCindyMediaBlob(input);
