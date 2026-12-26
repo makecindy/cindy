@@ -13,7 +13,7 @@ import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link
 import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
-import { holdError, releaseFailure } from './profile-hold.ts';
+import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -2714,6 +2714,7 @@ export function createInputQueue(deps) {
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
+      hasQueuedWorkerUserInput: id => coordinator.hasQueuedWorkerUserInput(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();
@@ -3001,6 +3002,7 @@ export function createInputQueue(deps) {
     deps.maintenance?.invalidate();
     if (first) {
       profileHoldGeneration++;
+      markProfileHold();
       deps.retireGoals?.();
       runtime.holdKnownTasks();
     }

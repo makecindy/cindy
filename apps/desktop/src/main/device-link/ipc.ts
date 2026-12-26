@@ -129,6 +129,7 @@ import {
   remoteSubscribe,
   remoteUnsubscribe,
   disconnectAllControllers,
+  disconnectOneController,
   revokeController,
   restoreController,
   broadcast,
@@ -270,6 +271,7 @@ export interface DeviceLinkIpcDeps {
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   disconnectAll(): void;
+  disconnectOne(deviceId: string): void;
   revoke(deviceId: string): Promise<void | string>;
   restore(deviceId: string): Promise<void | string>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
@@ -368,6 +370,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     subscribe: remoteSubscribe,
     unsubscribe: remoteUnsubscribe,
     disconnectAll: disconnectAllControllers,
+    disconnectOne: disconnectOneController,
     revoke: revokeController,
     restore: restoreController,
     setDeviceControlEnabled,
@@ -1132,6 +1135,14 @@ export function handleCloseLink(deps: DeviceLinkIpcDeps, deviceId: unknown, clos
 
 export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
   deps.disconnectAll();
+  return { ok: true };
+}
+
+export function handleDisconnectOne(deps: DeviceLinkIpcDeps, deviceId: unknown): { ok: true } {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'deviceId is required');
+  }
+  deps.disconnectOne(deviceId.trim());
   return { ok: true };
 }
 
@@ -2755,9 +2766,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       diagnostics.forWindow(deps, e.sender.id), p.deviceId, p.topics, e.sender.id,
     );
   });
-  ipcMain.handle(DEVICE_LINK_INVOKE.DISCONNECT_ALL, (e) => {
+  ipcMain.handle(DEVICE_LINK_INVOKE.DISCONNECT_ALL, (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
+    if (payload !== undefined) return handleDisconnectOne(deps, (payload as { deviceId?: unknown } | null)?.deviceId);
     resetSubscriptionRefcount();
     return handleDisconnectAll(deps);
   });

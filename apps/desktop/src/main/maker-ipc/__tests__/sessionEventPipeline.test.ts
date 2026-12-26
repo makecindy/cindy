@@ -1749,6 +1749,37 @@ describe('production Session event pipeline', () => {
     }
   });
 
+  it('retains the persisted Pi context when a resumed turn stops before usage', async () => {
+    const h = harness(undefined, 'pi');
+    const { sqlite, db, writes } = captureContextWrites();
+    const ctx = createPiTranslateContext(h.deps.log);
+    ctx.contextWindow = 200_000;
+    ctx.preserveUnmeasuredContext = true;
+    const queue = createAsyncQueue<AgentEvent>();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 200_000, 200_000);
+      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+      queue.end();
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      for await (const translated of queue) {
+        if (translated.type === 'status') h.emit(translated);
+      }
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      const reopened = new Database(sqlite.serialize());
+      try {
+        const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
+        expect(row).toEqual({ contextTokens: 320_000, contextWindow: 200_000 });
+      } finally { reopened.close(); }
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
+
   it.each([false, true])('persists remote Pi compaction across split delivery (state first=%s)', async (stateFirst) => {
     const oldUsage = { tokenUsage: 0, costUsd: 0, contextTokens: 579216, contextWindow: 272000 };
     const proxy = createRemoteAgentHandle({
