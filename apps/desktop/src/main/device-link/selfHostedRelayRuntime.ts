@@ -552,7 +552,9 @@ export function selfHostedRelayHostChanged(): void {
 }
 
 export async function reclaimSelfHostedRelayHost(handoverId: string): Promise<DesktopRelayResumeResult> {
-  await hostStarting?.catch(() => undefined);
+  do {
+    await hostStarting?.catch(() => undefined);
+  } while (hostStarting);
   if (hostHandoverOwner === null && relayHandover.status().status === 'none') return 'resumed';
   return resumeSelfHostedRelayHost(handoverId);
 }
@@ -597,19 +599,23 @@ function watchReturn(handoverId: string): void {
   const resume = async () => {
     if (!relayAlive(life)) return;
     const epoch = ownerEpoch;
-    try {
-      await hostStarting;
-    } catch (error) {
-      if (!(error instanceof RelayOperationExpired)) {
-        if (stopReturnWatch !== stop || !relayAlive(life)) return;
-        if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
-          stopWatchingReturn();
+    await Promise.resolve();
+    while (hostStarting) {
+      try {
+        await hostStarting;
+      } catch (error) {
+        if (!(error instanceof RelayOperationExpired)) {
+          if (stopReturnWatch !== stop || !relayAlive(life)) return;
+          if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
+            stopWatchingReturn();
+            return;
+          }
+          stopReturnWatch = null;
+          log.warn('relay start failed while Host returned the relay; waiting for the return again', { reason: (error as NodeJS.ErrnoException)?.code ?? 'START_FAILED' });
+          rearmReturn();
           return;
         }
-        stopReturnWatch = null;
-        log.warn('relay start failed while Host returned the relay; waiting for the return again', { reason: (error as NodeJS.ErrnoException)?.code ?? 'START_FAILED' });
-        rearmReturn();
-        return;
+        break;
       }
     }
     if (stopReturnWatch !== stop || !relayAlive(life)) return;
@@ -638,11 +644,27 @@ function watchReturn(handoverId: string): void {
 export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
   const resumed = relayHandover.resume(handoverId);
   if (resumed !== 'resumed') return resumed;
+  const watched = pendingReturn === handoverId && hostHandoverOwner ? { owner: hostHandoverOwner, handoverId } : null;
+  const boundaryPending = isAppSessionBoundaryPending();
   stopWatchingReturn();
   hostRunnerEpoch += 1;
   hostHandoverOwner = null;
   hostRunner.resume();
-  await ensureHost();
+  const restoreWatched = () => {
+    if (watched && relayAlive(relayLife) && getActiveAppSession().dataOwnerId === watched.owner &&
+        relayHandover.awaitingReturn() === handoverId) {
+      hostHandoverOwner = watched.owner;
+      pendingReturn = handoverId;
+      rearmReturn();
+    }
+  };
+  try {
+    await ensureHost();
+    if (boundaryPending || isAppSessionBoundaryPending()) restoreWatched();
+  } catch (error) {
+    if (error instanceof RelayOperationExpired) restoreWatched();
+    throw error;
+  }
   return resumed;
 }
 
@@ -2386,10 +2408,15 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
       }
       startDeferred = false;
       const assertOwner = captureOwner();
-      void stopping.then(() => {
+      const starting = stopping.then(() => {
         assertOwner();
         return relayAlive(life) ? ensureHost() : undefined;
-      }).then(() => { assertOwner(); if (relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
+      });
+      stopping = starting.then(() => undefined, () => undefined);
+      void starting.finally(() => {
+        assertOwner();
+        if (relayAlive(life)) rearmReturn();
+      }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
       return;
     }
     lastKey = key;
@@ -2410,10 +2437,12 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     const deferred = startDeferred;
     const assertOwner = captureOwner();
     stopping = stopHost(false);
-    void stopping.then(() => {
+    const starting = stopping.then(() => {
       assertOwner();
       return key && !deferred && relayAlive(life) ? ensureHost() : undefined;
-    }).then(() => { assertOwner(); if (!deferred && relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
+    });
+    if (!deferred) stopping = starting.then(() => undefined, () => undefined);
+    void starting.then(() => { assertOwner(); if (!deferred && relayAlive(life)) rearmReturn(); emitChanged(); }).catch(reportFailure);
   };
   sync();
   const stopAuthWatch = authManager.onAuthStateChange(sync);
@@ -2427,11 +2456,11 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     setTimeout(sync, 0);
   });
   const stopStableWatch = onAppSessionStable(() => {
-    if (!relayAlive(life)) return;
+    if (!relayAlive(life) || startDeferred) return;
     const assertOwner = captureOwner();
     void stopping.then(() => {
       assertOwner();
-      if (relayAlive(life)) rearmReturn();
+      if (relayAlive(life) && !startDeferred) rearmReturn();
     }).catch(reportFailure);
   });
   return () => {

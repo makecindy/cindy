@@ -41,7 +41,6 @@ export interface PartnerTaskSignals {
   groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
   autoRuns?: readonly AutoRunTiming[];
-  autoRunStartedAtMs?: number;
 }
 
 export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
@@ -136,7 +135,6 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       projectMuted: signals.projectMuted,
       turnInboxPolicy: signals.turnInboxPolicy,
       autoRuns: signals.autoRuns,
-      autoRunStartedAtMs: signals.autoRunStartedAtMs,
     },
     nowMs,
   );

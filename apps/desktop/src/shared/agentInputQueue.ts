@@ -80,6 +80,8 @@ export interface AgentInputSerializedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -322,6 +324,7 @@ export interface AgentInputQueuedMessage {
         senderSessionTitle?: string;
         replyUnavailable?: true;
         groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;

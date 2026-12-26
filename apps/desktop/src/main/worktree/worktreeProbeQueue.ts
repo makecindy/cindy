@@ -20,6 +20,8 @@ const PROBE_INTERVAL_MS = 250;
 const MAX_QUEUED_PROBES = 16;
 const MAX_CACHE_ENTRIES = 4_096;
 const VIEW_TIMEOUT_RETRY_MS = 5 * 60_000;
+const MAX_INTERRUPTION_DOUBLINGS = 6;
+const MAX_TIMEOUT_DOUBLINGS = 4;
 
 export class WorktreeProbeQueue {
   private readonly pending: Array<() => Promise<void>> = [];
@@ -143,6 +145,7 @@ interface Entry<T> {
   value: T | null;
   expiresAt: number;
   failureUntil: number;
+  interruptions?: number;
   pending?: Pending<T>;
 }
 
@@ -157,23 +160,24 @@ export class WorktreeProbeCache<T> {
     private readonly interruptedRetryMs = 0,
   ) {}
 
-  needsProbe(key: string, identity: string, refresh = false): boolean {
+  needsProbe(key: string, identity: string, refresh = false, retryInterrupted = false): boolean {
     const entry = this.entries.get(key);
     if (!entry || entry.identity !== identity) return true;
     const pending = entry.pending;
     const signal = pending?.subscribers.signal;
     if (pending?.hasStarted() && signal?.aborted && (signal.reason?.name === 'TimeoutError' || this.interruptedRetryMs > 0)) return false;
-    return entry.failureUntil <= this.now() && (refresh || entry.expiresAt <= this.now());
+    return (entry.failureUntil <= this.now() || (retryInterrupted && Boolean(entry.interruptions)))
+      && (refresh || entry.expiresAt <= this.now());
   }
 
-  wouldSchedule(key: string, identity: string, refresh = false): boolean {
+  wouldSchedule(key: string, identity: string, refresh = false, retryInterrupted = false): boolean {
     const entry = this.entries.get(key);
-    return this.needsProbe(key, identity, refresh) && (entry?.identity !== identity || !entry.pending);
+    return this.needsProbe(key, identity, refresh, retryInterrupted) && (entry?.identity !== identity || !entry.pending);
   }
 
   read(key: string, identity: string, probe: (signal: AbortSignal, hasAdmission: () => Promise<boolean>, markAttemptStarted: () => void) => Promise<T | null | undefined>,
-    { refresh = false, wait = false, cacheOnly = false, onPending, signal, freshOnly = false, admit }: {
-      refresh?: boolean; wait?: boolean; cacheOnly?: boolean; onPending?: () => void; signal?: AbortSignal; freshOnly?: boolean; admit?: () => Promise<boolean>;
+    { refresh = false, wait = false, cacheOnly = false, onPending, signal, freshOnly = false, admit, retryInterrupted = false }: {
+      refresh?: boolean; wait?: boolean; cacheOnly?: boolean; onPending?: () => void; signal?: AbortSignal; freshOnly?: boolean; admit?: () => Promise<boolean>; retryInterrupted?: boolean;
     } = {},
   ): T | null | Promise<T | null> {
     let entry = this.entries.get(key);
@@ -183,7 +187,7 @@ export class WorktreeProbeCache<T> {
       this.entries.set(key, entry);
     }
     const current = entry;
-    if (!cacheOnly && !signal?.aborted && this.wouldSchedule(key, identity, refresh)) {
+    if (!cacheOnly && !signal?.aborted && this.wouldSchedule(key, identity, refresh, retryInterrupted)) {
       if (refresh) current.expiresAt = 0;
       const subscribers = new WorktreeProbeSubscribers();
       subscribers.add(signal, admit);
@@ -193,6 +197,7 @@ export class WorktreeProbeCache<T> {
         if (this.entries.get(key) !== current) return null;
         const value = await probe(shared, () => subscribers.hasAdmission(), () => { attemptStarted = true; }).catch(() => null);
         if (shared.aborted || this.entries.get(key) !== current || value === undefined) return null;
+        current.interruptions = 0;
         if (value !== null) {
           current.value = value;
           current.expiresAt = this.now() + (typeof this.ttlMs === 'number' ? this.ttlMs : this.ttlMs(value));
@@ -203,10 +208,14 @@ export class WorktreeProbeCache<T> {
       }, shared).finally(() => {
         subscribers.detach();
         if (current.pending?.promise !== promise) return;
+        const interruptions = current.interruptions ?? 0;
         if (attemptStarted && shared.reason?.name === 'TimeoutError') {
-          current.failureUntil = this.now() + VIEW_TIMEOUT_RETRY_MS;
+          current.failureUntil = this.now() + VIEW_TIMEOUT_RETRY_MS
+            * (this.interruptedRetryMs ? 2 ** Math.min(interruptions, MAX_TIMEOUT_DOUBLINGS) : 1);
+          current.interruptions = interruptions + 1;
         } else if (attemptStarted && shared.aborted && this.interruptedRetryMs) {
-          current.failureUntil = this.now() + this.interruptedRetryMs;
+          current.failureUntil = this.now() + this.interruptedRetryMs * 2 ** Math.min(interruptions, MAX_INTERRUPTION_DOUBLINGS);
+          current.interruptions = interruptions + 1;
         }
         current.pending = undefined;
         if (this.entries.size <= MAX_CACHE_ENTRIES) return;

@@ -1751,8 +1751,7 @@ export function ProviderConnectionDialog({
         const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
           baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
         );
-        const sameCatalog = reuseSaved && openRouterCatalog &&
-          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
+        const sameCatalog = reuseSaved && openRouterCatalog;
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -2283,9 +2282,14 @@ export function ProviderConnectionDialog({
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
   const awaitingPresetChoice = detection?.signature === detectionSignature && (detection.pending || detection.preset);
+  const savesSeparateRuntime = Boolean(draft) && AGENTS.some((agent) => {
+    if (agent === 'pi' || !draft?.config.runtimes[agent]) return false;
+    const runtime = rt[agent];
+    return !followsDefaultConnection(agent, runtime, rt.pi) &&
+      (runtime.baseUrl.trim().length > 0 || runtimeHasUnsavedProtocolChoice(agent, runtime, false));
+  });
   const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
-    selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
-    !draft?.config.runtimes['claude-code'] &&
+    selectedModelCount > 0 && !mediaOnly && !savesSeparateRuntime &&
     (!awaitingPresetChoice || name.trim().length > 0)
     ? fieldId('pi-only-hint')
     : undefined;

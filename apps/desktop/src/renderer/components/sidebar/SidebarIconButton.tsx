@@ -26,6 +26,7 @@ export interface SidebarIconButtonProps
   showDot?: boolean;
   dotTone?: DotTone;
   badge?: ReactNode;
+  panelOpen?: boolean;
 }
 
 export function SidebarIconButton({
@@ -38,6 +39,7 @@ export function SidebarIconButton({
   className,
   disabled,
   title,
+  panelOpen = false,
   ...rest
 }: SidebarIconButtonProps) {
   const button = (
@@ -49,7 +51,7 @@ export function SidebarIconButton({
         BTN_BASE,
         badge && 'relative',
         RAIL_GEOMETRY,
-        active ? ACTIVE : IDLE,
+        active || panelOpen ? ACTIVE : IDLE,
         className,
       )}
       {...rest}
@@ -62,7 +64,7 @@ export function SidebarIconButton({
   );
 
   return (
-    <Tip text={title ?? label} side="right">
+    <Tip text={title ?? label} side="right" controlledOpen={panelOpen ? false : undefined}>
       {disabled ? (
         <span
           role="button"
