@@ -1996,7 +1996,7 @@ describe('same-engine selection at send', () => {
       sameAgentSelection: true, targetAgentKind: 'pi', model: 'a', providerId: 'B',
     });
     h.apply.mockRejectedValueOnce(Object.assign(
-      new Error('current context usage is unknown'),
+      new Error('private detail models=["Current","Pool target"]'),
       { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' },
     ));
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
@@ -2006,7 +2006,10 @@ describe('same-engine selection at send', () => {
       reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
     });
     await expect(applyPendingAgentSwitchIfIdle(h.deps, 's1'))
-      .rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
+      .rejects.toMatchObject({
+        code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+        message: expect.stringMatching(/^(?!.*private detail).* models=\["Current","Pool target"\]$/),
+      });
     expect(h.apply).toHaveBeenCalledTimes(1);
   });
 

@@ -292,7 +292,9 @@ export class VoiceInputController {
   }
 
   async interrupt(drain: () => Promise<void>, budgetMs: number, stableWaitMs: number): Promise<void> {
-    if (this.state !== 'listening' || this.interrupting) return;
+    if (this.interrupting) return;
+    const failed = this.state === 'error';
+    if (this.state !== 'listening' && !failed) return;
     const runId = this.runId;
     this.interrupting = true;
     this.stopStallWatchdog();
@@ -302,7 +304,7 @@ export class VoiceInputController {
     const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, budgetMs); });
     const finish = async () => {
       await drain();
-      if (!current()) return;
+      if (!current() || failed) return;
       this.setState('submitting');
       await this.audioGate?.finish();
       if (!current()) return;
@@ -320,8 +322,10 @@ export class VoiceInputController {
       clearTimeout(timer);
     }
     if (!current()) return;
-    this.asr.finalizeInterruption?.();
-    this.salvageTranscript();
+    if (!failed) {
+      this.asr.finalizeInterruption?.();
+      this.salvageTranscript();
+    }
     void this.cancel().catch((error: unknown) => {
       this.logger.record({
         type: 'asr_stop_error_ignored', runId, at: Date.now(),

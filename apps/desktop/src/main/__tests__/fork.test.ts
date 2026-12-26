@@ -2998,6 +2998,34 @@ describe('forkSessionAtMessage', () => {
       },
     });
 
+  it.each(['cc', 'codex', 'pi'] as const)('rejects a %s branch when a rewind hides a switch from another engine', async currentAgentKind => {
+    await withForkReceiptDb(async db => {
+      db.update(sessions).set({
+        agentKind: currentAgentKind,
+        providerId: 'current-provider',
+        model: 'current-model',
+        sdkSessionId: 'current-native',
+      }).where(eq(sessions.id, 'src-session')).run();
+      db.update(messages).set({ agentKind: 'acp' }).where(eq(messages.id, 'a')).run();
+      db.insert(messages).values({
+        id: 'hidden-switch', clientId: 'hidden-switch', sessionId: 'src-session', role: 'agent_switch', createdAt: 250,
+        content: JSON.stringify({
+          fromAgentKind: 'acp', fromModel: 'deepseek-v4-pro', fromProviderId: PLUGIN_PROVIDER,
+          toAgentKind: currentAgentKind, toProviderId: 'current-provider', toModel: 'current-model',
+        }),
+      }).run();
+      await rewindWithMarker(300, 200, 'next', 'rewind', {
+        sourceAgentKind: currentAgentKind, sourceModel: 'current-model', sourceProviderId: 'current-provider',
+      });
+      expect(db.select().from(messages).where(eq(messages.id, 'hidden-switch')).get()?.rewindAt).toBe(300);
+      await expect(createSideChat('src-session', randomUUID())).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      await expect(forkSessionAtMessage('src-session', 'a')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(remoteInvokeMock).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['acp', 'codex'] as const)(
     'still applies the ACP rewind checks when a live engine switch follows the rewind (current agentKind=%s)',
     async currentAgentKind => {

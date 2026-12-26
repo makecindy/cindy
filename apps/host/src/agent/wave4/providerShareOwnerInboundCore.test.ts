@@ -489,10 +489,15 @@ test('R4 exposes all four delegation ports with read hold class, local proof che
   assert.equal(leases[0]!.lease.nonce, 'nonce-1');
 
   h.state.held = true;
-  ports.invalidateProviderShareDelegation(DELEGATED_PEER, 'sess-1', 'nonce-1');
+  const heldLeases = ports.delegatedProviderShareLeases();
+  assert.equal(heldLeases.length, 1);
+  assert.equal(heldLeases[0]!.peer, DELEGATED_PEER);
+  assert.equal(heldLeases[0]!.lease.nonce, 'nonce-1');
+  ports.invalidateProviderShareDelegation(DELEGATED_PEER, 'sess-1', heldLeases[0]!.lease.nonce);
   assert.deepEqual(h.state.invalidated, [{ peer: DELEGATED_PEER, sessionId: 'sess-1', nonce: 'nonce-1' }]);
   assert.equal(ports.delegatedProviderShareGuestAccess(DELEGATED_PEER), null);
   assert.equal(ports.locallyProvenProviderShareDelegation(DELEGATED_PEER), false);
+  h.setSession(null);
   assert.deepEqual(ports.delegatedProviderShareLeases(), []);
 });
 
@@ -792,4 +797,109 @@ test('guest pluginEngines.start and startHosted recheck assertStartupCurrent aft
   );
   h.setBeforeGuestStart(null);
   assert.equal(h.state.closedHandles, 2);
+});
+
+test('delegatedProviderShareLeases forwards read-only access, model, and deadlines without exposing secrets and prefers delegation.locallyProven', () => {
+  const h = createHarness();
+  const baseSession = h.makeSession('lease-meta');
+  let locallyProvenResult = false;
+  const leaseRow = {
+    peer: DELEGATED_PEER,
+    sessionId: 'sess-meta',
+    ownerDeviceId: 'remote-owner-pc',
+    generation: 'gen-meta',
+    cleanupEpoch: 4,
+    nonce: 'nonce-meta',
+    availability: false,
+    standbyOnly: true,
+    access: Object.freeze({ shareId: 'share-deleg', memberId: MEMBER_B, providerId: 'provider-meta' }),
+    model: 'codex-mini',
+    wallUntil: 2_000_000,
+    monoUntil: 500_000,
+    standby: Object.freeze({ only: true, limit: 2, agentKind: 'codex' as const }),
+  };
+  h.setSession({
+    ...baseSession,
+    delegation: {
+      ...baseSession.delegation!,
+      leases: () => [leaseRow],
+      locallyProven: () => locallyProvenResult,
+    },
+  });
+
+  const rows = h.inbound.dispatchDelegationPorts.delegatedProviderShareLeases();
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].lease.access, { shareId: 'share-deleg', memberId: MEMBER_B, providerId: 'provider-meta' });
+  assert.equal(rows[0].lease.model, 'codex-mini');
+  assert.equal(rows[0].lease.wallUntil, 2_000_000);
+  assert.equal(rows[0].lease.monoUntil, 500_000);
+  assert.equal('token' in rows[0].lease, false);
+  assert.equal('proofId' in rows[0].lease, false);
+
+  assert.equal(h.inbound.dispatchDelegationPorts.locallyProvenProviderShareDelegation(DELEGATED_PEER), false);
+  locallyProvenResult = true;
+  assert.equal(h.inbound.dispatchDelegationPorts.locallyProvenProviderShareDelegation(DELEGATED_PEER), true);
+});
+
+test('createRemoteAgentHandler.purgeControllers enforces write guard before, during, and after host.purgeControllers', async () => {
+  const h = createHarness();
+  const observed: Array<{ peers: string[]; requireComplete?: boolean; hasGuard: boolean }> = [];
+  let onHostPurge: ((guard?: () => void) => Promise<void> | void) | null = null;
+
+  const handler = h.inbound.createRemoteAgentHandler({
+    handle: async () => ({ ok: true }),
+    abortAll: async () => {},
+    abortControllers: async () => {},
+    purgeControllers: async (match: (c: string) => boolean, requireComplete?: boolean, guard?: () => void) => {
+      observed.push({
+        peers: [PEER_A, PEER_B, NORMAL_PEER].filter(match),
+        requireComplete,
+        hasGuard: typeof guard === 'function',
+      });
+      await onHostPurge?.(guard);
+    },
+    abortReshare: async () => {},
+    revalidateModelAccess: async () => {},
+    activeControllers: () => [],
+    limitUsage: () => ({}),
+    turnRunningControllers: () => [],
+  } as never);
+
+  await handler.purgeControllers!(peer => peer === PEER_A, false);
+  assert.deepEqual(observed, [{ peers: [PEER_A], requireComplete: false, hasGuard: true }]);
+
+  h.state.held = true;
+  await assert.rejects(() => handler.purgeControllers!(peer => peer === PEER_A, true), /Profile held|PRECONDITION_FAILED/);
+  assert.equal(observed.length, 1);
+  h.state.held = false;
+
+  h.state.current = false;
+  await assert.rejects(() => handler.purgeControllers!(peer => peer === PEER_A, false), /Owner changed|PRECONDITION_FAILED/);
+  assert.equal(observed.length, 1);
+  h.state.current = true;
+
+  h.setSession(null);
+  await assert.rejects(() => handler.purgeControllers!(peer => peer === PEER_A, false), /PRECONDITION_FAILED/);
+  assert.equal(observed.length, 1);
+  h.setSession(h.makeSession('s-purge-guard'));
+
+  let guardError: unknown = null;
+  onHostPurge = guard => {
+    h.state.held = true;
+    try {
+      guard?.();
+    } catch (error) {
+      guardError = error;
+      throw error;
+    }
+  };
+  await assert.rejects(() => handler.purgeControllers!(peer => peer === PEER_B, false), /Profile held|PERMISSION_DENIED/);
+  assert.ok(guardError instanceof Error);
+  h.state.held = false;
+
+  onHostPurge = () => {
+    h.setSession(h.makeSession('s-purge-rotated'));
+  };
+  await assert.rejects(() => handler.purgeControllers!(peer => peer === PEER_B, true), /PERMISSION_DENIED/);
+  onHostPurge = null;
 });
