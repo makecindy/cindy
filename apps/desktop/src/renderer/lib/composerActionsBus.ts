@@ -1,4 +1,5 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { AttachedFile } from '@/lib/fileTypes';
 
 const INSERT_SESSION_LINK_EVENT = 'cindy-composer-insert-session-link';
 
@@ -77,37 +78,79 @@ export function insertPromptIntoEditor(
   chain.insertContent(opts.text).run();
 }
 
+export interface ComposerSubmitPayload {
+  text: string;
+  attachments: AttachedFile[];
+}
+
 export interface ComposerSubmitRequest {
   storageKey: string;
-  attachmentUrl: string;
-  expiresAt: number;
+  payload: ComposerSubmitPayload;
+  onUnsent: () => void;
 }
 
 const DEFAULT_SUBMIT_TTL_MS = 15_000;
-const pendingSubmitRequests = new Map<string, ComposerSubmitRequest & { owner: DataOwnerGeneration }>();
+const pendingSubmitRequests = new Map<
+  string,
+  ComposerSubmitRequest & { owner: DataOwnerGeneration; expiresAt: number; timer: ReturnType<typeof setTimeout> }
+>();
 const submitRequestHandlers = new Map<string, Set<() => void>>();
+const pendingSubmitUrlListeners = new Set<() => void>();
 
-export function requestComposerSubmit(
-  request: Omit<ComposerSubmitRequest, 'expiresAt'>,
-  ttlMs = DEFAULT_SUBMIT_TTL_MS,
-): void {
-  pendingSubmitRequests.set(request.storageKey, { ...request, expiresAt: Date.now() + ttlMs, owner: getDataOwnerGeneration() });
-  for (const handler of submitRequestHandlers.get(request.storageKey) ?? []) handler();
+function notifyPendingSubmitUrlListeners(): void {
+  for (const listener of pendingSubmitUrlListeners) listener();
+}
+
+export function getPendingComposerSubmitAttachmentUrls(): string[] {
+  return [...pendingSubmitRequests.values()].flatMap(({ payload }) =>
+    payload.attachments.flatMap((file) => [file.url, file.annotationSourceUrl].filter((url) => url !== undefined)));
+}
+
+export function subscribePendingComposerSubmitUrls(listener: () => void): () => void {
+  pendingSubmitUrlListeners.add(listener);
+  return () => {
+    pendingSubmitUrlListeners.delete(listener);
+  };
+}
+
+export function requestComposerSubmit(request: ComposerSubmitRequest, ttlMs = DEFAULT_SUBMIT_TTL_MS): void {
+  const { storageKey } = request;
+  cancelComposerSubmitRequest(storageKey);
+  pendingSubmitRequests.set(storageKey, {
+    ...request,
+    owner: getDataOwnerGeneration(),
+    expiresAt: Date.now() + ttlMs,
+    timer: setTimeout(() => cancelComposerSubmitRequest(storageKey), ttlMs),
+  });
+  notifyPendingSubmitUrlListeners();
+  for (const handler of submitRequestHandlers.get(storageKey) ?? []) handler();
+}
+
+export function cancelComposerSubmitRequest(storageKey: string): void {
+  const request = pendingSubmitRequests.get(storageKey);
+  if (!request) return;
+  clearTimeout(request.timer);
+  pendingSubmitRequests.delete(storageKey);
+  request.onUnsent();
+  notifyPendingSubmitUrlListeners();
 }
 
 export function peekComposerSubmitRequest(storageKey: string): ComposerSubmitRequest | null {
   const request = pendingSubmitRequests.get(storageKey);
   if (!request) return null;
   if (request.expiresAt <= Date.now() || !isDataOwnerGenerationCurrent(request.owner)) {
-    pendingSubmitRequests.delete(storageKey);
+    cancelComposerSubmitRequest(storageKey);
     return null;
   }
   return request;
 }
 
 export function takeComposerSubmitRequest(storageKey: string): ComposerSubmitRequest | null {
-  const request = peekComposerSubmitRequest(storageKey);
+  if (!peekComposerSubmitRequest(storageKey)) return null;
+  const request = pendingSubmitRequests.get(storageKey)!;
+  clearTimeout(request.timer);
   pendingSubmitRequests.delete(storageKey);
+  notifyPendingSubmitUrlListeners();
   return request;
 }
 

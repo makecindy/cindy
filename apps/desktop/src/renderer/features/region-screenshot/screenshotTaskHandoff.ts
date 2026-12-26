@@ -1,4 +1,3 @@
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import {
   NEW_TASK_ROUTE,
   resolveGenericNewTaskNavigation,
@@ -7,30 +6,25 @@ import {
 import { isComposerDraftLocked, resolveVisibleComposerDraftKey } from './composerScreenshot';
 import i18n from '@/i18n';
 import { resolveScreenshotTranslationLanguage, screenshotTranslationLanguageName } from '../../../shared/screenshotTranslation';
-import { requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import { cancelComposerSubmitRequest, requestComposerSubmit } from '@/lib/composerActionsBus';
 import {
   getDataOwnerGeneration,
   isDataOwnerIdCurrent,
   isDataOwnerPushStampCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import {
-  draftHasContent,
   captureDraftRecoveryScope,
   flushDraft,
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
-  type ComposerDraft,
-  clearComposerVoiceDictation,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { RegionScreenshotComposeRequest } from '../../../shared/regionScreenshot';
 
-const RESTORE_POLL_MS = 500;
-const RESTORE_WAIT_MS = 30_000;
 const ATTACH_LOCK_POLL_MS = 200;
 const ATTACH_LOCK_WAIT_MS = 30_000;
-let finishPendingRestore: (() => void) | null = null;
 
 function screenshotAttachment(request: RegionScreenshotComposeRequest): AttachedFile {
   return {
@@ -46,59 +40,19 @@ function screenshotAttachment(request: RegionScreenshotComposeRequest): Attached
   };
 }
 
-const hasAttachment = (draft: ComposerDraft | undefined, url: string) =>
-  !!draft?.attachments.some((file) => file.url === url);
-
-function restoreAfterSend(previous: ComposerDraft, url: string, draftKey: string): void {
-  const startedAt = Date.now();
+function returnUnsentToDraft(draftKey: string, text: string, attachment: AttachedFile): () => void {
   const owner = getDataOwnerGeneration();
   const scope = captureDraftRecoveryScope(draftKey);
-  let timer: ReturnType<typeof setTimeout>;
-  const restore = () => {
-    clearTimeout(timer);
-    if (finishPendingRestore === restore) finishPendingRestore = null;
-    if (isDataOwnerIdCurrent(owner)) takeComposerSubmitRequest(draftKey);
+  return () => {
+    if (isDataOwnerIdCurrent(owner)) flushDraft(draftKey);
     const current = scope.get();
-    if (!draftHasContent(current)) {
-      scope.save(previous);
-      return;
-    }
+    const written = tiptapDocHasContent(current?.text) ? current?.text?.content ?? [] : [];
     scope.save({
-      ...previous,
-      text: {
-        type: 'doc',
-        content: [...(previous.text?.content ?? []), ...(current?.text?.content ?? [])],
-      },
-      attachments: [
-        ...new Map(
-          [...previous.attachments, ...(current?.attachments ?? [])].map((file) => [
-            file.url ?? file.path,
-            file,
-          ]),
-        ).values(),
-      ],
-      quotes: [...(previous.quotes ?? []), ...(current?.quotes ?? [])],
-      browserComments: [...(previous.browserComments ?? []), ...(current?.browserComments ?? [])],
+      ...current,
+      text: { type: 'doc', content: [...written, ...(plainTextToTiptapDoc(text).content ?? [])] },
+      attachments: [...(current?.attachments ?? []), attachment],
     });
   };
-  finishPendingRestore = restore;
-  const check = () => {
-    if (!isDataOwnerIdCurrent(owner)) {
-      restore();
-      return;
-    }
-    const current = getDraft(draftKey);
-    if (!hasAttachment(current, url)) {
-      restore();
-      return;
-    }
-    if (Date.now() - startedAt < RESTORE_WAIT_MS) {
-      timer = setTimeout(check, RESTORE_POLL_MS);
-      return;
-    }
-    restore();
-  };
-  timer = setTimeout(check, RESTORE_POLL_MS);
 }
 
 function appendScreenshotToDraft(draftKey: string, attachment: AttachedFile): void {
@@ -136,8 +90,7 @@ function attachScreenshot(
     mayNavigate: boolean,
   ) => {
     const { draftKey, fallbackNav } = resolved;
-    if (draftKey === NEW_MAKER_DRAFT_KEY || fallbackNav !== null) finishPendingRestore?.();
-    takeComposerSubmitRequest(draftKey);
+    cancelComposerSubmitRequest(draftKey);
     appendScreenshotToDraft(draftKey, attachment);
     if (mayNavigate && !explicitKey && fallbackNav !== null && pathname !== NEW_TASK_ROUTE) {
       navigate(NEW_TASK_ROUTE, { state: fallbackNav.routeState });
@@ -181,11 +134,10 @@ export function applyScreenshotComposeRequest(
   }
   const target = resolveGenericNewTaskNavigation(pathname);
   const draftKey = target.draftKey;
-  finishPendingRestore?.();
-  takeComposerSubmitRequest(draftKey);
+  cancelComposerSubmitRequest(draftKey);
   const attachment = screenshotAttachment(request);
-  const existing = getDraft(draftKey);
   if (request.action === 'ask') {
+    const existing = getDraft(draftKey);
     saveDraft(
       draftKey,
       {
@@ -209,12 +161,10 @@ export function applyScreenshotComposeRequest(
       ),
     })
     : i18n.t(`regionScreenshot.prompt.${request.action}`);
-  clearComposerVoiceDictation(draftKey);
-  saveDraft(draftKey, {
-    text: plainTextToTiptapDoc(prompt),
-    attachments: [attachment],
-  });
   navigate(NEW_TASK_ROUTE, { state: target.routeState });
-  requestComposerSubmit({ storageKey: draftKey, attachmentUrl: request.url });
-  if (existing && draftHasContent(existing)) restoreAfterSend(existing, request.url, draftKey);
+  requestComposerSubmit({
+    storageKey: draftKey,
+    payload: { text: prompt, attachments: [attachment] },
+    onUnsent: returnUnsentToDraft(draftKey, prompt, attachment),
+  });
 }

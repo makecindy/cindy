@@ -5980,6 +5980,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         slashCommandRanges?: SlashCommandRange[];
         recoveryDraftDoc?: JSONContent;
         onAccepted?: () => void;
+        preserveComposerDraft?: boolean;
       },
     ): Promise<boolean> => {
       if (!window.electronAPI?.hostClientMode && matchNavigationCommandName(message)) {
@@ -6069,10 +6070,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
       }
       const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
-      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-        if (stillOnSubmittingPage()) attachmentState.clearFiles();
-      });
+      const submission = opts?.preserveComposerDraft
+        ? { draft: undefined, clearIfUnchanged() {}, dispose() {} }
+        : captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+            if (stillOnSubmittingPage()) attachmentState.clearFiles();
+          });
       const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;
@@ -6950,6 +6953,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         selectedSlashCommand?: UnifiedCommand;
         recoveryDraftDoc?: JSONContent;
         onAccepted?: () => void;
+        preserveComposerDraft?: boolean;
       },
     ): Promise<boolean | undefined> => {
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
@@ -7174,10 +7178,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
       }
       const stillOnSubmittingPage = () => submittingPage !== null && activeDraftPage.current === submittingPage;
-      const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
-        clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
-        if (stillOnSubmittingPage()) attachmentState.clearFiles();
-      });
+      const submission = opts?.preserveComposerDraft
+        ? { draft: undefined, clearIfUnchanged() {}, dispose() {} }
+        : captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, isCurrentDataOwner, () => {
+            clearComposerDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' });
+            if (stillOnSubmittingPage()) attachmentState.clearFiles();
+          });
       const sourceDraft = submission.draft;
       const shouldRememberPermission =
         !isDeviceLinkDraft && sourceDraft?.permissionModeOverride !== undefined;

@@ -469,6 +469,7 @@ async function submit(options: {
   finishPluginCheckout?: (request: { name: string; sourceBranch: string }) => Promise<void>;
   onFirstSend?: () => void;
   toastError?: ReturnType<typeof vi.fn>;
+  preserveComposerDraft?: boolean;
 } = {}) {
   const providers = options.providers ?? [provider()];
   const backend = options.backendProviders ?? providers;
@@ -989,7 +990,12 @@ async function submit(options: {
       catch (error) { errors.push(error); }
     } else {
       accepted = await callback(options.message ?? 'hello', selectedModel, options.submittedEffort ?? selection.effort ?? '',
-        options.submittedPermissionMode ?? 'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
+        options.submittedPermissionMode ?? 'default', options.files ?? [], [], {
+          providerId: selectedProviderId,
+          slashCommandRanges: options.slashCommandRanges,
+          selectedSlashCommand: options.selectedSlashCommand,
+          ...(options.preserveComposerDraft ? { preserveComposerDraft: true } : {}),
+        });
     }
     if (started) await finished;
     if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length && environment.worktreeCreationStore.set.mock.calls.length) await worktreeFinished;
@@ -2172,6 +2178,42 @@ describe('homepage submission to Main admission and first-message handoff', () =
       vi.unstubAllGlobals();
     }
   });
+
+  it.each(['standard', 'plugin-engine'] as const)(
+    'preserves the existing new-task draft when preserveComposerDraft is set (%s)',
+    async (mode) => {
+      const key = newMakerDraftKeyForDevice(null);
+      const pdf: AttachedFile = {
+        id: 'mobile-pdf', name: 'report.pdf', path: '/fixture/report.pdf.bin',
+        ext: '.pdf', size: 64, category: 'pdf', mimeType: 'application/pdf',
+      };
+      const shot: AttachedFile = {
+        id: 'shot-1', name: 'shot.png', path: 'clipboard://shot-1',
+        ext: '.png', size: 16, category: 'image', url: 'image:shot-1', mimeType: 'image/png',
+      };
+      const initial = { text: plainTextToTiptapDoc('existing draft'), attachments: [pdf] };
+      vi.stubGlobal('window', {});
+      saveDraft(key, initial);
+      try {
+        const result = await submit({
+          composerKey: key,
+          message: 'Translate this screenshot',
+          files: [shot],
+          copyAttachments: async () => [shot],
+          preserveComposerDraft: true,
+          ...(mode === 'plugin-engine' ? { activePluginEngine: syntheticPluginEngine } : {}),
+        });
+        expect(result.errors).toEqual([]);
+        expect(result.sendMessage).toHaveBeenCalledTimes(1);
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.attachmentState.clearFiles).not.toHaveBeenCalled();
+        expect(getComposerDraft(key)).toEqual(initial);
+      } finally {
+        clearDraftAndNotify(key);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 
   it('keeps the current page when the user leaves during the remote readiness check', async () => {
     const navigate = vi.fn();

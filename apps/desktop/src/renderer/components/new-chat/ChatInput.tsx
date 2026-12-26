@@ -174,6 +174,8 @@ import {
   subscribePromptInsert,
   subscribeSessionLinkInsert,
   takeComposerSubmitRequest,
+  type ComposerSubmitPayload,
+  type ComposerSubmitRequest,
 } from '@/lib/composerActionsBus';
 import { resolveComposerModelSelection } from './composerModelSelection';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
@@ -635,6 +637,7 @@ interface ChatInputProps {
       onLocalClearResolved?: (localClear: boolean) => void;
       captureReviewAction?: (sourceSessionId: string) => string | null;
       annotationBurnFailure?: 'abort';
+      preserveComposerDraft?: boolean;
     },
   ) => boolean | void | Promise<boolean | void>;
   onComposerTyping?: (leadingSlash?: boolean) => void;
@@ -3121,7 +3124,7 @@ export function ChatInput({
   const voiceInputStopAndSendRef = useRef<
     (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
   >(() => {});
-  const composerSubmitRequestSendRef = useRef<(() => void | Promise<void>) | null>(null);
+  const composerSubmitRequestSendRef = useRef<((request: ComposerSubmitRequest) => Promise<void>) | null>(null);
   const voiceInputCanStopAndSendRef = useRef(false);
   const composerCanSubmitRef = useRef(false);
   const handleVoiceInputStartRef = useRef(handleVoiceInputStart);
@@ -5305,14 +5308,18 @@ export function ChatInput({
       : null;
   }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
+    async (
+      deliveryMode: MessageDeliveryMode = 'queue',
+      captureReviewAction = bindReviewAction(),
+      externalPayload?: ComposerSubmitPayload & { onSent: () => void },
+    ) => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
-      if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
+      if (!externalPayload && (folderTransfers.hasPending || waitingForFoldersRef.current) &&
           (!(await waitForFolders()) || editor.isDestroyed)) return;
       if (sessionId && hasPendingAgentSendDispatch(sessionId)) return;
       const sourceSessionId = sessionId;
-      const selectedSlashCommand = window.electronAPI.hostClientMode
+      const selectedSlashCommand = !externalPayload && window.electronAPI.hostClientMode
         ? selectedWindowSlashCommand(editor.state) : undefined;
       const sourceRemoteGhosts = deviceLinkDeviceId ? composerGhostsRef.current : null;
       const sourceStorageKey = storageKey;
@@ -5353,7 +5360,9 @@ export function ChatInput({
         : () => {};
       if (!finishAgentSendDispatch) return;
       draftSaveSchedulerRef.current?.flush();
-      const builtInSkillIntent = sourceStorageKey ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent : undefined;
+      const builtInSkillIntent = !externalPayload && sourceStorageKey
+        ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent
+        : undefined;
       dispatchSendInFlightKeysRef.current.add(sendInFlightKey);
       turnGenRef.current += 1;
       showRecommendationRef.current = false;
@@ -5365,8 +5374,17 @@ export function ChatInput({
         setSendDispatchInFlight(true);
       }
       try {
-        let serializedContent = serializedAtClick;
-        let frozenVoiceSend = frozenVoiceSendRef.current;
+        let serializedContent = externalPayload
+          ? {
+              text: externalPayload.text,
+              mentions: [],
+              hasQuotes: false,
+              agentReferences: [],
+              pastedTextRanges: [],
+              slashCommandRanges: [],
+            }
+          : serializedAtClick;
+        let frozenVoiceSend = externalPayload ? null : frozenVoiceSendRef.current;
         let frozenVoiceTextApplied = false;
         if (!serializedContent) {
           if (sourceSessionId && hasPendingAgentSwitchOperation(sourceSessionId)) return;
@@ -5430,7 +5448,8 @@ export function ChatInput({
           pastedTextRanges: originalPastedTextRanges,
           slashCommandRanges: originalSlashCommandRanges,
         } = serializedContent;
-        const voiceDictation = frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey);
+        const voiceDictation = !externalPayload &&
+          (frozenVoiceTextApplied || hasComposerVoiceDictation(sourceStorageKey));
         let agentReferences = serializedAgentReferences;
         let pastedTextRanges = originalPastedTextRanges;
         let slashCommandRanges = originalSlashCommandRanges;
@@ -5438,17 +5457,19 @@ export function ChatInput({
           sourceStorageKey !== undefined ? getComposerDraft(sourceStorageKey) : undefined;
         const frozenExtras =
           frozenVoiceSend?.sourceStorageKey === sourceStorageKey ? frozenVoiceSend : null;
-        const sourceOwnedExtras = resolveSourceOwnedComposerExtras({
-          editorOwnsSource: editorOwnsSourceDraft({
-            editorDestroyed: editor.isDestroyed,
-            editorStorageKey: storageKeyForDraftRef.current,
-            sourceStorageKey,
-          }),
-          liveAttachments: latestAttachmentsRef.current,
-          liveComments: browserCommentsRef.current,
-          sourceAttachments: frozenExtras?.attachments ?? sourceDraftExtras?.attachments,
-          sourceComments: frozenExtras?.comments ?? sourceDraftExtras?.browserComments,
-        });
+        const sourceOwnedExtras = externalPayload
+          ? { attachments: [...externalPayload.attachments], comments: [] }
+          : resolveSourceOwnedComposerExtras({
+              editorOwnsSource: editorOwnsSourceDraft({
+                editorDestroyed: editor.isDestroyed,
+                editorStorageKey: storageKeyForDraftRef.current,
+                sourceStorageKey,
+              }),
+              liveAttachments: latestAttachmentsRef.current,
+              liveComments: browserCommentsRef.current,
+              sourceAttachments: frozenExtras?.attachments ?? sourceDraftExtras?.attachments,
+              sourceComments: frozenExtras?.comments ?? sourceDraftExtras?.browserComments,
+            });
         const attachmentsForSend = optimisticallyClearRemoteComposer
           ? attachmentsBeforeOptimisticClear
           : sourceOwnedExtras.attachments;
@@ -5456,6 +5477,7 @@ export function ChatInput({
           ? commentsBeforeOptimisticClear
           : sourceOwnedExtras.comments;
         if (
+          !externalPayload &&
           CINDY_MAKE_ENABLED &&
           classifyCindyMakeCommand(editorText, slashCommandsReady ? mergedCommands : null).kind !== 'none'
         ) {
@@ -5539,6 +5561,7 @@ export function ChatInput({
           }
         }
         if (
+          !externalPayload &&
           isPlanModeComposerCommandText(
             editorText,
             planModeEntry !== undefined,
@@ -5719,6 +5742,7 @@ export function ChatInput({
         };
         let sourceComposerCleared = false;
         const clearSentComposer = (options?: { preserveNewerContent?: boolean }) => {
+          if (externalPayload) return;
           if (options?.preserveNewerContent && sourceComposerCleared && !optimisticallyClearRemoteComposer) return;
           const editorOwnsSource = editorOwnsSourceDraft({
             editorDestroyed: editor.isDestroyed,
@@ -6099,6 +6123,7 @@ export function ChatInput({
               onDeferredAccepted,
               onLocalClearResolved: (localClear) => { localClearResolution = localClear; },
               ...(sourceSessionId ? { annotationBurnFailure: 'abort' as const } : {}),
+              ...(externalPayload ? { preserveComposerDraft: true } : {}),
             },
           );
         } catch (error) {
@@ -6110,6 +6135,7 @@ export function ChatInput({
           restoreRemoteComposerAndRelease();
           return;
         }
+        if (result === true || isDataOwnerGenerationCurrent(dataOwnerAtOptimisticClear)) externalPayload?.onSent();
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
@@ -6313,10 +6339,26 @@ export function ChatInput({
     () => handleClickSend(defaultDeliveryMode),
     [handleClickSend, defaultDeliveryMode],
   );
+  const handleSubmitRequest = useCallback(
+    async ({ payload, onUnsent }: ComposerSubmitRequest) => {
+      const send = async () => {
+        let sent = false;
+        try {
+          await dispatchSend(defaultDeliveryMode, undefined, { ...payload, onSent: () => { sent = true; } });
+        } finally {
+          if (!sent) onUnsent();
+        }
+      };
+      const sendRun = send();
+      if (storageKey) registerPendingComposerSend(storageKey, sendRun);
+      await sendRun;
+    },
+    [dispatchSend, defaultDeliveryMode, storageKey],
+  );
   useEffect(() => {
     voiceInputStopAndSendRef.current = handleClickSend;
-    composerSubmitRequestSendRef.current = handleDefaultSend;
-  }, [handleClickSend, handleDefaultSend]);
+    composerSubmitRequestSendRef.current = handleSubmitRequest;
+  }, [handleClickSend, handleSubmitRequest]);
 
   useEffect(() => {
     if (!editor || !storageKey) return;
@@ -6325,16 +6367,10 @@ export function ChatInput({
       timer = null;
       const request = peekComposerSubmitRequest(storageKey);
       if (!request || editor.isDestroyed) return;
-      const ready =
-        composerCanSubmitRef.current &&
-        !!composerSubmitRequestSendRef.current &&
-        !(sessionId && hasPendingAgentSendDispatch(sessionId)) &&
-        !composerMutationLockedRef.current &&
-        !isEditorEmpty(editor) &&
-        latestAttachmentsRef.current.some((file) => file.url === request.attachmentUrl);
-      if (ready) {
+      const send = composerSubmitRequestSendRef.current;
+      if (send && composerCanSubmitRef.current && !composerMutationLockedRef.current) {
         takeComposerSubmitRequest(storageKey);
-        void composerSubmitRequestSendRef.current?.();
+        void send(request);
         return;
       }
       timer = setTimeout(attempt, 100);
@@ -6347,7 +6383,7 @@ export function ChatInput({
       off();
       if (timer) clearTimeout(timer);
     };
-  }, [editor, storageKey, sessionId]);
+  }, [editor, storageKey]);
 
   const effortByModelRef = useRef<Map<string, Effort>>(new Map());
   const effortChangeCoordinatorRef = useRef(getEffortChangeCoordinator());
@@ -8883,7 +8919,10 @@ export function ChatInput({
     !voiceReleaseToSendActive &&
     !commonSendDisabled && (!modeBlocked(runningDeliveryMode) || !modeBlocked(alternateDeliveryMode));
   const modifierSendsAlternate = composerSendShortcutPreference === 'enter';
-  composerCanSubmitRef.current = !queueEditActive && !sendButtonDisabled;
+  composerCanSubmitRef.current = !(
+    disabled || sendBlocked || sessionModelLoading || remoteModelListBlocked ||
+    agentSwitchInFlight || sendDispatchInFlight || modeBlocked(defaultDeliveryMode)
+  );
   useEffect(() => {
     voiceInputCanStopAndSendRef.current = !queueEditActive && !sendButtonDisabled;
   }, [queueEditActive, sendButtonDisabled]);

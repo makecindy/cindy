@@ -15,7 +15,7 @@ import {
   waitForPendingComposerSend,
 } from '@/components/new-chat/composerSendOwnership';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
-import { takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import { cancelComposerSubmitRequest } from '@/lib/composerActionsBus';
 import {
   cancelPendingDraftAttachments,
   draftHasContent,
@@ -126,6 +126,7 @@ async function runAskDeepLink(
   await waitForPendingComposerSend(NEW_MAKER_DRAFT_KEY);
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
 
+  cancelComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
   flushDraft(NEW_MAKER_DRAFT_KEY);
   const existing = getDraft(NEW_MAKER_DRAFT_KEY);
   const hasExistingDraft =
@@ -148,8 +149,6 @@ async function runAskDeepLink(
 
   await waitForPendingComposerSend(NEW_MAKER_DRAFT_KEY);
   if (!isDataOwnerGenerationCurrent(ownerAtEntry)) return 'stale-owner';
-
-  takeComposerSubmitRequest(NEW_MAKER_DRAFT_KEY);
 
   if (payload.prompt) {
     cancelPendingDraftAttachments(NEW_MAKER_DRAFT_KEY);
