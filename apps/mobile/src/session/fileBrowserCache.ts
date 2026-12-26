@@ -119,6 +119,21 @@ export async function readCachedListing(
   }
 }
 
+function sameFileListing(
+  a: readonly FileBrowserRemoteOpEntry[] | undefined,
+  b: readonly FileBrowserRemoteOpEntry[],
+): boolean {
+  if (!a || a.length !== b.length) return false;
+  return a.every((entry, index) => {
+    const next = b[index];
+    return entry.name === next.name
+      && entry.relPath === next.relPath
+      && entry.type === next.type
+      && entry.size === next.size
+      && entry.mtimeMs === next.mtimeMs;
+  });
+}
+
 export function storeCachedListing(
   scope: string,
   workdir: string,
@@ -127,12 +142,17 @@ export function storeCachedListing(
 ): void {
   if (getMobileAuthOwner().switching) return;
   const scoped = scopedWorkdirKey(scope, workdir);
-  setBoundedLru(listingMemory, listingKey(scoped, relPath), entries, LISTING_MEMORY_MAX_ENTRIES);
-  allFilesMemory.delete(scoped);
-  const scan = allFilesInflight.get(scoped);
-  if (scan) scan.invalidated = true;
-  const key = listingStorageKey(scoped, relPath);
-  persistListing(key, JSON.stringify({ v: 1, at: Date.now(), entries }));
+  const key = listingKey(scoped, relPath);
+  const previous = listingMemory.get(key);
+  const stored = entries.map((entry) => ({ ...entry }));
+  setBoundedLru(listingMemory, key, stored, LISTING_MEMORY_MAX_ENTRIES);
+  if (!sameFileListing(previous, stored)) {
+    allFilesMemory.delete(scoped);
+    const scan = allFilesInflight.get(scoped);
+    if (scan) scan.invalidated = true;
+  }
+  const storageKey = listingStorageKey(scoped, relPath);
+  persistListing(storageKey, JSON.stringify({ v: 1, at: Date.now(), entries: stored }));
 }
 
 const snippetMemory = new Map<string, string | null>();
