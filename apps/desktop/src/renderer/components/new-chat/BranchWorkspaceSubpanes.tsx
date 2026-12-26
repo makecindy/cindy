@@ -1240,6 +1240,7 @@ export function WorkspaceCleanupPane({
     const viewId = viewRef.current;
     if (!supportsDirect || !baseRepo || !viewId) return;
     const seq = ++loadSeqRef.current;
+    const requestedAt = Date.now();
     setConfirmingUnpushed(false);
     setScan(previous => (forceRefresh || nextCursor) && 'data' in previous && previous.repo === baseRepo
       ? { ...previous, status: 'refreshing' }
@@ -1262,6 +1263,7 @@ export function WorkspaceCleanupPane({
     if (policy) setAutoPolicy(policy);
     void measureCandidateSizes(res.items, {
       viewId,
+      refreshBefore: forceRefresh ? requestedAt : undefined,
       isLive: () => mountedRef.current && viewRef.current === viewId && seq === loadSeqRef.current,
       onSize: (directory, size) => setScan(previous => 'data' in previous && previous.repo === baseRepo
         ? { ...previous, data: applyCandidateSize(previous.data, directory, size) } : previous),

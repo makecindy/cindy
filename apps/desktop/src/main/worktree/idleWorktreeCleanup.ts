@@ -641,11 +641,24 @@ function yieldSizeMeasurements(): void {
   for (const running of yieldingSizes) running.abort();
 }
 
+let runningCleanups = 0;
+
+async function withoutSizeMeasurements<T>(run: () => Promise<T>): Promise<T> {
+  runningCleanups += 1;
+  yieldSizeMeasurements();
+  try {
+    return await run();
+  } finally {
+    runningCleanups -= 1;
+  }
+}
+
 export async function estimateYieldingDiskBytes(
   dirPath: string,
   signal: AbortSignal,
   options: { refresh?: boolean; expectedIdentity?: string; admit?: () => Promise<boolean>; retryInterrupted?: boolean } = {},
 ): Promise<WorktreeSizeEstimate | null> {
+  if (runningCleanups > 0) return null;
   const running = new AbortController();
   yieldingSizes.add(running);
   try {
@@ -1855,7 +1868,7 @@ export async function cleanupIdleWorktrees(
   req: WorktreeDirectCleanupRequest,
   deps?: IdleCleanupDeps,
 ): Promise<WorktreeDirectCleanupResult> {
-  return withWorktreeProbeEntry('removal', () => cleanupWorktrees(req, deps, false));
+  return withWorktreeProbeEntry('removal', () => withoutSizeMeasurements(() => cleanupWorktrees(req, deps, false)));
 }
 
 async function cleanupWorktrees(
@@ -1863,7 +1876,6 @@ async function cleanupWorktrees(
   deps: IdleCleanupDeps | undefined,
   automatic: boolean,
 ): Promise<WorktreeDirectCleanupResult> {
-  yieldSizeMeasurements();
   const exec = deps?.gitExec ?? gitExec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const withLock = deps?.withLock ?? withWorktreeResourceLock;
@@ -2625,11 +2637,11 @@ export async function runIdleWorktreeAutoCleanupIfEnabled(
         if (owner !== getCurrentDbClientSnapshot() || !getWorktreeAutoCleanupPolicy().enabled) break;
         if (repo.safePaths.length === 0) continue;
         try {
-          const res = await cleanupWorktrees(
+          const res = await withoutSizeMeasurements(() => cleanupWorktrees(
             { baseRepo: repo.baseRepo, paths: repo.safePaths },
             { ...deps, assertWriteAllowed },
             true,
-          );
+          ));
           totalRemoved += res.removedCount;
         } catch (err) {
           log.warn('idle worktree auto-cleanup skipped a repository due to error', {

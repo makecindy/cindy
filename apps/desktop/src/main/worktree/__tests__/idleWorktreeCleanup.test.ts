@@ -239,8 +239,20 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(await readCandidateWorktreeSize(repo, { viewId: 'external', path: root })).toBeNull();
     expect(await readCandidateWorktreeSize('another-owner', { viewId: 'external', path: clean })).toBeNull();
     const beforeCleanup = readCandidateWorktreeSize(repo, { viewId: 'external', path: clean });
-    await cleanupIdleWorktrees({ baseRepo: repo, paths: [] }, deps);
+    const guarded = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const cleaning = cleanupIdleWorktrees({ baseRepo: repo, paths: [] }, {
+      ...deps, withLegacyGuard: async run => {
+        guarded.resolve();
+        await release.promise;
+        return run(() => true);
+      },
+    });
     await expect(beforeCleanup).resolves.toBeNull();
+    await guarded.promise;
+    expect(await readCandidateWorktreeSize(repo, { viewId: 'external', path: clean })).toBeNull();
+    release.resolve();
+    await cleaning;
     const currentTask = estimateYieldingDiskBytes(clean, new AbortController().signal);
     await listWorktreeCleanupCandidates(repo, deps, { includeSizeTimestamp: true, sizeMode: 'deferred', demand: new AbortController().signal });
     await expect(currentTask).resolves.toBeNull();
