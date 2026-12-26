@@ -3387,6 +3387,344 @@ describe('composerDraftSyncBridge', () => {
     ]);
   });
 
+  it.each(['resume', 'sync', 'pre-index-get'] as const)(
+    'resumes a skipped dirty remote snapshot when a cached same-key local session resolves to its matching remote device: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `skipped-remote-snapshot-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const savedDoc = plainTextToComposerDocument('saved offline remote text');
+      const staleDoc = plainTextToComposerDocument('stale older remote text');
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: 'mac-mini',
+        sessionKey,
+        text: savedDoc,
+        dirtyText: true,
+        revision: 2,
+        updatedAt: savedAt,
+      })).toBe(true);
+
+      localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      expect(activeText.get(sessionKey) ?? null).toBeNull();
+
+      const invokeOrder: string[] = [];
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          invokeOrder.push('get');
+          return {
+            sessionKey,
+            revision: 1,
+            draft: {
+              sessionKey,
+              text: 'stale older remote text',
+              richDoc: staleDoc,
+              richDocText: 'stale older remote text',
+              attachments: [],
+              revision: 1,
+              updatedAt: savedAt - 5000,
+            },
+          };
+        }
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          invokeOrder.push(mutation.op);
+          if (mutation.op === 'setText') {
+            throw new Error('remote temporarily unreachable');
+          }
+        }
+        return { applied: true, draft: null, revision: 3 };
+      });
+
+      if (mode === 'pre-index-get') {
+        await bridge.syncRemoteDraft('mac-mini', sessionKey);
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              deviceId: 'mac-mini',
+              text: savedDoc,
+              dirtyText: true,
+            }),
+          }),
+        ]);
+        resolvedRemoteDevice = 'mac-mini';
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => expect(activeText.get(sessionKey)).toEqual(savedDoc));
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              deviceId: 'mac-mini',
+              text: savedDoc,
+              dirtyText: true,
+            }),
+          }),
+        ]);
+        return;
+      }
+
+      resolvedRemoteDevice = 'mac-mini';
+      if (mode === 'resume') {
+        bridge.resumeLegacyDrafts();
+        await vi.waitFor(() => expect(activeText.get(sessionKey)).toEqual(savedDoc));
+      }
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(activeText.get(sessionKey)).toEqual(savedDoc);
+      expect(invokeOrder).toEqual(['setText', 'get']);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+        expect.objectContaining({
+          localKey: sessionKey,
+          snapshot: expect.objectContaining({
+            deviceId: 'mac-mini',
+            sessionKey,
+            text: savedDoc,
+            dirtyText: true,
+          }),
+        }),
+      ]);
+    },
+  );
+
+  it('keeps a skipped dirty remote snapshot isolated when the session resolves to a different remote device', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'skipped-remote-snapshot-different-device';
+    const key = ownerPrefix + sessionKey;
+    const savedDoc = plainTextToComposerDocument('mac-mini offline text');
+    const otherDoc = plainTextToComposerDocument('other-peer remote text');
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: 'mac-mini',
+      sessionKey,
+      text: savedDoc,
+      dirtyText: true,
+      revision: 2,
+      updatedAt: Date.now() - 1000,
+    })).toBe(true);
+
+    localList.mockResolvedValue({ revision: 1, drafts: [], clearedBySessionKey: {} });
+    let resolvedRemoteDevice: string | null = null;
+    const bridge = createBridge({
+      isKnownLocalSession: (sid) => sid === sessionKey,
+      resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemoteDevice : null),
+    });
+
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey) ?? null).toBeNull();
+
+    resolvedRemoteDevice = 'other-peer';
+    remoteInvoke.mockResolvedValue({
+      sessionKey,
+      revision: 1,
+      draft: {
+        sessionKey,
+        text: 'other-peer remote text',
+        richDoc: otherDoc,
+        richDocText: 'other-peer remote text',
+        attachments: [],
+        revision: 1,
+        updatedAt: Date.now() - 500,
+      },
+    });
+    bridge.resumeLegacyDrafts();
+    await bridge.syncRemoteDraft('other-peer', sessionKey);
+
+    expect(activeText.get(sessionKey)).toEqual(otherDoc);
+  });
+
+  it.each(['older-clear', 'covering-clear'] as const)(
+    'handles observed Host clear timestamps during failed scoped peer importLegacy: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `scoped-peer-observed-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const peerUpdatedAt = Date.now() - 2000;
+      const peerText = plainTextToComposerDocument('newer scoped peer recovery text');
+      expect(writePersistedRemoteComposerDraft(key, {
+        v: 1,
+        deviceId: sharedTaskHostPeer('shared-task-1', 'mac-mini'),
+        sessionKey,
+        text: peerText,
+        dirtyText: true,
+        revision: 1,
+        updatedAt: peerUpdatedAt,
+      })).toBe(true);
+
+      let rejectImport!: (err: Error) => void;
+      let importStarted!: () => void;
+      const importStartedPromise = new Promise<void>((resolve) => {
+        importStarted = resolve;
+      });
+      localMutate.mockImplementation((mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          importStarted();
+          return new Promise((_, reject) => {
+            rejectImport = reject;
+          });
+        }
+        return Promise.resolve({ applied: true, draft: null, revision: 2 });
+      });
+      localList.mockResolvedValue({ revision: 2, drafts: [], clearedBySessionKey: {} });
+
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      const hydratePromise = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await importStartedPromise;
+
+      const clearAt = mode === 'older-clear' ? peerUpdatedAt - 1000 : peerUpdatedAt + 1000;
+      localPushCb?.({
+        sessionKey,
+        op: 'clear',
+        draft: null,
+        revision: 2,
+        updatedAt: clearAt,
+        clearedAt: clearAt,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+      rejectImport(new Error('import failed'));
+      await hydratePromise;
+
+      if (mode === 'older-clear') {
+        expect(activeText.get(sessionKey)).toEqual(peerText);
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          expect.objectContaining({
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              text: peerText,
+              updatedAt: peerUpdatedAt,
+            }),
+          }),
+        ]);
+      } else {
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+      }
+    },
+  );
+
+  it('merges a newer scoped peer draft into an attachment-only Host record across an older observed Host clear', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'scoped-peer-older-clear-attachment-reconcile';
+    const key = ownerPrefix + sessionKey;
+    const peerUpdatedAt = Date.now() - 2000;
+    const peerText = plainTextToComposerDocument('newer scoped peer text over older clear');
+    const mediaUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    expect(writePersistedRemoteComposerDraft(key, {
+      v: 1,
+      deviceId: sharedTaskHostPeer('shared-task-1', 'mac-mini'),
+      sessionKey,
+      text: peerText,
+      dirtyText: true,
+      revision: 1,
+      updatedAt: peerUpdatedAt,
+    })).toBe(true);
+
+    let resolveList!: (result: { revision: number; drafts: ComposerDraftRecord[]; clearedBySessionKey: Record<string, number> }) => void;
+    let listStarted!: () => void;
+    const listStartedPromise = new Promise<void>((resolve) => {
+      listStarted = resolve;
+    });
+    const setTextCalls: ComposerDraftMutation[] = [];
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op === 'setText') {
+        setTextCalls.push(mutation);
+        return {
+          applied: true,
+          revision: 4,
+          draft: {
+            sessionKey,
+            text: mutation.text,
+            richDoc: mutation.richDoc,
+            richDocText: mutation.text,
+            attachments: [
+              {
+                id: 'att-1',
+                name: 'pic.png',
+                mimeType: 'image/png',
+                size: 128,
+                ext: '.png',
+                category: 'image',
+                mediaUrl,
+                addedAt: peerUpdatedAt - 500,
+              },
+            ],
+            revision: 4,
+            updatedAt: peerUpdatedAt,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+    localList.mockImplementation(() => {
+      listStarted();
+      return new Promise((resolve) => {
+        resolveList = resolve;
+      });
+    });
+
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    const hydratePromise = bridge.hydrateOwner(ownerId, ownerPrefix);
+    await listStartedPromise;
+
+    localPushCb?.({
+      sessionKey,
+      op: 'clear',
+      draft: null,
+      revision: 2,
+      updatedAt: peerUpdatedAt - 1000,
+      clearedAt: peerUpdatedAt - 1000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+
+    resolveList({
+      revision: 3,
+      drafts: [
+        {
+          sessionKey,
+          text: '',
+          attachments: [
+            {
+              id: 'att-1',
+              name: 'pic.png',
+              mimeType: 'image/png',
+              size: 128,
+              ext: '.png',
+              category: 'image',
+              mediaUrl,
+              addedAt: peerUpdatedAt - 500,
+            },
+          ],
+          revision: 3,
+          updatedAt: peerUpdatedAt - 500,
+        },
+      ],
+      clearedBySessionKey: {},
+    });
+    await hydratePromise;
+
+    expect(setTextCalls).toEqual([
+      expect.objectContaining({
+        op: 'setText',
+        sessionKey,
+        text: 'newer scoped peer text over older clear',
+      }),
+    ]);
+    expect(activeText.get(sessionKey)).toEqual(peerText);
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
   it.each(['remote-list', 'remote-push', 'local-list'] as const)(
     'preserves fallback provenance across pre-ownership local Host records: %s',
     async mode => {
