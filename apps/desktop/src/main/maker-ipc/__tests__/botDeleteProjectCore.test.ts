@@ -6,6 +6,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import { teammateWorkspaceDir } from '../botProjectMemory.js';
+import { collectBotOwnSkillMounts } from '../botSkillService.js';
+import { disposeBotSkillRuntimeCache } from '../botSkillRuntimeCache.js';
+import { setBotProjectSkillsDir } from '../botSkillStore.js';
 import {
   detachTeammateModelFromProjectAutomations,
   promoteBotWorkspaceToProject,
@@ -188,5 +191,81 @@ describe('botDeleteProjectCore', () => {
     });
 
     expect(promoted.retainedProjectDir).toBeNull();
+  });
+
+  it('releases active companion skill watchers before promoting the workspace', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-watcher-'));
+    onTestFinished(async () => {
+      await disposeBotSkillRuntimeCache();
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    const ownerRoot = path.join(root, 'owners', 'owner-1');
+    const projectsRoot = path.join(root, 'Projects');
+    const botId = 'bot-active-watcher';
+    const workspace = teammateWorkspaceDir(ownerRoot, botId);
+    const skillDir = path.join(workspace, '.agents', 'skills', 'demo');
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: Demo\ndescription: demo\n---\nbody\n');
+    setBotProjectSkillsDir(ownerRoot, botId, true);
+    onTestFinished(() => setBotProjectSkillsDir(ownerRoot, botId, false));
+
+    const mounts = await collectBotOwnSkillMounts(botId, { userDataDir: ownerRoot });
+    expect(mounts.skills.length).toBeGreaterThan(0);
+
+    const promoted = await promoteBotWorkspaceToProject({
+      ownerRoot,
+      botId,
+      displayName: 'WatchedBot',
+      assertCurrent: () => {},
+      projectCreationRoot: async () => projectsRoot,
+    });
+
+    expect(promoted.retainedProjectDir).toBe(normalizeWorkingDirForStorage(path.join(projectsRoot, 'WatchedBot')));
+    await expect(fs.lstat(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      await fs.readFile(path.join(promoted.retainedProjectDir!, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf8'),
+    ).toContain('Demo');
+  });
+
+  it('re-establishes skill watchers on the next load after a failed workspace move', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-promote-recover-'));
+    onTestFinished(async () => {
+      await disposeBotSkillRuntimeCache();
+      await fs.rm(root, { recursive: true, force: true });
+    });
+    const ownerRoot = path.join(root, 'owners', 'owner-1');
+    const projectsRoot = path.join(root, 'Projects');
+    const botId = 'bot-recover-watcher';
+    const workspace = teammateWorkspaceDir(ownerRoot, botId);
+    const skillFile = path.join(workspace, '.agents', 'skills', 'demo', 'SKILL.md');
+    await fs.mkdir(path.dirname(skillFile), { recursive: true });
+    await fs.writeFile(skillFile, '---\nname: Demo\ndescription: v1\n---\nbody\n');
+    setBotProjectSkillsDir(ownerRoot, botId, true);
+    onTestFinished(() => setBotProjectSkillsDir(ownerRoot, botId, false));
+
+    await collectBotOwnSkillMounts(botId, { userDataDir: ownerRoot });
+    const blocked = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('locked'), { code: 'EACCES' }));
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    try {
+      await expect(promoteBotWorkspaceToProject({
+        ownerRoot,
+        botId,
+        displayName: 'RecoverBot',
+        assertCurrent: () => {},
+        projectCreationRoot: async () => projectsRoot,
+      })).rejects.toMatchObject({ code: 'EACCES' });
+    } finally {
+      blocked.mockRestore();
+      platform.mockRestore();
+    }
+
+    const rebuilt = await collectBotOwnSkillMounts(botId, { userDataDir: ownerRoot });
+    expect(rebuilt.skills.length).toBeGreaterThan(0);
+    await fs.writeFile(skillFile, '---\nname: Demo\ndescription: v2\n---\nbody\n');
+    await vi.waitFor(async () => {
+      const next = await collectBotOwnSkillMounts(botId, { userDataDir: ownerRoot });
+      const catalog = await fs.readFile(path.join(next.pluginRoot, 'catalog.jsonl'), 'utf8');
+      expect(catalog).toContain('v2');
+    });
   });
 });

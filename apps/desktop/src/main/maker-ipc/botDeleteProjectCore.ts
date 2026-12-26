@@ -16,6 +16,7 @@ import { projectCreationRoot } from '../projectCreation.js';
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
+import { withBotSkillRuntimeReleased } from './botSkillRuntimeCache.js';
 import { assertBotHome } from '../workspace-migration/service.js';
 import { entry } from '../workspace-migration/tree.js';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
@@ -191,7 +192,7 @@ export async function promoteBotWorkspaceToProject(
   if (await entry(targetDir)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
   deps.assertCurrent();
   if (!previousTarget) atomicWriteFileSync(receiptPath, targetDir, { durable: true });
-  await moveDirectory(oldProjectDir, targetDir, deps.assertCurrent);
+  await withBotSkillRuntimeReleased(oldProjectDir, () => moveDirectory(oldProjectDir, targetDir, deps.assertCurrent));
   deps.assertCurrent();
   retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
   await detachTeammateModelFromProjectAutomations(retainedProjectDir);
