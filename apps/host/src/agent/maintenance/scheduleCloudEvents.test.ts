@@ -34,7 +34,10 @@ async function until(predicate: () => boolean, label: string, ms = 8_000) {
   }
 }
 
+// real-wait: a run that must not happen has no event to await, so a repeated delivery gets time to start one.
 const quiet = () => new Promise(resolve => setTimeout(resolve, 200));
+// real-wait: the start comparison waits 400 ms in these tests and reports nothing when it decides not to run.
+const comparisonOver = () => new Promise(resolve => setTimeout(resolve, 700));
 
 async function fakeCloud(t: TestContext) {
   const requests: string[] = [], acked: string[] = [], sockets: Array<{ token: string; socket: WebSocket }> = [];
@@ -80,7 +83,7 @@ async function fakeCloud(t: TestContext) {
     await new Promise(resolve => http.close(resolve));
   });
   return {
-    url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, requests, acked, sockets,
+    url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, requests, acked, sockets, github,
     live: () => sockets.filter(({ socket }) => socket.readyState === socket.OPEN),
     push(scheduleId: string, batchId: string, events: Array<Record<string, unknown>>) {
       sockets.at(-1)!.socket.send(JSON.stringify({ type: 'events', batchId, scheduleId, omitted: 0,
@@ -94,12 +97,13 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
   const cloud = await fakeCloud(t);
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'schedule-cloud-'));
   const fires: Array<{ owner: string; scheduleId: string; ctx: FireContext }> = [], skipped: string[] = [];
-  let outcome: () => Promise<{ sessionId: string }> = async () => ({ sessionId: 'session' });
+  let outcome: (ctx: FireContext) => Promise<{ sessionId: string; deferred?: boolean }> = async () => ({ sessionId: 'session' });
+  const closers: Array<() => Promise<void>> = [];
   const open = async (owner: string) => {
     const ownerRoot = path.join(root, owner);
     await fs.mkdir(ownerRoot, { recursive: true });
     const db = new Database(path.join(ownerRoot, 'account.sqlite'));
-    for (const table of [schema.schedules, schema.scheduleRuns, schema.sessions]) {
+    for (const table of [schema.schedules, schema.scheduleRuns, schema.sessions, schema.messages]) {
       const { name, columns } = getTableConfig(table);
       db.exec(`CREATE TABLE "${name}" (${columns.map(c => `"${c.name}" ${c.getSQLType()}`).join(', ')})`);
     }
@@ -107,9 +111,9 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
     const storage = new DrizzleScheduleStorage(() => sql, () => {});
     const scheduler = new Scheduler({ storage, runner: { fire: async (schedule: Schedule, ctx: FireContext) => {
       fires.push({ owner, scheduleId: schedule.id, ctx });
-      return outcome();
+      return outcome(ctx);
     } } });
-    t.after(async () => { await scheduler.stop(); db.close(); });
+    closers.push(async () => { await scheduler.stop(); db.close(); });
     const resources: ReceiverPorts = {
       ownerRoot, logger: {},
       credentials: { encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString() },
@@ -123,11 +127,11 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
   };
   let account = await open('owner-a');
   const state = { held: false, passive: false, offline: false };
-  const status = { failed: 0, unresolved: 0 };
+  const status = { failed: 0, unresolved: 0, updated: '' };
   const results = (queries: readonly PrStatusQuery[]) => queries.map((query): PrStatusResult => ({
     ok: true, ...query, provider: 'github', status: 'open', title: 'Fixture', headSha: 'head-1',
     checks: { total: 2, failed: status.failed, passed: 2 - status.failed, pending: 0, skipped: 0 },
-    unresolvedCount: status.unresolved, conflicts: false, metadata: { updated_at: `${status.failed}-${status.unresolved}` },
+    unresolvedCount: status.unresolved, conflicts: false, metadata: { updated_at: `${status.failed}-${status.unresolved}${status.updated}` },
   } as unknown as PrStatusResult));
   const seen = new Map<string, PrStatusResult>();
   const follow = createPrFollowRuntime({
@@ -165,6 +169,7 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
     follow.watch.reset();
     await maintenance.retire();
     await maintenance.pluginEventsIdle();
+    for (const close of closers) await close();
     await fs.rm(root, { recursive: true, force: true });
   });
   const create = (input: Partial<CreateScheduleInput>) => account.scheduler.create({
@@ -180,6 +185,7 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
     cloud, fires, skipped, state, status, maintenance, follow, create, existing,
     account: () => account,
     start() { started!(); },
+    waiting: () => (follow.watch as unknown as { pending: Map<string, unknown> }).pending,
     connected: () => until(() => cloud.live().length === 1, 'the cloud connection'),
     healthy: () => until(() => maintenance.githubEventsHealthy(PR), 'pull request delivery'),
     setOutcome(next: typeof outcome) { outcome = next; },
@@ -251,6 +257,67 @@ test('while writes are stopped nothing runs or is acknowledged, and the redelive
   assert.equal(f.fires.length, 1);
 });
 
+test('an event whose run was still being prepared when writes stopped runs once afterwards', deadline, async t => {
+  const f = await fixture(t);
+  const routine = await f.create({ webhookTrigger: {} });
+  f.start();
+  await f.connected();
+  await until(() => f.cloud.requests.some(line => line.includes(`by-schedule/${routine.id}`)), 'the endpoint');
+  const preparing = Promise.withResolvers<{ sessionId: string; deferred: boolean }>();
+  f.setOutcome(() => preparing.promise);
+  f.cloud.push(routine.id, 'b1', [{ deliveryId: 'd1', event: 'deploy' }]);
+  await until(() => f.fires.length === 1 && f.cloud.acked.includes('b1'), 'the first attempt');
+  const held = f.hold();
+  preparing.resolve({ sessionId: '', deferred: true });
+  await held;
+  await quiet();
+  assert.deepEqual([f.fires.length, (await f.account().scheduler.listRuns(routine.id)).length], [1, 0]);
+  f.setOutcome(async () => ({ sessionId: 'session' }));
+  await f.release();
+  await until(() => f.fires.length === 2, 'the run after writes resumed');
+  await quiet();
+  assert.deepEqual(f.fires.map(fire => fire.ctx.webhook?.events.map(event => event.deliveryId)), [['d1'], ['d1']]);
+  assert.deepEqual((await f.account().scheduler.listRuns(routine.id)).map(run => run.status), ['success']);
+  await f.hold();
+  await f.release();
+  await f.connected();
+  await quiet();
+  assert.equal(f.fires.length, 2, 'a finished run is not repeated by the next start');
+});
+
+test('a run that had already opened its task when writes stopped is not repeated afterwards', deadline, async t => {
+  const f = await fixture(t);
+  const routine = await f.create({ webhookTrigger: {} });
+  f.start();
+  await f.connected();
+  await until(() => f.cloud.requests.some(line => line.includes(`by-schedule/${routine.id}`)), 'the endpoint');
+  const running = Promise.withResolvers<{ sessionId: string }>();
+  f.setOutcome(async ctx => { await ctx.onSessionBound!('task-1'); return running.promise; });
+  f.cloud.push(routine.id, 'b1', [{ deliveryId: 'd1', event: 'deploy' }]);
+  await until(() => f.fires.length === 1 && f.cloud.acked.includes('b1'), 'the run');
+  const held = f.hold();
+  running.resolve({ sessionId: 'task-1' });
+  await held;
+  await f.release();
+  await f.connected();
+  await quiet();
+  assert.equal(f.fires.length, 1);
+});
+
+test('events for the only webhook automation are dropped while it is paused, not kept for when it resumes', deadline, async t => {
+  const f = await fixture(t);
+  const routine = await f.create({ webhookTrigger: {} });
+  await f.account().scheduler.pause(routine.id);
+  f.start();
+  await f.connected();
+  await until(() => f.cloud.requests.some(line => line.includes(`by-schedule/${routine.id}`)), 'the endpoint');
+  f.cloud.push(routine.id, 'paused', [{ deliveryId: 'p1', event: 'deploy' }]);
+  await until(() => f.cloud.acked.includes('paused'), 'the dropped event');
+  await f.account().scheduler.resume(routine.id);
+  await quiet();
+  assert.equal(f.fires.length, 0);
+});
+
 test('an event accepted but not yet run when the account changes stays with the old account', deadline, async t => {
   const f = await fixture(t);
   const routine = await f.create({ webhookTrigger: {} });
@@ -311,37 +378,111 @@ test('a review or a CI change on a followed pull request runs only the automatio
 test('a change missed while nobody was watching runs once after start, and the next start does not repeat it', deadline, async t => {
   const f = await fixture(t, { graceMs: 400 });
   const [missed, handled] = [await f.existing({ prTrigger: { url: PR, change: 'ci' } }), await f.existing({ prTrigger: { url: PR, change: 'review' } })];
+  const otherKind = await f.existing({ prTrigger: { url: PR, change: 'review' }, name: 'Follows reviews only' });
   const seenBefore = async (id: string, checks: string, threads: number) => f.account().storage.insertRun({
     id: `before-${id}`, scheduleId: id, firedAt: Date.now() - 30_000, finishedAt: Date.now() - 20_000, status: 'success', triggerSource: 'pr-status',
     mrObservation: { url: PR, signature: ['open', 'head-1', checks, threads, '', 'false', ''].join('|') },
   } as Parameters<DrizzleScheduleStorage['insertRun']>[0]);
   await seenBefore(missed.id, '2,0,2,0,0', 1);
   await seenBefore(handled.id, '2,1,1,0,0', 1);
+  await seenBefore(otherKind.id, '2,0,2,0,0', 1);
   Object.assign(f.status, { failed: 1, unresolved: 1 });
   f.start();
   await f.healthy();
   await until(() => f.fires.length === 1, 'the missed CI change');
-  await new Promise(resolve => setTimeout(resolve, 700));
+  await comparisonOver();
   assert.deepEqual(f.fires.map(fire => fire.scheduleId), [missed.id]);
   const stored = await f.account().storage.lastSuccessfulMrObservation(missed.id);
   assert.match(stored!.signature, /^open\|head-1\|2,1,1,0,0\|1\|/);
   await f.hold();
   await f.release();
   await f.healthy();
-  await new Promise(resolve => setTimeout(resolve, 700));
+  await comparisonOver();
   assert.equal(f.fires.length, 1, 'the same state is not run again after the next start');
 });
 
 test('an event kept by the cloud for a missed change replaces the start comparison instead of adding a run', deadline, async t => {
-  const f = await fixture(t, { graceMs: 400 });
+  const f = await fixture(t, { graceMs: 60_000 });
   const review = await f.existing({ prTrigger: { url: PR, change: 'review' } });
   f.status.unresolved = 2;
   f.start();
   await f.healthy();
+  await until(() => f.waiting().has(review.id), 'the start comparison to wait');
   f.cloud.push(WATCH, 'kept', [{ deliveryId: 'r1', event: 'pull_request_review', repository: 'fixture/repo', number: 7, receivedAt: Date.now() - 60_000 }]);
   await until(() => f.fires.length === 1, 'the kept review');
-  await new Promise(resolve => setTimeout(resolve, 700));
-  assert.deepEqual(f.fires.map(fire => fire.scheduleId), [review.id]);
+  await quiet();
+  assert.deepEqual([f.fires.map(fire => fire.scheduleId), f.waiting().size], [[review.id], 0]);
+});
+
+test('an event that brings the first status read is the only run for what it reports', deadline, async t => {
+  const f = await fixture(t);
+  await f.existing({ prTrigger: { url: PR, change: 'review' } });
+  f.state.offline = true;
+  f.status.unresolved = 2;
+  f.start();
+  await f.connected();
+  await f.maintenance.pluginEventsIdle();
+  await quiet();
+  f.state.offline = false;
+  f.cloud.push(WATCH, 'first', [{ deliveryId: 'r1', event: 'pull_request_review', repository: 'fixture/repo', number: 7 }]);
+  await until(() => f.fires.length === 1, 'the review run');
+  await quiet();
+  assert.deepEqual([f.fires.length, f.waiting().size], [1, 0]);
+});
+
+test('a missed change is found at start even when the cloud cannot watch pull requests', deadline, async t => {
+  const f = await fixture(t);
+  f.cloud.github.available = false;
+  const ci = await f.existing({ prTrigger: { url: PR, change: 'ci' } });
+  f.status.failed = 1;
+  f.start();
+  await until(() => f.fires.length === 1, 'the start comparison');
+  assert.equal(f.fires[0]!.scheduleId, ci.id);
+});
+
+test('an automation made after the Host opened is not run for what the pull request already showed', deadline, async t => {
+  const f = await fixture(t);
+  f.start();
+  await f.maintenance.pluginEventsIdle();
+  await quiet();
+  f.status.failed = 1;
+  await f.create({ prTrigger: { url: PR, change: 'ci' } });
+  await f.healthy();
+  await quiet();
+  assert.deepEqual([f.fires.length, f.waiting().size], [0, 0]);
+});
+
+test('an event that arrives after the start comparison already ran is not run again, but a newer one is', deadline, async t => {
+  const f = await fixture(t);
+  const review = await f.existing({ prTrigger: { url: PR, change: 'review' } });
+  f.status.unresolved = 2;
+  f.start();
+  await f.healthy();
+  await until(() => f.fires.length === 1, 'the start comparison');
+  f.cloud.push(WATCH, 'late', [{ deliveryId: 'r1', event: 'pull_request_review', repository: 'fixture/repo', number: 7, receivedAt: Date.now() - 60_000 }]);
+  await until(() => f.cloud.acked.includes('late'), 'the late event');
+  await quiet();
+  assert.deepEqual([f.fires.length, f.waiting().size], [1, 0]);
+  f.status.updated = 'commented';
+  f.cloud.push(WATCH, 'newer', [{ deliveryId: 'r2', event: 'pull_request_review', repository: 'fixture/repo', number: 7 }]);
+  await until(() => f.waiting().has(review.id), 'the newer review to be queued');
+});
+
+test('an automation made on the desktop while the Host was held is compared once the Host resumes', deadline, async t => {
+  const f = await fixture(t);
+  await f.create({ webhookTrigger: {} });
+  f.start();
+  await f.connected();
+  await f.hold();
+  const ci = await f.create({ prTrigger: { url: PR, change: 'ci' } });
+  f.status.failed = 1;
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await f.release();
+  await until(() => f.fires.length === 1, 'the change missed before the Host resumed');
+  const fresh = await f.create({ prTrigger: { url: PR, change: 'ci' }, name: 'Made afterwards' });
+  await f.follow.refreshSchedulePr(PR);
+  await quiet();
+  assert.deepEqual(f.fires.map(fire => fire.scheduleId), [ci.id], `${fresh.id} follows only later changes`);
 });
 
 test('a pull request that cannot be read at start is compared the next time it is read', deadline, async t => {

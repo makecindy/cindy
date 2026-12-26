@@ -11,7 +11,7 @@ import type { Schedule, ScheduleWebhookEvent } from '../types.js';
 
 const event = (deliveryId: string, name = 'check_suite'): ScheduleWebhookEvent => ({ deliveryId, event: name, receivedAt: Date.now() });
 
-function setup(initial?: ScheduleWebhookQueueState, skipBacklog?: ScheduleWebhookQueueDeps['skipBacklog']) {
+function setup(initial?: ScheduleWebhookQueueState, skipBacklog?: ScheduleWebhookQueueDeps['skipBacklog'], runStarted?: ScheduleWebhookQueueDeps['runStarted']) {
   let saved: ScheduleWebhookQueueState = initial ?? { endpoints: {} };
   let schedule: Schedule | null = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1' } } as Schedule;
   const fire = vi.fn<ScheduleWebhookQueueDeps['fire']>(async (_id, _batch, onRunCreated) => {
@@ -29,6 +29,7 @@ function setup(initial?: ScheduleWebhookQueueState, skipBacklog?: ScheduleWebhoo
     fire,
     onMaxRunsReached,
     ...(skipBacklog ? { skipBacklog } : {}),
+    ...(runStarted ? { runStarted } : {}),
     now: () => Date.now(),
   });
   return {
@@ -888,6 +889,59 @@ describe('ScheduleWebhookQueue model', () => {
       expect(skipBacklog).not.toHaveBeenCalled();
       expect(plugins.fire).toHaveBeenCalledTimes(1);
       expect(desktop.fire).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('a run the receiver stopped before it could start', () => {
+    const stoppedWhilePreparing = async (runStarted: ScheduleWebhookQueueDeps['runStarted']) => {
+      const h = setup({ endpoints: { s1: { endpointId: 'e1', pending: [], omitted: 0, received: 0, ignored: 0, receipts: {}, dispatched: 4 } } }, undefined, runStarted);
+      let settle!: (result: { deferred?: boolean }) => void;
+      h.fire.mockImplementation(async (_id, _batch, onRunCreated) => {
+        await onRunCreated('run-1');
+        return new Promise(resolve => { settle = resolve; });
+      });
+      await h.queue.start();
+      await h.queue.acceptBatch('s1', [event('d1')], 3, 'e1');
+      await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+      expect(h.saved().endpoints.s1).toMatchObject({ pending: [], dispatched: 5, dispatching: { runId: 'run-1' } });
+      h.queue.stop();
+      settle({ deferred: true });
+      await vi.advanceTimersByTimeAsync(0);
+      return h.saved();
+    };
+
+    it('gives its events back to the next receiver, which runs them once', async () => {
+      const runStarted = vi.fn(async () => false);
+      const next = setup(await stoppedWhilePreparing(runStarted), undefined, runStarted);
+      next.fire.mockImplementation(async (_id, _batch, onRunCreated) => { await onRunCreated('run-2'); return {}; });
+      next.isBusy.mockReturnValueOnce(true);
+      await next.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(runStarted).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(runStarted.mock.calls).toEqual([['s1', 'run-1']]);
+      expect(next.fire.mock.calls.map(([, batch]) => [batch.events.map(item => item.deliveryId), batch.omitted])).toEqual([[['d1'], 3]]);
+      expect(next.saved().endpoints.s1!.dispatching).toBeUndefined();
+      expect(next.saved().endpoints.s1!.dispatched).toBe(5);
+      next.queue.stop();
+    });
+
+    it('keeps the events out when the run did start, the address changed or the automation is paused', async () => {
+      const saved = await stoppedWhilePreparing(async () => false);
+      const started = setup(structuredClone(saved), undefined, async () => true);
+      const moved = setup(structuredClone(saved), undefined, async () => false);
+      moved.setSchedule({ id: 's1', status: 'active', webhookTrigger: { endpointId: 'e2' } } as Schedule);
+      const paused = setup(structuredClone(saved), undefined, async () => false);
+      paused.setSchedule({ id: 's1', status: 'paused', webhookTrigger: { endpointId: 'e1' } } as Schedule);
+      for (const h of [started, moved, paused]) await h.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs * 3);
+      for (const h of [started, moved, paused]) {
+        expect(h.fire).not.toHaveBeenCalled();
+        expect(h.saved().endpoints.s1!.dispatching).toBeUndefined();
+        expect(h.saved().endpoints.s1!.pending).toEqual([]);
+        h.queue.stop();
+      }
+      expect(started.saved().endpoints.s1!.dispatched).toBe(5);
     });
   });
 });

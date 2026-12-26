@@ -196,6 +196,12 @@ export class ScheduleWebhookCore {
       save: async (state) => writeAtomically(stateFile, JSON.stringify(state), platform.assertCurrent),
       getSchedule: (id) => scheduler.get(id),
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
+      runStarted: async (id, runId) => {
+        const run = (await scheduler.listRuns(id, 50)).find((item) => item.id === runId);
+        if (!run) return false;
+        return !!run.sessionId || (run.status !== 'running' && run.status !== 'interrupted')
+          || (await scheduler.get(id))?.executionMode === 'script';
+      },
       fire: (id, webhook, onRunCreated) => runDetached(async () => {
         if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {
           await this.remote.refresh({ passive: true });

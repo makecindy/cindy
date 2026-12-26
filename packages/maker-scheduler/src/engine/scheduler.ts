@@ -151,7 +151,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
-  onRunCreated?: () => Promise<void>;
+  onRunCreated?: (runId: string) => Promise<void>;
 }
 
 export type ScheduleDispatchEvent =
@@ -2427,7 +2427,7 @@ export class Scheduler extends EventEmitter {
     }
     if (!recovery && options?.onRunCreated) {
       try {
-        await options.onRunCreated();
+        await options.onRunCreated(runId);
       } catch (error) {
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;

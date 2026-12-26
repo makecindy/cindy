@@ -6,8 +6,8 @@ import { createWebhookManagementCore } from '../../../../desktop/src/main/maker-
 import { admittedOperation, type AdmissionLease, type DomainAdmission } from './admissionCore.js';
 
 export const needsCloudEvents = (schedule: Schedule): boolean =>
-  (!!schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin')
-  || schedulePrTriggers(schedule).some(rule => isGithubPrTriggerUrl(rule.url));
+  schedule.status !== 'expired' && ((!!schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin')
+  || schedulePrTriggers(schedule).some(rule => isGithubPrTriggerUrl(rule.url)));
 
 export function createScheduleWebhooksCore(admission: DomainAdmission | undefined, resources: {
   scheduler: Scheduler;

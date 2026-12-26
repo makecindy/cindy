@@ -22,6 +22,7 @@ export interface ScheduleWebhookEndpointState {
   endpointId?: string;
   pending: ScheduleWebhookEvent[];
   preparing?: { events: ScheduleWebhookEvent[]; omitted: number; firstPendingAt?: number };
+  dispatching?: RetryBatch & { runId: string };
   omitted: number;
   firstPendingAt?: number;
   lastStartedAt?: number;
@@ -50,7 +51,8 @@ export interface ScheduleWebhookQueueDeps {
   save(state: ScheduleWebhookQueueState): Promise<void>;
   getSchedule(id: string): Promise<Schedule | null>;
   isBusy(id: string): boolean;
-  fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: () => Promise<void>): Promise<{ deferred?: boolean }>;
+  fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: (runId?: string) => Promise<void>): Promise<{ deferred?: boolean }>;
+  runStarted?(id: string, runId: string): Promise<boolean>;
   skipBacklog?(id: string): Promise<void>;
   onMaxRunsReached?(id: string, info: { maxRuns: number; dispatched: number }): void | Promise<void>;
   now(): number;
@@ -321,14 +323,9 @@ export class ScheduleWebhookQueue {
       const retries = [...this.retries];
       for (const [id, batch] of retries) {
         const endpoint = snapshot.endpoints[id];
-        if (!endpoint || endpoint.endpointId !== batch.endpointId) continue;
-        endpoint.preparing ??= batch;
-        this.restorePreparing(endpoint);
-        const { handoff } = batch;
-        if (handoff) {
-          if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
-          if (endpoint.dispatched === handoff.dispatched) endpoint.dispatched = handoff.previousDispatched;
-        }
+        if (!endpoint) continue;
+        endpoint.dispatching = undefined;
+        this.takeBack(endpoint, batch);
       }
       const result = await change(snapshot);
       this.pruneExpiredReceiptsAcrossEndpoints(snapshot, this.deps.now());
@@ -346,7 +343,7 @@ export class ScheduleWebhookQueue {
 
   private arm(id: string, atLeastMs = 0): void {
     const endpoint = this.state.endpoints[id];
-    if (this.stopped || !endpoint || (!endpoint.pending.length && !endpoint.preparing && !this.retries.has(id)) || this.running.has(id)) return;
+    if (this.stopped || !endpoint || (!endpoint.pending.length && !endpoint.preparing && !endpoint.dispatching && !this.retries.has(id)) || this.running.has(id)) return;
     const now = this.deps.now();
     const retry = this.retries.get(id);
     const minGapMs = isPluginBatch(endpoint, retry)
@@ -382,6 +379,9 @@ export class ScheduleWebhookQueue {
         if (!endpoint) return;
         endpoint.endpointId ??= schedule?.webhookTrigger?.endpointId;
         this.restorePreparing(endpoint);
+        const { dispatching } = endpoint;
+        endpoint.dispatching = undefined;
+        if (dispatching && await this.deps.runStarted?.(id, dispatching.runId) === false) this.takeBack(endpoint, dispatching);
         if (!canReceive(schedule, this.deps.now(), endpoint) || endpoint.endpointId !== schedule.webhookTrigger?.endpointId) {
           this.discardPending(endpoint);
           return;
@@ -412,7 +412,7 @@ export class ScheduleWebhookQueue {
       let handedOff = false;
       let discarded = false;
       try {
-        const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async () => {
+        const result = await this.deps.fire(id, { events: batch.events, omitted: batch.omitted }, async (runId) => {
           const latest = await this.deps.getSchedule(id);
           const accepted = await this.mutate(state => {
             const current = state.endpoints[id];
@@ -429,6 +429,7 @@ export class ScheduleWebhookQueue {
             current.lastStartedAt = now;
             current.dispatched = (current.dispatched ?? 0) + 1;
             batch.handoff = { startedAt: now, dispatched: current.dispatched, ...previous };
+            if (runId && this.deps.runStarted) current.dispatching = { ...batch, runId };
             return true;
           });
           discarded = !accepted || this.cancelled.has(id);
@@ -444,6 +445,9 @@ export class ScheduleWebhookQueue {
         this.retries.set(id, batch);
         await this.mutate(() => undefined);
       } else if (!this.stopped && handedOff && !discarded && !this.cancelled.has(id)) {
+        if (this.state.endpoints[id]?.dispatching) {
+          await this.mutate(state => { if (state.endpoints[id]) state.endpoints[id].dispatching = undefined; }).catch(() => undefined);
+        }
         const reached = await this.finalizeMaxRuns(id, batch.endpointId);
         if (reached && !this.stopped && !this.cancelled.has(id)) {
           try {
@@ -516,6 +520,16 @@ export class ScheduleWebhookQueue {
     endpoint.omitted = 0;
     endpoint.firstPendingAt = undefined;
     endpoint.preparing = undefined;
+  }
+
+  private takeBack(endpoint: ScheduleWebhookEndpointState, batch: RetryBatch): void {
+    if (endpoint.endpointId !== batch.endpointId) return;
+    endpoint.preparing ??= batch;
+    this.restorePreparing(endpoint);
+    const { handoff } = batch;
+    if (!handoff) return;
+    if (endpoint.lastStartedAt === handoff.startedAt) endpoint.lastStartedAt = handoff.previousStartedAt;
+    if (endpoint.dispatched === handoff.dispatched) endpoint.dispatched = handoff.previousDispatched;
   }
 
   private restorePreparing(endpoint: ScheduleWebhookEndpointState): void {

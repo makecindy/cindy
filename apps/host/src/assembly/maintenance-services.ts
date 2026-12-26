@@ -147,7 +147,7 @@ export function createMaintenanceServices(ports: {
           async startPlugins() { await previousDrain; checkReceiver(); await core.start({ assertCurrent: checkReceiver }); },
           async startWanted() {
             await handle.startPlugins();
-            if (full && !remoteActive && (await scheduler.list({ status: 'active' })).some(needsCloudEvents)) await handle.start();
+            if (full && !remoteActive && (await scheduler.list()).some(needsCloudEvents)) await handle.start();
             if (caughtUp) return;
             caughtUp = true;
             void ports.catchUpPullRequests?.(() => {
