@@ -16,21 +16,7 @@ const run = obj({
   proposalFingerprint: optionalText, reviewedProposalFingerprint: optionalText,
   reviewTargetFingerprint: { ...optionalText, nullable: true },
   usedSessionEvidence: boolean, error: optionalText, errorReason: optionalText,
-  toolLoop: {
-    ...obj({
-      kind: { ...text, enum: ['consecutive', 'pingpong', 'rotation', 'contract'] },
-      count: number,
-      invalidArgs: {
-        ...obj({
-          toolName: { ...text, maxLength: 128 },
-          errorCode: { ...text, enum: ['INVALID_ARGS'] },
-          missing: { type: 'array', items: { ...text, maxLength: 40 }, optional: true, maxItems: 8 },
-        }),
-        optional: true,
-      },
-    }),
-    optional: true,
-  },
+  toolLoop: { ...obj({ kind: { ...text, enum: ['consecutive', 'pingpong', 'rotation', 'contract'] }, count: number }), optional: true },
   assistantText: optionalText, redactionWarnings: strings, createdAt: number, updatedAt: number,
 });
 const runId = obj({ runId: { ...text, nonBlank: true, maxLength: 200 } });
