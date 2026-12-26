@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { createRequire } from 'node:module';
+import { createRequire, runMain } from 'node:module';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
@@ -206,6 +206,7 @@ try {
 
 if (childMode) {
   process.argv = [process.argv[0], entryPath, ...childArgs];
+  return runMain(entryPath);
 } else {
   Object.defineProperty(globalThis, 'cindy', {
     configurable: false, enumerable: false, writable: false,

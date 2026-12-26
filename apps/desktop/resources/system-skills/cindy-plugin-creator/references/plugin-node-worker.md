@@ -302,6 +302,8 @@ child.on('exit', (code) => { /* 级联生死:worker 停,孩子必停 */ });
 child.kill();
 ```
 
+`spawnEntry` 代启的 CommonJS 脚本是子进程主入口，支持 `require.main === module`。普通 JSON-RPC worker 仍按模块加载，请在模块顶层注册请求处理函数。
+
 给第三方库改道的惯用垫片——在 require 它**之前**打补丁:
 
 ```js
