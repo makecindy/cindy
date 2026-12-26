@@ -5315,6 +5315,79 @@ describe('composerDraftSyncBridge', () => {
     expect(localMutate).toHaveBeenCalledOnce();
   });
 
+  it('does not reconcile future-dated legacy text after a manual clear during list', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-clear-during-list';
+    const updatedAt = Date.now() + 60_000;
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, plainTextToComposerDocument('discarded'), updatedAt)).toBe(true);
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    localMutate.mockResolvedValueOnce({ applied: false, revision: 1, draft: null });
+    localMutate.mockResolvedValueOnce({ applied: true, revision: 2, draft: null });
+    localList.mockImplementationOnce(async () => {
+      await bridge.pushClear(sessionKey, 'manual');
+      const attachment: ComposerDraftAttachment = {
+        id: 'after-clear', name: 'a.pdf', stagedPath: '/tmp/a.pdf', ext: '.pdf', size: 8,
+        category: 'pdf', mimeType: 'application/pdf', addedAt: Date.now(),
+      };
+      return {
+        revision: 3,
+        drafts: [{ sessionKey, text: '', attachments: [attachment], revision: 3, updatedAt: Date.now() }],
+        clearedBySessionKey: {},
+      };
+    });
+
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(localMutate.mock.calls.map(([mutation]) => mutation.op)).toEqual(['importLegacy', 'clear']);
+    expect(activeText.get(sessionKey) ?? null).toBeNull();
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
+  it.each(['import', 'list'])('retires future-dated legacy text cleared before %s fails', async phase => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-clear-before-failure';
+    const text = plainTextToComposerDocument('discarded');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text, Date.now() + 60_000)).toBe(true);
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    const clearThenFail = async () => {
+      await bridge.pushClear(sessionKey, 'manual');
+      throw new Error("No handler registered for 'composer-draft:" + (phase === 'import' ? 'mutate' : 'list') + "'");
+    };
+    if (phase === 'import') localMutate.mockImplementationOnce(clearThenFail);
+    else localList.mockImplementationOnce(clearThenFail);
+
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(localMutate.mock.calls.map(([mutation]) => mutation.op)).toEqual(['importLegacy', 'clear']);
+    expect(activeText.get(sessionKey) ?? null).toBeNull();
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
+  it('keeps a same-timestamp legacy replacement written by another window during list', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-replaced-during-list';
+    const key = ownerPrefix + sessionKey;
+    const updatedAt = Date.now() + 60_000;
+    const replacement = plainTextToComposerDocument('replacement');
+    expect(writePersistedComposerDraft(key, plainTextToComposerDocument('original'), updatedAt)).toBe(true);
+    localList.mockImplementationOnce(async () => {
+      writePersistedComposerDraft(key, replacement, updatedAt);
+      return {
+        revision: 1,
+        drafts: [{ sessionKey, text: 'original', attachments: [], revision: 1, updatedAt }],
+        clearedBySessionKey: {},
+      };
+    });
+
+    await createBridge({ isKnownLocalSession: () => true }).hydrateOwner(ownerId, ownerPrefix);
+
+    expect(localMutate.mock.calls[0]?.[0]).toMatchObject({ op: 'importLegacy', entries: [{ text: 'original' }] });
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([{ sessionId: sessionKey, text: replacement, updatedAt }]);
+  });
+
   it('migrates legacy localStorage drafts to Host and removes legacy keys after confirmation', async () => {
     writePersistedComposerDraft(
       `${ownerPrefix}${NEW_MAKER_DRAFT_KEY}`,

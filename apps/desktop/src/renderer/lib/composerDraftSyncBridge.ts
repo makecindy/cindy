@@ -377,7 +377,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const legacyRemoteDeviceByKey = new Map<string, { deviceId: string; updatedAt: number }>();
   const watchedRemoteDrafts = new Set<{ deviceId: string; sessionKey: string }>();
   const clearEpochByKey = new Map<string, number>();
-  const scopedClearStateByKey = new Map<string, { unconditionalEpoch: number; maxClearedAt?: number }>();
+  const recoveryClearStateByKey = new Map<string, { unconditionalEpoch: number; maxClearedAt?: number }>();
   const inFlightLocalClearsByKey = new Map<string, number>();
   const pendingLocalClearUpdatesByKey = new Map<string, {
     records: Map<number, {
@@ -603,28 +603,28 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return (clearEpochByKey.get(key) ?? 0) === expectedEpoch;
   }
 
-  function recordScopedClear(key: string, clearedAt?: number): void {
-    const prev = scopedClearStateByKey.get(key);
+  function recordRecoveryClear(key: string, clearedAt?: number): void {
+    const prev = recoveryClearStateByKey.get(key);
     if (clearedAt === undefined) {
-      scopedClearStateByKey.set(key, {
+      recoveryClearStateByKey.set(key, {
         unconditionalEpoch: (prev?.unconditionalEpoch ?? 0) + 1,
         ...(prev?.maxClearedAt !== undefined ? { maxClearedAt: prev.maxClearedAt } : {}),
       });
       return;
     }
     const maxClearedAt = prev?.maxClearedAt !== undefined ? Math.max(prev.maxClearedAt, clearedAt) : clearedAt;
-    scopedClearStateByKey.set(key, {
+    recoveryClearStateByKey.set(key, {
       unconditionalEpoch: prev?.unconditionalEpoch ?? 0,
       maxClearedAt,
     });
   }
 
-  function isScopedRecoveryCleared(key: string, updatedAt: number): boolean {
+  function isRecoveryCleared(key: string, updatedAt: number, importEpoch = 0): boolean {
     const revKey = hostRevisionKey(key);
     if (isLocalClearPending(revKey)) return true;
-    const state = scopedClearStateByKey.get(key);
+    const state = recoveryClearStateByKey.get(key);
     if (state) {
-      if (state.unconditionalEpoch > 0) return true;
+      if (state.unconditionalEpoch > importEpoch) return true;
       if (state.maxClearedAt !== undefined && updatedAt <= state.maxClearedAt) return true;
     }
     const consumed = consumedHostClearByRevKey.get(revKey);
@@ -1161,7 +1161,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
     bumpClearEpoch(key);
-    if (!remoteDeviceId) recordScopedClear(key, clearedAt);
+    if (!remoteDeviceId) recordRecoveryClear(key, clearedAt);
     if (remoteDeviceId) rememberSyncedText(revKey, revision, '', 'null');
     else syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
@@ -1323,9 +1323,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (syncedTextByHostKey.get(revKey)?.retained) return;
     } else {
       bumpClearEpoch(key);
-      recordScopedClear(key, clearedAt);
+      recordRecoveryClear(key, clearedAt);
     }
-    if (clearedAt !== undefined) recordScopedClear(key, clearedAt);
+    if (clearedAt !== undefined) recordRecoveryClear(key, clearedAt);
     lastRevisionByKey.set(revKey, revision);
     localClearRevisionByKey.set(
       revKey,
@@ -2062,7 +2062,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     const api = window.electronAPI!.composerDraft!;
-    const localLegacy: PersistedComposerDraft[] = [];
+    const localLegacy: PendingImportReconciliation[] = [];
     let importFailure: 'missing-handler' | 'other' | undefined;
     const handoffCandidates: Array<{ item: PersistedComposerDraft; replayOnly: boolean }> = [
       ...[...legacy.values()].map(item => ({ item, replayOnly: false })),
@@ -2145,7 +2145,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         } else if (!replayOnly) {
           const clear = consumedHostClearByRevKey.get(hostRevisionKey(key));
           if (clear && item.updatedAt <= clear.clearedAt) retireHostPersistence(key, localKey, clear.clearedAt);
-          else localLegacy.push(item);
+          else localLegacy.push(createLegacyImportReconciliation(prefix, item));
         }
       }
       if (resolvedDeferred?.size) {
@@ -2171,10 +2171,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       if (localLegacy.length > 0) {
         const entries = localLegacy.map((item) => ({
-          sessionKey:
-            item.sessionId === NEW_MAKER_DRAFT_KEY
-              ? COMPOSER_DRAFT_NEW_SESSION_KEY
-              : item.sessionId,
+          sessionKey: item.sessionKey,
           text: composerDocumentToPlainText(item.text),
           richDoc: item.text as Record<string, unknown>,
           updatedAt: item.updatedAt,
@@ -2182,9 +2179,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (!isOwnerGenerationCurrent(ownerId, generation)) return;
         const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
         if (result && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
-          for (const item of localLegacy) {
-            pendingReconciliations.push(createLegacyImportReconciliation(prefix, item));
-          }
+          pendingReconciliations.push(...localLegacy);
         }
       }
     } catch (err) {
@@ -2194,6 +2189,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     if (!isOwnerGenerationCurrent(ownerId, generation)) return;
     const staleImport = localOwner && !isDataOwnerGenerationCurrent(localOwner);
+    if (importFailure || staleImport) {
+      for (const entry of localLegacy) {
+        if (isRecoveryCleared(prefix + entry.sessionId, entry.updatedAt, entry.importEpoch)) entry.retire();
+      }
+    }
     const missing = !staleImport && importFailure === 'missing-handler';
     if (missing || (resumed && (staleImport || importFailure))) {
       const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item]));
@@ -2232,7 +2232,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     sessionKey: string;
     text: JSONContent;
     updatedAt: number;
-    scopedPeer?: boolean;
+    importEpoch: number;
     retire: () => void;
     onUnreconciled: (kind: 'missing-handler' | 'other') => void;
   }
@@ -2247,15 +2247,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (isSuperseded(displayedRecoveryByKey.get(key))) displayedRecoveryByKey.delete(key);
     updateMissingHostDraft(key, undefined, item.updatedAt - 1);
     captureLocalComposerDraftStaging(key, item.text, item.updatedAt, true)?.();
-    const imported = failedLocalImports.get(key);
-    if (imported && imported.updatedAt <= item.updatedAt) failedLocalImports.delete(key);
-    clearMigratedComposerDraft(key, item.updatedAt);
+    if (isSuperseded(failedLocalImports.get(key))) failedLocalImports.delete(key);
+    clearMigratedComposerDraft(key, item.updatedAt, item.text);
   }
 
   function createLegacyImportReconciliation(
     prefix: string,
     item: PersistedComposerDraft,
   ): PendingImportReconciliation {
+    const key = prefix + item.sessionId;
+    const importEpoch = recoveryClearStateByKey.get(key)?.unconditionalEpoch ?? 0;
     return {
       sessionId: item.sessionId,
       sessionKey:
@@ -2264,8 +2265,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           : item.sessionId,
       text: item.text,
       updatedAt: item.updatedAt,
+      importEpoch,
       retire: () => retireImportedLegacyDraft(prefix, item),
       onUnreconciled: (kind) => {
+        if (isRecoveryCleared(key, item.updatedAt, importEpoch)) retireImportedLegacyDraft(prefix, item);
         const surviving = readPersistedComposerDrafts(prefix).find(
           (draft) => draft.sessionId === item.sessionId,
         );
@@ -2301,7 +2304,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }> = [];
     for (const { localKey, snapshot } of snapshots) {
       const key = `${prefix}${localKey}`;
-      if (isScopedRecoveryCleared(key, snapshot.updatedAt)) {
+      if (isRecoveryCleared(key, snapshot.updatedAt)) {
         retireScopedPeerSnapshot(key, snapshot);
         continue;
       }
@@ -2318,14 +2321,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const requestCurrent = isRequestOwnerCurrent(ownerId, generation, localOwner);
       for (const { localKey, text, snapshot } of items) {
         const key = `${prefix}${localKey}`;
-        if (isScopedRecoveryCleared(key, snapshot.updatedAt)) {
+        if (isRecoveryCleared(key, snapshot.updatedAt)) {
           retireScopedPeerSnapshot(key, snapshot);
           continue;
         }
         if (!requestCurrent || !isLocalProjection(localKey, key)) continue;
         const current = settledEditorSnapshot(localKey);
         if (!isOwnerGenerationCurrent(ownerId, generation)) return;
-        if (isScopedRecoveryCleared(key, snapshot.updatedAt)) {
+        if (isRecoveryCleared(key, snapshot.updatedAt)) {
           retireScopedPeerSnapshot(key, snapshot);
           continue;
         }
@@ -2359,7 +2362,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const reconciliations: PendingImportReconciliation[] = [];
       for (const item of unsent) {
         const key = `${prefix}${item.localKey}`;
-        if (isScopedRecoveryCleared(key, item.updatedAt)) {
+        if (isRecoveryCleared(key, item.updatedAt)) {
           retireScopedPeerSnapshot(key, item.snapshot);
           continue;
         }
@@ -2368,7 +2371,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           sessionKey: item.localKey,
           text: item.text,
           updatedAt: item.updatedAt,
-          scopedPeer: true,
+          importEpoch: 0,
           retire: () => retireScopedPeerSnapshot(key, item.snapshot),
           onUnreconciled: () => showUnadopted([item]),
         });
@@ -2529,11 +2532,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             continue;
           }
           const revKey = hostRevisionKey(key);
-          const clear = consumedHostClearByRevKey.get(revKey);
           const listedClear = reconciledClearedBySessionKey?.[entry.sessionKey];
           if (
-            (entry.scopedPeer && isScopedRecoveryCleared(key, entry.updatedAt)) ||
-            (clear && entry.updatedAt <= clear.clearedAt) ||
+            isRecoveryCleared(key, entry.updatedAt, entry.importEpoch) ||
             (listedClear !== undefined && listedClear >= entry.updatedAt)
           ) {
             entry.retire();
@@ -2586,6 +2587,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (!isRequestOwnerCurrent(ownerId, generation, localOwner)) {
             notifyUnreconciled([...remainingReconciliations], 'other');
             return 'stale';
+          }
+          if (isRecoveryCleared(prefix + entry.sessionId, entry.updatedAt, entry.importEpoch)) {
+            entry.retire();
+            remainingReconciliations.delete(entry);
+            continue;
           }
           try {
             const setTextRes = await invokeLocalDraftMutation(api, {
@@ -3534,7 +3540,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
     bumpClearEpoch(key);
-    recordScopedClear(key);
+    recordRecoveryClear(key);
     syncedTextByHostKey.delete(revKey);
     observedLocalSpills.delete(key);
     syncedAttachmentIdsByKey.delete(key);
@@ -4079,7 +4085,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     legacyRemoteDeviceByKey.clear();
     watchedRemoteDrafts.clear();
     clearEpochByKey.clear();
-    scopedClearStateByKey.clear();
+    recoveryClearStateByKey.clear();
     inFlightLocalClearsByKey.clear();
     pendingLocalClearUpdatesByKey.clear();
     localClearBatchByKey.clear();
