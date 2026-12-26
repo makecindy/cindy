@@ -25,7 +25,7 @@ export function findMobileMessageSearchHits(
 }
 
 function searchMobileItem(item: MobileMessageRenderItem, query: string): MessageSearchHit | null {
-  if (item.type === 'fork_origin' || item.type === 'bot_started_tasks' || item.type === 'pending_send') {
+  if (item.type === 'fork_origin' || item.type === 'history_gap' || item.type === 'bot_started_tasks' || item.type === 'pending_send') {
     return null;
   }
   if (item.type === 'subagent_group') return searchSubagentGroup(item, query);

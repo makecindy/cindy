@@ -167,6 +167,8 @@
     "jumpToBottom": "Lompat ke bawah",
     "openForkOrigin": "Buka pesan sumber percabangan",
     "viewForkOrigin": "Lihat sumber percabangan",
+    "historyGapLoading": "Memuat pesan di antaranya",
+    "historyGapLoad": "Muat pesan di antaranya",
     "emptyMessages": "Belum ada pesan",
     "historyNotCached": "Belum ada cache riwayat di ponsel ini. Sambungkan ke komputer untuk menyinkronkan.",
     "syncing": "Menyinkronkan",

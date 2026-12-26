@@ -143,6 +143,34 @@ export function mapHistoryViewMessages<T extends HistoryMessageSource, U extends
     : { ...item, children: item.children ? mapHistoryViewMessages(item.children, map) : undefined });
 }
 
+function settleHistoryWorkSummary(summary: HistoryWorkSummary): HistoryWorkSummary {
+  const { hasRunningTools: _dropRunning, ...rest } = summary;
+  return {
+    ...rest,
+    isStreaming: false,
+    ...(summary.preview ? { preview: settleHistoryWorkSummary(summary.preview) } : {}),
+  };
+}
+
+export function settleHistoryMessages<T extends HistoryMessageSource>(rows: readonly T[]): T[] {
+  return rows.map((row) => {
+    const meta = row.agentMeta as { isStreaming?: unknown; streaming?: unknown } | null | undefined;
+    if (meta?.isStreaming !== true && meta?.streaming !== true) return row;
+    return { ...row, agentMeta: { ...meta,
+      ...(meta.isStreaming === true ? { isStreaming: false } : {}),
+      ...(meta.streaming === true ? { streaming: false } : {}),
+    } };
+  });
+}
+
+export function settleHistoryViewItems<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryViewItem<T>[] {
+  return items.map((item) => item.type === 'messages'
+    ? { ...item, messages: settleHistoryMessages(item.messages),
+      ...(item.deferred ? { deferred: settleHistoryWorkSummary(item.deferred) } : {}) }
+    : { ...item, summary: settleHistoryWorkSummary(item.summary),
+      ...(item.children ? { children: settleHistoryViewItems(item.children) } : {}) });
+}
+
 export interface HistoryViewPage<TMessage extends HistoryMessageSource> {
   version: typeof HISTORY_VIEW_VERSION;
   items: HistoryViewItem<TMessage>[];
@@ -196,6 +224,26 @@ export function historyNeedsGapFill<T extends HistoryMessageSource>(
   const startedAt = (item: HistoryViewItem<T> | undefined) => item?.type === 'work'
     ? item.summary.startedAtMs : Date.parse(item?.messages[0]?.createdAt ?? '');
   return startedAt(page.items[0]) >= startedAt(previous.items[0]);
+}
+
+export const HISTORY_EARLIER_WINDOW_LIMIT = 4;
+
+export interface HistoryEarlierWindow<T extends HistoryMessageSource> {
+  items: readonly HistoryViewItem<T>[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export function stitchHistoryWindows<T extends HistoryMessageSource>(
+  page: HistoryViewPage<T>,
+  windows: readonly HistoryEarlierWindow<T>[],
+): { page: HistoryViewPage<T>; windows: readonly HistoryEarlierWindow<T>[] } {
+  let stitched = page;
+  for (let index = windows.length - 1; index >= 0; index--) {
+    if (historyNeedsGapFill(stitched, windows[index])) return { page: stitched, windows: windows.slice(0, index + 1) };
+    stitched = retainHistoryViewPrefix(stitched, windows[index]);
+  }
+  return { page: stitched, windows: [] };
 }
 
 export async function readContinuousHistoryPage<T extends HistoryMessageSource>(

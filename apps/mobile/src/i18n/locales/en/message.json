@@ -167,6 +167,8 @@
     "jumpToBottom": "Jump to bottom",
     "openForkOrigin": "Open fork source message",
     "viewForkOrigin": "View fork source",
+    "historyGapLoading": "Loading messages in between",
+    "historyGapLoad": "Load messages in between",
     "emptyMessages": "No messages yet",
     "historyNotCached": "No history cached on this phone. Connect to the computer to sync.",
     "syncing": "Syncing",

@@ -167,6 +167,8 @@
     "jumpToBottom": "맨 아래로 이동",
     "openForkOrigin": "분기 원본 메시지 열기",
     "viewForkOrigin": "분기 원본 보기",
+    "historyGapLoading": "중간 메시지 불러오는 중",
+    "historyGapLoad": "중간 메시지 불러오기",
     "emptyMessages": "메시지가 없습니다",
     "historyNotCached": "이 휴대폰에 저장된 기록이 없습니다. 컴퓨터에 연결하면 동기화됩니다.",
     "syncing": "동기화 중",

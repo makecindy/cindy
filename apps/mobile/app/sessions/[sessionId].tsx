@@ -284,7 +284,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -1530,17 +1530,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatBoundary = mobileSessionHistoryBoundary(currentSession);
   const unfilteredHistoryView = useRemoteHistoryView(deviceId, sessionId, maker,
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, remoteHistoryAvailable && !creationBlocksReads);
+  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
+  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const historyView = useMemo(() => ({ ...unfilteredHistoryView,
-    snapshot: historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
-  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary]);
+    snapshot: earlierHistoryAfter(historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
+      clearedAtMs === null ? null : clearedAtMs + 1),
+  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary, clearedAtMs]);
   useEffect(() => {
     if (messageScreenFocusedRef.current && messageAppActiveRef.current) historyView.view.setActive(true);
   }, [connectionEpoch, messageReloadRevision, historyView.view]);
   const routeFocusKey = routeFocusClientId
     ? `${sessionId}:${routeFocusClientId}:${routeFocusRequestKey ?? 'default'}`
     : null;
-  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
-  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const questionReading = useMobileQuestionReading({
     accountGeneration: auth.accountGeneration, deviceId, sessionId, tail: historyView.view,
     clearedAtMs, sideChatBoundary, remoteHistoryAvailable, routeFocusKey,
@@ -14942,6 +14943,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
                     canLoadEarlier={canLoadEarlierReading}
+                    historyGapAvailable={remoteHistoryAvailable}
                     detachedReading={detachedReading}
                     detachedReadingPosition={questionReading.position}
                     onExitDetachedReading={returnToLiveHistory}

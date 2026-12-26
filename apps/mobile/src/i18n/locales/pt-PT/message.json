@@ -167,6 +167,8 @@
     "jumpToBottom": "Ir para o fim",
     "openForkOrigin": "Abrir mensagem de origem da ramificação",
     "viewForkOrigin": "Ver origem da ramificação",
+    "historyGapLoading": "A carregar as mensagens intermédias",
+    "historyGapLoad": "Carregar as mensagens intermédias",
     "emptyMessages": "Ainda não há mensagens",
     "historyNotCached": "Não há histórico em cache neste telemóvel. Ligue-se ao computador para sincronizar.",
     "syncing": "A sincronizar",

@@ -167,6 +167,8 @@
     "jumpToBottom": "跳到底部",
     "openForkOrigin": "開啟分叉來源訊息",
     "viewForkOrigin": "檢視分叉來源",
+    "historyGapLoading": "正在載入中間的內容",
+    "historyGapLoad": "載入中間的內容",
     "emptyMessages": "暫無訊息",
     "historyNotCached": "歷史訊息尚未快取，連線電腦後同步",
     "syncing": "正在同步",

@@ -1,5 +1,5 @@
 import type { QueuedRemoteMessage, RemoteMessage } from './types';
-import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
 import { readMessageStreaming, remoteMessageCompletesTurn } from './messageNormalize';
@@ -10,7 +10,7 @@ function authoritativeHistoryMessages(
   snapshot: HistoryViewSnapshot<RemoteMessage>, rawMessages: readonly RemoteMessage[],
 ): readonly RemoteMessage[] {
   return isHistoryViewUnavailable(snapshot.error) ? rawMessages
-    : snapshot.ready ? historyViewLeaves(snapshot.items)
+    : snapshot.ready ? historyViewLeaves(historyLoadedItems(snapshot))
       .flatMap((item) => item.type === 'messages' ? item.messages : []) : [];
 }
 

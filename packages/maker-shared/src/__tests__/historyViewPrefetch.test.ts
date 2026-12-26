@@ -870,6 +870,242 @@ describe('history read ahead', () => {
     }));
   });
 
+  describe('already read history while newer pages are missing', () => {
+    const timedWork = (id: number, streaming = false): HistoryViewItem<HistoryMessageSource> => ({
+      type: 'work',
+      key: `w-${id}`,
+      summary: { ...summary(`w-${id}`, 'r1', id * 1000), startedAtMs: id * 1000, isStreaming: streaming,
+        ...(streaming ? { hasRunningTools: true } : {}) },
+    });
+    const keys = (items: readonly HistoryViewItem<HistoryMessageSource>[]) => items.map((item) => item.key);
+    const shown = (controller: HistoryViewController<HistoryMessageSource>) => {
+      const { earlier, items } = controller.getSnapshot();
+      return [...(earlier?.windows ?? []).map((window) => keys(window.items)), keys(items)];
+    };
+    const cached = (items: HistoryViewItem<HistoryMessageSource>[]): HistoryViewSnapshot<HistoryMessageSource> => ({
+      items, hasMore: true, nextCursor: 'before-cached', details: new Map(), expanded: new Set(),
+      ready: true, loading: false, error: null,
+    });
+    const open = async (options: {
+      latest(): number[];
+      older(before: number): Promise<number[]>;
+      items?: HistoryViewItem<HistoryMessageSource>[];
+    }) => {
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map((id) => timedWork(id)), hasMore: ids[0] > 0, nextCursor: String(ids[0]),
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => page(before ? await options.older(Number(before)) : options.latest()),
+        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        expanded: vi.fn(async () => undefined),
+      });
+      await controller.restoreCachedView(async () => cached(options.items ?? [timedWork(1), timedWork(2)]));
+      return controller;
+    };
+
+    it('stays on screen in every update until the missing pages arrive', async () => {
+      let release!: (ids: number[]) => void;
+      const controller = await open({
+        latest: () => [9],
+        older: () => new Promise((resolve) => { release = resolve; }),
+        items: [timedWork(1), timedWork(2, true)],
+      });
+      const seen: boolean[] = [];
+      controller.subscribe(() => { seen.push(shown(controller).flat().includes('w-1')); });
+      await controller.refresh();
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+      expect(controller.getSnapshot().earlier?.loading).toBe(true);
+      const settled = controller.getSnapshot().earlier!.windows[0].items[1] as { summary: HistoryWorkSummary };
+      expect(settled.summary.isStreaming).toBe(false);
+      expect(settled.summary.hasRunningTools).toBeUndefined();
+      release([2, 5]);
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]);
+      expect(controller.getSnapshot().earlier).toBeUndefined();
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(Boolean)).toBe(true);
+    });
+
+    it('pauses at the page limit and continues from the same place when asked', async () => {
+      const older = vi.fn(async (before: number) => [before - 1]);
+      const controller = await open({ latest: () => [12], older });
+      await controller.refresh();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-8', 'w-9', 'w-10', 'w-11', 'w-12']]);
+      expect(controller.getSnapshot().earlier?.loading).toBe(false);
+      await controller.refresh();
+      expect(older).toHaveBeenCalledTimes(HISTORY_VIEW_GAP_MAX_PAGES);
+      await controller.loadOlder();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      await controller.loadOlder();
+      await vi.waitFor(() => expect(controller.getSnapshot().earlier).toBeUndefined());
+      expect(older.mock.calls.map(([before]) => before)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+      expect(shown(controller)).toEqual([Array.from({ length: 12 }, (_, index) => `w-${index + 1}`)]);
+      expect(controller.getSnapshot().nextCursor).toBe('before-cached');
+    });
+
+    it('survives repeated failures and resumes when the task is opened again', async () => {
+      vi.useFakeTimers();
+      try {
+        let online = false;
+        const controller = await open({
+          latest: () => [9],
+          older: async () => { if (!online) throw new Error('[INVOKE_TIMEOUT] offline'); return [2, 5]; },
+        });
+        await controller.refresh();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(controller.isBridgingGap()).toBe(false);
+        expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+        expect(controller.getSnapshot().earlier?.loading).toBe(false);
+        online = true;
+        controller.setActive(false);
+        controller.setActive(true);
+        await controller.refresh();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['reopened', 'reconnected', 'restored'] as const)(
+      'offers to continue instead of loading forever when the newest page fails (%s)', async (mode) => {
+        let failing = false;
+        const older = vi.fn(async (before: number) => [before - 1]);
+        const controller = await open({
+          latest: () => {
+            if (failing) throw new Error('[TIMEOUT] slow');
+            return [12];
+          },
+          older,
+        });
+        if (mode === 'restored') {
+          controller.setActive(false);
+          controller.reset();
+          controller.setActive(true);
+          await controller.restoreCachedView(async () => ({
+            ...cached([timedWork(12)]), nextCursor: '12',
+            earlier: { windows: [{ items: [timedWork(1), timedWork(2)], hasMore: true, nextCursor: 'before-cached' }], loading: false },
+          }));
+        } else {
+          await controller.refresh();
+          await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+          if (mode === 'reopened') {
+            controller.setActive(false);
+            controller.setActive(true);
+          } else {
+            controller.setNetworkAvailable(false);
+            expect(controller.getSnapshot().earlier?.loading).toBe(false);
+            controller.setNetworkAvailable(true);
+          }
+        }
+        failing = true;
+        await controller.refresh();
+        expect(controller.getSnapshot().error).not.toBeNull();
+        expect(controller.getSnapshot().earlier?.windows).toHaveLength(1);
+        expect(controller.getSnapshot().earlier?.loading).toBe(false);
+        failing = false;
+        const reads = older.mock.calls.length;
+        await controller.refresh();
+        await vi.waitFor(() => expect(older.mock.calls.length).toBeGreaterThan(reads));
+        for (let index = 0; index < 3 && controller.getSnapshot().earlier; index += 1) {
+          await controller.loadOlder();
+          await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+        }
+        expect(shown(controller)).toEqual([Array.from({ length: 12 }, (_, index) => `w-${index + 1}`)]);
+      },
+    );
+
+    it.each([false, true])('joins read history that was restored after the newest page (scrolling up=%s)', async (scrolling) => {
+      let restore!: (snapshot: HistoryViewSnapshot<HistoryMessageSource>) => void;
+      const page = (ids: number[]): HistoryViewPage<HistoryMessageSource> => ({
+        version: 1, items: ids.map((id) => timedWork(id)), hasMore: true, nextCursor: String(ids[0]),
+      });
+      const older = vi.fn(async (before: number) => page([before - 1]));
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => before ? older(Number(before)) : page([5]),
+        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        expanded: vi.fn(async () => undefined),
+      });
+      const restoring = controller.restoreCachedView(() => new Promise((resolve) => { restore = resolve; }));
+      await controller.refresh();
+      expect(shown(controller)).toEqual([['w-5']]);
+      const scrolled = scrolling ? controller.loadOlder() : undefined;
+      restore({
+        ...cached([timedWork(5)]), nextCursor: '5',
+        earlier: { windows: [{ items: [timedWork(1), timedWork(2)], hasMore: true, nextCursor: 'before-cached' }], loading: false },
+      });
+      await restoring;
+      await scrolled;
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], scrolling ? ['w-4', 'w-5'] : ['w-5']]);
+      await vi.waitFor(() => expect(controller.getSnapshot().earlier).toBeUndefined());
+      expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-3', 'w-4', 'w-5']]);
+      expect(older.mock.calls.map(([before]) => before)).toEqual([5, 4, 3]);
+      expect(controller.getSnapshot().nextCursor).toBe('before-cached');
+    });
+
+    it('keeps both windows when the newest page jumps ahead again', async () => {
+      let latest = [20];
+      let held: Array<() => void> | null = [];
+      const controller = await open({
+        latest: () => latest,
+        older: (before) => new Promise((resolve) => {
+          const answer = () => resolve([before - 1]);
+          if (held) held.push(answer);
+          else answer();
+        }),
+      });
+      await controller.refresh();
+      latest = [23];
+      await controller.refresh();
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-20'], ['w-23']]);
+      const waiting = held;
+      held = null;
+      for (const answer of waiting) answer();
+      await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      for (let turn = 0; turn < 6 && controller.getSnapshot().earlier; turn += 1) {
+        await controller.loadOlder();
+        await vi.waitFor(() => expect(controller.isBridgingGap()).toBe(false));
+      }
+      expect(shown(controller)).toEqual([Array.from({ length: 23 }, (_, index) => `w-${index + 1}`)]);
+    });
+
+    it('opens work inside the earlier window and drops it on a reset', async () => {
+      const controller = await open({ latest: () => [9], older: () => new Promise(() => undefined) });
+      await controller.refresh();
+      controller.setExpanded('w-1', true);
+      await vi.waitFor(() => expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true));
+      await controller.refresh();
+      expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true);
+      controller.setActive(false);
+      controller.reset();
+      expect(controller.getSnapshot().earlier).toBeUndefined();
+      expect(controller.getSnapshot().items).toEqual([]);
+    });
+
+    it('carries through background read ahead and back into the controller', async () => {
+      const latest = { version: 1 as const, items: [timedWork(9)], hasMore: true, nextCursor: '9' };
+      const merged = historySnapshotFromPage(latest, cached([timedWork(1), timedWork(2)]), { keepEarlier: true });
+      expect(merged.earlier?.windows.map((window) => keys(window.items))).toEqual([['w-1', 'w-2']]);
+      expect(historySnapshotFromPage(latest, cached([timedWork(1)])).earlier).toBeUndefined();
+      const controller = await open({ latest: () => [9], older: async () => [2, 5] });
+      controller.setActive(false);
+      controller.applyPrefetchedSnapshot(merged);
+      expect(shown(controller)).toEqual([['w-1', 'w-2'], ['w-9']]);
+      controller.setActive(true);
+      await controller.refresh();
+      await vi.waitFor(() => expect(shown(controller)).toEqual([['w-1', 'w-2', 'w-5', 'w-9']]));
+    });
+  });
+
   it('classifies structured device-unsupported, plain scan-budget, IPC_ERROR-wrapped, and transient errors', () => {
     const channelErr = Object.assign(new Error("channel 'local-db:messages:view' not allowed remotely"), {
       code: 'CHANNEL_NOT_ALLOWED',

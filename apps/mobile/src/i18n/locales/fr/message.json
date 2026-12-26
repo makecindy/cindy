@@ -167,6 +167,8 @@
     "jumpToBottom": "Aller en bas",
     "openForkOrigin": "Ouvrir le message source de la bifurcation",
     "viewForkOrigin": "Voir la source de la bifurcation",
+    "historyGapLoading": "Chargement des messages intermédiaires",
+    "historyGapLoad": "Charger les messages intermédiaires",
     "emptyMessages": "Aucun message",
     "historyNotCached": "Aucun historique en cache sur ce téléphone. Connectez-vous à l'ordinateur pour synchroniser.",
     "syncing": "Synchronisation",
