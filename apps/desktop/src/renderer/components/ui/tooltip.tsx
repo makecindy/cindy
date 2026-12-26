@@ -126,6 +126,7 @@ export const Tooltip = {
 };
 
 let focusOpenWanted = true;
+export const lastInputWasPointer = () => !focusOpenWanted;
 let inputModalityTracked = false;
 function trackInputModality() {
   if (inputModalityTracked || typeof document === 'undefined') return;
