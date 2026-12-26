@@ -71,7 +71,6 @@ export function createWorkspaceLayoutStore(
     async expand(scopeDir, nativeId) {
       const file = fileFor(scopeDir, nativeId);
       await writes.get(file);
-      // A missing record selects the original, longer layout on restart.
       await fsp.rm(file, { force: true });
       known.get(scopeDir)?.delete(nativeId);
       saved.delete(file);
