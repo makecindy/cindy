@@ -548,7 +548,7 @@ describe('task runtime plugin control', () => {
       } });
     const readRoute = vi.fn(async () => input.route);
     const readContent = vi.fn(() => 'message');
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings, readRoute,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings, readRoute,
       routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
     const providers = createRuntimeContextProviders(control);
     const message = { get content() { return readContent(); } };
@@ -579,7 +579,7 @@ describe('task runtime plugin control', () => {
     const delivered: GhostControlPointData[] = [];
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true,
       screen: async (_point, data) => { delivered.push(data); return { action: 'allow' }; } });
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings, readRoute: async () => input.route,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings, readRoute: async () => input.route,
       routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
     const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
     const requestIdentity = createModelRequestIdentity();
@@ -596,7 +596,7 @@ describe('task runtime plugin control', () => {
     const timeouts: number[] = [];
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, now: () => clock,
       screen: async (_point, _data, _target, timeoutMs) => { timeouts.push(timeoutMs!); clock += Math.min(600, timeoutMs!); return { action: 'allow' }; } });
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings, readRoute: async () => input.route,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings, readRoute: async () => input.route,
       routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
     const options = await service.prepare('task', 'message');
     const callback = options![MODEL_REQUEST_CONTROL]!;
@@ -612,7 +612,7 @@ describe('task runtime plugin control', () => {
     const control = createRuntimePluginControl({ readSettings: () => merged, readTaskSettings: () => ({}),
       captureOwner: () => () => true,
       screen: async point => { calls.push(point); return { action: 'allow' as const }; } });
-    const service = createTaskRuntimePlugins({ control, readSettings: () => merged, readRoute: async () => input.route,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => merged, readRoute: async () => input.route,
       routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn() });
     const callback = (await service.prepare('task', 'message'))![MODEL_REQUEST_CONTROL]!;
     await expect(callback({ phase: 'select', providerId: 'p', model: 'm1' })).resolves.toEqual({});
@@ -629,6 +629,7 @@ describe('task runtime plugin control', () => {
       }));
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control, readSettings: () => settings, readRoute: async () => ({ ...input.route, model: 'm1' }),
       hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async sessionId => sessionId === 'main' ? [{
@@ -679,6 +680,7 @@ describe('task runtime plugin control', () => {
         payloadScope: { grant: 'grant', isConversationCurrent: async () => true, isGrantCurrent: () => granted },
       }] : []);
       const policy = createRuntimeModelRequestProxyPolicy({
+        diagnose: vi.fn(),
         control: () => f.control, readSettings: () => undefined,
         hasCompanionPayloadPlugins: () => granted, readCompanionPayloadTargets,
       });
@@ -733,7 +735,7 @@ describe('task runtime plugin control', () => {
       eligible = false;
       return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...request, input: 'folded' } };
     });
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => f.control, readSettings: () => settings });
     const identity = { sessionId: 'main', agentKind: 'codex' as const, requestEligible: () => eligible };
     if (transport === 'WebSocket') {
       expect(await policy.transformWebSocketModelRequest(raw, request, identity)).toBe(raw);
@@ -750,7 +752,7 @@ describe('task runtime plugin control', () => {
     const rewritten = { ...request, input: 'folded' };
     const raw = Buffer.from(JSON.stringify(request));
     const f = fixture(settings);
-    const policy = createRuntimeModelRequestProxyPolicy({ control: () => f.control, readSettings: () => settings });
+    const policy = createRuntimeModelRequestProxyPolicy({ diagnose: vi.fn(), control: () => f.control, readSettings: () => settings });
     const check = vi.fn(async (instance: string, tool: string) => instance === 'folder-instance' && tool === 'read_original');
     const identity = { sessionId: 'main', agentKind: 'codex' as const, isReadbackAvailable: check };
     const send = () => policy.transformWebSocketModelRequest(raw, request, identity);
@@ -781,10 +783,12 @@ describe('task runtime plugin control', () => {
       }] : [],
     };
     const policy = createRuntimeModelRequestProxyPolicy({
+      diagnose: vi.fn(),
       control: () => control, readSettings: () => settings, readTaskSettings: () => undefined,
       ...companionSettings,
     });
     const turns = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control, readSettings: () => settings, ...companionSettings,
       readRoute: async () => { throw new Error('Task runtime unavailable'); },
       managedAcpRequestSupported: async () => true,
@@ -820,6 +824,7 @@ describe('task runtime plugin control', () => {
         : { action: 'allow' },
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      diagnose: vi.fn(),
       control: () => control, readSettings: () => settings, readTaskSettings: () => settings,
       hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async () => [{
@@ -860,6 +865,7 @@ describe('task runtime plugin control', () => {
       );
       const control = createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen, onApplied });
       const policy = createRuntimeModelRequestProxyPolicy({
+        diagnose: vi.fn(),
         control: () => control, readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
         readCompanionPayloadTargets: async () => [
           { pluginId: 'folder', onFailure: 'allow', payloadScope: {
@@ -903,7 +909,7 @@ describe('task runtime plugin control', () => {
         request: { model: 'm1', input: `${target.pluginId} rewrite` } };
     });
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen, onApplied });
-    const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings });
+    const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => control, readSettings: () => settings });
     await expect(runner.runPayload({
       sessionId: 'main', route: { agentKind: 'pi', providerId: 'p', model: 'm1' }, request,
       companionPayloadTargets: [
@@ -923,6 +929,7 @@ describe('task runtime plugin control', () => {
   it('skips the legacy harness support probe for a scoped-only non-Pi turn', async () => {
     const requestSupported = vi.fn(async () => { throw new Error('runtime profile no longer available'); });
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({
         readSettings: () => undefined, captureOwner: () => () => true, screen: vi.fn(),
       }),
@@ -978,7 +985,7 @@ describe('task runtime plugin control', () => {
       : { action: 'transform', ghostId: target.pluginId, ghostName: 'Editor', request: { ...('request' in data ? data.request : {}), messages: null } });
     let route = input.route;
     const applyRoute = vi.fn(async (_id, next) => { route = next; });
-    const service = createTaskRuntimePlugins({ control: f.control,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control: f.control,
       readSettings: () => ({ 'will-start-turn': [{ pluginId: 'router', onFailure: 'block' }],
         'will-model-request': [{ pluginId: 'editor', onFailure: 'allow' }] }),
       readRoute: async () => route, routeAvailable: async () => true, applyRoute, changed: vi.fn(),
@@ -994,7 +1001,7 @@ describe('task runtime plugin control', () => {
   it.each(['allow', 'skip', 'block'] as const)('settles a request transport failure using task policy: %s', async onFailure => {
     const settings = { 'will-model-request': [{ pluginId: 'editor', onFailure }] };
     const f = fixture(settings);
-    const service = createTaskRuntimePlugins({ control: f.control,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control: f.control,
       readSettings: () => settings, readRoute: async () => input.route,
       routeAvailable: async () => true, applyRoute: vi.fn(), changed: vi.fn(),
     });
@@ -1031,6 +1038,7 @@ describe('task runtime plugin control', () => {
     const retention = createToolResultRetention();
     try {
       const taskService = createTaskRuntimePlugins({
+        diagnose: vi.fn(),
         control: f.control,
         readSettings: () => settings,
         readRoute: async () => ({ agentKind, providerId: 'p', model: 'm1' }),
@@ -1066,6 +1074,7 @@ describe('task runtime plugin control', () => {
       });
 
       const policy = createRuntimeModelRequestProxyPolicy({
+        diagnose: vi.fn(),
         control: () => f.control,
         readSettings: () => settings,
         retention,
@@ -1109,6 +1118,7 @@ describe('task runtime plugin control', () => {
     const f = fixture(settings);
     const managedAcpRequestSupported = vi.fn(async () => false);
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: f.control, readSettings: () => settings,
       readRoute: async () => { throw new Error('Task runtime unavailable'); },
       managedAcpRequestSupported,
@@ -1126,6 +1136,7 @@ describe('task runtime plugin control', () => {
     const f = fixture(settings);
     const managedAcpRequestSupported = vi.fn(async (id: string) => id === 'managed');
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: f.control, readSettings: () => settings,
       readRoute: async () => { throw new Error('Task runtime unavailable'); },
       managedAcpRequestSupported,
@@ -1146,6 +1157,7 @@ describe('task runtime plugin control', () => {
       const skipped = vi.fn();
       const requestSupported = vi.fn();
       const service = createTaskRuntimePlugins({
+        diagnose: vi.fn(),
         control: f.control, readSettings: () => settings, readRoute: async () => null,
         requestSupported, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
       });
@@ -1168,6 +1180,7 @@ describe('task runtime plugin control', () => {
     const error = new Error('Account changed');
     const skipped = vi.fn();
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: f.control, readSettings: () => settings, readRoute: async () => { throw error; },
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(), skipped,
     });
@@ -1182,6 +1195,7 @@ describe('task runtime plugin control', () => {
       const settings = { 'will-model-request': [{ pluginId: 'guard', onFailure }] };
       const f = fixture(settings);
       const directService = createTaskRuntimePlugins({
+        diagnose: vi.fn(),
         control: f.control,
         readSettings: () => settings,
         readRoute: async () => ({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' }),
@@ -1202,6 +1216,7 @@ describe('task runtime plugin control', () => {
 
       const requestSupported = vi.fn(async () => false);
       const implicitService = createTaskRuntimePlugins({
+        diagnose: vi.fn(),
         control: f.control,
         readSettings: () => settings,
         readRoute: async () => ({ agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6' }),
@@ -1238,6 +1253,7 @@ describe('task runtime plugin control', () => {
       return { action: 'allow' };
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      diagnose: vi.fn(),
       control: () => f.control,
       readSettings: () => settings,
       retention,
@@ -1293,6 +1309,7 @@ describe('task runtime plugin control', () => {
       warmSession,
     });
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control,
       readSettings: () => settings,
       readRoute: async () => input.route,
@@ -1333,7 +1350,7 @@ describe('task runtime plugin control', () => {
       return { action: 'allow' as const };
     });
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
-    const runner = createModelRequestPayloadRunner({ control: () => control, readSettings: () => settings,
+    const runner = createModelRequestPayloadRunner({ diagnose: vi.fn(), control: () => control, readSettings: () => settings,
       retention, rootDir, readOwnerId: () => 'owner', tokenSecret: 'concurrency-test' });
     const send = (text: string) => runner.runPayload({ sessionId: 'task', route: { agentKind: 'codex', providerId: 'p', model: 'm' },
       request: { model: 'm', messages: [{ role: 'user', content: text }] } });
@@ -1372,6 +1389,7 @@ describe('task runtime plugin control', () => {
       return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...payload.request, metadata: { tagged: true } } };
     });
     const policy = createRuntimeModelRequestProxyPolicy({
+      diagnose: vi.fn(),
       control: () => f.control,
       readSettings: () => settings,
       retention,

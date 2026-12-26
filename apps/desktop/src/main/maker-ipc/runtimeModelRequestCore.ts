@@ -80,7 +80,7 @@ export interface ModelRequestPayloadRunnerDeps {
   readSettings(sessionId: string): RuntimePluginSettings | undefined;
   readTaskSettings?(sessionId: string): RuntimePluginSettings | undefined;
   changed?(sessionId: string, pluginId: string, phase: string): void;
-  diagnose?(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
+  diagnose(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
   retention?: ToolResultRetention;
   rootDir?: string;
   readOwnerId?: () => string;
@@ -121,7 +121,6 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
 
   const lastDiagnostic = new Map<string, number>();
   function diagnose(sessionId: string, reason: ModelRequestDiagnosticReason) {
-    if (!deps.diagnose) return;
     const key = reason + ':' + sessionId;
     const now = performance.now();
     const last = lastDiagnostic.get(key);
@@ -342,7 +341,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             throw error;
           }
         })),
-        onDiagnostic: deps.diagnose ? (reason) => diagnose(input.sessionId, reason) : undefined,
+        onDiagnostic: (reason) => diagnose(input.sessionId, reason),
       },
     );
 

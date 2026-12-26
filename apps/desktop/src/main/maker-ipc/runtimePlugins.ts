@@ -29,7 +29,7 @@ export function createTaskRuntimePlugins(deps: {
   managedAcpRequestSupported?(sessionId: string): Promise<boolean>;
   changed(sessionId: string, pluginId: string, phase: string): void;
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
-  diagnose?(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
+  diagnose(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
 }) {
   let piPayloadRunner: ReturnType<typeof createModelRequestPayloadRunner> | undefined;
   return {
