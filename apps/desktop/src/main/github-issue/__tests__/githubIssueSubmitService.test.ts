@@ -387,7 +387,7 @@ describe('submitGithubIssueWithConfirm', () => {
       async (_identity, bodyFactory) => {
         expect(bodyFactory().userName).toBe('用户确认的昵称');
         expect(bodyFactory().userName).toBe('用户确认的昵称');
-        return { githubIssue: { number: 80, url: 'https://example.com/issues/80' } };
+        return { githubIssue: { number: 80, url: 'https://github.com/makecindy/cindy/issues/80' } };
       },
     );
     const { deps } = makeDeps({ getSubmitterName, confirm, postIssue });

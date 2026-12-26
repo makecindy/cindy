@@ -11,6 +11,13 @@ import type { SubmittedIssueRecord } from '../../shared/myIssues.js';
 import { myIssueUrl } from '../../shared/myIssues.js';
 import { redactSensitive } from '../learn-host/redaction';
 import { RELATED_LOG_SECTION_MARKER } from './issueDiagnostics';
+import {
+  isConnectFailure,
+  isRejectedStatus,
+  readCreatedIssue,
+  readTransportCode,
+  uncertainSubmitMessage,
+} from './issueSubmitOutcome';
 import type {
   IssueConfirmDecision,
   IssueDraft,
@@ -121,7 +128,7 @@ export async function submitGithubIssueWithConfirm(
   try {
     submissionChoices = await deps.resolveSubmissionChoices(req.workingDir);
   } catch (err) {
-    return mapSubmitError(err);
+    return mapSubmitError(err, 'before-submit');
   }
 
   const suggestedPublicName = normalizeIssuePublicName(deps.getSubmitterName()) ?? undefined;
@@ -201,22 +208,26 @@ export async function submitGithubIssueWithConfirm(
       appVersion: env.appVersion,
       ...(confirmedPublicName ? { userName: confirmedPublicName } : {}),
     }));
+    const issue = readCreatedIssue(result?.githubIssue?.number, result?.githubIssue?.url);
+    if (!issue) {
+      return { ok: false, errorCode: 'SERVER_ERROR', message: uncertainSubmitMessage('issue 创建结果不完整') };
+    }
     recordSubmission(deps, submissionIdentity, {
-      number: result.githubIssue.number,
+      number: issue.number,
       title: finalTitle,
       type: decision.type,
       publicName: confirmedPublicName,
     });
     return {
       ok: true,
-      issueNumber: result.githubIssue.number,
-      issueUrl: result.githubIssue.url,
+      issueNumber: issue.number,
+      issueUrl: issue.url,
       finalTitle,
       editedByUser,
       privacyRedacted: preparedDraft.privacyRedacted,
     };
   } catch (err) {
-    return mapSubmitError(err);
+    return mapSubmitError(err, 'submit');
   }
 }
 
@@ -284,7 +295,10 @@ function recordSubmission(
   }
 }
 
-function mapSubmitError(err: unknown): GithubIssueSubmitResult & { ok: false } {
+function mapSubmitError(
+  err: unknown,
+  stage: 'before-submit' | 'submit',
+): GithubIssueSubmitResult & { ok: false } {
   const issueErrorCode =
     err && typeof err === 'object' && 'issueErrorCode' in err
       ? (err as { issueErrorCode?: unknown }).issueErrorCode
@@ -305,13 +319,6 @@ function mapSubmitError(err: unknown): GithubIssueSubmitResult & { ok: false } {
       ? (err as { statusCode?: unknown }).statusCode
       : undefined;
   const message = err instanceof Error ? err.message : String(err);
-  if (statusCode === 0) {
-    return {
-      ok: false,
-      errorCode: 'NETWORK_ERROR',
-      message: `网络不可用,issue 未提交: ${message}`,
-    };
-  }
   if (statusCode === 401) {
     return {
       ok: false,
@@ -319,9 +326,22 @@ function mapSubmitError(err: unknown): GithubIssueSubmitResult & { ok: false } {
       message: `登录态失效,issue 未提交,请用户重新登录后再试: ${message}`,
     };
   }
+  const hasResponse = typeof statusCode === 'number' && statusCode > 0;
+  const transportCode = readTransportCode(err);
+  const connectFailed = !hasResponse && isConnectFailure(transportCode, message);
+  const errorCode =
+    !hasResponse && (statusCode === 0 || connectFailed || transportCode !== 'UNKNOWN')
+      ? 'NETWORK_ERROR'
+      : 'SERVER_ERROR';
+  if (stage === 'submit' && !connectFailed && !(hasResponse && isRejectedStatus(statusCode))) {
+    return { ok: false, errorCode, message: uncertainSubmitMessage(message) };
+  }
   return {
     ok: false,
-    errorCode: 'SERVER_ERROR',
-    message: `服务端拒绝或异常,issue 未提交: ${message}`,
+    errorCode,
+    message:
+      errorCode === 'NETWORK_ERROR'
+        ? `网络不可用,issue 未提交: ${message}`
+        : `服务端拒绝或异常,issue 未提交: ${message}`,
   };
 }

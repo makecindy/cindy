@@ -1,5 +1,7 @@
+import { MY_ISSUES_REPOSITORY } from '../../shared/myIssues.js';
 import type { GithubIssuePostBody, GithubIssuePostResponse } from './githubIssueSubmitService';
 import type { IssueSubmissionChoices, IssueSubmissionIdentity } from './issueConfirmBridge';
+import { isDefiniteFailureText, readCreatedIssue, uncertainSubmitMessage } from './issueSubmitOutcome';
 
 export const CINDY_GITHUB_GHOST_ID = 'cindy-github';
 export const CINDY_GITHUB_SECRET_KEY = 'github_pat';
@@ -7,8 +9,6 @@ export const PLATFORM_ISSUE_SUBMISSION_IDENTITY = {
   kind: 'platform',
   login: 'cindy-issue',
 } as const satisfies IssueSubmissionIdentity;
-
-const FEEDBACK_REPOSITORY = { owner: 'makecindy', repo: 'cindy' } as const;
 
 type GhostToolCallResult =
   { ok: true; result: unknown } | { ok: false; errorCode: string; message: string };
@@ -103,24 +103,21 @@ export async function postGithubIssueAsUser(
   }
 
   const createdOperation = await requireGithubOperation(deps, 'create_issue', {
-    owner: FEEDBACK_REPOSITORY.owner,
-    repo: FEEDBACK_REPOSITORY.repo,
+    owner: MY_ISSUES_REPOSITORY.owner,
+    repo: MY_ISSUES_REPOSITORY.repo,
     title: body.title,
     body: buildDirectIssueBody(body),
     labels: [body.type === 'bug' ? 'bug' : 'feature'],
   }, options);
   const created = createdOperation.data;
-  if (
-    !isRecord(created) ||
-    typeof created.number !== 'number' ||
-    typeof created.html_url !== 'string'
-  ) {
+  const githubIssue = isRecord(created) ? readCreatedIssue(created.number, created.html_url) : null;
+  if (!githubIssue) {
     throw submissionError(
       'SERVER_ERROR',
-      'Cindy GitHub 返回的 issue 创建结果不完整，issue 状态无法确认，请勿自动重试。',
+      uncertainSubmitMessage('Cindy GitHub 返回的 issue 创建结果不完整'),
     );
   }
-  return { githubIssue: { number: created.number, url: created.html_url } };
+  return { githubIssue };
 }
 
 async function requireGithubOperation(
@@ -133,6 +130,12 @@ async function requireGithubOperation(
   try {
     operation = await callGithubOperation(deps, name, args, options);
   } catch (err) {
+    if (name === 'create_issue') {
+      throw submissionError(
+        'SERVER_ERROR',
+        uncertainSubmitMessage(err instanceof Error ? err.message : String(err)),
+      );
+    }
     throw malformedResponseError(`Cindy GitHub 的 ${name} 调用失败`, err);
   }
   if (operation.ok) return operation;
@@ -141,6 +144,9 @@ async function requireGithubOperation(
     : isNetworkFailure(operation.message)
       ? 'NETWORK_ERROR'
       : 'SERVER_ERROR';
+  if (name === 'create_issue' && code !== 'AUTH_NOT_READY' && !isDefiniteCreateFailure(operation)) {
+    throw submissionError(code, uncertainSubmitMessage(operation.message));
+  }
   throw submissionError(
     code,
     code === 'AUTH_NOT_READY'
@@ -198,6 +204,14 @@ function buildDirectIssueBody(body: GithubIssuePostBody): string {
     '',
     body.description ?? '',
   ].join('\n');
+}
+
+function isDefiniteCreateFailure(failure: GithubOperationFailure): boolean {
+  return (
+    failure.errorCode === 'GHOST_NOT_FOUND' ||
+    failure.errorCode === 'TOOL_NOT_FOUND' ||
+    isDefiniteFailureText(failure.message)
+  );
 }
 
 function isGithubAuthFailure(message: string): boolean {
