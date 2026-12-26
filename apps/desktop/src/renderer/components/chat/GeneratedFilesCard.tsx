@@ -360,8 +360,8 @@ function GeneratedFileChip({
               ) : <FileTypeIcon name={file.name} size={19} strokeWidth={1.75} aria-hidden />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="line-clamp-2 break-words text-14 font-medium leading-5 text-[var(--text-primary)] [overflow-wrap:anywhere]">{artifactTitle}</span>
-              {detail && <span className="mt-0.5 block truncate text-12 tabular-nums leading-4 text-[var(--text-secondary)]">{detail}</span>}
+              <span className="line-clamp-2 break-words text-14 font-medium leading-[1.429] text-[var(--text-primary)] [overflow-wrap:anywhere]">{artifactTitle}</span>
+              {detail && <span className="mt-0.5 block truncate text-12 tabular-nums leading-[1.333] text-[var(--text-secondary)]">{detail}</span>}
             </span>
           </>
         ) : artifact ? (

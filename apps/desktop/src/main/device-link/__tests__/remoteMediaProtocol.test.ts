@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 import { promises as files } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
+import { DeviceLinkError, MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
@@ -281,11 +281,16 @@ describe('handleRemoteMedia', () => {
     expect(versionChecks()).toBe(1);
     const offline = 'd'.repeat(64);
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version: offline });
-    remoteInvoke.mockRejectedValue(new Error('origin offline'));
+    remoteInvoke.mockRejectedValue(new DeviceLinkError('LINK_NOT_OPEN', 'origin offline'));
     const response = await handleRemoteMedia(URL_VID, 'bytes=0-1');
     expect(response.status).not.toBe(502);
     await response.arrayBuffer();
     expect(evictEntry).not.toHaveBeenCalled();
+    const revoked = 'e'.repeat(64);
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32, version: revoked });
+    remoteInvoke.mockResolvedValue({ ok: false, error: { code: 'PERMISSION_DENIED' } });
+    await (await handleRemoteMedia(URL_VID, 'bytes=0-1')).arrayBuffer().catch(() => {});
+    expect(evictEntry).toHaveBeenCalled();
   });
 
   it('releases an idle response immediately when the caller aborts without reading it', async () => {

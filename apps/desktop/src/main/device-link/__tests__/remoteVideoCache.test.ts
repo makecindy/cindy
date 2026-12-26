@@ -139,10 +139,11 @@ it.each(['before the first byte', 'after some bytes'])('stops staging a relay vi
   });
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'stage-stall-'));
   const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(temp);
-  await expect(stageVideoFile(cache(), media, new Response(body, { status: 200 }), () => {}, undefined,
-    { startMs: 20, stallMs: 20 })).rejects.toThrow('VIDEO_STAGE_STALLED').finally(() => tmpdir.mockRestore());
+  try {
+    await expect(stageVideoFile(cache(), media, new Response(body, { status: 200 }), () => {}, undefined,
+      { startMs: 20, stallMs: 20 })).rejects.toThrow('VIDEO_STAGE_STALLED');
+  } finally { tmpdir.mockRestore(); }
   expect(cancel).toHaveBeenCalled();
-  tmpdir.mockRestore();
   expect(await fs.readdir(temp)).toEqual([]);
   await fs.rm(temp, { recursive: true, force: true });
 });

@@ -19,7 +19,7 @@ import { buildRangedFileResponse, buildRangedMediaResponse } from '../cindy-medi
 import { restrictSvg } from '../cindy-media/svgDocument';
 import { svgPreviewResponder } from '../cindy-media/svgPreview.desktop';
 import { remoteInvoke } from './index';
-import { DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
+import { DeviceLinkError, DL_MEDIA_FETCH_CHANNEL, FILE_PEER_CHANNEL, validFileVersion } from '@cindy/device-link';
 import { downloadToBuffer, openMediaStream, removeRemote } from './mediaTransfer.desktop';
 import * as cache from './remoteMediaCacheStore';
 import type { RemoteMediaEntry, StreamEntry } from './remoteMediaCacheStore';
@@ -416,8 +416,6 @@ interface InflightEntry {
 
 const inflight = new Map<string, InflightEntry>();
 
-// Media players issue one range request per chunk; confirm a warm relay video's
-// version at most once per window instead of before every range.
 const VIDEO_VERSION_RECHECK_MS = 30_000;
 const videoVersionChecks = new Map<string, number>();
 
@@ -446,8 +444,10 @@ async function ensureEntryWithOrigin(
     const checkKey = JSON.stringify([activeOwnerScopeKey(), deviceId, origUrl, stream.version]);
     const checkedAt = videoVersionChecks.get(checkKey);
     if (checkedAt !== undefined && Date.now() - checkedAt < VIDEO_VERSION_RECHECK_MS) return warm;
-    // An unreachable origin must not break replay of a copy we already hold.
-    const matches = await matchesVideoVersion(deviceId, origUrl, stream).catch(() => true);
+    const matches = await matchesVideoVersion(deviceId, origUrl, stream).catch(error => {
+      if (error instanceof DeviceLinkError) return true;
+      throw error;
+    });
     guard?.();
     if (!current()) throw new Error('FILE_PEER_CANCELLED');
     if (matches) {
@@ -677,7 +677,7 @@ function createPeerStreamOssFallback(
 
 async function matchesVideoVersion(device: string, url: string, expected: MediaFetchResult) {
   const response = await remoteInvoke(device, DL_MEDIA_FETCH_CHANNEL, [{ url, prepareOnly: true, metadataOnly: true }]);
-  if (!response.ok) throw new Error(response.error?.code ?? 'FILE_READ_FAILED');
+  if (!response.ok) return false;
   const latest = response.result as MediaFetchResult;
   return latest.version === expected.version && latest.size === expected.size && latest.mimeType === expected.mimeType;
 }

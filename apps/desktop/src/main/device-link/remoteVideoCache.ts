@@ -25,8 +25,8 @@ export function playbackCache(device: string, url: string, media: DeviceFileResu
   }, scheduleVideoCacheTrim, remoteFileVersionCache(device, url, media));
 }
 
-const STAGE_START_TIMEOUT_MS = 12_000;
-const STAGE_STALL_TIMEOUT_MS = 15_000;
+const STAGE_START_TIMEOUT_MS = 30_000;
+const STAGE_STALL_TIMEOUT_MS = 60_000;
 
 function readWithin(reader: ReadableStreamDefaultReader<Uint8Array>, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;

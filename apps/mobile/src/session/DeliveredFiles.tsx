@@ -134,6 +134,6 @@ const styles = StyleSheet.create({
   status: { paddingVertical: spacing.sm, textAlign: 'center' },
   share: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-evenly', borderTopWidth: StyleSheet.hairlineWidth, marginRight: spacing.sm },
-  actionLabel: { flexShrink: 1, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, textAlign: 'center' },
+  actionLabel: { flexShrink: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium, textAlign: 'center' },
   action: { paddingHorizontal: spacing.sm, maxWidth: '100%', flexDirection: 'row', minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
 });
