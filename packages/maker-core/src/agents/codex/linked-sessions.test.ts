@@ -434,42 +434,4 @@ describe('Windows linked Codex sessions', () => {
       await agent.dispose();
     }
   });
-
-  it('CodexAgent.forkSdkSession keeps runtimeCodexHome on NTFS for linked sessions', async () => {
-    const sqliteHome = 'C:\\Users\\dev\\.codex';
-    const historyHome = 'D:\\dotcodex';
-    const rolloutPath = `D:\\dotcodex\\sessions\\2026\\12\\17\\rollout-2026-12-17T10-00-00-${THREAD_ID}.jsonl`;
-    state.linkTargets.set(state.normalizeWinKey('C:\\Users\\dev\\.codex\\sessions'), 'D:\\dotcodex\\sessions');
-    const prepareSpawn = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => ({
-      extraArgs: [],
-      extraEnv: {},
-      codexProxyActive: true,
-    }));
-    const agent = new CodexAgent(createDeps({
-      prepareCodexExtraSpawnConfig: prepareSpawn,
-      resolveCodexThreadStorage: async () => ({ historyHome, sqliteHome, rolloutPath }),
-      prepareCodexResumeSession: async () => rolloutPath,
-    }));
-    state.MockCodexTransport.onCreate = (transport) => {
-      const codexHome = state.createdStdioOptions[state.createdTransports.length]?.env?.CODEX_HOME;
-      transport.setMockResponse('initialize', { result: { userAgent: 'mock-codex', codexHome } });
-      transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral' } } });
-      transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
-      transport.setMockResponse('thread/fork', { result: { thread: { id: 'forked-thread-id', path: rolloutPath } } });
-    };
-
-    try {
-      await agent.forkSdkSession({
-        sourceSdkSessionId: THREAD_ID,
-        upToMessageId: 'msg-1',
-        providerId: 'xd',
-        model: 'gpt-5.4',
-        workingDir: 'C:\\repo',
-      });
-      expect(prepareSpawn.mock.calls[0]?.[1].runtimeCodexHome).toBe(sqliteHome);
-      expect(state.createdStdioOptions[0]?.env?.CODEX_HOME).toBe(sqliteHome);
-    } finally {
-      await agent.dispose();
-    }
-  });
 });

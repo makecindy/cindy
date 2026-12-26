@@ -15740,7 +15740,6 @@ assertRouteCurrent();
         historyChecked = true;
       }
       const forkSqliteHome = forkStorage?.sqliteHome;
-      const linkedSessions = await hasLinkedCodexSessions(opts.sourceSdkSessionId, resolvedForkStorage);
       let forkCodexHome: string | undefined;
       let forkDispatched = false;
       const { host, resp, initResp, usedNativeForkAnchor } = await (async () => {
@@ -15758,7 +15757,6 @@ assertRouteCurrent();
               ...(forkAccountId ? { providerId: forkAccountId } : {}),
               ...(forkSqliteHome ? { sqliteHome: forkSqliteHome } : {}),
               ...(forkStorage ? { historyHome: forkStorage.historyHome } : {}),
-              ...(linkedSessions ? { linkedSessions } : {}),
               ...(guestCodexHome && opts.providerId ? {
                 deviceHostedGuestProviderId: opts.providerId,
                 deviceHostedGuestSessionId: forkBaseHostKey,
