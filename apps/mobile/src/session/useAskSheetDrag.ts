@@ -54,6 +54,8 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const settledSnap = useSharedValue<AskSheetSnap>(input.snap);
   const gestureId = useSharedValue(0);
   const settledGestureId = useSharedValue(0);
+  const collapseGestureId = useSharedValue(0);
+  const deferredSnap = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
   const mounted = useRef(true);
   const lastNotification = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
   const prevSnapRef = useRef<AskSheetSnap>(input.snap);
@@ -61,17 +63,31 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
     if (!mounted.current) return;
-    if (id !== gestureId.value && (
-      target === 'collapse' || id !== settledGestureId.value || target !== settledSnap.value
-    )) return;
+    const currentId = gestureId.value;
     if (target === 'collapse') {
-      Keyboard.dismiss();
-      latest.current.onCollapse();
-      return;
+      if (id === currentId) {
+        deferredSnap.current = null;
+        Keyboard.dismiss();
+        latest.current.onCollapse();
+        return;
+      }
+      // A touch can cancel the collapse after JS has already deferred the preceding snap.
+      const pending = deferredSnap.current;
+      if (!pending || id !== collapseGestureId.value) return;
+      target = pending.snap;
+      id = pending.id;
     }
+    if (id !== currentId) {
+      if (id !== settledGestureId.value || target !== settledSnap.value) return;
+      if (currentId === collapseGestureId.value) {
+        deferredSnap.current = { snap: target, id };
+        return;
+      }
+    }
+    deferredSnap.current = null;
     lastNotification.current = { snap: target, id };
     latest.current.onSnapChange(target);
-  }, [gestureId, settledGestureId, settledSnap]);
+  }, [collapseGestureId, gestureId, settledGestureId, settledSnap]);
 
   const recordMeasuredHeight = useCallback((height: number) => {
     if (!Number.isFinite(height) || height <= 0) return;
@@ -162,6 +178,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         bounds: current.bounds,
       });
       if (target === 'collapse') {
+        collapseGestureId.value = id;
         runOnJS(notify)(target, id);
         return;
       }
@@ -172,7 +189,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         duration: reduceMotion === false ? motionDuration.fast : 0,
         easing: Easing.bezier(...motionEasing.move),
       });
-    }), [active, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledGestureId, settledSnap, startHeight]);
+    }), [active, collapseGestureId, geometry, gestureId, maxHeight, measuredHeight, notify, reduceMotion, settledGestureId, settledSnap, startHeight]);
 
   const gesture = useMemo(() => buildPanGesture(), [buildPanGesture]);
   const headerGesture = useMemo(() => buildPanGesture(), [buildPanGesture]);

@@ -125,6 +125,50 @@ function mountAskSheet(initialSnap: 'half' | 'full' = 'half') {
 
 describe('useAskSheetDrag', () => {
   it.each([
+    { initial: 'half', translation: -300 },
+    { initial: 'full', translation: 300 },
+  ] as const)('drops a queued drag from $initial when the next drag collapses the sheet', ({ initial, translation }) => {
+    const sheet = mountAskSheet(initial);
+    const queue: Array<() => void> = [];
+    runtime.jsQueue = queue;
+    sheet.drag(sheet.dragGesture(), translation);
+    expect(sheet.maxHeight).toBe(initial === 'half' ? 720 : 350);
+    sheet.drag(sheet.dragGesture(), 600, 2000);
+    expect(sheet.maxHeight).toBe(56);
+
+    runtime.jsQueue = null;
+    for (const callback of queue) {
+      act(() => callback());
+      sheet.rerender();
+      expect(sheet.maxHeight).toBe(56);
+    }
+    expect(sheet.onSnapChange).not.toHaveBeenCalled();
+    expect(sheet.onCollapse).toHaveBeenCalledTimes(1);
+    expect(sheet.snap).toBe(initial);
+  });
+
+  it('restores the deferred snap when a header touch interrupts collapse between JS callbacks', () => {
+    const sheet = mountAskSheet();
+    const queue: Array<() => void> = [];
+    runtime.jsQueue = queue;
+    sheet.drag(sheet.dragGesture(), -300);
+    sheet.drag(sheet.dragGesture(), 600, 2000);
+    const collapse = queue.pop()!;
+    act(() => queue.splice(0).forEach(callback => callback()));
+    sheet.rerender();
+    expect(sheet.onSnapChange).not.toHaveBeenCalled();
+    expect(sheet.maxHeight).toBe(56);
+
+    runtime.jsQueue = null;
+    sheet.drag(sheet.headerGesture(), 0, 0, false);
+    act(() => collapse());
+    sheet.rerender();
+    expect(sheet.onCollapse).not.toHaveBeenCalled();
+    expect(sheet.onSnapChange).toHaveBeenCalledExactlyOnceWith('full');
+    expect(sheet.maxHeight).toBe(720);
+  });
+
+  it.each([
     { collapse: false },
     { collapse: true },
   ])('delivers a queued drag after a motionless header touch (intervening collapse: $collapse)', ({ collapse }) => {
