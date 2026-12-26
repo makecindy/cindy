@@ -56,7 +56,12 @@ interface AppliedStyleRecord {
   el: HTMLElement;
   property: string;
   original: AppliedStyleSnapshot;
+  applied?: { value: string; priority: string };
   markerNumber?: number;
+}
+interface InlineStyleBackup {
+  cssText: string;
+  expectedCssText: string;
 }
 interface AppliedTextRecord {
   el: HTMLElement;
@@ -85,6 +90,22 @@ let pendingTextRecord: AppliedTextRecord | null = null;
 let committedStyleRecords: AppliedStyleRecord[] = [];
 let committedTextRecords: AppliedTextRecord[] = [];
 const originalParentShorthands = new Map<HTMLElement, Map<string, StyleEntry>>();
+const originalInlineStyles = new Map<HTMLElement, InlineStyleBackup>();
+
+function ensureInlineStyleBackup(el: HTMLElement): void {
+  if (originalInlineStyles.has(el) || activeStyleRecordsFor(el).length > 0) return;
+  const cssText = el.style.cssText;
+  originalInlineStyles.set(el, { cssText, expectedCssText: cssText });
+}
+
+function syncExpectedInlineStyle(el: HTMLElement): void {
+  const backup = originalInlineStyles.get(el);
+  if (backup) backup.expectedCssText = el.style.cssText;
+}
+
+function activeStyleRecordsFor(el: HTMLElement): AppliedStyleRecord[] {
+  return [...committedStyleRecords, ...pendingStyleRecords].filter((r) => r.el === el);
+}
 
 function captureStyleSnapshot(el: HTMLElement, property: string): AppliedStyleSnapshot {
   const value = el.style.getPropertyValue(property);
@@ -120,20 +141,22 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
   const byParent = originalParentShorthands.get(el);
   const entry = byParent?.get(DESIGN_PROP_PARENT_SHORTHAND[property] ?? '');
   if (!byParent || !entry) return;
-  const active = [...committedStyleRecords, ...pendingStyleRecords]
-    .filter((r) => r.el === el && DESIGN_PROP_PARENT_SHORTHAND[r.property] === entry.property)
+  const records = [...committedStyleRecords, ...pendingStyleRecords]
+    .filter((r) => r.el === el && DESIGN_PROP_PARENT_SHORTHAND[r.property] === entry.property);
+  const active = records
     .map((r) => ({
       property: r.property,
       value: el.style.getPropertyValue(r.property),
       priority: el.style.getPropertyPriority(r.property),
-    }));
+    }))
+    .filter((style) => style.value !== '');
   try {
     for (const style of [entry, ...active]) {
       el.style.setProperty(style.property, style.value, style.priority);
     }
   } catch {
   }
-  if (active.length > 0) return;
+  if (records.length > 0) return;
   byParent.delete(entry.property);
   if (byParent.size === 0) originalParentShorthands.delete(el);
 }
@@ -157,13 +180,46 @@ function revertStyleRecord(r: AppliedStyleRecord): void {
   }
 }
 
+function applyRecordedStyle(r: AppliedStyleRecord): void {
+  if (!r.applied) return;
+  try {
+    r.el.style.setProperty(r.property, r.applied.value, r.applied.priority);
+  } catch {
+  }
+}
+
 function revertStyleRecords(records: AppliedStyleRecord[]): void {
-  for (let i = records.length - 1; i >= 0; i--) {
-    revertStyleRecord(records[i]);
+  const targetedElements = new Set<HTMLElement>();
+  for (const el of new Set(records.map((r) => r.el))) {
+    const backup = originalInlineStyles.get(el);
+    const remaining = activeStyleRecordsFor(el);
+    const untouched = backup !== undefined && el.style.cssText === backup.expectedCssText;
+    if (untouched && (remaining.length === 0 || !originalParentShorthands.has(el))) {
+      try {
+        el.style.cssText = backup.cssText;
+        for (const r of remaining) applyRecordedStyle(r);
+        if (remaining.length === 0) {
+          originalInlineStyles.delete(el);
+          originalParentShorthands.delete(el);
+        } else {
+          syncExpectedInlineStyle(el);
+        }
+        continue;
+      } catch {
+      }
+    }
+    if (backup && !untouched) originalInlineStyles.delete(el);
+    targetedElements.add(el);
   }
   for (let i = records.length - 1; i >= 0; i--) {
-    restoreParentShorthand(records[i].el, records[i].property);
+    if (targetedElements.has(records[i].el)) revertStyleRecord(records[i]);
   }
+  for (let i = records.length - 1; i >= 0; i--) {
+    if (targetedElements.has(records[i].el)) {
+      restoreParentShorthand(records[i].el, records[i].property);
+    }
+  }
+  for (const el of targetedElements) syncExpectedInlineStyle(el);
 }
 
 function revertPendingDesign(): void {
@@ -185,6 +241,7 @@ function revertAllDesign(): void {
   committedStyleRecords = [];
   revertStyleRecords(toRevert);
   originalParentShorthands.clear();
+  originalInlineStyles.clear();
   for (let i = committedTextRecords.length - 1; i >= 0; i--) {
     const t = committedTextRecords[i];
     try {
@@ -283,6 +340,8 @@ const DESIGN_PROP_ALLOWLIST: ReadonlySet<string> = new Set(BROWSER_COMMENT_DESIG
 function applyDesignPreview(payload: BrowserCommentDesignPreviewPayload): void {
   const el = state?.pending?.el;
   if (!el) return;
+  const backup = originalInlineStyles.get(el);
+  if (backup && el.style.cssText !== backup.expectedCssText) originalInlineStyles.delete(el);
   const styles = payload?.styles ?? {};
   const kept: AppliedStyleRecord[] = [];
   const removed: AppliedStyleRecord[] = [];
@@ -302,18 +361,23 @@ function applyDesignPreview(payload: BrowserCommentDesignPreviewPayload): void {
   for (const [property, value] of Object.entries(styles)) {
     if (typeof value !== 'string') continue;
     if (!DESIGN_PROP_ALLOWLIST.has(property)) continue;
-    if (!pendingStyleRecords.some((r) => r.el === el && r.property === property)) {
-      pendingStyleRecords.push({
+    let record = pendingStyleRecords.find((r) => r.el === el && r.property === property);
+    if (!record) {
+      ensureInlineStyleBackup(el);
+      record = {
         el,
         property,
         original: captureStyleSnapshot(el, property),
-      });
+      };
+      pendingStyleRecords.push(record);
     }
+    record.applied = { value, priority: 'important' };
     try {
-      el.style.setProperty(property, value, 'important');
+      el.style.setProperty(property, value, record.applied.priority);
     } catch {
     }
   }
+  syncExpectedInlineStyle(el);
   const text = typeof payload?.text === 'string' ? payload.text : null;
   if (text === null) {
     if (pendingTextRecord) {

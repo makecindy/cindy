@@ -451,4 +451,296 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('font-size')).toBe('');
     expect(target.style.getPropertyValue('font-weight')).toBe('');
   });
+
+  it('keeps the original declaration order when reverting a shorthand preview next to logical longhands', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'padding-top: 12px; padding-block-start: 24px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-logical-order',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-logical-order', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '20px' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('padding-top')).toBe('20px');
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(Array.from(target.style)).toEqual(['padding-top', 'padding-block-start']);
+    expect(target.style.getPropertyValue('padding-top')).toBe('12px');
+    expect(target.style.getPropertyPriority('padding-top')).toBe('');
+    expect(target.style.getPropertyValue('padding-block-start')).toBe('24px');
+  });
+
+  it('keeps page style changes made during a preview while restoring the affected properties', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'padding-top: 12px; padding-block-start: 24px;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-change',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-change', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '20px' },
+      text: null,
+    });
+    target.style.setProperty('color', 'rgb(9, 8, 7)');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { padding: '28px' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('color')).toBe('rgb(9, 8, 7)');
+    expect(target.style.getPropertyValue('padding-top')).toBe('12px');
+    expect(target.style.getPropertyValue('padding-block-start')).toBe('24px');
+    expect(target.style.getPropertyValue('padding-left')).toBe('');
+  });
+
+  it('does not drop font pending substitutions when clearing an unsuccessful font weight preview', async () => {
+    const target = document.createElement('p');
+    target.textContent = 'Body';
+    target.setAttribute('style', 'font: var(--body-font); color: rgb(1, 2, 3);');
+    const origSetProperty = target.style.setProperty.bind(target.style);
+    const origRemoveProperty = target.style.removeProperty.bind(target.style);
+    const origGetPropertyValue = target.style.getPropertyValue.bind(target.style);
+    let fontWeightPending = true;
+    vi.spyOn(target.style, 'getPropertyValue').mockImplementation((prop) => {
+      if (prop === 'font-weight' && fontWeightPending) return '';
+      return origGetPropertyValue(prop);
+    });
+    vi.spyOn(target.style, 'setProperty').mockImplementation((prop, val, priority) => {
+      if (prop === 'font-weight') {
+        if (val === '') {
+          origRemoveProperty('font');
+          fontWeightPending = false;
+          return;
+        }
+        if (val === 'bo') return;
+        fontWeightPending = false;
+        origSetProperty(prop, val, priority);
+        return;
+      }
+      if (prop === 'font-size') {
+        if (origGetPropertyValue('font') !== '') origRemoveProperty('font');
+        origSetProperty(prop, val, priority);
+        return;
+      }
+      if (prop === 'font') {
+        origRemoveProperty('font-size');
+        origRemoveProperty('font-weight');
+        origSetProperty(prop, val, priority);
+        if (String(val).includes('var(')) fontWeightPending = true;
+        return;
+      }
+      origSetProperty(prop, val, priority);
+    });
+    vi.spyOn(target.style, 'removeProperty').mockImplementation((prop) => {
+      if (prop === 'font-weight' && fontWeightPending) {
+        fontWeightPending = false;
+        return '';
+      }
+      if (prop === 'font-size' && origGetPropertyValue('font') !== '') origRemoveProperty('font');
+      return origRemoveProperty(prop);
+    });
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-font-pending',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-font-pending', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px', 'font-weight': 'bo' },
+      text: null,
+    });
+
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-weight': 'bo' },
+      text: null,
+    });
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(fontWeightPending).toBe(true);
+  });
+
+  it('removes every preview when the page changes the inline style before another property is previewed', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'color: red;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-change-new-prop',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-change-new-prop', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px' },
+      text: null,
+    });
+    target.style.setProperty('margin-top', '3px');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px', color: 'blue' },
+      text: null,
+    });
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('red');
+    expect(target.style.getPropertyValue('margin-top')).toBe('3px');
+  });
+
+  it('reverts per-property records on cancel when the page changed the inline style before another preview', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'color: red;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-change-cancel',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-change-cancel', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px' },
+      text: null,
+    });
+    target.style.setProperty('margin-top', '3px');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px', color: 'blue' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-page-change' });
+    await expectCommandResult('cancel-page-change', true);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('red');
+    expect(target.style.getPropertyValue('margin-top')).toBe('3px');
+  });
+
+  it('reverts per-property records on exit when the page changed the inline style before another preview', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'color: red;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-change-exit',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-change-exit', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px' },
+      text: null,
+    });
+    target.style.setProperty('margin-top', '3px');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px', color: 'blue' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-page-change' });
+    await expectCommandResult('exit-page-change', true);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('red');
+    expect(target.style.getPropertyValue('margin-top')).toBe('3px');
+  });
+
+  it('reverts committed and second-annotation previews per property after a page style change', async () => {
+    const target = document.createElement('div');
+    target.textContent = 'Card';
+    target.setAttribute('style', 'color: red;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: vi.fn(() => [target]),
+    });
+
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-page-change-commit',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-page-change-commit', true);
+
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px' },
+      text: null,
+    });
+    target.style.setProperty('margin-top', '3px');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '30px', color: 'blue' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+      requestId: 'commit-page-change',
+      payload: { nextMarkerNumber: 2 },
+    });
+    await expectCommandResult('commit-page-change', true);
+    expect(target.style.getPropertyValue('font-size')).toBe('30px');
+    expect(target.style.getPropertyValue('color')).toBe('blue');
+
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '40px' },
+      text: null,
+    });
+    dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-second-annotation' });
+    await expectCommandResult('cancel-second-annotation', true);
+    expect(target.style.getPropertyValue('font-size')).toBe('30px');
+    expect(target.style.getPropertyValue('color')).toBe('blue');
+    expect(target.style.getPropertyValue('margin-top')).toBe('3px');
+
+    dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-committed-page-change' });
+    await expectCommandResult('exit-committed-page-change', true);
+    expect(target.style.getPropertyValue('font-size')).toBe('');
+    expect(target.style.getPropertyValue('color')).toBe('red');
+    expect(target.style.getPropertyValue('margin-top')).toBe('3px');
+  });
 });
