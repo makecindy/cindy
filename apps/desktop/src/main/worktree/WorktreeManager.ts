@@ -1223,7 +1223,10 @@ async function copyRelocatedSymlink(
   assertWriteAllowed?: () => void,
 ): Promise<boolean> {
   const target = await fs.readlink(srcPath);
-  if (path.isAbsolute(target)) return false;
+  // fs.cp creates ordinary symlinks, which can require Developer Mode even for directories.
+  const needsJunction = process.platform === 'win32' && !assertWriteAllowed
+    && await isDirectorySymlinkTarget(srcPath, destPath, target);
+  if (path.isAbsolute(target) && !needsJunction) return false;
 
   const srcParent = path.dirname(srcPath);
   const destParent = path.dirname(destPath);
@@ -1233,8 +1236,11 @@ async function copyRelocatedSymlink(
     repoRelativeTarget === '..' ||
     repoRelativeTarget.startsWith(`..${path.sep}`) ||
     path.isAbsolute(repoRelativeTarget);
-  const copiedTarget = outsideRepo ? resolvedTarget : path.relative(srcParent, resolvedTarget) || '.';
-  if (!outsideRepo && path.resolve(destParent, target) === path.resolve(destParent, copiedTarget)) {
+  const copiedTarget = outsideRepo || path.isAbsolute(target)
+    ? resolvedTarget
+    : path.relative(srcParent, resolvedTarget) || '.';
+  if (!needsJunction && !outsideRepo
+    && path.resolve(destParent, target) === path.resolve(destParent, copiedTarget)) {
     return false;
   }
 
@@ -1252,7 +1258,11 @@ async function copyRelocatedSymlink(
     await fs.mkdir(destParent, { recursive: true });
   }
   assertWriteAllowed?.();
-  await createCopiedSymlink(copiedTarget, destPath, srcPath);
+  if (needsJunction) {
+    await fs.symlink(copiedTarget, destPath, 'junction');
+  } else {
+    await createCopiedSymlink(copiedTarget, destPath, srcPath);
+  }
   return true;
 }
 

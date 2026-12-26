@@ -141,6 +141,26 @@ describe('copyClaudeSiviDirs', () => {
     expect(await read(worktree, '.claude/settings.local.json')).toBe('restored-local');
   });
 
+  it.each([
+    ['新建', { assertWriteAllowed: () => {} }],
+    ['复用', {}],
+    ['恢复', { overwriteExisting: false }],
+  ] as const)('Windows %s工作树时用 junction 复制目录链接', async (_, options) => {
+    await write(baseRepo, 'shared/guide.md', 'shared guide');
+    await fs.mkdir(path.join(baseRepo, '.claude'));
+    const shared = path.join(baseRepo, 'shared');
+    const source = path.join(baseRepo, '.claude', 'skills');
+    const dest = path.join(worktree, '.claude', 'skills');
+    await fs.symlink(shared, source, 'junction');
+    const link = vi.spyOn(fs, 'symlink');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+    await copyClaudeSiviDirs(baseRepo, worktree, options);
+
+    expect(link).toHaveBeenCalledWith(await fs.readlink(source), dest, 'junction');
+    expect(await read(worktree, '.claude/skills/guide.md')).toBe('shared guide');
+  });
+
   it('copies directory links inside .claude using junction on Windows when assertWriteAllowed is enabled', async () => {
     const sharedSkills = await fs.mkdtemp(path.join(os.tmpdir(), 'copy-cs-skills-'));
     try {
