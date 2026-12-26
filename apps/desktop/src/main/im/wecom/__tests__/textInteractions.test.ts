@@ -100,7 +100,7 @@ describe('formatWecomInteractionPrompt', () => {
       permissionRequest({ payload: 'x'.repeat(2_000) }),
     );
 
-    expect(prompt).toContain('…（已截断）');
+    expect(prompt).toMatch(/x…\n还有 \d+ 个字没有显示\n/);
     expect(prompt).not.toContain('x'.repeat(1_000));
     expect(prompt.length).toBeLessThan(1_100);
   });

@@ -481,6 +481,12 @@
       "submitting": "제출 중"
     },
     "permission": {
+      "fileCount": "파일 {{total}}개:",
+      "fileAdd": "추가",
+      "fileUpdate": "수정",
+      "fileDelete": "삭제",
+      "hiddenFiles": "표시되지 않은 파일 {{hidden}}개",
+      "hiddenCharacters": "표시되지 않은 글자 {{hidden}}자",
       "titleStdin": "터미널 입력을 허용할까요?",
       "titleMcpUrl": "{{server}} 요청 완료",
       "highRiskTitle": "고위험 권한은 한 번 더 확인해야 합니다",

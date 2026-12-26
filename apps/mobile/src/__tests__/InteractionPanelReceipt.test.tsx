@@ -1368,6 +1368,21 @@ it.each(['allowOnce', 'deny'])('companion permission preserves complete evidence
   expect(host.querySelector('[data-testid="interaction.permission.card"]')).toBeNull();
 });
 
+it.each([false, true])('lists every changed file before the whole change on the phone (companion=%s)', async (companion) => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'permission-files', toolName: 'file_change',
+    input: { changes: [
+      { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(600) },
+      { path: 'backup.sql', kind: { type: 'delete' }, diff: '-unique-tail' },
+    ] },
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  const text = host.textContent!;
+  expect(text.indexOf('backup.sql')).toBeGreaterThan(-1);
+  expect(text.indexOf('backup.sql')).toBeLessThan(text.indexOf('+x+x'));
+  expect(text).toContain('-unique-tail');
+});
+
 it('companion permission shows the whole input when no single field leads, never the 500-character preview', async () => {
   const tail = 'unique-tail-' + 'y'.repeat(40);
   remoteSessionStore.setPendingInteractions('s1', [{ request: {

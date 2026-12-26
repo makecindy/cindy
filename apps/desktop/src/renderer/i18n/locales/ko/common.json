@@ -17332,7 +17332,6 @@
           "autoReviewUnavailable": "자동 리뷰가 끝나지 않았습니다. 이 작업을 허용할지 확인하세요.",
           "autoReviewReason": "자동 리뷰가 직접 결정해 달라고 요청합니다: {{reason}}",
           "previewUnserializable": "<직렬화할 수 없음>",
-          "previewTruncated": "…(생략됨)",
           "choiceReceived": "선택을 확인했습니다.",
           "allowedSession": "✅ 허용됨(이 작업)",
           "allowedOnce": "✅ 허용했어요 (이번만)",
@@ -18950,6 +18949,14 @@
       "defer": "나중에 다운로드"
     },
     "permissionPrompt": {
+      "fileCount": "파일 {{total}}개:",
+      "fileAdd": "추가",
+      "fileUpdate": "수정",
+      "fileDelete": "삭제",
+      "hiddenFiles": "표시되지 않은 파일 {{hidden}}개",
+      "hiddenCharacters": "표시되지 않은 글자 {{hidden}}자",
+      "viewAll": "모두 보기",
+      "showLess": "접기",
       "titleStdin": "터미널 입력을 허용할까요?",
       "titleMcpUrl": "{{server}} 요청 완료",
       "mcpComplete": "완료",

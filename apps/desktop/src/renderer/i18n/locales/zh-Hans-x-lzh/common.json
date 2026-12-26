@@ -17332,7 +17332,6 @@
           "autoReviewUnavailable": "自动审批未竟，请确认是否许此操作。",
           "autoReviewReason": "自动审批待君决之：{{reason}}",
           "previewUnserializable": "<不可序列化>",
-          "previewTruncated": "…（已截）",
           "choiceReceived": "君之所择，已收悉。",
           "allowedSession": "✅ 已许（此差事）",
           "allowedOnce": "✅ 已许（仅此一次）",
@@ -18950,6 +18949,14 @@
       "defer": "暂不取"
     },
     "permissionPrompt": {
+      "fileCount": "凡 {{total}} 文件：",
+      "fileAdd": "增",
+      "fileUpdate": "改",
+      "fileDelete": "删",
+      "hiddenFiles": "尚有 {{hidden}} 文件未列",
+      "hiddenCharacters": "尚有 {{hidden}} 字未示",
+      "viewAll": "观全部",
+      "showLess": "收",
       "titleStdin": "可向终端输入乎？",
       "titleMcpUrl": "应 {{server}} 之请",
       "mcpComplete": "已毕",

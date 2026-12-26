@@ -1,7 +1,9 @@
 import { formatCommandArguments } from './commandDisplay.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
+import { permissionPreviewText, type PermissionFileChange } from './permissionPreview.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
+export * from './permissionPreview.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
 export interface InteractionRequestLike {
@@ -556,6 +558,7 @@ export function buildPermissionReviewPresentation(
 ): PermissionReviewPresentation {
   const toolName = permissionToolName(request);
   const input = permissionInput(request);
+  const action = describePermissionAction(toolName, input);
   const riskSummary = permissionRiskSummary(request, localizer);
   const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
   const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
@@ -575,7 +578,10 @@ export function buildPermissionReviewPresentation(
     autoReviewReason: permissionAutoReviewUnavailable(request) ? null : permissionAutoReviewReason(request),
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
-    code: formatPermissionInput(toolName, input),
+    code: permissionPreviewText(action, {
+      maxLength: permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : PERMISSION_CODE_MAX,
+      localizer,
+    }),
     description,
     riskSummary,
     ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
@@ -1112,6 +1118,13 @@ export interface PermissionActionSummary {
   subject?: string;
   device?: string;
   preview: string;
+  files?: PermissionFileChange[];
+}
+
+const PERMISSION_CODE_MAX = 20_000;
+
+export function permissionActionShownWhole(action: PermissionActionSummary): boolean {
+  return action.kind === 'command' || action.kind === 'file-read';
 }
 
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'exec', 'shell', 'run_command', 'local_shell']);
@@ -1119,8 +1132,7 @@ const FILE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ls']);
 const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'file_change', 'apply_patch', 'patch']);
 
 function previewOf(value: unknown): string {
-  const text = typeof value === 'string' ? value : stringifyCompact(value);
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  return typeof value === 'string' ? value : stringifyCompact(value);
 }
 
 function argsObject(value: unknown): Record<string, unknown> {
@@ -1132,8 +1144,7 @@ function argsObject(value: unknown): Record<string, unknown> {
 
 function argsPreview(args: Record<string, unknown>): string {
   if (!Object.keys(args).length) return '';
-  const text = JSON.stringify(args) ?? '';
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  return JSON.stringify(args) ?? '';
 }
 
 export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
@@ -1149,24 +1160,30 @@ export function parseMcpToolName(toolName: string): { server: string; tool: stri
   return tool ? { server, tool } : null;
 }
 
-function filePaths(input: Record<string, unknown>, search: boolean): string | null {
+function directFilePath(input: Record<string, unknown>, search: boolean): string | null {
   const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
   const query = search ? readString(input.pattern) ?? readString(input.query) : null;
-  const direct = query ? (path ? `${query} \u2192 ${path}` : query) : path;
-  if (direct) return direct;
+  return query ? (path ? `${query} \u2192 ${path}` : query) : path;
+}
+
+function fileChanges(input: Record<string, unknown>): PermissionFileChange[] {
   const changes = Array.isArray(input.changes) ? input.changes : isRecord(input.changes) ? Object.keys(input.changes) : [];
-  const lines = changes.map((change) => {
-    if (typeof change === 'string') return change;
-    if (!isRecord(change) || !readString(change.path)) return null;
+  return changes.flatMap((change): PermissionFileChange[] => {
+    if (typeof change === 'string') return change ? [{ path: change }] : [];
+    const path = isRecord(change) ? readString(change.path) : null;
+    if (!isRecord(change) || !path) return [];
     const kind = isRecord(change.kind) ? readString(change.kind.type) : readString(change.kind);
-    const move = isRecord(change.kind) ? readString(change.kind.move_path) : null;
-    const head = `${kind ? `${kind} ` : ''}${change.path}${move ? ` \u2192 ${move}` : ''}`;
+    const movePath = isRecord(change.kind) ? readString(change.kind.move_path) : null;
     const diff = readString(change.diff);
+    return [{ path, ...(movePath ? { movePath } : {}), ...(kind ? { change: kind } : {}), ...(diff ? { diff } : {}) }];
+  });
+}
+
+function fileChangesPreview(files: readonly PermissionFileChange[]): string {
+  return files.map(({ path, movePath, change, diff }) => {
+    const head = `${change ? `${change} ` : ''}${path}${movePath ? ` \u2192 ${movePath}` : ''}`;
     return diff ? `${head}\n${diff}` : head;
-  }).filter((line): line is string => !!line);
-  if (!lines.length) return null;
-  const text = lines.join('\n');
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  }).join('\n');
 }
 
 function browserStep(args: Record<string, unknown>): string {
@@ -1260,8 +1277,11 @@ export function describePermissionAction(toolName: string, input: Record<string,
     }
   }
   if (FILE_READ_TOOLS.has(name) || FILE_WRITE_TOOLS.has(name)) {
-    const paths = filePaths(input, FILE_READ_TOOLS.has(name) && name !== 'read');
-    if (paths) return { kind: FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write', preview: paths };
+    const kind = FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write';
+    const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
+    if (direct) return { kind, preview: direct };
+    const files = fileChanges(input);
+    if (files.length) return { kind, preview: fileChangesPreview(files), files };
   }
   const mcp = parseMcpToolName(toolName);
   if (mcp) {

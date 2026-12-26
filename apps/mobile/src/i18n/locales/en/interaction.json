@@ -481,6 +481,12 @@
       "submitting": "Submitting"
     },
     "permission": {
+      "fileCount": "Files: {{total}}",
+      "fileAdd": "Add",
+      "fileUpdate": "Edit",
+      "fileDelete": "Delete",
+      "hiddenFiles": "Files not listed: {{hidden}}",
+      "hiddenCharacters": "Characters not shown: {{hidden}}",
       "titleStdin": "Allow input to this terminal?",
       "titleMcpUrl": "Complete the request from {{server}}",
       "highRiskTitle": "High-risk permission needs confirmation",

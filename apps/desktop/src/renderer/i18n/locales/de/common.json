@@ -17423,7 +17423,6 @@
           "autoReviewUnavailable": "Die automatische Prüfung wurde nicht abgeschlossen. Bestätige, ob diese Aktion erlaubt werden soll.",
           "autoReviewReason": "Die automatische Prüfung braucht deine Entscheidung: {{reason}}",
           "previewUnserializable": "<nicht serialisierbar>",
-          "previewTruncated": "…(gekürzt)",
           "choiceReceived": "Deine Auswahl ist angekommen.",
           "allowedSession": "✅ Erlaubt (für diese Aufgabe)",
           "allowedOnce": "✅ Erlaubt (nur dieses Mal)",
@@ -19042,6 +19041,14 @@
       "defer": "Nicht jetzt"
     },
     "permissionPrompt": {
+      "fileCount": "Dateien: {{total}}",
+      "fileAdd": "Hinzufügen",
+      "fileUpdate": "Ändern",
+      "fileDelete": "Löschen",
+      "hiddenFiles": "Nicht aufgeführte Dateien: {{hidden}}",
+      "hiddenCharacters": "Nicht angezeigte Zeichen: {{hidden}}",
+      "viewAll": "Alle anzeigen",
+      "showLess": "Weniger anzeigen",
       "titleStdin": "Eingabe in diesem Terminal erlauben?",
       "titleMcpUrl": "Anfrage von {{server}} abschließen",
       "mcpComplete": "Fertig",

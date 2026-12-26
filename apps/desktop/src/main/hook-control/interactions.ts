@@ -1,10 +1,11 @@
 import type { InteractionButton, InteractionRequestPayload } from '@cindy/slack-hook-protocol';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
 import type { SharedPermission } from '../maker-ipc/sharedPermission';
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { describePermissionAction, permissionPreviewText, type PermissionPreviewSource } from '@cindy/maker-shared/interaction';
 import { permissionOutcomeText } from '../im/shared/permissionPresentation';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../im/shared/autoReviewUnavailablePrompt';
 import { imText } from '../im/shared/imText';
+import { permissionPreviewLocalizer } from '../im/shared/permissionPreviewLocalizer';
 
 import {
   composeInteractionModel,
@@ -18,11 +19,18 @@ import {
 const TITLE_MAX = 60;
 const TIMEOUT_REASON = 'hook_interaction_timeout';
 
+function previewPermission(source: PermissionPreviewSource): string {
+  return permissionPreviewText(source, {
+    maxLength: HOOK_PERMISSION_INPUT_SUMMARY_MAX,
+    localizer: permissionPreviewLocalizer,
+  });
+}
+
 function summarizeInput(input: Record<string, unknown>): string {
   try {
     const json = JSON.stringify(input);
     if (!json || json === '{}') return '';
-    return truncate(json, HOOK_PERMISSION_INPUT_SUMMARY_MAX);
+    return previewPermission({ preview: json });
   } catch {
     return '';
   }
@@ -86,7 +94,7 @@ export function composeInteractionCard(req: InteractionRequest): ComposedInterac
   const action = describePermissionAction(model.toolName, model.input);
   const inputSummary = action.kind === 'tool'
     ? summarizeInput(model.input)
-    : truncate(action.preview, HOOK_PERMISSION_INPUT_SUMMARY_MAX);
+    : previewPermission(action);
   const handoff = autoReviewUnavailablePromptLine(req) !== null
     || (req.kind === 'permission' && isOneTimePermission(req))
     || (req.kind === 'permission' && !!req.metadata?.mcpApp && (req.metadata.mcpApp as { scope?: string }).scope !== 'session');

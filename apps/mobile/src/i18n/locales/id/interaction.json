@@ -481,6 +481,12 @@
       "submitting": "Mengirim"
     },
     "permission": {
+      "fileCount": "File: {{total}}",
+      "fileAdd": "Tambah",
+      "fileUpdate": "Ubah",
+      "fileDelete": "Hapus",
+      "hiddenFiles": "File yang tidak tercantum: {{hidden}}",
+      "hiddenCharacters": "Karakter yang tidak ditampilkan: {{hidden}}",
       "titleStdin": "Izinkan input ke terminal ini?",
       "titleMcpUrl": "Selesaikan permintaan dari {{server}}",
       "highRiskTitle": "Izin berisiko tinggi perlu konfirmasi kedua",

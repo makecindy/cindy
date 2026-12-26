@@ -89,6 +89,7 @@ import {
   buildCollapsedPendingInteractionPresentation,
   canCollapsePendingInteraction,
   canStartInteractionResolve,
+  describePermissionAction,
   encodeMultiSelectAnswer,
   resolveInteractionResilient,
   isPendingInteractionCollapsed,
@@ -96,6 +97,7 @@ import {
   interactionKind,
   normalizeAskQuestions,
   pendingInteractionSummaryText,
+  permissionPreviewText,
   planReviewFilePath,
   planReviewPlan,
   readRequestId,
@@ -1196,7 +1198,13 @@ function PermissionEvidence({
   const fields = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const facts = useMemo(() => Object.entries(fields).filter((entry): entry is [string, string] =>
     typeof entry[1] === 'string' && ['path', 'file_path', 'url', 'command', 'ghost_id', 'tool'].includes(entry[0])), [input]);
-  const fullDetails = useMemo(() => (Object.keys(fields).length ? JSON.stringify(fields, null, 2) : presentation.code), [input, presentation.code]);
+  const fullDetails = useMemo(() => {
+    if (!Object.keys(fields).length) return presentation.code;
+    const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
+    return action.files
+      ? permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer })
+      : JSON.stringify(fields, null, 2);
+  }, [input, presentation.code, presentation.toolName]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));
     const primary = facts.find(([name]) => name === primaryKey)?.[1] ?? null;
