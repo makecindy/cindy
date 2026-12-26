@@ -398,7 +398,7 @@ export async function saveWorkerRuntime(
       ...(normalized.fastMode ? { fastMode: normalized.fastMode } : {}) };
     const options = { existingSession: true as const, throwOnError: true as const };
     const result = deviceId
-      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, { ...options, remoteInvocableOnly: true })
+      ? await resolveDeviceModelGroup(deviceId, group, context, undefined, options)
       : await resolveModelGroup(group, context, undefined, options);
     if (result?.outcome !== 'routed') throw new Error('[PRECONDITION_FAILED]');
     next = {

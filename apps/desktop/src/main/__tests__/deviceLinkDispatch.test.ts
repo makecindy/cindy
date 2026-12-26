@@ -515,6 +515,7 @@ import {
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
   dropAllControllers,
+  disconnectController,
   setRemoteAgentHandler,
   setProviderGroupRemoteHandler,
   publishHostTaskActivity,
@@ -634,6 +635,24 @@ describe('被控端控制链路生命周期', () => {
     expect(calls.closed).toEqual([{ dst: 'ctrl-a', reason: 'user' }]);
     expect(getActiveControllers()).toHaveLength(0);
     expect(hasBroadcastTapListener()).toBe(false);
+  });
+
+  it('只断开一台控制端时，其他控制端保持连接', () => {
+    remoteControlEnabled = true;
+    const { client, calls, feed } = makeFakeClient();
+    wireInboundDispatch(client);
+    for (const [src, controllerName] of [['ctrl-a', 'MacBook'], ['ctrl-b', 'iPad']] as const) {
+      feed({ v: 1, kind: 'link-open', id: `open-${src}`, src, payload: { controllerName, protocolVersion: 1, appVersion: '1.0.0' } });
+      feed(subFrame(src, SUB, ['session:s1'], controllerName));
+    }
+    expect(getActiveControllers().map(({ deviceId }) => deviceId)).toEqual(['ctrl-a', 'ctrl-b']);
+
+    disconnectController(client, 'ctrl-a');
+
+    expect(calls.closed).toEqual([{ dst: 'ctrl-a', reason: 'user' }]);
+    expect(getActiveControllers()).toEqual([{ deviceId: 'ctrl-b', name: 'iPad' }]);
+    expect(hasBroadcastTapListener()).toBe(true);
+    dropAllControllers(client, 'user');
   });
 
   it('目录刷新在无 active link 时预存数据库名，并让活跃提示立即响应改名与清空', () => {

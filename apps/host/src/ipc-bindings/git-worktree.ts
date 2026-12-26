@@ -1,5 +1,6 @@
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
-import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
+import { readCandidateWorktreeSize } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { lstat } from 'node:fs/promises';
@@ -33,7 +34,7 @@ import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWor
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
-import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
+import type { WorktreeCandidateSize, WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import type { WorktreeBrowseRepository } from '../agent/worktree-browse.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
@@ -186,6 +187,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result[].progress': {
       phase: 'required', percent: 'optional', filesDone: 'optional', filesTotal: 'optional', bytesText: 'optional',
     } satisfies ResultFields<WorktreeProvisioningProgress>,
+  },
+  'worktree:candidate-size:v1': {
+    result: { bytes: 'required', approximate: 'required', measuredAt: 'required' } satisfies ResultFields<WorktreeCandidateSize>,
   },
   'worktree:current-size:v1': {
     result: { bytes: 'required', measuredAt: 'required' },
@@ -580,9 +584,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     return withWorktreeProbeEntry('candidates', () => withRepository(args, ctx, async (repo, input) => {
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
-        'background',
+      const listing = await deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
+        viewId ? 'deferred' : 'background',
         includeSizeTimestamp && query.sizesStale === true, demand, false, { cursor: query.cursor, currentPath: query.currentPath, forceRefresh: query.forceRefresh ?? (viewId === undefined && query.refreshSizes === true) });
+      if (viewId) admitWorktreeViewPaths(storageOwner(ctx), viewId, listing.items.map(item => item.path));
+      return listing;
     }, { signal: demand }));
   };
 
@@ -807,6 +813,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         throw error;
       }
     },
+    'worktree:candidate-size:v1': (args, ctx) => read(ctx, async () => {
+      const request = args[0] as { viewId: string; path: string; refresh?: boolean };
+      const size = await readCandidateWorktreeSize(storageOwner(ctx), request, ctx.signal);
+      return size && { bytes: size.bytes, approximate: size.approximate, measuredAt: size.measuredAt };
+    }),
     'worktree:current-size:v1': (args, ctx) => read(ctx, async admission => {
       const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
       if (cancel) {
