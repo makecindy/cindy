@@ -3,7 +3,12 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import { pickProviderImportFile } from '../host-window-adapters/m7ProviderImportPicker.js';
 
 type Document = { id: string; signal: AbortSignal };
-type Approval = { providerId: string; action: 'create' | 'update' | 'replace-key'; destination?: string };
+type Approval = {
+  providerId: string;
+  action: 'create' | 'update' | 'replace-key';
+  destination?: string;
+  interrupt?: true;
+};
 type WindowServices = {
   window(event: IpcMainInvokeEvent): BrowserWindow | null;
   owner(): string | null;
@@ -52,8 +57,14 @@ export async function invokeProviderImport(event: IpcMainInvokeEvent, document: 
   const [id, target, interrupt] = args;
   if (channel !== 'maker:provider:import:confirm' || args.length > 3 || typeof id !== 'string' ||
       (target !== undefined && typeof target !== 'string') || (interrupt !== undefined && interrupt !== true)) deny();
-  const { ticket, ...approval } = await call({ id, ...(target !== undefined && { target }),
-    ...(interrupt && { interrupt }) }) as Approval & { ticket: string };
+  const { ticket, providerId, action, destination } = await call({ id, ...(target !== undefined && { target }),
+    ...(interrupt && { interrupt }) }) as Omit<Approval, 'interrupt'> & { ticket: string };
+  const approval: Approval = {
+    providerId,
+    action,
+    ...(destination !== undefined ? { destination } : {}),
+    ...(interrupt && !destination ? { interrupt: true as const } : {}),
+  };
   check();
   if (approval.destination || approval.action !== 'create' || interrupt) {
     if (!await native.approve(window, approval, document.signal))
