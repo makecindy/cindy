@@ -265,4 +265,68 @@ describe('「+」面板的搜索框', () => {
     }
     expect(screen.getAllByRole('separator')).toHaveLength(2);
   });
+
+  it('嵌入 MorphPopover 开场动画期间不抢先聚焦搜索框，settle 后再聚焦', () => {
+    vi.useFakeTimers();
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute('role') === 'group' ? 240 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 30, 30));
+
+    function MorphHost() {
+      const [open, setOpen] = useState(false);
+      const [query, setQuery] = useState('');
+      const [focusedIndex, setFocusedIndex] = useState(0);
+      return (
+        <ExtraDirsButton
+          extraDirsCount={0}
+          hasReferenceDirs={false}
+          open={open}
+          onOpenChange={setOpen}
+          panel={
+            <AtMentionPanel
+              embedded
+              query={query}
+              state={{ kind: 'ready', items: [], truncated: false }}
+              entries={ENTRIES}
+              focusedIndex={focusedIndex}
+              onFocusedIndexChange={setFocusedIndex}
+              onSelect={() => {}}
+              onClose={() => setOpen(false)}
+              onRetry={() => {}}
+              searchValue={query}
+              onSearchChange={setQuery}
+            />
+          }
+        />
+      );
+    }
+
+    try {
+      render(<MorphHost />);
+      fireEvent.click(screen.getByRole('button', { name: 'extraDirs.menuAria' }));
+      const box = searchBox();
+      expect(document.activeElement).not.toBe(box);
+
+      act(() => {
+        while (rafCallbacks.length > 0) rafCallbacks.shift()!(16);
+      });
+      expect(document.activeElement).not.toBe(box);
+
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(document.activeElement).toBe(box);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
 });

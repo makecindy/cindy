@@ -957,4 +957,46 @@ describe('MorphPopover interaction contract', () => {
     expect(content.style.overflowY).toBe('auto');
     expect(content.querySelector('[data-morph-scroll="inner"]')).toBeNull();
   });
+
+  it('开场测量排除内容入场位移，settle 后高度稳定不再二次弹性回弹', () => {
+    setReducedMotion(false);
+    vi.useFakeTimers();
+    const flushFrame = captureFrames();
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute('role') !== 'group') return 0;
+      const content = this.firstElementChild as HTMLElement | null;
+      const displaced = this.dataset.state === 'closed' && content?.style.transform !== 'none';
+      return displaced ? 185 : 180;
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 800, 120, 30));
+    class ResizeObserverStub {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+    try {
+      render(
+        <Harness>
+          <div>rows</div>
+        </Harness>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+      const panel = screen.getByRole('group', { name: 'Morph panel' });
+      const content = panel.firstElementChild as HTMLElement;
+      expect(content.style.transform).toBe('');
+      expect(content.style.transition).toBe('');
+      flushFrame();
+      expect(panel.style.height).toBe('180px');
+
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(panel.style.height).toBe('180px');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
