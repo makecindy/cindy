@@ -313,7 +313,6 @@ export class AppShortcutStore {
           preserveDefaults: true,
           assertWritable,
           publishLocked: publishLocked && (async commit => {
-            // Let authorization finish so a failed file write can settle its migration receipt.
             let failure: { error: unknown } | undefined;
             await publishLocked(() => {
               try {
