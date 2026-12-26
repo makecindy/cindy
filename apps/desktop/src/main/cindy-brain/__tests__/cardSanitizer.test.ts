@@ -718,4 +718,19 @@ describe('sanitizeGhostCardHtml · raw-text and <style> closing boundary hardeni
     expect(ok('<iframe src="https://evil.example"/>fallback</iframe><p>ok</p>')).toBe('<p>ok</p>');
     expect(ok('<svg/><p>ok</p>')).toBe('<p>ok</p>');
   });
+
+  it('allows valid plugin chat-message links on anchors and drops malformed chat-message links', () => {
+    const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678905${n}`);
+    const timeline = `cindy://chat-message/${groupId}/${messageId}`;
+    const reply = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+    expect(ok(`<a href="${timeline}">定位消息</a>`)).toBe(`<a data-ghost-link="${timeline}">定位消息</a>`);
+    expect(ok(`<a href="${reply}">查看回复</a>`)).toBe(`<a data-ghost-link="${reply}">查看回复</a>`);
+    for (const bad of [
+      `cindy://chat-message/${groupId}/${messageId}?device=desk`,
+      `cindy://chat-message/${groupId}/${messageId}#frag`,
+      `cindy://chat-message/bad/${messageId}`,
+    ]) {
+      expect(ok(`<a href="${bad}">无效</a>`), bad).toBe('<a>无效</a>');
+    }
+  });
 });

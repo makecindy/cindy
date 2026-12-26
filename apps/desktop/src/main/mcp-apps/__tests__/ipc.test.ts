@@ -833,6 +833,9 @@ describe('MCP App persistence and IPC wiring', () => {
       context: { 'cindy/open-link': true } })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false, false);
     expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
+    const phoneParser = state.allowCindyLinks.mock.calls.at(-1)![3] as (url: string) => string | undefined;
+    expect(phoneParser('cindy://session/target')).toBe('cindy://session/target');
+    expect(phoneParser('cindy://chat-message/12345678-1234-4234-8234-123456789091/12345678-1234-4234-8234-123456789092')).toBeUndefined();
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', viewPackage: 1 })).toEqual(document);
     expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true, false);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', files: 1 })).toEqual(document);

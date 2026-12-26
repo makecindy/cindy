@@ -197,7 +197,7 @@ export function registerMcpAppsIpc(
       throw new Error(result.error.message);
     },
     openLink: (url) => shell.openExternal(url),
-    cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink },
+    cindyLinks: { parse: parseMcpAppCindyLink, open: openMcpAppCindyLink, chatMessage: true },
   });
   setMcpAppFileReader((id, token, request) => remoteViews.hasFiles(id)
     ? remoteViews.readFile(id, token, request) : host.readPluginFile(id, token, request));

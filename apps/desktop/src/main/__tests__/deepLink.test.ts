@@ -1242,3 +1242,70 @@ describe('topic reply links', () => {
     expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'topic', messageClientId: 'second', deviceId: 'desk' });
   });
 });
+
+describe('plugin chat message links', () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678901${n}`);
+  const timelineUrl = `cindy://chat-message/${groupId}/${messageId}`;
+  const topicRootUrl = `cindy://chat-message/${groupId}/${threadRootId}?threadRootId=${threadRootId}`;
+  const replyUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+
+  it('parses timeline, topic root, and topic reply links and canonicalizes UUID casing', () => {
+    expect(parseMcpAppCindyLink(timelineUrl)).toEqual({
+      target: { type: 'chat-message', groupId, messageId },
+      url: timelineUrl,
+    });
+    expect(parseMcpAppCindyLink(topicRootUrl)).toEqual({
+      target: { type: 'chat-message', groupId, messageId: threadRootId, threadRootId },
+      url: topicRootUrl,
+    });
+    expect(parseMcpAppCindyLink(replyUrl.toUpperCase().replace('CINDY://CHAT-MESSAGE/', 'cindy://chat-message/').replace('?THREADROOTID=', '?threadRootId='))).toEqual({
+      target: { type: 'chat-message', groupId, messageId, threadRootId },
+      url: replyUrl,
+    });
+    expect(parseDeepLink(timelineUrl)).toBeNull();
+    expect(parseDeepLink(replyUrl)).toBeNull();
+  });
+
+  it('disables chat-message links when viewer capability is off while keeping other cindy links', () => {
+    expect(parseMcpAppCindyLink(timelineUrl, { chatMessage: false })).toBeNull();
+    expect(parseMcpAppCindyLink(replyUrl, { chatMessage: false })).toBeNull();
+    expect(parseMcpAppCindyLink('cindy://session/topic', { chatMessage: false })).toEqual({
+      target: { type: 'session', id: 'topic' },
+      url: 'cindy://session/topic',
+    });
+    expect(parseMcpAppCindyLink(`cindy://group-thread/${groupId}/${threadRootId}/${messageId}`, { chatMessage: false })).toEqual({
+      target: { type: 'chat-message', groupId, threadRootId, messageId },
+      url: `cindy://group-thread/${groupId}/${threadRootId}/${messageId}`,
+    });
+  });
+
+  it('dispatches owner-scoped chat-message navigation and redacts ids in deep-link logs', () => {
+    logs.info.mockClear();
+    const link = parseMcpAppCindyLink(replyUrl);
+    setDeepLinkMainWindow(null);
+    openMcpAppCindyLink(link!);
+    expect(takePendingDeepLink()).toEqual({ type: 'chat-message', groupId, messageId, threadRootId });
+    openMcpAppCindyLink(link!);
+    owner.generation += 1;
+    expect(takePendingDeepLink()).toBeNull();
+    expect(JSON.stringify(logs.info.mock.calls)).not.toContain(groupId);
+    expect(JSON.stringify(logs.info.mock.calls)).not.toContain(messageId);
+    expect(JSON.stringify(logs.info.mock.calls)).not.toContain(threadRootId);
+  });
+
+  it.each([
+    `${timelineUrl}?device=desk`,
+    `${timelineUrl}?conversationKind=direct`,
+    `${replyUrl}&extra=1`,
+    `${replyUrl}#frag`,
+    `${timelineUrl}/`,
+    `cindy://chat-message/${groupId}`,
+    `cindy://chat-message/not-a-uuid/${messageId}`,
+    `cindy://chat-message/${groupId}/not-a-uuid`,
+    `cindy://chat-message/${groupId}/${messageId}?threadRootId=not-a-uuid`,
+    `${timelineUrl}\n`,
+  ])('rejects malformed chat-message link %s', (value) => {
+    expect(parseMcpAppCindyLink(value)).toBeNull();
+    expect(parseDeepLink(value)).toBeNull();
+  });
+});

@@ -476,6 +476,7 @@ export function sendMainWindowMessage(channel: string, payload: unknown): boolea
 }
 
 function safeDeepLinkLog(payload: DeepLinkPayload) {
+  if (payload.type === 'chat-message') return { type: payload.type };
   if (payload.type === 'ask') {
     return {
       type: 'ask',

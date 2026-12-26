@@ -1,6 +1,7 @@
 import { assertMcpAppOwnerCapability, assertMcpAppSessionOpen } from './viewSessionCore.js';
 import { createHash } from 'node:crypto';
-import { MCP_APP_CINDY_LINKS, MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_BLOCK_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppSdkCacheText } from '../../shared/mcpApps.js';
+import { MCP_APP_CINDY_CHAT_MESSAGE_LINKS, MCP_APP_CINDY_LINKS, MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_BLOCK_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppSdkCacheText } from '../../shared/mcpApps.js';
+import { parsePluginChatMessageLink } from '../../shared/pluginChatMessageLink.js';
 import { z } from 'zod';
 import { McpUiHostContextSchema } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type { McpAppsHost } from './host.js';
@@ -99,7 +100,7 @@ export async function handleMcpAppOperation(
     case 'open-session':
     case 'open': {
       assertMcpAppSessionOpen(sessionId, input.op === 'open' || !!sessionPage);
-      const { [MCP_APP_CINDY_LINKS]: cindyLinks, ...context } = input.context;
+      const { [MCP_APP_CINDY_LINKS]: cindyLinks, [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: cindyChatMessageLinks, ...context } = input.context;
       const resolveSdkRef = !local && input.sdkCacheHashes?.length
         ? (sdk: NonNullable<McpAppDocument['sdk']>) => {
           const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
@@ -116,8 +117,16 @@ export async function handleMcpAppOperation(
       const document = input.op === 'open-session'
         ? await host.openResource(caller, sessionId, await sessionPage!(sessionId), context, input.openId, resolveSdkRef, acceptsViewPackage)
         : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, ...htmlRefArgs);
-      if (parseCindyLink && (local || cindyLinks === true))
-        host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
+      const allowCindyLinks = Boolean(local || cindyLinks === true);
+      const allowChatMessageLinks = Boolean(local || (sameAccountRemote && cindyChatMessageLinks === true));
+      if (parseCindyLink && (allowCindyLinks || allowChatMessageLinks)) {
+        host.allowCindyLinks(caller, sessionId, document.viewId, (url) => {
+          if (parsePluginChatMessageLink(url)) {
+            return allowChatMessageLinks ? parseCindyLink(url, { chatMessage: true })?.url : undefined;
+          }
+          return allowCindyLinks ? parseCindyLink(url, { chatMessage: false })?.url : undefined;
+        });
+      }
       if (!local) return document;
       local.supply(document, caller, context);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder,
@@ -137,9 +146,12 @@ export async function handleMcpAppOperation(
       const binding = input.source.composerAction
         ? await local.resource(input.source, input.openId)
         : await local.resource(input.source);
-      const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
-      if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
-      local.supply(document, caller, input.context as Record<string, unknown>);
+      const context = { ...input.context };
+      delete context[MCP_APP_CINDY_LINKS];
+      delete context[MCP_APP_CINDY_CHAT_MESSAGE_LINKS];
+      const document = await host.openResource(caller, sessionId, binding, context, input.openId);
+      if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url, { chatMessage: true })?.url);
+      local.supply(document, caller, context as Record<string, unknown>);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
     }
     case 'cancel-open':

@@ -876,3 +876,24 @@ it('sends the click record and processing text only to readers that declare plug
   view = { clickId: 'click0001', actionId: 'pr:publish', label: 'Publishing…', phase: 'slow' };
   expect((await read(['plugin-card-actions', 'plugin-card-pending'])).pending).toEqual(view);
 });
+
+it('degrades plugin chat-message links to plain text on non-HTML remote projections without emitting link actions', async () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678906${n}`);
+  const chatUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+  const html = `<div><a data-ghost-link="${chatUrl}">查看回复</a></div><div><a data-ghost-link="https://example.test/doc">文档</a></div>`;
+  const provider = createGhostCardRemoteProvider({
+    readCard: async () => ({ sessionId: 's', callId: 'c', ghostId: 'github', html, v: 2, height: 100 }),
+    authorize: async () => {},
+    captureScope: () => () => true,
+    interactions: { externalLinks: () => true, dispatch: vi.fn(async () => true) },
+  });
+  const res = await provider.get!(context, {
+    ...request,
+    client: { protocolVersion: 1, primitives: ['plugin-card-actions', 'plugin-card-rich'] },
+  });
+  const text = res.blocks?.find(b => b.id === 'text')?.fallbackMarkdown ?? '';
+  expect(text).toContain('查看回复');
+  expect(text).not.toContain('cindy://chat-message/');
+  const actions = res.blocks?.find(b => b.id === 'actions')?.data as { items: Array<{ url?: string; label: string }> };
+  expect(actions.items).toEqual([{ id: 'link:0', label: '文档', url: 'https://example.test/doc', disabled: false }]);
+});

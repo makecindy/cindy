@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { Activity, useSyncExternalStore } from 'react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { renderMailCard } from '../../../../main/cindy-brain/mailCards';
@@ -1721,4 +1723,178 @@ it('rebinds iframe audio after a retained GhostToolCard returns from a non-retai
   await act(async () => { play!.click(); });
   expect(created).toHaveLength(2);
   expect(created[1].play).toHaveBeenCalledTimes(1);
+});
+
+it('renders MailCardEditor and GhostToolCard without a Router context and falls back safely for chat-message links', async () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678907${n}`);
+  const chatUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+  const openSessionInNewWindow = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('electronAPI', {
+    ghosts: { ...hostReports },
+    maker: { openSessionInNewWindow },
+  });
+  const mail: MailCardData = {
+    accountId: 'account',
+    draftId: 'draft',
+    key: '60000000-0000-0000-0000-000000000000',
+    from: 'sender@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Draft body' : '' })),
+    attachments: [],
+    state: 'draft',
+    status: 'Draft',
+    sendLabel: 'Send',
+    sendingLabel: 'Sending…',
+    deleteLabel: 'Delete',
+    fromLabel: 'From',
+  };
+  render(<MailCardEditor callId="mail-no-router" html={renderMailCard(mail)} height={120} sessionId="s-mail" />);
+  expect(screen.getByLabelText('body')).toBeTruthy();
+
+  const view = render(
+    <GhostToolCard
+      callId="chat-link-no-router"
+      ghostId="xd-sites"
+      toolName="demo"
+      toolInput={{}}
+      height={80}
+      running={false}
+      sessionId="s-chat"
+      html={`<a data-ghost-link="${chatUrl}">查看回复</a>`}
+    />,
+  );
+  const frame = view.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  doc.open();
+  doc.write(frame.srcdoc);
+  doc.close();
+  const link = doc.querySelector<HTMLElement>('[data-ghost-link]')!;
+  const clickListeners: Array<(event: Event) => void> = [];
+  const origAdd = link.addEventListener.bind(link);
+  vi.spyOn(link, 'addEventListener').mockImplementation((type, cb, opts) => {
+    if (type === 'click' && typeof cb === 'function') clickListeners.push(cb as (event: Event) => void);
+    origAdd(type, cb, opts);
+  });
+  fireEvent.load(frame);
+  const untrusted = new MouseEvent('click', { bubbles: true, cancelable: true });
+  link.dispatchEvent(untrusted);
+  expect(openSessionInNewWindow).not.toHaveBeenCalled();
+
+  expect(clickListeners).toHaveLength(1);
+  clickListeners[0]({
+    isTrusted: true,
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+  } as unknown as Event);
+  expect(openSessionInNewWindow).toHaveBeenCalledExactlyOnceWith(
+    `/bots/groups/${groupId}?messageId=${messageId}&threadRootId=${threadRootId}`,
+  );
+});
+
+it('navigates to chat-message links inside a Router and blocks scoped shared-task peers', async () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678908${n}`);
+  const chatUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+  const sharedPeer = sharedTaskHostPeer('sharedTask', 'host');
+  vi.stubGlobal('electronAPI', {
+    ghosts: {
+      ...hostReports,
+      getRemoteCard: async () => ({
+        card: {
+          ghostId: 'xd-sites',
+          html: `<a data-ghost-link="${chatUrl}">访客回复</a>`,
+          height: 80,
+          revision: 'rev-1',
+          externalLinks: true,
+        },
+      }),
+    },
+    deviceLink: {
+      onRemotePush: () => () => {},
+      invoke: vi.fn().mockResolvedValue({ ok: false }),
+    },
+  });
+  function LocationProbe() {
+    const location = useLocation();
+    return <div data-testid="router-location">{`${location.pathname}${location.search}`}</div>;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <LocationProbe />
+      <GhostToolCard
+        callId="chat-link-router"
+        ghostId="xd-sites"
+        toolName="demo"
+        toolInput={{}}
+        height={80}
+        running={false}
+        sessionId="session-1"
+        html={`<a data-ghost-link="${chatUrl}">查看回复</a>`}
+      />
+    </MemoryRouter>,
+  );
+  const frame = view.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  doc.open();
+  doc.write(frame.srcdoc);
+  doc.close();
+  const link = doc.querySelector<HTMLElement>('[data-ghost-link]')!;
+  const routerListeners: Array<(event: Event) => void> = [];
+  const origRouterAdd = link.addEventListener.bind(link);
+  vi.spyOn(link, 'addEventListener').mockImplementation((type, cb, opts) => {
+    if (type === 'click' && typeof cb === 'function') routerListeners.push(cb as (event: Event) => void);
+    origRouterAdd(type, cb, opts);
+  });
+  fireEvent.load(frame);
+  expect(routerListeners).toHaveLength(1);
+  await act(async () => {
+    routerListeners[0]({
+      isTrusted: true,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as Event);
+  });
+  expect(screen.getByTestId('router-location').textContent).toBe(
+    `/bots/groups/${groupId}?messageId=${messageId}&threadRootId=${threadRootId}`,
+  );
+  view.unmount();
+
+  await act(async () => {
+    ensureRemoteCard(sharedPeer, 'session-1', 'chat-link-shared');
+  });
+  const sharedView = render(
+    <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <LocationProbe />
+      <GhostToolCard
+        callId="chat-link-shared"
+        ghostId="xd-sites"
+        toolName="demo"
+        toolInput={{}}
+        height={80}
+        running={false}
+        sessionId="session-1"
+        html={`<a data-ghost-link="${chatUrl}">访客回复</a>`}
+      />
+    </MemoryRouter>,
+  );
+  const sharedFrame = sharedView.container.querySelector('iframe')!;
+  const sharedDoc = sharedFrame.contentDocument!;
+  sharedDoc.open();
+  sharedDoc.write(sharedFrame.srcdoc);
+  sharedDoc.close();
+  const sharedLink = sharedDoc.querySelector<HTMLElement>('[data-ghost-link]')!;
+  const sharedListeners: Array<(event: Event) => void> = [];
+  const origSharedAdd = sharedLink.addEventListener.bind(sharedLink);
+  vi.spyOn(sharedLink, 'addEventListener').mockImplementation((type, cb, opts) => {
+    if (type === 'click' && typeof cb === 'function') sharedListeners.push(cb as (event: Event) => void);
+    origSharedAdd(type, cb, opts);
+  });
+  fireEvent.load(sharedFrame);
+  expect(sharedListeners).toHaveLength(1);
+  await act(async () => {
+    sharedListeners[0]({
+      isTrusted: true,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as Event);
+  });
+  expect(sharedView.getByTestId('router-location').textContent).toBe('/cc-agent/session-1');
 });

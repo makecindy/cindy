@@ -734,3 +734,26 @@ it('delivers the direct wrapper notifications in order without letting the App f
   );
   expect(f.fetch.mock.calls.filter(([, input]) => [38, 39].includes(JSON.parse(input.body).message?.id))).toEqual([]);
 });
+
+it('forwards chat-message ui/open-link and poll receipts through the same authorization path without requiring userActivation', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const url = 'cindy://chat-message/12345678-1234-4234-8234-123456789041/12345678-1234-4234-8234-123456789042?threadRootId=12345678-1234-4234-8234-123456789043';
+  const request = { jsonrpc: '2.0', id: 7, method: 'ui/open-link', params: { url } };
+
+  expect(f.userActivation.isActive).toBe(false);
+  receive({ source: f.frame.contentWindow, origin: resourceOrigin, data: request });
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toEqual({ op: 'message', message: request });
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+
+  f.pending[0](Response.json([{ seq: 1, generation: 0, openLink: { id: 'link-1', url } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[2][1].body)).toEqual({ op: 'open-link', linkId: 'link-1', url });
+  f.pending[2](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[3][1].body)).toEqual({ op: 'link-result', linkId: 'link-1', success: true });
+  f.pending[3](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+});
