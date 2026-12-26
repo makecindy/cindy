@@ -18956,6 +18956,8 @@
       "mcpCancel": "罢",
       "alwaysAllowScoped": "此差事恒许 {{scope}}",
       "alwaysAllowScopedHint": "及于整个差事，且仅限此处所列之范围。",
+      "scopeEditFolder": "改「{{path}}」内之文件",
+      "scopeReadFolder": "读「{{path}}」内之文件",
       "alwaysAllowSessionHint": "及于整个差事，不止此一请求。",
       "alwaysAllowForgePlugin": "恒许",
       "alwaysAllowForgePluginHint": "此后由同址续更此机自造之法器，不再复询。",

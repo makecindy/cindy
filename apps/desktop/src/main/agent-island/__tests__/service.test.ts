@@ -2235,6 +2235,24 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
+  it('names the folder a session approval opens in the island hint', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((_state: AgentIslandDisplayState) => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    handleInteractionRequestForTest(service, { sessionId: 's1' }, {
+      kind: 'permission', requestId: 'req-1', toolName: 'Write', input: { file_path: '/repo/app/a.ts' },
+      suggestions: [
+        { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/app/**' }] },
+        { type: 'addDirectories', directories: ['/shared'], destination: 'session' },
+      ],
+    });
+    const hint = publish.mock.calls.at(-1)?.[0].sessions[0]?.permissionAction?.sessionScope;
+    expect(hint).toContain('/repo/app');
+    expect(hint).toContain('/shared');
+    expect(hint).not.toContain('{{');
+  });
+
   it('clears the island permission prompt immediately after native approval succeeds', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {

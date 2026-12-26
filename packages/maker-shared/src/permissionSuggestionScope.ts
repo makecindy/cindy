@@ -1,0 +1,39 @@
+export interface SessionPermissionScopeLabels {
+  editFolder(path: string): string;
+  readFolder(path: string): string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function describeRule(rule: unknown, labels: SessionPermissionScopeLabels): string | null {
+  if (!isRecord(rule)) return null;
+  const toolName = typeof rule.toolName === 'string' ? rule.toolName.trim() : '';
+  if (!toolName) return null;
+  const ruleContent = typeof rule.ruleContent === 'string' ? rule.ruleContent.trim() : '';
+  const folder = toolName === 'Edit' ? /^\/(\/.+)\/\*\*$/s.exec(ruleContent)?.[1] : undefined;
+  if (folder) return labels.editFolder(folder.replace(/\\([\\*[\]])/g, '$1'));
+  return ruleContent ? `${toolName}(${ruleContent})` : toolName;
+}
+
+function describeSuggestion(suggestion: unknown, labels: SessionPermissionScopeLabels): (string | null)[] {
+  if (!isRecord(suggestion)) return [null];
+  if (suggestion.type === 'addDirectories') {
+    if (!Array.isArray(suggestion.directories) || suggestion.directories.length === 0) return [null];
+    return suggestion.directories.map((dir) => (typeof dir === 'string' && dir.trim() ? labels.readFolder(dir) : null));
+  }
+  if (suggestion.type !== 'addRules' || suggestion.behavior !== 'allow') return [null];
+  if (!Array.isArray(suggestion.rules) || suggestion.rules.length === 0) return [null];
+  return suggestion.rules.map((rule) => describeRule(rule, labels));
+}
+
+export function describeSessionPermissionScope(
+  suggestions: readonly unknown[],
+  labels: SessionPermissionScopeLabels,
+): string[] | null {
+  if (!Array.isArray(suggestions)) return null;
+  const described = suggestions.flatMap((suggestion) => describeSuggestion(suggestion, labels));
+  if (described.length === 0 || described.some((label) => label === null)) return null;
+  return [...new Set(described as string[])];
+}

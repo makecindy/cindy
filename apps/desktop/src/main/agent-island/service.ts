@@ -25,6 +25,7 @@ import {
   type SessionActivitySnapshot,
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
+import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
 import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
@@ -192,6 +193,7 @@ import {
   setAgentIslandPointerZones,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionScopeDescriber,
   setAgentIslandSessionSidebarHidden,
   setAgentIslandStrings,
   setAgentIslandToolWording,
@@ -535,6 +537,10 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    setAgentIslandSessionScopeDescriber(this.state, (suggestions) => describeSessionPermissionScope(suggestions, {
+      editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder').replace('{{path}}', () => path),
+      readFolder: (path) => t('newChat.permissionPrompt.scopeReadFolder').replace('{{path}}', () => path),
+    })?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null);
     registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();

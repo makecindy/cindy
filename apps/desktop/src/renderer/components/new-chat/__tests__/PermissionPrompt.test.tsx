@@ -158,6 +158,18 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     );
   });
 
+  it('放开文件夹时在按钮和提示里写明能改哪里', () => {
+    const editRule = {
+      type: 'addRules', behavior: 'allow', destination: 'session',
+      rules: [{ toolName: 'Edit', ruleContent: '//Users/me/app/\\[id\\]/**' }],
+    };
+    render(<PermissionPrompt permission={permission([editRule])} onRespond={vi.fn()} />);
+
+    const scope = 'newChat.permissionPrompt.scopeEditFolder:{"path":"/Users/me/app/[id]"}';
+    expect(screen.getByText(`newChat.permissionPrompt.alwaysAllowScoped:${JSON.stringify({ scope })}`)).toBeTruthy();
+    expect(screen.getByTestId('tip-text').textContent).toBe(`${scope}\nnewChat.permissionPrompt.alwaysAllowScopedHint`);
+  });
+
   it('授权项描述不全时不做范围声明', () => {
     render(
       <PermissionPrompt

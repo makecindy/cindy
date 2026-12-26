@@ -1097,6 +1097,11 @@ function PermissionCard({
         riskWarningText={permissionState.riskWarningText}
         touchLayout={touchLayout}
       />}
+      {!isPluginInstall && permissionState.canShowAlwaysAllow && presentation.sessionAllowScope ? (
+        <Text style={styles.body} testID="interaction.permission.sessionAllowScope">
+          {t('interaction.permission.sessionAllowScope', { scope: presentation.sessionAllowScope.join(t('interaction.permission.sessionAllowScopeSeparator')) })}
+        </Text>
+      ) : null}
       {installRepository ? <Text style={styles.body} testID="interaction.permission.installRepository">{installRepository}</Text> : null}
       {isPluginInstall && installInput?.originSourceChanged === true
         && (installInput.origin === 'market' || installInput.origin === 'custom-market') ? (

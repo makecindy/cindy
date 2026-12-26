@@ -1376,6 +1376,44 @@ describe('a custom server cannot take over a builtin name', () => {
   });
 });
 
+const editFolderRules = (...dirs: string[]) => ({
+  type: 'addRules', behavior: 'allow', destination: 'session',
+  rules: dirs.map((dir) => ({ toolName: 'Edit', ruleContent: `/${dir}/**` })),
+});
+const ACCEPT_EDITS_SUGGESTION = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+
+describe('session grants never switch the task permission mode', () => {
+  it('offers and applies a rule for the project folder only', async () => {
+    const { handle, canUseTool, seen, workingDir } = await startSession(undefined, {
+      decide: (req) => req.kind === 'permission'
+        ? { kind: 'permission', behavior: 'allow', permissionUpdates: req.suggestions } : undefined,
+    });
+    const realDir = await fs.realpath(workingDir);
+    const expected = [editFolderRules(...new Set([workingDir, realDir]))];
+
+    const result = await canUseTool('Write', { file_path: path.join(workingDir, 'a.txt'), content: '1' }, {
+      toolUseID: 't-edit', suggestions: [ACCEPT_EDITS_SUGGESTION],
+    });
+
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual(expected);
+    expect(result.updatedPermissions).toEqual(expected);
+    await handle.close();
+  });
+
+  it('keeps a command grant to that command', async () => {
+    const { handle, canUseTool, seen, workingDir } = await startSession();
+    const rule = { type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'rm old.txt' }] };
+
+    await canUseTool('Bash', { command: 'rm old.txt' }, {
+      toolUseID: 't-rm',
+      suggestions: [rule, { type: 'addDirectories', directories: [workingDir], destination: 'session' }, ACCEPT_EDITS_SUGGESTION],
+    });
+
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual([{ ...rule, destination: 'session' }]);
+    await handle.close();
+  });
+});
+
 describe('fail-closed still precedes the MCP policy', () => {
   it('denies trusted MCP tools when no interaction resolver is attached', async () => {
     const { handle, canUseTool } = await startSession(() => 'auto-approve', { bare: true });
@@ -1450,6 +1488,22 @@ describe('remote sessions share the same permission semantics', () => {
     expect(review).toHaveBeenCalledWith(expect.objectContaining({ userIntent: {
       earlierUserMessages: ['Fix parser.', 'Do not publish.'], currentUserMessage: 'Approved plan:\nRun tests.',
     } }));
+    await handle.close();
+  });
+
+  it('remote session grants cover a folder without switching the permission mode', async () => {
+    const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'prompt', {
+      attachResolver: (req) => ({
+        kind: 'permission', behavior: 'allow', permissionUpdates: req.kind === 'permission' ? req.suggestions : undefined,
+      }),
+    });
+    const expected = [editFolderRules('/srv/shared')];
+
+    expect(await onApprovalRequest({
+      requestId: 'remote-edit', kind: 'permission', toolName: 'Edit', input: { file_path: '/srv/shared/a.txt' },
+      suggestions: [ACCEPT_EDITS_SUGGESTION, { type: 'addDirectories', directories: ['/srv/shared'], destination: 'session' }],
+    })).toMatchObject({ behavior: 'allow', permissionUpdates: expected });
+    expect(permissionRequests(seen)[0]?.suggestions).toEqual(expected);
     await handle.close();
   });
 
