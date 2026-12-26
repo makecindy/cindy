@@ -1209,6 +1209,122 @@ it.each([false, true])('drains image preparation and forwards the controller rec
   } finally { release(); host.dispose(); }
 });
 
+it('strips local path and marks pathOrigin on codex generated image events when prepareImageEvent is absent', async () => {
+  const host = createRemoteAgentHost({
+    isAgentAvailable: () => true, isControllerAuthorized: () => true,
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+    startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: { kind: 'generation', blockId: 'native', path: '/owner/private/generated.png' },
+        } as AgentEvent;
+        yield { type: 'done', source: 'codex', data: {} } as AgentEvent;
+      },
+    }) }),
+  });
+  try {
+    await host.handle('controller', {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'codex',
+      payload: { json: { ...openPayload('task-1'), imageDeliveryEpoch: 321 } },
+    });
+    const rows = await vi.waitFor(async () => {
+      const result = await host.handle('controller', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 0,
+      }) as { runs: Array<{ data?: string }> };
+      const parsed = (result.runs[0].data ? Buffer.from(result.runs[0].data, 'base64').toString().trim().split('\n') : [])
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(parsed.some((row) => row.t === 'event' && row.event.type === 'done')).toBe(true);
+      return parsed;
+    });
+    const image = rows.find((row) => row.t === 'event' && row.event.type === 'image');
+    expect(image).toBeDefined();
+    expect(image.event.data).not.toHaveProperty('path');
+    expect(image.event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'native',
+      deliveryEpoch: 321,
+      pathOrigin: 'remote-agent',
+    });
+  } finally { host.dispose(); }
+});
+
+it('preserves inline image data and external url while stripping local path when prepareImageEvent is absent', async () => {
+  const host = createRemoteAgentHost({
+    isAgentAvailable: () => true, isControllerAuthorized: () => true,
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+    startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'inline-img',
+            path: '/owner/private/inline.png',
+            data: 'iVBORw0KGgo=',
+          },
+        } as AgentEvent;
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'external-img',
+            path: '/owner/private/external.png',
+            url: 'https://cdn.example.test/generated.png',
+          },
+        } as AgentEvent;
+        yield { type: 'done', source: 'codex', data: {} } as AgentEvent;
+      },
+    }) }),
+  });
+  try {
+    await host.handle('controller', {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'codex',
+      payload: { json: { ...openPayload('task-1'), imageDeliveryEpoch: 654 } },
+    });
+    const rows = await vi.waitFor(async () => {
+      const result = await host.handle('controller', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 0,
+      }) as { runs: Array<{ data?: string }> };
+      const parsed = (result.runs[0].data ? Buffer.from(result.runs[0].data, 'base64').toString().trim().split('\n') : [])
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(parsed.some((row) => row.t === 'event' && row.event.type === 'done')).toBe(true);
+      return parsed;
+    });
+    const images = rows.filter((row) => row.t === 'event' && row.event.type === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0].event.data).not.toHaveProperty('path');
+    expect(images[0].event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'inline-img',
+      data: 'iVBORw0KGgo=',
+      deliveryEpoch: 654,
+      pathOrigin: 'remote-agent',
+    });
+    expect(images[1].event.data).not.toHaveProperty('path');
+    expect(images[1].event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'external-img',
+      url: 'https://cdn.example.test/generated.png',
+      deliveryEpoch: 654,
+      pathOrigin: 'remote-agent',
+    });
+  } finally { host.dispose(); }
+});
+
 it.each(['authorization', 'owner'])('scopes image recovery to the caller and rejects %s changes during a read', async (boundary) => {
   let allowed = true;
   let ownerCurrent = true;
