@@ -166,7 +166,6 @@ describe('useAskSheetDrag', () => {
   it('allows tapping back to full after a drag settles back to full and then resets to half', () => {
     const sheet = mountAskSheet('full');
 
-    // Drag down past the movement threshold then fling up so it settles back on full without changing React state.
     sheet.drag(sheet.dragGesture(), 20, -600);
     expect(sheet.snap).toBe('full');
 
