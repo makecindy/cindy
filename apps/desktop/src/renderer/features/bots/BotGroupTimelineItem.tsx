@@ -500,7 +500,11 @@ function syncNarrowToolbarPlacement(article: HTMLElement) {
   const toolbar = article.querySelector<HTMLElement>('.chat-bubble-toolbar');
   if (!layout || !toolbar) return;
   const layoutRect = layout.getBoundingClientRect();
-  if (layoutRect.width > NARROW_BUBBLE_LAYOUT_MAX_PX) {
+  const layoutStyle = getComputedStyle(layout);
+  const layoutContentWidth = layoutRect.width
+    - parseFloat(layoutStyle.paddingLeft) - parseFloat(layoutStyle.paddingRight)
+    - parseFloat(layoutStyle.borderLeftWidth) - parseFloat(layoutStyle.borderRightWidth);
+  if (layoutContentWidth > NARROW_BUBBLE_LAYOUT_MAX_PX) {
     delete layout.dataset.narrowToolbar;
     return;
   }
