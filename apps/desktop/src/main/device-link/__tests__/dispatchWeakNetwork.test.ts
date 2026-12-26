@@ -558,6 +558,43 @@ it.each(['direct close', 'inbound replacement', 'revoked', 'disabled', 'revocati
   },
 );
 
+it('sends nothing left from the previous account after the controller signs into another one', async () => {
+  vi.useRealTimers();
+  const relay = new DispatchTestRelay(true);
+  const host = makeDispatchTestClient(relay, 'host');
+  const controller = makeDispatchTestClient(relay, 'desktop');
+  const unwire = wireInboundDispatch(host);
+  const ran: unknown[] = [];
+  invokeRegistry.register('maker:input:enqueue', async (_event: unknown, label: unknown) => { ran.push(label); return 'done'; });
+  const enqueue = (label: string) => controller.invoke('host', { channel: 'maker:input:enqueue', args: [label] });
+  const open = () => controller.openLink('host', { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: '1' });
+  try {
+    host.start();
+    controller.start();
+    await vi.waitFor(() => expect([host.getStatus(), controller.getStatus()]).toEqual(['online', 'online']));
+    await open();
+    relay.holdNext((src, env) => src === 'host' && env.kind === 'push');
+    await expect(enqueue('answered')).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(relay.heldCount()).toBe(1));
+    relay.holdNext((src, env) => src === 'desktop' && env.kind === 'invoke');
+    const unanswered = enqueue('unanswered').then(() => 'ok', (error: DeviceLinkError) => error.code);
+    await vi.waitFor(() => expect(relay.heldCount()).toBe(2));
+    expect(ran).toEqual(['answered']);
+    controller.stop();
+    await expect(unanswered).resolves.toBe('NOT_CONNECTED');
+    controller.start();
+    await vi.waitFor(() => expect(controller.getStatus()).toBe('online'));
+    await open();
+    await expect(enqueue('current')).resolves.toMatchObject({ ok: true });
+    expect(ran).toEqual(['answered', 'current']);
+  } finally {
+    unwire();
+    controller.stop();
+    host.stop();
+    invokeRegistry.reset();
+  }
+}, 10_000);
+
 it('preserves the request identity of a temporary member rejection under backpressure', async () => {
   const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw backpressure(); });
   const client = mkClient({ sendInvokeResult });
