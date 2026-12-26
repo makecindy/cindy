@@ -549,6 +549,7 @@ export class PrStatusService {
     if (err instanceof RecoveryInconclusiveError) {
       return { result: { ok: false, ...base, reason: 'fetch-failed' } };
     }
+    if (code === 'GITHUB_AUTH_CHANGED') return { result: { ok: false, ...base, reason: 'fetch-failed' } };
     if (!gitlab && code === 'GITHUB_SAML_SSO_REQUIRED') {
       this.hasGithubAuthFailure = true;
       this.deps.invalidateGithubTokenCache?.();

@@ -203,6 +203,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       return waitRecovery(entry, pendingKey, signal);
     },
     reset() {
+      for (const entry of pending.values()) entry.controller.abort();
       generation += 1;
       chosen.clear();
       missing.clear();

@@ -45,6 +45,16 @@ export interface PullRequestScope {
 }
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const normalizeHostScopeError = async <T>(work: Promise<T>): Promise<T> => {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof HostIpcOwnerScopeChangedError) {
+      throw Object.assign(new Error('GITHUB_AUTH_CHANGED'), { code: 'GITHUB_AUTH_CHANGED' });
+    }
+    throw error;
+  }
+};
 const noGithubToken = { ok: false, reason: 'gh-not-logged-in' } as const;
 const noGitlabToken = { ok: false, reason: 'no-token' } as const;
 type Request = {
@@ -258,16 +268,18 @@ export function createHostPullRequestReader(deps: {
         fetchGitlab: (token, q, signal, authHeader) => {
           const { scope, gitlabChecks } = active();
           const request = scope.fetchGitlab(`https://${q.host}`, signal, gitlabChecks.get(q.host!));
-          return fetchGitlabMrStatus(token, q, request, authHeader);
+          return normalizeHostScopeError(fetchGitlabMrStatus(token, q, request, authHeader));
         },
-        fetchPr: (token, q, signal) => fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
-        fetchPrBatch: (token, queries, signal) => fetchPrRemoteBatchWithFallback(queries, {
+        fetchPr: (token, q, signal) => normalizeHostScopeError(
+          fetchPrRemoteWithFallback(client(token, q, signal), q, { shouldPreferRest: () => preferRest(token) }),
+        ),
+        fetchPrBatch: (token, queries, signal) => normalizeHostScopeError(fetchPrRemoteBatchWithFallback(queries, {
           executeGraphql: (query, variables) => transport.read(transportScope(token), token, '/graphql', {
             body: { query, variables }, refresh: active().refresh, signal,
           }),
           fetchRest: q => fetchPrRemoteRest(client(token, q, signal), q),
           shouldPreferRest: () => preferRest(token),
-        }),
+        })),
         onInvalidated: () => broadcaster.reset(),
         onObserved: (query, result) => {
           const req = requests.getStore();

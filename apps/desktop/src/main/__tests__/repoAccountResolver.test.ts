@@ -496,4 +496,24 @@ describe('repoAccountResolver', () => {
     expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
     expect(starts).toBe(2);
   });
+
+  it('重置账号解析器时中止仍在进行的仓库探测', async () => {
+    const started = Promise.withResolvers<void>();
+    let probeSignal: AbortSignal | undefined;
+    const repoAccess = vi.fn((_token: string, _pr: unknown, _phase: unknown, signal?: AbortSignal) => {
+      probeSignal = signal;
+      started.resolve();
+      return new Promise<boolean>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const resolver = createRepoAccountResolver(
+      deps({ listLogins: async () => ({ logins: ['work'], complete: true }), repoAccess }),
+    );
+    const recovering = resolver.recover(PR, 'stale-token');
+    await started.promise;
+    resolver.reset();
+    expect(probeSignal?.aborted).toBe(true);
+    await expect(recovering).resolves.toEqual({ ok: false, reason: 'unknown' });
+  });
 });
