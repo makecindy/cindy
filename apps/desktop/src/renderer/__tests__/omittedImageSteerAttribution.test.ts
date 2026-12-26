@@ -607,40 +607,46 @@ describe('omitted image notice during a local steer', () => {
     expect(omit(explicitSid)).toBe(notice('menu keep.png'));
   });
 
-  it('handles basename, missing names, ambiguity, overflow, and pure handleStreamEvent for projected steering rows', async () => {
-    const event = (sessionId: string) => ({
-      sessionId, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false },
-    }) as const;
+  it('handles basename, missing names, ambiguity, and overflow for projected steering rows', async () => {
     const autoRow = (clientId: string, originalName?: string) => {
       const img = image(HASH, originalName ?? 'unused.png');
       if (originalName === undefined) Reflect.deleteProperty(img, 'originalName');
       return row(clientId, [img]);
     };
 
-    expect(handleStreamEvent({
-      ...EMPTY_SESSION_STATE,
+    const basenameSid = track(newSession());
+    projectionHandler?.(projection(basenameSid, {
       pendingQueue: [autoRow('direct-auto', 'nested\\auto photo.png'), autoRow('unsent', 'other.png')],
       steeringQueueClientIds: ['direct-auto'],
-    }, event('pure-auto')).recoverableError).toBe(notice('auto photo.png'));
+    }));
+    expect(omit(basenameSid)).toBe(notice('auto photo.png'));
 
-    expect(handleStreamEvent({
-      ...EMPTY_SESSION_STATE,
+    const unsentSid = track(newSession());
+    projectionHandler?.(projection(unsentSid, {
       pendingQueue: [autoRow('direct-auto', 'auto photo.png')],
       steeringQueueClientIds: [],
-    }, event('pure-unsent')).recoverableError).toBe(notice(HASH));
+    }));
+    expect(omit(unsentSid)).toBe(notice(HASH));
 
-    expect(handleStreamEvent({
-      ...EMPTY_SESSION_STATE,
+    const missingSid = track(newSession());
+    projectionHandler?.(projection(missingSid, {
       pendingQueue: [autoRow('missing-name')],
       steeringQueueClientIds: ['missing-name'],
-    }, event('pure-missing')).recoverableError).toBe(notice(HASH));
+    }));
+    expect(omit(missingSid)).toBe(notice(HASH));
 
+    const conflictSid = track(newSession());
+    projectionHandler?.(projection(conflictSid, {
+      pendingQueue: [autoRow('direct-auto', 'auto photo.png')],
+      steeringQueueClientIds: ['direct-auto'],
+    }));
+    const conflictEvent = {
+      sessionId: conflictSid, type: 'error', source: 'claude-code', data: { message: notice(HASH), isTerminal: false },
+    } as const;
     expect(handleStreamEvent({
       ...EMPTY_SESSION_STATE,
       messages: [{ clientId: 'latest', role: 'user', content: 'latest', isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images: [image(HASH, 'conflict.png')] }],
-      pendingQueue: [autoRow('direct-auto', 'auto photo.png')],
-      steeringQueueClientIds: ['direct-auto'],
-    }, event('pure-conflict')).recoverableError).toBe(notice(HASH));
+    }, conflictEvent).recoverableError).toBe(notice(HASH));
 
     const overflowSid = track(newSession());
     steer.mockResolvedValue(true);
@@ -652,5 +658,68 @@ describe('omitted image notice during a local steer', () => {
       steeringQueueClientIds: ['after-overflow'],
     }));
     expect(omit(overflowSid)).toBe(notice(HASH));
+  });
+
+  it.each(['account', 'done', 'terminal-error', 'boundary', 'teardown'] as const)(
+    'does not re-borrow a projected steering row name from stale pendingQueue after %s before the next projection arrives',
+    async (edge) => {
+      const sid = track(newSession());
+      const owner = getDataOwnerGeneration();
+      projectionHandler?.(projection(sid, {
+        pendingQueue: [row('old', [image(HASH, 'private.png')])],
+        steeringQueueClientIds: ['old'],
+      }));
+      expect(omit(sid)).toBe(notice('private.png'));
+
+      try {
+        if (edge === 'account') {
+          setDataOwnerGeneration('other-account');
+        } else if (edge === 'done') {
+          makerChatStore.__applyStreamEventForTest(sid, {
+            sessionId: sid, type: 'done', source: 'claude-code', data: null,
+          } as never);
+        } else if (edge === 'terminal-error') {
+          makerChatStore.__applyStreamEventForTest(sid, {
+            sessionId: sid, type: 'error', source: 'claude-code', data: { message: 'terminal failure', isTerminal: true },
+          } as never);
+        } else if (edge === 'boundary') {
+          invalidateLiveIngressForDataOwnerBoundary();
+        } else {
+          makerChatStore.__teardownGlobalListeners();
+        }
+        expect(omit(sid)).toBe(notice(HASH));
+      } finally {
+        setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+      }
+    },
+  );
+
+  it('does not re-borrow a refused queued steer name from a stale steeringQueueClientIds projection before readback completes', async () => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [row('old', [image(HASH, 'private.png')])],
+      steeringQueueClientIds: [],
+    }));
+    const pending = deferred<boolean>();
+    const readback = deferred<AgentInputProjection>();
+    steer.mockReturnValueOnce(pending.promise);
+    getProjection.mockImplementationOnce(() => readback.promise);
+
+    const steering = makerChatStore.steerQueuedMessage(sid, 'old');
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    projectionHandler?.(projection(sid, {
+      pendingQueue: [row('old', [image(HASH, 'private.png')])],
+      steeringQueueClientIds: ['old'],
+    }));
+    expect(omit(sid)).toBe(notice('private.png'));
+
+    pending.resolve(false);
+    try {
+      await expect(steering).resolves.toBe(false);
+      expect(omit(sid)).toBe(notice(HASH));
+    } finally {
+      readback.resolve(projection(sid));
+      await settle();
+    }
   });
 });

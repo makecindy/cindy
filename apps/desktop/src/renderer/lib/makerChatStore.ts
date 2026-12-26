@@ -6383,35 +6383,19 @@ function forgetSteerImageNames(sessionId: string, clientId?: string): void {
   }
 }
 
-function omittedImageNotice(
-  message: string,
-  state: Pick<SessionChatState, 'messages' | 'pendingQueue' | 'steeringQueueClientIds'>,
-  sessionId: string,
-): string | null {
+function omittedImageNotice(message: string, messages: readonly ChatMessage[], sessionId: string): string | null {
   const name = omittedImageName(message);
   if (name === null) return null;
   const entries = steerImageNames.get(sessionId);
   if (entries === 'overflow') return message;
-  const { messages } = state;
   const images = messages.findLast(item => item.role === 'user')?.images;
   const candidates = [(images ?? []).flatMap(image => 'url' in image && image.url.split('/').pop() === name
     ? [image.originalName?.split(/[\\/]/).pop() || null] : [])];
-  const seen = new Set<string>();
   for (const [clientId, entry] of entries ?? []) {
     if (!isDataOwnerGenerationCurrent(entry.owner) || messages.some(item => item.clientId === clientId)) {
       forgetSteerImageNames(sessionId, clientId);
     } else {
-      seen.add(clientId);
       candidates.push(entry.images.flatMap(([hash, originalName]) => hash === name ? [originalName] : []));
-    }
-  }
-  if (state.steeringQueueClientIds.length > 0) {
-    const steeringIds = new Set(state.steeringQueueClientIds);
-    for (const item of state.pendingQueue) {
-      if (!steeringIds.has(item.clientId) || seen.has(item.clientId)
-        || messages.some(msg => msg.clientId === item.clientId)) continue;
-      candidates.push(extractSteerImageNames(item.chatMessage)
-        .flatMap(([hash, originalName]) => hash === name ? [originalName] : []));
     }
   }
   const names = new Set(candidates.flat());
@@ -7214,7 +7198,7 @@ export function handleStreamEvent(
           };
         }
         const omission = event.source === 'claude-code' && errorData?.isTerminal === false
-          ? omittedImageNotice(errMsg, state, event.sessionId) : null;
+          ? omittedImageNotice(errMsg, state.messages, event.sessionId) : null;
         const marker = (rateLimitRetry || usageLimitRetry) && !legacyRateLimit ? 'rate-limit-retry'
           : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
