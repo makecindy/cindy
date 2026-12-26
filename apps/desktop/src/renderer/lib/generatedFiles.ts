@@ -22,6 +22,7 @@ export interface GeneratedFileRef {
   artifactConfirmed?: boolean;
   delivered?: boolean;
   displayTitle?: string;
+  size?: number;
   packageToolUseId?: string;
 }
 
@@ -402,11 +403,13 @@ export function collectGeneratedFiles(
     if (msg.role !== 'tool_use' || !msg.toolUseId) continue;
     const result = resultByToolUseId.get(msg.toolUseId);
     if (!result) continue;
-    for (const file of extractTurnFiles(msg.mcpToolName ?? msg.toolName ?? '', result)) {
+    const receipts = extractTurnFiles(msg.mcpToolName ?? msg.toolName ?? '', result);
+    if (!receipts.length || resultFailed(result, msg.toolUseId)) continue;
+    for (const file of receipts) {
       const key = dedupeKeyForPath(file.path);
       const ref: GeneratedFileRef = { ...byKey.get(key), path: file.path, source: 'tool', name: file.name, ready: true };
       if (file.delivery === 'explicit') {
-        delivered.set(key, { ...ref, delivered: true, displayTitle: file.title });
+        delivered.set(key, { ...ref, delivered: true, displayTitle: file.title, size: file.size });
         byKey.delete(key);
       } else if (!delivered.has(key)) byKey.set(key, ref);
     }

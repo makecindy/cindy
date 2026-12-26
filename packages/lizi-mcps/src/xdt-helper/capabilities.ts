@@ -339,7 +339,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'file-delivery',
     title: '在对话里交付文件',
     oneLiner: '用 deliver_files 交付 PDF、文档、压缩包等原件，手机和电脑都能打开文件卡片。',
-    detail: '传 files 数组，每项提供 path 和可选的 title。一次 1–20 份，每份最多 100 MiB。用任务相对路径或绝对路径。用户可预览支持的格式、保存或分享；回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
+    detail: '传 files 数组，每项提供 path 和可选的 title。用任务相对路径或绝对路径，一次 1–20 份。文件卡片引用原件，不限制文件大小，无需为了交付压缩或拆分。预览、下载和分享取决于设备与传输渠道。回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
   },
   {
     key: 'ai-art',
