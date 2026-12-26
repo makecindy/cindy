@@ -544,6 +544,60 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    '*See https://a.test/*中文',
+    '*查看 https://a.test/目录/*文件.txt',
+    '*Read https://a.test/项目/*日志/详情',
+    '*See https://a.test/目录/*日本語',
+    '*See https://a.test/目录/*かな',
+    '*See https://a.test/file.*中文',
+    '*See https://a.test/?q=*中文',
+    '*See https://a.test/#*中文',
+    '*See https://a.test/)*中文',
+    '*See https://a.test/~*中文',
+    '*See https://a.test/_*中文',
+    '*See https://a.test/*).*中文',
+    '*See https://a.test/📁*中文',
+    '*See https://a.test/份：部分/*中文',
+    '*See https://a.test/图，集/目录/*文件',
+    '*See https://a.test/目录/*图/*文件',
+    '**See https://a.test/*中文',
+    '__See https://a.test/目录/*中文',
+    '**See https://a.test/目录/**中文',
+    '***See https://a.test/***中文',
+    '~~See https://a.test/~~中文',
+    '_See https://a.test/_中文',
+  ])('keeps literal markers after URL punctuation before CJK text (case %#)', (reply) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(reply);
+  });
+
+  it.each([
+    ['*See https://a.test/*中文*', 'See https://a.test/*中文'],
+    ['**See https://a.test/*中文**', 'See https://a.test/*中文'],
+    ['*See https://a.test/目录/*图 and _x_*', 'See https://a.test/目录/*图 and x'],
+    ['**See https://a.test/目录/**中文/图**', 'See https://a.test/目录/**中文/图'],
+    ['*See https://a.test/目录/*中文*后续', 'See https://a.test/目录/*中文后续'],
+    ['**See https://a.test/份：部分/**中文**', 'See https://a.test/份：部分/**中文'],
+    ['*See https://a.test/图，集/*文件*', 'See https://a.test/图，集/*文件'],
+    ['**See https://a.test/**中文 and [f](r)**后续', 'See https://a.test/**中文 and f后续'],
+    ['**See (*https://a.test/目录/*图*).**后续', 'See (https://a.test/目录/*图).后续'],
+    ['**See https://a.test/目录**：请看 **说明**', 'See https://a.test/目录：请看 说明'],
+    ['*See https://a.test/目录*，再读 [说明](r)', 'See https://a.test/目录，再读 说明'],
+    ['*See https://a.test/*中文 and https://b.test/y*', 'See https://a.test/*中文 and https://b.test/y'],
+    ['[https://a.test/目录/*中文](r)', 'https://a.test/目录/*中文'],
+    ['[**https://a.test/目录/**中文说明](r)', 'https://a.test/目录/中文说明'],
+    ['*See https://a.test/*中文 [*https://b.test/*说明](r)', '*See https://a.test/*中文 https://b.test/说明'],
+    ['*See https://a.test/*文件 [docs](r) `a_b`', '*See https://a.test/*文件 docs a_b'],
+    ['**See https://a.test/目录**中文', 'See https://a.test/目录中文'],
+    ['*See https://a.test/文件*后续', 'See https://a.test/文件后续'],
+    ['**See https://a.test/v(2)**后续', 'See https://a.test/v(2)后续'],
+    ['**See https://a.test/path_**后续', 'See https://a.test/path_后续'],
+    ['~~See https://a.test/files**~~完成', 'See https://a.test/files**完成'],
+    ['**_https://a.test/项目_**中文', 'https://a.test/项目中文'],
+  ])('distinguishes CJK URL paths from closing emphasis (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     'café*.log at https://a.test/*',
     'cafe\u0301**/logs at https://a.test/**',
     '文件*.ts 见 https://a.test/*后续',
