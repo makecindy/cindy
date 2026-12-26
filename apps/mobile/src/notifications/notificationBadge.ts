@@ -29,17 +29,23 @@ export function createTaskBadgeSync(read: () => number | undefined, current: () 
     dirty = true;
     if (pending) return;
     pending = true;
+    let failure: { reason: unknown } | undefined;
     try {
       while (dirty && !disposed) {
         dirty = false;
-        await queueNotificationBadgeUpdate(async () => {
-          if (disposed || !current()) return;
-          const count = read();
-          if (count === undefined || count === last || !Number.isSafeInteger(count) || count < 0) return;
-          await write(count);
-          if (!disposed && !dirty) last = count;
-        });
+        try {
+          await queueNotificationBadgeUpdate(async () => {
+            if (disposed || !current()) return;
+            const count = read();
+            if (count === undefined || count === last || !Number.isSafeInteger(count) || count < 0) return;
+            await write(count);
+            if (!disposed && !dirty) last = count;
+          });
+        } catch (reason) {
+          failure ??= { reason };
+        }
       }
+      if (failure) throw failure.reason;
     } finally { pending = false; }
   };
   return { sync, dispose: () => { disposed = true; } };
