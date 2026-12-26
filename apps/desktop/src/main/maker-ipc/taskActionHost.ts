@@ -465,26 +465,27 @@ export function createDesktopTaskActionAuthorizer(deps: {
           if (sharedGuestActive && deps.sharedTaskGuestsMayDelegate?.() !== true)
             throw expired('Guest delegation was revoked.');
         };
+        const assertSenderCurrent = privateReturn ? () => {
+          const current = deps.getSession(sessionId);
+          if (!current) return;
+          const stopping = current.stoppingDeliveryState;
+          if (current === sendingSession && !stopping) {
+            if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
+            return;
+          }
+          const mode = stopping?.permission ?? current.stablePermissionModeState;
+          const plan = stopping?.plan ?? current.stablePlanModeState;
+          if (!permission || !mode || !plan ||
+            (mode.mode ?? 'ask') !== permission.permissionMode || plan.enabled !== permission.planModeEnabled ||
+            (current === sendingSession && (mode.generation !== permissionGeneration || plan.generation !== planGeneration))) {
+            throw expired('The task permission or plan mode changed.');
+          }
+        } : undefined;
         const verifyDelivery: TaskActionDeliveryGuard = () =>
           verifyLocalTaskActionDelivery({
             db,
             baseline: deliveryBaseline,
-            assertHostOwnerCurrent: privateReturn ? () => {
-              const current = deps.getSession(sessionId);
-              if (!current) return;
-              const stopping = current.stoppingDeliveryState;
-              if (current === sendingSession && !stopping) {
-                if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
-                return;
-              }
-              const mode = stopping?.permission ?? current.stablePermissionModeState;
-              const plan = stopping?.plan ?? current.stablePlanModeState;
-              if (!permission || !mode || !plan ||
-                (mode.mode ?? 'ask') !== permission.permissionMode || plan.enabled !== permission.planModeEnabled ||
-                (current === sendingSession && (mode.generation !== permissionGeneration || plan.generation !== planGeneration))) {
-                throw expired('The task permission or plan mode changed.');
-              }
-            } : undefined,
+            assertHostOwnerCurrent: assertSenderCurrent,
             getSenderClearBoundaryMs: (id) => deps.input(id).clearBoundaryMs ?? null,
             expired,
             ...(canRewind
@@ -496,9 +497,10 @@ export function createDesktopTaskActionAuthorizer(deps: {
                 }
               : {}),
           });
-        const assertDeliveryCurrent = sharedGuestActive
+        const assertDeliveryCurrent: TaskActionDeliveryGuard = sharedGuestActive
           ? async () => { await verifyDelivery(); assertDelegationCurrent(); }
           : verifyDelivery;
+        if (assertSenderCurrent) assertDeliveryCurrent.assertSenderCurrent = assertSenderCurrent;
         if (!canRewind && !sharedGuestActive && caller.role !== 'group') {
           tagLocalTaskActionDeliveryGuard(assertDeliveryCurrent, deliveryBaseline);
         }

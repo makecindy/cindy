@@ -16090,7 +16090,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const delivery = captureTaskActionDeliveryGuard();
           const checkTurn = captureTaskActionSyncGuard();
           const receiptRoute = isTaskActionAdmittedByReceiptRoute();
-          if (!delivery || !checkTurn || (receiptRoute && !dispatchReceipt)) return unavailable;
+          const assertSenderCurrent = delivery?.assertSenderCurrent;
+          if (!delivery || !assertSenderCurrent || !checkTurn || (receiptRoute && !dispatchReceipt)) return unavailable;
           const proof = await capturePrivateTopicTaskReturn({
             owner: getCurrentDbClientSnapshot, sender: senderSessionId, topic: sessionId, botId: link.botId,
             currentReceipt: receiptRoute,
@@ -16109,6 +16110,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const validate = async (phase: 'enqueue' | 'delivery') => {
             await delivery();
             await proof.validate(phase);
+            assertSenderCurrent();
           };
           privateTaskReturn = { assertCurrent, async validate() {
             await validate('enqueue');

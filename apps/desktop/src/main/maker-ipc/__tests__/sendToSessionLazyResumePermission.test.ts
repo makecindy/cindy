@@ -1417,6 +1417,24 @@ describe('private topic delivery ownership between bots', () => {
     }
   });
 
+  it.each(['permission', 'plan'] as const)('rejects a %s change during the queued private topic binding read', async change => {
+    const { db, harness, setCreator } = privateTopicHarness();
+    setCreator(directCreator);
+    const h = harness();
+    if (change === 'permission') h.input.dispatcherSessionId = undefined;
+    expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
+    const item = await h.buildQueuedItem(h.queued());
+    const read = db.queryOne.getMockImplementation()!;
+    db.queryOne.mockImplementationOnce(async (sql, params) => {
+      const row = await read(sql, params);
+      if (change === 'permission') h.sender.stablePermissionModeState = { mode: 'ask', generation: 2 };
+      else h.sender.stablePlanModeState = { enabled: true, generation: 2 };
+      return row;
+    });
+    await expect(taskActionInputGuard('a-thread-1', item)!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+    expect(h.input.permission.isCurrent!()).toBe(false);
+  });
+
   it.each([true, false])('drops a queued return when runtime permission expires (receipt: %s)', async receipt => {
     const { harness, setCreator } = privateTopicHarness();
     setCreator(directCreator);
