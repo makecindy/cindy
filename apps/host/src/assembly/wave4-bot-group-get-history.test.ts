@@ -1186,3 +1186,23 @@ test('an edit or a recall reaches the saved thread index: the edited reply is fe
   assert.deepEqual(room.roots(restarted), [room.recent.root.id]);
   assert.equal(room.thread(restarted, room.recent.root.id)?.lastReply?.text, 'edited 302');
 });
+
+test('a departure arriving after a reconnect forgets the saved thread index even though the live holder retired', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = Array.from({ length: 30 }, (_, index) => r.cloud.message(index + 1));
+  r.cloud.state.cursor = 30;
+  r.cloud.state.readSeq = '30';
+  const root = r.cloud.thread(5, [6, 7, 8]);
+  const indexFile = path.join(ownerScopedUserDataPath('host-chat-thread-index', digest(`${r.cloud.endpoint}\0${r.self}`)), `${digest(r.cloud.room)}.json`);
+  const owner = window();
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  await until('the saved thread index', () => fs.existsSync(indexFile));
+  assert.equal(JSON.parse(fs.readFileSync(indexFile, 'utf8')).entries[root.root.id].summary.replyCount, 3);
+  await r.following();
+  const before = r.cloud.subscribed.filter(row => row.scope === `conversation:${r.cloud.room}`).length;
+  r.cloud.dropSockets();
+  await until('the reconnected subscription', () => r.cloud.subscribed.filter(row => row.scope === `conversation:${r.cloud.room}`).length > before);
+  r.cloud.push(`actor:${r.self}`, 3, [{ type: 'membership.changed', entityId: r.cloud.room, data: { actorId: r.self, state: 'left' } }]);
+  await until('the departure', async () => failure(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority)) === 'NOT_FOUND');
+  await until('the saved thread index removed', () => !fs.existsSync(indexFile));
+});
