@@ -598,6 +598,47 @@ it("releases a cache hit invalidated just before its promise resumes", async () 
   expect(state.open).not.toHaveBeenCalled();
 });
 
+it.each([
+  { rateKiB: 4, remainingKiB: 257, fallback: true },
+  { rateKiB: 32, remainingKiB: 257, fallback: false },
+  { rateKiB: 4, remainingKiB: 256, fallback: false },
+])("checks sustained $rateKiB KiB/s with $remainingKiB KiB remaining after 15 seconds", async ({ rateKiB, remainingKiB, fallback }) => {
+  state.holdReceive = true;
+  const size = (15 * rateKiB + remainingKiB) * 1024;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "text/html" })
+    : normal(...args));
+  const controller = new AbortController();
+  const progress = vi.fn();
+  const settled = vi.fn();
+  const transfer = state.download("device", "url", controller.signal, undefined, undefined, progress);
+  void transfer.then(settled, settled);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const receive = state.commands.find(c => c.action === "receive");
+    const bytes = rateKiB * 1024;
+    const chunk = Buffer.alloc(bytes).toString("base64");
+    for (let second = 0; second < 15; second++) {
+      act(() => message({ type: "write", id: `write-${second}`, args: [receive.args[0], second * bytes, chunk] }));
+      expect(progress).toHaveBeenLastCalledWith((second + 1) * bytes, size);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    if (fallback) {
+      expect(settled).toHaveBeenCalledWith(null);
+      expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
+      expect(closes()).toHaveLength(1);
+    } else {
+      expect(settled).not.toHaveBeenCalled();
+      expect(closes()).toHaveLength(0);
+    }
+  } finally {
+    controller.abort();
+    await transfer.catch(() => {});
+  }
+});
+
 it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths after %s without interrupting progress, then detects a stall", async (initial) => {
   state.holdReceive = true;
   state.debug = initial === "debug-enabled";

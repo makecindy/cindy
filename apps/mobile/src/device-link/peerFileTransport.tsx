@@ -921,7 +921,7 @@ export function PeerFileTransport() {
         try { onProgress?.(resumeBase, totalSize); } catch { }
         let sampling = false;
         let ended = false;
-        const watch = createFileTransferWatchdog();
+        const watch = createFileTransferWatchdog(Date.now, { totalBytes: file.size });
         let slow = false;
         const sampler = setInterval(() => {
           if (ended || !current()) return;
