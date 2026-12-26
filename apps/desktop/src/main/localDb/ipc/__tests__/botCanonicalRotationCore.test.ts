@@ -1510,6 +1510,59 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 });
 
 describe('startBotCanonicalRotationMaintenance', () => {
+  it.each(['canonical', 'group', 'context'])('stops database reads when shutdown interrupts the %s draft check', async mode => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, {
+      botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: mode === 'group' ? Date.now() : 1000,
+      messageCount: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+    });
+    if (mode === 'group') {
+      sqlite.exec(`
+        UPDATE bot_session_links SET role = 'group', route_key = 'room';
+        ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
+        ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+      `);
+    }
+    if (mode === 'context') {
+      setCurrentDbClient(client, 'owner');
+      onTestFinished(() => clearCurrentDbClient(client));
+      rememberRotationContext(
+        { id: 'session', sdkSessionId: 'sdk-session', instanceId: 'i', getTurnGeneration: () => 1 },
+        { type: 'status', data: { status: 'Done', isRunning: false } },
+        42_000,
+      );
+    }
+    const select = vi.spyOn(client.drizzle, 'select');
+    const stats = vi.spyOn(client, 'queryOne');
+    const closeSession = vi.fn(async () => {});
+    let checks = 0;
+    const interruptAt = mode === 'context' ? 2 : 1;
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, assertCurrent() {},
+      async hasDraft() {
+        if (++checks === interruptAt) {
+          stop();
+          select.mockClear();
+          stats.mockClear();
+        }
+        return false;
+      },
+    }), { readSettings: async () => ({ ...defaultBotRotation, contextTokens: 40_000 }) });
+    onTestFinished(stop);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    if (mode === 'group') {
+      expect(checks).toBe(0);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+    }
+    expect(checks).toBe(interruptAt);
+    expect(select).not.toHaveBeenCalled();
+    expect(stats).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
   function createRestoreMaintenanceHarness(options: {
     count: number;
     historyDelayMs?: number;

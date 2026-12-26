@@ -363,7 +363,10 @@ export async function rotateOversizedBotGroupMainLanes(
     );
     if (!decision.shouldRotate) continue;
     const hard = isHardRotationReason(decision.reason);
-    if (!hard && ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (!hard && ports.hasDraft) {
+      if (await ports.hasDraft(row.sessionId)) continue;
+      ports.assertCurrent();
+    }
     if (!hard && await hasActiveBotDelegation(ports.client, row.sessionId)) continue;
     ports.assertCurrent();
 
