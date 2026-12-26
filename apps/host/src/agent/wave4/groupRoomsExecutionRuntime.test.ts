@@ -323,6 +323,54 @@ test('a lost post response remains unknown without sending a second reply', asyn
   assert.equal(f.writes[0].body.operationId, value.clientId);
 });
 
+test('retrying a thread reply with the same clientId survives room revision changes', async t => {
+  await t.test('pre-dispatch failure then revision change', async child => {
+    const f = await fixture(child);
+    const first = reply();
+    f.state.before = () => { throw Error('offline'); };
+    const failed = await f.run('maker:chat-server:reply', first, first.clientId) as { ok: boolean };
+    assert.equal(failed.ok, false);
+    assert.equal(f.writes.length, 0);
+    f.state.before = () => {};
+    f.state.revision++;
+    const retried = await f.run('maker:chat-server:reply', first) as { ok: boolean; messageId: string };
+    assert.equal(retried.ok, true);
+    assert.ok(retried.messageId);
+    assert.equal(f.writes.length, 1);
+  });
+
+  await t.test('pre-dispatch failure then revision and mentions change', async child => {
+    const f = await fixture(child);
+    const rich = reply();
+    f.state.before = () => { throw Error('offline'); };
+    const failed = await f.run('maker:chat-server:reply', rich) as { ok: boolean };
+    assert.equal(failed.ok, false);
+    assert.equal(f.writes.length, 0);
+    f.state.before = () => {};
+    f.state.revision++;
+    const richRetried = await f.run('maker:chat-server:reply', {
+      ...rich,
+      mentions: { all: false, botIds: ['one'] },
+    }) as { ok: boolean; messageId: string };
+    assert.equal(richRetried.ok, true);
+    assert.ok(richRetried.messageId);
+    assert.equal(f.writes.length, 1);
+  });
+
+  await t.test('lost post response then revision change', async child => {
+    const f = await fixture(child);
+    const lost = reply();
+    f.state.after = () => { f.hold(); f.state.held = false; throw Error('reply lost'); };
+    await assert.rejects(f.run('maker:chat-server:reply', lost, lost.clientId), { code: 'RESULT_UNKNOWN' });
+    assert.equal(f.writes.length, 1);
+    f.state.revision++;
+    await assert.rejects(f.run('maker:chat-server:reply', lost), { code: 'RESULT_UNKNOWN' });
+    await assert.rejects(f.run('maker:chat-server:reply', lost, lost.clientId), { code: 'RESULT_UNKNOWN' });
+    await assert.rejects(f.run('maker:chat-server:reply', { ...lost, text: 'Changed' }), /OPERATION_CONFLICT/);
+    assert.equal(f.writes.length, 1);
+  });
+});
+
 for (const reason of ['abort', 'release', 'owner', 'connection', 'grant', 'membership', 'entry', 'database', 'legacy'] as const)
   test('committed thread cursor cannot cross ' + reason, async t => {
     const f = await fixture(t, false, reason === 'legacy');
