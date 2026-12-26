@@ -355,7 +355,9 @@ describe('plugin engine account pool', () => {
       ],
     }];
     let prefs: { modelEfforts?: Record<string, string> } = {};
+    const statusCallsBeforeUpdate: number[] = [];
     const update = vi.fn(async (_key: string, patch: { modelEffort?: { id: string; effort: string | null } }) => {
+      statusCallsBeforeUpdate.push(vi.mocked(readPluginHarnessAccountStatus).mock.calls.length);
       if (patch.modelEffort?.effort) {
         prefs = { modelEfforts: { ...prefs.modelEfforts, [patch.modelEffort.id]: patch.modelEffort.effort } };
       }
@@ -403,6 +405,20 @@ describe('plugin engine account pool', () => {
         ...h.harnesses[0]!,
         models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' }],
       }];
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      statusCallsBeforeUpdate.length = 0;
+      const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+      vi.mocked(readPluginHarnessAccountStatus).mockImplementationOnce(() => deferred.promise);
+      await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
+        models: [{ id: 'fixed', efforts: ['low'], defaultEffort: 'low', declaredDefaultEffort: 'low' }],
+      });
+      expect(statusCallsBeforeUpdate).toEqual([0]);
+      deferred.resolve(h.status.get(A)!);
+      await Promise.resolve();
+      const clearLease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      clearLease!.observeModels([]);
+      clearLease!.release();
       vi.setSystemTime(Date.now() + 60_001);
       vi.mocked(readPluginHarnessAccountStatus).mockClear();
       await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
@@ -638,6 +654,365 @@ describe('plugin engine account pool', () => {
       expect(list()[0]!.disabledModels).toBeUndefined();
     } finally {
       await Promise.all(handles.map(handle => handle.close()));
+      dispose();
+    }
+  });
+
+  it('admits published models without waiting for a stalled account refresh but waits for extra models', async () => {
+    const { registerPluginEnginesIpc, refreshPluginEngineModelsForAdmission, listPluginEngineViewsForAdmission } =
+      await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { admitLocalPluginEngineSwitchTarget } = await import('../../maker-ipc/pluginEngineLocalAdmission.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'fixed', [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'fixed' }, { id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear().mockImplementationOnce(() => deferred.promise);
+      const opening = refreshPluginEngineModelsForAdmission(PROVIDER, 'fixed');
+      const fallback = refreshPluginEngineModelsForAdmission(PROVIDER);
+      const readsBeforeListing = vi.mocked(readPluginHarnessAccountStatus).mock.calls.length;
+      const fixed = admitLocalPluginEngineSwitchTarget({ providerId: PROVIDER, model: 'fixed', effort: 'low' });
+      const catalog = listPluginEngineViewsForAdmission();
+      const extra = admitLocalPluginEngineSwitchTarget({ providerId: PROVIDER, model: 'extra', effort: 'high' });
+      const nextTurn = new Promise<void>(resolve => setImmediate(resolve));
+      const beforeRefresh = await Promise.all([
+        Promise.race([fixed, nextTurn]), Promise.race([catalog, nextTurn]), Promise.race([extra, nextTurn]),
+      ]);
+      deferred.resolve(h.status.get(A)!);
+      await Promise.all([opening, fallback, fixed, catalog, extra]);
+      expect(opening).toBeUndefined();
+      expect(fallback).toBeUndefined();
+      expect(readsBeforeListing).toBe(0);
+      expect(beforeRefresh).toMatchObject([{ model: 'fixed', effort: 'low' }, [{ models: [{ id: 'fixed' }] }], undefined]);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+      await expect(extra).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+    } finally {
+      deferred.resolve(h.status.get(A)!);
+      vi.useRealTimers();
+      dispose();
+    }
+  });
+
+  it('validates expired dynamic task models by route while rejecting unavailable models', async () => {
+    vi.doMock('../../maker-host/createDesktopProviderService.js', () => ({}));
+    vi.doMock('../../maker-host/index.js', () => ({}));
+    vi.doMock('../../maker-host/model-visibility-mirror.js', () => ({}));
+    vi.doMock('../../maker-host/newMakerDefaultsCache.js', () => ({ subscribeNewMakerDefaults: () => () => {} }));
+    vi.doMock('../../model-groups/aiDiscovery.js', () => ({}));
+    vi.doMock('../../model-groups/store.js', () => ({}));
+    const { listPluginEngineViews, registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { resolveAvailableTaskModels, validateTaskModel } = await import('../../maker-ipc/appDefaultModelControl.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    const fixedRoute = { harness: 'acp' as const, providerId: PROVIDER, model: 'fixed', effort: 'low', fastMode: false as const };
+    const extraRoute = { harness: 'acp' as const, providerId: PROVIDER, model: 'extra', effort: 'high', fastMode: false as const };
+    const missingRoute = { harness: 'acp' as const, providerId: PROVIDER, model: 'missing', effort: 'high', fastMode: false as const };
+    const badEffortRoute = { harness: 'acp' as const, providerId: PROVIDER, model: 'fixed', effort: 'high', fastMode: false as const };
+    const refresh = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'fixed', [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'fixed', efforts: ['low'] }, { id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      expect(listPluginEngineViews()[0]!.models.map(model => model.id)).toEqual(['fixed', 'extra']);
+      expect(await validateTaskModel(extraRoute)).toBe(true);
+      expect(await validateTaskModel(missingRoute)).toBe(false);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear().mockImplementationOnce(() => refresh.promise);
+      const batch = resolveAvailableTaskModels([fixedRoute, extraRoute, missingRoute, badEffortRoute]);
+      const extraCheck = validateTaskModel(extraRoute);
+      const fixedCheck = validateTaskModel(fixedRoute);
+      const nextTurn = new Promise<void>(resolve => setImmediate(resolve));
+      const beforeRefresh = await Promise.all([
+        Promise.race([fixedCheck, nextTurn]),
+        Promise.race([extraCheck, nextTurn]),
+      ]);
+      refresh.resolve(h.status.get(A)!);
+      expect(beforeRefresh).toEqual([true, undefined]);
+      expect(await batch).toEqual([fixedRoute, extraRoute, null, null]);
+      expect(await extraCheck).toBe(true);
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(await validateTaskModel(extraRoute)).toBe(false);
+    } finally {
+      refresh.resolve(h.status.get(A)!);
+      vi.useRealTimers();
+      vi.doUnmock('../../maker-host/createDesktopProviderService.js');
+      vi.doUnmock('../../maker-host/index.js');
+      vi.doUnmock('../../maker-host/model-visibility-mirror.js');
+      vi.doUnmock('../../maker-host/newMakerDefaultsCache.js');
+      vi.doUnmock('../../model-groups/aiDiscovery.js');
+      vi.doUnmock('../../model-groups/store.js');
+      dispose();
+    }
+  });
+
+  it('includes per-account discovered models missing from the published plugin catalog', async () => {
+    const {
+      listPluginEngineViews,
+      pluginEngineDescriptors,
+      pluginEngineModelsOf,
+      registerPluginEnginesIpc,
+    } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+      ],
+    }];
+    h.status.set(A, {
+      state: 'signed-in', identity: { email: 'a@example.com' },
+      models: ['gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'],
+    });
+    h.status.set(B, {
+      state: 'signed-in', identity: { email: 'b@example.com' },
+      models: ['gemini-helium', 'gemini-4-hydrogen'],
+    });
+    let remote = false;
+    let list!: () => ReturnType<typeof import('../../maker-ipc/pluginEnginesIpc.js').listPluginEngineViews>;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = listener as never;
+      },
+      assertTrusted: () => {},
+      isDeviceLinkInvoke: () => remote,
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const ultra = await acquirePluginEngineAccount(PROVIDER, 'claude-sonnet-5-5', [], { routedAccountId: A });
+      ultra!.observeModels([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
+      ]);
+      ultra!.release();
+      const starter = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-hydrogen', [], { routedAccountId: B });
+      starter!.observeModels([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+      ]);
+      starter!.release();
+      expect(list()[0]!.models).toEqual([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
+      ]);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const expectedIds = ['gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'];
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        remote = true;
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(listPluginEngineViews()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(
+          pluginEngineModelsOf(h.harnesses[0]! as unknown as Parameters<typeof pluginEngineModelsOf>[0]).map((model) => model.id),
+        ).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(pluginEngineDescriptors()[0]!.models.map((model) => model.id)).toEqual([
+          'default',
+          ...expectedIds,
+        ]));
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it('refreshes account models in SET_PREFS only when disabling or setting effort on models needing dynamic metadata', async () => {
+    const { listPluginEngineViews, registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'published-no-efforts', name: 'Published No Efforts' },
+      ],
+    }];
+    h.status.set(A, {
+      state: 'signed-in', identity: { email: 'a@example.com' },
+      models: ['fixed', 'published-no-efforts', 'extra'],
+    });
+    let prefs: {
+      name?: string;
+      hidden?: true;
+      suspended?: true;
+      disabledModels?: string[];
+      modelEfforts?: Record<string, string>;
+    } = {};
+    const statusCallsBeforeUpdate: number[] = [];
+    const update = vi.fn(async (_key: string, patch: {
+      name?: string | null;
+      hidden?: boolean;
+      suspended?: boolean;
+      models?: { ids: string[]; disabled: boolean };
+      modelEffort?: { id: string; effort: string | null };
+    }) => {
+      statusCallsBeforeUpdate.push(vi.mocked(readPluginHarnessAccountStatus).mock.calls.length);
+      if (patch.name !== undefined) prefs = { ...prefs, name: patch.name ?? undefined };
+      if (patch.hidden !== undefined) prefs = { ...prefs, hidden: patch.hidden ? true : undefined };
+      if (patch.suspended !== undefined) prefs = { ...prefs, suspended: patch.suspended ? true : undefined };
+      if (patch.models) {
+        const disabled = new Set(prefs.disabledModels ?? []);
+        for (const id of patch.models.ids) {
+          if (patch.models.disabled) disabled.add(id);
+          else disabled.delete(id);
+        }
+        prefs = { ...prefs, disabledModels: disabled.size ? [...disabled] : undefined };
+      }
+      if (patch.modelEffort) {
+        const efforts = { ...(prefs.modelEfforts ?? {}) };
+        if (patch.modelEffort.effort) efforts[patch.modelEffort.id] = patch.modelEffort.effort;
+        else delete efforts[patch.modelEffort.id];
+        prefs = { ...prefs, modelEfforts: Object.keys(efforts).length ? efforts : undefined };
+      }
+    });
+    let set!: (patch: object) => Promise<unknown>;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => Promise.resolve(listener({} as never, { key: ENGINE, ...patch }));
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'extra', [], { routedAccountId: A });
+      lease!.observeModels([
+        { id: 'fixed', displayName: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'published-no-efforts', displayName: 'Published No Efforts', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'extra', displayName: 'Extra', efforts: ['high'], defaultEffort: 'high' },
+      ]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+        const nonBlockingPatches: object[] = [
+          { name: 'Renamed' },
+          { hidden: true },
+          { suspended: true },
+          { suspended: false },
+          { modelEffort: { id: 'extra', effort: null }, ownerStamp },
+          { models: { ids: ['extra'], disabled: false } },
+          { models: { ids: ['fixed'], disabled: true } },
+          { models: { ids: ['fixed'], disabled: false } },
+          { modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp },
+        ];
+        for (const patch of nonBlockingPatches) {
+          vi.setSystemTime(Date.now() + 60_001);
+          vi.mocked(readPluginHarnessAccountStatus).mockClear();
+          statusCallsBeforeUpdate.length = 0;
+          const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+          vi.mocked(readPluginHarnessAccountStatus).mockImplementationOnce(() => deferred.promise);
+          let settled = false;
+          const saving = set(patch).then(() => { settled = true; });
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(settled, JSON.stringify(patch)).toBe(true);
+          expect(statusCallsBeforeUpdate, JSON.stringify(patch)).toEqual([0]);
+          deferred.resolve(h.status.get(A)!);
+          await saving;
+          await vi.waitFor(() => expect(listPluginEngineViews()[0]!.models.map((model) => model.id)).toContain('extra'));
+        }
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['fixed'], disabled: true },
+          modelEffort: { id: 'extra', effort: 'high' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }],
+          models: [
+            { id: 'published-no-efforts', efforts: ['high'], defaultEffort: 'high' },
+            { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+          ],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['fixed'], disabled: true },
+          modelEffort: { id: 'published-no-efforts', effort: 'high' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }],
+          models: [
+            { id: 'published-no-efforts', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+            { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+          ],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['extra'], disabled: true },
+          modelEffort: { id: 'fixed', effort: 'low' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }, { id: 'extra' }],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
       dispose();
     }
   });

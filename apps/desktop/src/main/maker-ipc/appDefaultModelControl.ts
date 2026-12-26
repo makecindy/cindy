@@ -702,9 +702,18 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
   };
   let localPromise: Promise<Awaited<ReturnType<typeof readLocalSelection>>> | null = null;
   const readLocal = () => (localPromise ??= readLocalSelection());
-  const localEngines = routes.some(route => route.harness === 'acp' && !route.agentDeviceId)
-    ? await listPluginEngineViewsForAdmission() : [];
-  const remoteEngineCatalogs = new Map<string, Promise<typeof localEngines>>();
+  const localEngineCatalogs = new Map<string, Promise<ReturnType<typeof listPluginEngineViews>>>();
+  const readLocalEngines = (providerId: string | null, model: string) => {
+    const key = `${providerId ?? ''}\0${model}`;
+    let pending = localEngineCatalogs.get(key);
+    if (!pending) {
+      assertOwner();
+      pending = listPluginEngineViewsForAdmission(providerId, model);
+      localEngineCatalogs.set(key, pending);
+    }
+    return pending;
+  };
+  const remoteEngineCatalogs = new Map<string, Promise<ReturnType<typeof listPluginEngineViews>>>();
   const readEngines = (deviceId: string) => {
     let pending = remoteEngineCatalogs.get(deviceId);
     if (!pending) {
@@ -746,7 +755,9 @@ export async function resolveAvailableTaskModels(routes: readonly BotModelRoute[
         if (route.effort && (!isPluginEngineEffort(route.effort) || !choice.efforts.includes(route.effort))) return null;
         return route;
       }
-      const engines = route.agentDeviceId ? await readEngines(route.agentDeviceId) : localEngines;
+      const engines = route.agentDeviceId
+        ? await readEngines(route.agentDeviceId)
+        : await readLocalEngines(route.providerId, route.model);
       assertOwner();
       const engine = engines.find(item => item.providerId === route.providerId
         && item.availability.state !== 'unavailable' && !item.suspended);
