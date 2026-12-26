@@ -1,6 +1,13 @@
+import type { ProviderView } from '@cindy/model-providers';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/modelAccess';
 
 type Currency = ByokGroupQuotaSnapshot['currency'];
+
+export function isGroupQuotaProvider(provider: ProviderView): boolean {
+  return (provider.source === 'builtin' && provider.id === 'xd')
+    || (provider.source === 'organization' && !isSourceRouteProviderId(provider.id));
+}
 
 export function groupQuotaMeter({ limit, spend }: Pick<ByokQuotaGroup, 'limit' | 'spend'>) {
   const exhausted = limit <= 0 || spend >= limit;

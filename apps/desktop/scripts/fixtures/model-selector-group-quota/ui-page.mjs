@@ -14,6 +14,9 @@ export default {
   },
   cases: {
     default: { about: 'Only the exact limited model in the unlocked organization catalog shows a badge' },
+    enterprise: { about: 'Managed and plugin-only rows share the two periods without affecting a personal model with the same ID' },
+    'managed-only': { about: 'A managed model alone can request its group quota' },
+    'plugin-only': { about: 'A bound plugin model alone can request its group quota' },
     dual: { about: 'Daily exhaustion and remaining monthly balance for the same model' },
     locked: { about: 'An application-locked organization catalog shows its application banner without requesting quota' },
     states: { about: 'All four quota states including the usage link when exhausted' },
@@ -29,6 +32,38 @@ export default {
     const detail = page.locator('[data-byok-group-quota-details]');
     const locked = ui.case === 'locked';
     const states = ui.case === 'states';
+    if (['enterprise', 'plugin-only', 'managed-only'].includes(ui.case)) {
+      const mixed = ui.case === 'enterprise';
+      const names = mixed ? ['GPT-5.5', 'Sonnet'] : [ui.case === 'plugin-only' ? 'Sonnet' : 'GPT-5.5'];
+      for (const name of names) {
+        const row = list.getByRole('option', { name: new RegExp(name) });
+        const badge = row.locator('[data-byok-group-quota]');
+        await badge.filter({ hasText: /今日余.*15/ }).click();
+        await detail.getByText('今日已用 / 日上限').waitFor();
+        await detail.getByText('本月已用 / 总额').waitFor();
+        assert.equal(await detail.getByText(/重置时间/).count(), 2);
+        const title = row.getByText(name, { exact: true }).first();
+        assert.ok(await title.evaluate(el => el.clientWidth >= el.scrollWidth && el.clientWidth > 0), name);
+        if (mixed) {
+          for (const label of ['Cindy AI · GPT-5.5', 'Studio · Sonnet']) {
+            const model = detail.locator('li').filter({ hasText: label });
+            assert.equal(await model.count(), 1);
+            assert.ok(await model.locator('svg').count() > 0);
+          }
+          await list.getByRole('option', { name: /Personal GPT/ }).waitFor();
+          assert.equal(await list.getByRole('option', { name: /Personal GPT/ }).locator('[data-byok-group-quota]').count(), 0);
+          assert.equal(await badges.count(), 3);
+          await ui.capture(name === 'Sonnet' ? 'plugin-row' : 'managed-row');
+        } else {
+          await ui.capture(ui.case);
+        }
+        await page.keyboard.press('Escape');
+        await detail.waitFor({ state: 'hidden' });
+      }
+      assert.equal((await calls()).requests, 1);
+      assert.deepEqual((await calls()).choices, []);
+      return;
+    }
     await list.getByRole('option', { name: /GPT-6.3 Astra/ }).waitFor();
     await list.getByRole('option', { name: /GPT-5.5/ }).waitFor();
     if (locked) {
