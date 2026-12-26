@@ -1440,6 +1440,31 @@ describe('BotGroupChatView', () => {
     expect(mocks.createInvite).toHaveBeenCalledTimes(1);
   });
 
+  it('locks buddy invites and shows the join policy summary from the header invite menu', async () => {
+    const base = detail();
+    const group = detail({
+      serverBacked: true,
+      canInvite: true,
+      canInviteBots: false,
+      supportsJoinControl: true,
+      joinScope: 'org_only',
+      joinVerification: 'approval_required',
+      members: [
+        { ...base.members[0]!, actorId: 'self', actorKind: 'human', role: 'member', isSelf: true, isOwned: false, external: true },
+        base.members[1]!,
+      ],
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    fireEvent.keyDown(await screen.findByTestId('chat-group-invite'), { key: 'Enter' });
+    const botsItem = await screen.findByRole('menuitem', { name: /inviteBotsItem/ });
+    expect(botsItem.getAttribute('aria-disabled')).toBe('true');
+    expect(within(botsItem).getByText('bots.groupChat.server.settings.inviteBotsLockedExternal')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /inviteFriendsItem/ }));
+    await screen.findByRole('dialog');
+    expect(screen.getByText('bots.groupChat.server.policyOrgOnlySummary · bots.groupChat.server.policyApprovalSummary')).toBeTruthy();
+  });
+
   it('clears the selected route when an authoritative personal hide unmounts settings', async () => {
     renderView();
     await screen.findByRole('textbox');
