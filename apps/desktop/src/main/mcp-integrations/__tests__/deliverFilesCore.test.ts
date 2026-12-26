@@ -39,7 +39,30 @@ describe('deliverFiles', () => {
     }
   });
 
-  it('denies sensitive, empty, missing, special and oversized files without partial delivery', async () => {
+  it('keeps original files above 100 MiB and the peer transfer limit in desktop and phone history', async () => {
+    const files = [
+      { path: 'cover.txt', size: 1 },
+      { path: 'original.mp4', size: 210 * 1024 * 1024 },
+      { path: 'archive.zip', size: FILE_PEER_MAX_BYTES + 1 },
+    ];
+    for (const file of files) {
+      const target = path.join(workingDir, file.path);
+      await fs.writeFile(target, 'a');
+      await fs.truncate(target, file.size);
+    }
+    const result = await deliverFiles(files.map(({ path }) => ({ path })), context());
+    expect(result).toMatchObject({
+      ok: true,
+      xdt_delivered_files: files.map(file => deliveryReference(path.join(workingDir, file.path), file.size)),
+    });
+    const text = JSON.stringify({ ...result, extra: 'x'.repeat(16000) });
+    for (const content of [capToolResultTextForPersist(text), projectMobileToolResult(text)]) {
+      const refs = extractTurnFiles('mcp__cindy__deliver_files', String(content));
+      expect(refs.map(file => ({ path: file.name, size: file.size }))).toEqual(files);
+    }
+  });
+
+  it('denies sensitive, empty, missing and special files without partial delivery', async () => {
     for (const file of ['one', '.env', 'zero']) await fs.writeFile(path.join(workingDir, file), file === 'zero' ? '' : 'a');
     await fs.symlink('.env', path.join(workingDir, 'report.pdf'));
     for (const name of ['.', '.env', 'report.pdf', 'zero', 'missing', '//server/a', '']) {
@@ -47,8 +70,6 @@ describe('deliverFiles', () => {
     }
     expect((await deliverFiles([], context())).ok).toBe(false);
     expect((await deliverFiles(Array(21).fill({ path: 'one' }), context())).ok).toBe(false);
-    await fs.truncate(path.join(workingDir, 'one'), FILE_PEER_MAX_BYTES + 1);
-    expect((await deliverFiles([{ path: 'one' }], context())).ok).toBe(false);
     expect(authorize).not.toHaveBeenCalled();
   });
 
@@ -66,6 +87,18 @@ describe('deliverFiles', () => {
       return { allowed: true, isCurrent: () => current };
     } });
     expect(result.ok).toBe(false);
+  });
+
+  it('accepts large SSH references but rejects invalid file sizes', async () => {
+    const deliver = (size: number) => deliverFiles([{ path: 'archive.zip' }], {
+      ...context(), workingDir: '/remote', sessionId: 'session', remoteHostId: 'host-1',
+      statRemote: async () => ({ type: 'file', size }),
+    });
+    const size = 8 * 1024 ** 3;
+    expect(await deliver(size)).toMatchObject({ ok: true, xdt_delivered_files: [{ size }] });
+    for (const invalid of [0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(await deliver(invalid)).toMatchObject({ ok: false, errorCode: 'DELIVERY_FAILED' });
+    }
   });
 
   it('only consults the SSH task root, even if the same path exists locally', async () => {

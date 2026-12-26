@@ -34,7 +34,7 @@ import {
 import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
-import { createSleepTimeoutGate, isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
+import { isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../appSessionState.js';
 import { getClientEndpoint } from '../../clientEndpointsService.js';
 import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTaskRecovery.js';
@@ -138,7 +138,6 @@ function sharedProviderCredentialFallbackNotice(ownerName?: string): string {
 const sharedPollers = new WeakMap<DeviceAgentServiceDeps['remoteInvoke'], Map<string, RemoteAgentPoller>>();
 const remoteReadSleepGate = {
   now: remoteWakeNow,
-  shareRefusalNow: createSleepTimeoutGate('remote-agent-stream').now,
   hold: REMOTE_AGENT_WAKE_GATE.isHeld,
   subscribeAwake: REMOTE_AGENT_WAKE_GATE.subscribeAwake,
 };

@@ -439,6 +439,16 @@ describe('outbound invoke admission', () => {
   });
 
   it.each([
+    ['get', 'mail-messages', { ref: { collectionId: 'mail-messages' } }],
+    ['get', 'plugin-identities', { ref: { collectionId: 'plugin-identities' } }],
+    ['list', 'session-import', { collectionId: 'session-import' }],
+  ] as const)('projects registered resource %s to collection %s', (op, collection, input) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+    expect(diagnosticResourceCollection({ channel, args: [input] })).toBe(collection);
+  });
+
+  it.each([
     ['local-db:sessions:list', [{ collectionId: 'teammates' }], undefined],
     ['maker:remote-resources:list', [], 'other'],
     ['maker:remote-resources:list', [null], 'other'],
@@ -14469,6 +14479,330 @@ describe('link-open lost with a replaced connection', () => {
       expect(directClosed).toBe(false);
       expect(h.client.getPeerPath('desktop-bidir')).toBe('direct');
     } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+});
+
+describe('answered requests when the link reopens', () => {
+  type Call = { channel: string; label: string };
+  const isAck = (env: Envelope) => env.kind === 'push'
+    && (env.payload as PushPayload | undefined)?.channel === DEVICE_LINK_TRANSPORT_ACK_CHANNEL;
+
+  async function setup(extraTiming: ConstructorParameters<typeof DeviceLinkClient>[0]['timing'] = {}) {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const relay = new MemoryRelay();
+    const timing = { transportRetryIntervalMs: 2_000, requestTimeoutMs: 30_000, pingIntervalMs: 60_000, ...extraTiming };
+    const executed: string[] = [];
+    const slow = new Map<string, () => void>();
+    const makeHost = () => {
+      slow.forEach((_reply, label) => slow.set(label, () => {}));
+      const client = makeRelayClient(relay, 'host', timing);
+      client.onFrame(env => {
+        if (!env.src || !env.id) return;
+        if (env.kind === 'link-open') client.sendLinkAccept(env.src, env.id, { appVersion: '1', allowlistHash: 'hash' });
+        if (env.kind === 'invoke') {
+          const { src, id } = env;
+          const label = String((env.payload as InvokePayload).args[0]);
+          const firstRun = !executed.includes(label);
+          executed.push(label);
+          const reply = () => { client.sendInvokeResult(src, id, { ok: true, result: label }); };
+          if (firstRun && slow.has(label)) slow.set(label, reply);
+          else reply();
+        }
+      });
+      return client;
+    };
+    let host = makeHost();
+    const mac = makeRelayClient(relay, 'mac', timing);
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const advance = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await pump(); };
+    const open = async () => {
+      const opened = mac.openLink('host', { controllerName: 'Mac', protocolVersion: 1, appVersion: '1' });
+      await pump();
+      await opened;
+    };
+    host.start();
+    mac.start();
+    await advance(1);
+    await open();
+    return {
+      relay, mac, executed, slow, pump, advance, open,
+      loseReceipts: () => {
+        let losing = true;
+        for (let i = 0; i < 200; i++) relay.dropNext((src, env) => losing && src === 'host' && isAck(env));
+        return () => { losing = false; };
+      },
+      call: ({ channel, label }: Call, ...rest: unknown[]) => mac.invoke('host', { channel, args: [label, ...rest] }),
+      runs: (label: string) => executed.filter(entry => entry === label).length,
+      invokesTo: (from: number) => (relay.deliveredTo.get('host') ?? []).slice(from).filter(env => env.kind === 'invoke'),
+      delivered: () => relay.deliveredTo.get('host')?.length ?? 0,
+      host: () => host,
+      queue: () => (mac as unknown as { peerTransport: Map<string, {
+        pending: Map<number, unknown>; pendingBytes: number; rtt: object;
+      }> }).peerTransport.get('host')!,
+      received: () => [...(host as unknown as { peerTransport: Map<string, {
+        receive: Map<string, { bufferedBytes: number; lastDeliveredSeq: number }>;
+      }> }).peerTransport.get('mac')!.receive.values()].at(-1)!,
+      reconnect: async (peer: 'same process' | 'restarted') => {
+        if (peer === 'restarted') {
+          host.stop();
+          relay.disconnect('host');
+          host = makeHost();
+          host.start();
+        } else {
+          relay.disconnect('mac');
+        }
+        await advance(1_000);
+        expect([host.getStatus(), mac.getStatus()]).toEqual(['online', 'online']);
+      },
+      stop: () => {
+        host.stop();
+        mac.stop();
+        random.mockRestore();
+        vi.useRealTimers();
+      },
+    };
+  }
+
+  const write = (label: string): Call => ({ channel: 'maker:send', label });
+  const read = (label: string): Call => ({ channel: 'local-db:sessions:list', label });
+  const isSkip = (env: Envelope) => {
+    const parsed = parseTransportPayload(env.payload);
+    return !!parsed && !parsed.meta.segment && isTransportSkipPayload(JSON.parse(parsed.data));
+  };
+
+  it('does not run a write again after its result arrived but its transport receipt was lost', async () => {
+    const t = await setup();
+    try {
+      t.relay.dropNext((src, env) => src === 'host' && isAck(env));
+      const result = t.call(write('a'));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      await t.reconnect('restarted');
+      await t.open();
+      await t.advance(5_000);
+      expect(t.executed).toEqual(['a']);
+      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it.each([
+    ['same process', undefined], ['restarted', undefined], ['same process', 1], ['restarted', 1],
+  ] as const)('keeps unanswered neighbours in order around answered writes (%s, pass budget %s)', async (peer, transportRetryPassBudget) => {
+    const t = await setup(transportRetryPassBudget ? { transportRetryPassBudget } : {});
+    try {
+      t.slow.set('before', () => {}).set('after', () => {});
+      const keepReceipts = t.loseReceipts();
+      const outcomes = [write('first'), read('before'), write('middle'), read('after')].map(call => {
+        const state = { label: call.label, result: undefined as unknown };
+        void t.call(call).then(result => { state.result = result; }, error => { state.result = error; });
+        return state;
+      });
+      await t.pump();
+      expect(t.executed).toEqual(['first', 'before', 'middle', 'after']);
+      expect(outcomes.filter(({ result }) => result).map(({ label }) => label)).toEqual(['first', 'middle']);
+      const ids = t.invokesTo(0).map(env => env.id);
+      const from = t.delivered();
+      await t.reconnect(peer);
+      keepReceipts();
+      await t.open();
+      t.slow.forEach(reply => reply());
+      const next = t.call(write('next'));
+      await t.advance(12_000);
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(outcomes.map(({ label, result }) => [label, result])).toEqual(
+        ['first', 'before', 'middle', 'after'].map(label => [label, { ok: true, result: label }]));
+      const readRuns = peer === 'restarted' ? 2 : 1;
+      expect(['first', 'before', 'middle', 'after', 'next'].map(t.runs)).toEqual([1, readRuns, 1, readRuns, 1]);
+      expect(t.executed.slice(4)).toEqual(peer === 'restarted' ? ['before', 'after', 'next'] : ['next']);
+      const resent = new Map(t.invokesTo(from).map(env => [parseTransportPayload(env.payload)!.meta.seq, [env.id, isSkip(env)]]));
+      if (peer === 'restarted') {
+        expect([...resent].sort(([a], [b]) => a - b)).toEqual(
+          [[1, [ids[0], true]], [2, [ids[1], false]], [3, [ids[2], true]], [4, [ids[3], false]], [5, [expect.any(String), false]]]);
+      } else {
+        expect(resent.get(1)).toEqual([ids[0], true]);
+        expect(Math.max(...resent.keys())).toBe(5);
+      }
+      expect(t.invokesTo(from).every(env => {
+        const { seq, baseSeq } = parseTransportPayload(env.payload)!.meta;
+        return (baseSeq ?? 1) <= seq;
+      })).toBe(true);
+      expect(t.queue()).toMatchObject({ pendingBytes: 0, pending: new Map() });
+    } finally { t.stop(); }
+  });
+
+  it.each(['same process', 'restarted'] as const)('replaces every chunk of an answered large write with one small frame (%s)', async peer => {
+    const t = await setup();
+    try {
+      const keepReceipts = t.loseReceipts();
+      const result = t.call(write('large'), 'x'.repeat(600 * 1024));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'large' });
+      expect(t.invokesTo(0).length).toBeGreaterThan(1);
+      const from = t.delivered();
+      await t.reconnect(peer);
+      keepReceipts();
+      await t.open();
+      const next = t.call(write('next'));
+      await t.pump();
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(t.executed).toEqual(['large', 'next']);
+      expect(t.invokesTo(from).filter(isSkip)).toHaveLength(1);
+      expect(t.invokesTo(from)).toHaveLength(2);
+      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it.each(['before', 'after'] as const)('accepts a late receipt that arrives %s the link reopens', async moment => {
+    const t = await setup();
+    try {
+      let late: Envelope | undefined;
+      t.relay.dropNext((src, env) => {
+        if (src !== 'host' || !isAck(env)) return false;
+        late = env;
+        return true;
+      });
+      const result = t.call(write('a'));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      const keepReceipts = t.loseReceipts();
+      const deliverLate = async () => {
+        keepReceipts();
+        t.relay.route('host', undefined as never, late!);
+        await t.pump();
+      };
+      await t.reconnect('restarted');
+      if (moment === 'before') {
+        await deliverLate();
+        await t.open();
+      } else {
+        const from = t.delivered();
+        await t.open();
+        expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+        expect(t.queue().pending.size).toBe(1);
+        const timing = { ...t.queue().rtt };
+        await deliverLate();
+        expect(t.queue().pending.size).toBe(0);
+        expect(t.queue().rtt).toEqual(timing);
+      }
+      const next = t.call(write('next'));
+      await t.pump();
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(t.executed).toEqual(['a', 'next']);
+      expect(t.queue().pending.size).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it.each(['same process', 'restarted'] as const)('works with a peer that offers only the original reliable transport (%s)', async peer => {
+    const t = await setup();
+    try {
+      const route = t.relay.route.bind(t.relay);
+      t.relay.route = (src, ws, env) => route(src, ws, env.kind === 'link-open' || env.kind === 'link-accept'
+        ? { ...env, payload: { ...env.payload as LinkAcceptPayload, capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT] } } : env);
+      await t.open();
+      const keepReceipts = t.loseReceipts();
+      await expect(Promise.all([t.call(write('a')), t.pump()])).resolves.toMatchObject([{ ok: true, result: 'a' }, undefined]);
+      const from = t.delivered();
+      await t.reconnect(peer);
+      keepReceipts();
+      await t.open();
+      const next = t.call(write('next'));
+      await t.pump();
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(t.executed).toEqual(['a', 'next']);
+      expect(t.invokesTo(from).filter(isSkip)).toHaveLength(1);
+      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it('settles an answered write by ordinary retransmission without reopening the link', async () => {
+    const t = await setup();
+    try {
+      t.relay.dropNext((src, env) => src === 'host' && isAck(env));
+      const result = t.call(write('a'));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      const from = t.delivered();
+      await t.advance(5_000);
+      expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+      expect(t.executed).toEqual(['a']);
+      expect(t.mac.getReliableSendQueueDepth('host')).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it('does not run an answered write again when it moves from a closed direct path to the relay', async () => {
+    const t = await setup();
+    try {
+      const direct = connectDirect({ id: 'mac', client: t.mac }, { id: 'host', client: t.host() });
+      const { receive } = direct.handles.left!;
+      direct.handles.left!.receive = text => { if (!isAck(JSON.parse(text) as Envelope)) receive.call(direct.handles.left, text); };
+      const result = t.call(write('a'));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      expect(direct.frames.toRight.filter(env => env.kind === 'invoke').map(isSkip)).toEqual([false]);
+      expect(t.invokesTo(0)).toEqual([]);
+      await t.reconnect('restarted');
+      expect(direct.isOpen()).toBe(false);
+      await t.open();
+      await t.advance(5_000);
+      expect(t.invokesTo(0).map(isSkip)).toEqual([true]);
+      expect(t.executed).toEqual(['a']);
+      expect(t.queue().pending.size).toBe(0);
+    } finally { t.stop(); }
+  });
+
+  it.each([10, 200 * 1024])('keeps the receive buffer count exact when a placeholder replaces a request still being handled (%i bytes)', async size => {
+    const t = await setup();
+    try {
+      let release = () => {};
+      t.host().onFrame(env => env.kind === 'invoke' && !t.executed.includes('next')
+        ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+      const result = t.call(write('a'), 'x'.repeat(size));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      const from = t.delivered();
+      for (let i = 0; i < 60 && !t.invokesTo(from).length; i++) await t.advance(1_000);
+      expect(t.invokesTo(from).map(isSkip)).toEqual([true]);
+      release();
+      await t.pump();
+      const next = t.call(write('next'));
+      await t.pump();
+      await expect(next).resolves.toEqual({ ok: true, result: 'next' });
+      expect(t.executed).toEqual(['a', 'next']);
+      expect(t.received()).toMatchObject({ bufferedBytes: 0, lastDeliveredSeq: 2 });
+      expect(t.queue()).toMatchObject({ pendingBytes: 0 });
+    } finally { t.stop(); }
+  });
+
+  it('gives up on a peer that never confirms an answered write after the usual number of attempts', async () => {
+    const t = await setup({ transportMaxRetryAttempts: 3 });
+    try {
+      t.loseReceipts();
+      const result = t.call(write('a'));
+      await t.pump();
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      const statuses: string[] = [];
+      t.mac.onStatusChange(status => statuses.push(status));
+      for (let i = 0; i < 60 && !statuses.length; i++) await t.advance(1_000);
+      expect(statuses.length).toBeGreaterThan(0);
+      expect(t.invokesTo(0).map(isSkip)).toEqual([false, true, true]);
+      expect(t.executed).toEqual(['a']);
+    } finally { t.stop(); }
+  });
+
+  it('keeps resending an unanswered write unchanged on the same link', async () => {
+    const t = await setup();
+    try {
+      t.relay.dropNext((src, env) => src === 'mac' && env.kind === 'invoke');
+      const result = t.call(write('a'));
+      await t.pump();
+      expect(t.executed).toEqual([]);
+      const from = t.delivered();
+      await t.advance(5_000);
+      await expect(result).resolves.toEqual({ ok: true, result: 'a' });
+      expect(t.invokesTo(from).map(isSkip)).toEqual([false]);
+      expect(t.executed).toEqual(['a']);
+    } finally { t.stop(); }
   });
 });
 

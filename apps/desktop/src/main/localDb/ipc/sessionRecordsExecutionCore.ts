@@ -539,9 +539,9 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
         const terminal = patch.status === 'archived' || patch.status === 'deleted';
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
-            const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
+            const { status: _status, archivedAt: _archivedAt, snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...nonTerminalPatch } = setObj;
             if (!guardedTerminal) await writeSessionPatch(db, sessionId, nonTerminalPatch, undefined);
-            const { snoozedAt: _snoozedAt, snoozedUntil: _snoozedUntil, ...metadata } = nonTerminalPatch;
+            const metadata = nonTerminalPatch;
             beforeWrite();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sessionId, patch.status as 'archived' | 'deleted', {
               idleArchiveCutoff: options.idleArchiveCutoff,

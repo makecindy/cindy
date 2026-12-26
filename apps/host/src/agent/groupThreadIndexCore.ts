@@ -544,9 +544,13 @@ export function createHostThreadIndex(ports: {
     forget(self: string, room: string, durable: boolean) {
       const holder = active;
       if (holder && !live(holder)) retire();
-      if (!active || active.self !== self) { ports.forgetThreads(room); return; }
-      if (durable) forgetRoom(active, room);
-      else { ports.forgetThreads(room); forgetMemory(active, room); }
+      if (active && active.self === self) {
+        if (durable) forgetRoom(active, room);
+        else { ports.forgetThreads(room); forgetMemory(active, room); }
+        return;
+      }
+      if (!durable) { ports.forgetThreads(room); return; }
+      forgetRoom(holderFor(self), room);
     },
     discard(self: string, room: string) {
       forgetRoom(holderFor(self), room);

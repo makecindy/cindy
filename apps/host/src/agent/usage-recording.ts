@@ -51,6 +51,7 @@ import { applyScheduleRunCostMetaChange, recordScheduleRunCostDirect } from '../
 import { onUsagePricingChanged } from '../../../desktop/src/main/usage/pricingChanges.ts';
 import type { CodexProxyAuthInjection } from '../../../desktop/src/main/maker-host/codex-proxy-host.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { settleHostCodexAccountUsage } from './codexAccountUsageCore.ts';
 import { notifyHostScheduleChanged } from './schedule-changed.ts';
 import type { HostUsagePricing } from './usage-pricing.ts';
 
@@ -330,7 +331,10 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     bindQuotaRefreshers(next: HostUsageQuotaRefreshers): void { quotaRefreshers = next; },
 
     retryPending,
-    onProfileReleased(): void { if (retryDeferred) void retryPending(); },
+    onProfileReleased(): void {
+      if (retryDeferred) void retryPending();
+      void settleHostCodexAccountUsage();
+    },
 
     async drain(): Promise<void> {
       accepting = false;

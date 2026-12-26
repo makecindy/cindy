@@ -1010,6 +1010,36 @@ describe('skill files on take-over', () => {
     expect(full.hasMoreOlder).toBe(false);
   });
 
+  it('selects the hot window by message time when older backfilled history is at newer cloud sequences', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const recent = Array.from({ length: 200 }, (_, index) => {
+      const seq = index + 1;
+      return roomMessage(`recent-${seq}`, seq, 'human', `recent ${seq}`, now - (200 - seq) * 10 * 60_000);
+    });
+    const backfilled = Array.from({ length: 300 }, (_, index) => {
+      const seq = 201 + index;
+      return roomMessage(`old-${seq}`, seq, 'human', `old ${seq}`, now - (400 - index) * dayMs);
+    });
+    const room = [...backfilled, ...recent].sort((a, b) => Number(b.seq) - Number(a.seq));
+    const { api } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        const before = /before=(\d+)/.exec(route)?.[1];
+        return room.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal();
+    const { state } = memoryState();
+    const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    expect(result.inserted).toBe(300);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:recent-200')).toBe(true);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:recent-1')).toBe(true);
+    expect(local.rows.some(row => row.clientId === 'cloud-history:old-201')).toBe(false);
+    expect(state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse(backfilled[200]!.createdAt));
+  });
+
   it('imports only messages after sinceCreatedAt in incremental mode without resurrecting older pruned rows', async () => {
     const now = 1_800_000_000_000;
     const room = [

@@ -67,7 +67,7 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, CircleAlert: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
   RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
@@ -757,6 +757,40 @@ it('keeps cancellation available when a queued message has a stranded edit lock'
   expect(remove).toHaveBeenCalledExactlyOnceWith('a');
   expect(edit).not.toHaveBeenCalled();
   expect(steer).not.toHaveBeenCalled();
+});
+
+it('labels a workdir-blocked queue head as not sent instead of queued', () => {
+  const queued = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask',
+    workingDir: '/tmp', createOpts: { agentKind: 'codex', workingDir: '/tmp' },
+    chatMessage: {
+      clientId: 'a', role: 'user' as const, content: 'hello', isStreaming: false,
+      createdAt: '2026-07-30T00:00:00.000Z',
+    },
+  } as unknown as QueuedRemoteMessage;
+  const projection = {
+    ...EMPTY_INPUT_PROJECTION,
+    sessionId: 's-a',
+    pendingQueue: [queued],
+    error: 'WORKDIR_MISSING: working directory is missing for session s-a',
+    errorRetryText: 'hello',
+    recovery: { kind: 'queue-head', clientId: 'a', workdirFailureId: 'f1' },
+  };
+  const presentation = buildQueueRowPresentation({
+    item: queued, originalIndex: 0, queueLength: 1, projection,
+  });
+  const [pending] = buildPendingSendItems({
+    queue: [queued], settling: [], outbox: [], editingClientId: null,
+    hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+    presentationByClientId: new Map([['a', { actions: presentation.actions, hint: presentation.hint }]]),
+    projection,
+  });
+  expect(pending.workdirMissing).toBe(true);
+  show(pending);
+  const trigger = handlers.get('pendingSend.queueStatus.a');
+  expect(trigger?.accessibilityLabel).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).not.toContain('message.queue.queued');
 });
 
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
