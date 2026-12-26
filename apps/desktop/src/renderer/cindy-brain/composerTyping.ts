@@ -22,8 +22,8 @@ export function editorTyping(editor: Editor): ComposerTyping {
       const dom = editor.view.dom;
       const onTransaction = ({ transaction }: EditorEvents['transaction']) => {
         if (!transaction.docChanged || !editor.isFocused || editor.view.composing) return;
-        // setContent marks both emitting and silent resets with preventUpdate.
-        const replacesText = () => transaction.getMeta('preventUpdate') === undefined &&
+        const isContentReset = transaction.getMeta('preventUpdate') !== undefined;
+        const replacesText = () => !isContentReset &&
           transaction.steps.some(step =>
             (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) &&
             step.from < step.to && step.slice.content.firstChild?.textContent,
