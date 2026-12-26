@@ -65,6 +65,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
   private uncommittedAudioMs = 0;
   private stableResolvers: Array<(text: string | undefined) => void> = [];
   private recoveryPromise?: Promise<void>;
+  private replayPending = false;
   private stopRequested = false;
   private startResolve?: () => void;
   private startReject?: (error: Error) => void;
@@ -199,7 +200,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void {
     const pcm = Buffer.from(chunk);
     const durationMs = trace?.durationMs ?? estimatePcm16kDurationMs(chunk.byteLength);
-    if (!this.connected || !this.socket) {
+    if (!this.connected || !this.socket || this.replayPending) {
       if (this.socket || this.recoveryPromise) this.addUncommittedAudio(pcm, durationMs);
       return;
     }
@@ -294,15 +295,18 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     this.teardownSocketForReconnect();
     this.sendTail = Promise.resolve();
     this.recoveryPartialPrefix = partialPrefix;
-    await this.openSocket();
+    this.replayPending = true;
+    try {
+      await this.openSocket();
+    } finally {
+      this.replayPending = false;
+    }
     if (this.stopRequested) {
       this.teardownSocketForReconnect();
       return;
     }
 
-    for (const chunk of [...this.uncommittedAudio]) {
-      await this.enqueueAudioChunk(chunk.pcm, false);
-    }
+    await Promise.all(this.uncommittedAudio.map((chunk) => this.enqueueAudioChunk(chunk.pcm, false)));
 
     log.info('recover: ElevenLabs Scribe replay complete', {
       replayChunks: this.uncommittedAudio.length,
@@ -348,6 +352,10 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     const sendJob = this.sendTail.then(
       () =>
         new Promise<void>((resolve, reject) => {
+          if (socket.readyState !== WebSocket.OPEN) {
+            resolve();
+            return;
+          }
           socket.send(text, (error) => (error ? reject(error) : resolve()));
         }),
     );
