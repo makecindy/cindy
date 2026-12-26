@@ -394,6 +394,11 @@ it('retains input when an automatic cross-engine switch is rejected for unknown 
   h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
   await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
   expect(pending.get(sid)).toBeUndefined();
+  const failedSwitch = onPendingSwitchChanged.mock.calls.find(
+    ([id, projection]) => id === sid && projection?.preparation === 'failed',
+  )?.[1];
+  expect(failedSwitch).toMatchObject({ targetAgentKind: 'codex' });
+  expect(failedSwitch).not.toHaveProperty('withdrawalToken');
   expect(onPendingSwitchChanged.mock.lastCall?.[1]).toBeNull();
   expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
   expect(dispatched).not.toHaveBeenCalled();
