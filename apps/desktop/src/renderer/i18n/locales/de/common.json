@@ -616,6 +616,7 @@
       "modelUnavailable": "Modell nicht verfügbar"
     },
     "memberTokenLimit": {
+      "repairOwner": "Das gespeicherte Limit konnte nicht gelesen werden. Geben Sie ein neues Limit ein oder entfernen Sie das Häkchen, um das Limit aufzuheben. Speichern Sie anschließend die Änderung.",
       "menuItem": "Nutzungslimit",
       "title": "Nutzungslimit",
       "description": "Maximale Token-Nutzung für {{name}} in den letzten 30 Kalendertagen festlegen. Standardmäßig unbegrenzt. Zählt nur Eingabe- und Ausgabe-Tokens (ohne Cache), beeinflusst die eigene Nutzung nicht und gilt auch für weitergeteilte Aufrufe dieser Person.",
@@ -7059,7 +7060,9 @@
         "lowest": "Niedrigste"
       },
       "capThreads": "Toolchain-Parallelität begrenzen",
-      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben."
+      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
+      "delegationDepth": "Begrenzung der Delegationstiefe",
+      "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort."
     },
     "piPackages": {
       "title": "Pi-Erweiterungen",
@@ -11217,7 +11220,8 @@
             "composer_completion": "Eingabevervollständigung",
             "composer_attachment": "Anhangaktionen",
             "sidebar_section": "Seitenleistenbereich",
-            "window_titlebar": "Fenstertitelleiste"
+            "window_titlebar": "Fenstertitelleiste",
+            "message_selection": "Auswahl in einer KI-Antwort"
           },
           "kinds": {
             "button": "Schaltfläche",
@@ -14820,7 +14824,7 @@
   },
   "update": {
     "banner": {
-      "title": "Auf {{version}} aktualisiert",
+      "title": "Version {{version}} bereit",
       "subtitle": "Zum Anwenden neu starten",
       "nativeBuildTitle": "Apple-Silicon-Version bereit",
       "nativeBuildSubtitle": "Zum Wechseln neu starten – Aufgaben und Einstellungen bleiben erhalten",
@@ -18035,6 +18039,7 @@
           "previewTruncated": "…(gekürzt)",
           "choiceReceived": "Deine Auswahl ist angekommen.",
           "allowedSession": "✅ Erlaubt (für diese Aufgabe)",
+          "allowedAlways": "✅ Erlaubt (immer)",
           "allowedOnce": "✅ Erlaubt (nur dieses Mal)",
           "expired": "⌛ Diese Bestätigung ist abgelaufen",
           "denied": "❌ Abgelehnt",
@@ -20495,6 +20500,7 @@
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
       "piModelUnavailable": "Das ausgewählte Modell ist derzeit nicht im Pi-Modellkatalog enthalten. Wähle ein anderes Modell und versuche es erneut.",
+      "modelToolsUnsupported": "Dieses Modell unterstützt keine Tool-Aufrufe. Wechsle zu einem Modell, das Tool-Aufrufe unterstützt, und versuche es erneut.",
       "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
       "chooseAnotherModel": "Anderes Modell wählen",
       "imageOmitted": "Das Bild „{{name}}“ ist beschädigt und wurde übersprungen. Dein Text bleibt erhalten. Sende bei Bedarf ein anderes Bild.",
@@ -21546,6 +21552,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "Der Computer, auf dem das Modell läuft, kann diese Aufgabe nicht fortsetzen. Erstelle über die Aufgabenliste eine neue Aufgabe und kopiere die benötigten Inhalte dorthin. Die ursprüngliche Aufgabe und die Nachrichten in der Warteschlange bleiben erhalten.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Das 30-Tage-Nutzungslimit dieses Anbieters blockiert Remote-Anfragen. Prüfe die Nutzung unter „Remote & Freigabe“. Erhöhe oder deaktiviere das Limit und sende die Nachricht erneut.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Dieses Modell hat das vom Eigentümer festgelegte Limit für die Modellfreigabe erreicht. Wähle ein anderes verfügbares Modell, um fortzufahren.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Dieser geteilte Anbieter hat das von der teilenden Person festgelegte 30-Tage-Nutzungslimit erreicht. Wechsle zu einem anderen Anbieter oder bitte um Anpassung des Limits.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Dieser Computer gibt dir keinen Zugriff auf diesen Anbieter oder das gewählte Modell. Ist es dein eigener Computer, aktiviere dort beim Anbieter „Remote-Nutzung erlauben“. Wurde er mit dir geteilt, bitte den Eigentümer, den Zugriff unter „Remote & Freigabe“ anzupassen. Oder wähle ein anderes Modell.",
       "REMOTE_AGENT_FORK_FAILED": "Der Computer, auf dem der Agent läuft, konnte von hier aus keine neue Aufgabe starten. Versuch es erneut oder wähle eine andere Nachricht.",
       "REMOTE_AGENT_SHARE_PAUSED": "Der Eigentümer hat diese Freigabe für dich pausiert. Diese Modelle können erst wieder genutzt werden, wenn sie fortgesetzt wird. Wechsle zu einem anderen Modell, um fortzufahren.",

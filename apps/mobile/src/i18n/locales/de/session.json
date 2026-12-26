@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
     "claudeSessionLoginMismatch": "Claude Code kann diese Aufgabe mit der aktuellen Anmeldung nicht fortsetzen. Verwende das ursprüngliche Konto oder den ursprünglichen API-Schlüssel oder starte eine neue Aufgabe.",
     "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget. Kürze die Anfrage oder wähle ein Modell mit höherem Budget und versuche es erneut.",
+    "providerRateLimited": "Der Anbieter begrenzt die Anfragerate. Warte einen Moment und versuche es erneut.",
     "providerQuotaExhausted": "Nicht genügend Kontingent oder Guthaben im Modellanbieter-Konto. Bitte prüfe dein Konto.",
     "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",
     "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht"

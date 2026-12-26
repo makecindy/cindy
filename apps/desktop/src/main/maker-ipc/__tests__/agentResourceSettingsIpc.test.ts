@@ -18,6 +18,7 @@ const DEFAULTS: AgentResourceSettings = {
   maxConcurrentCommands: 0,
   processPriority: 'normal',
   capToolchainThreads: false,
+  maxDelegationDepth: 4,
 };
 
 function makeIpc(overrides?: {
@@ -97,6 +98,10 @@ describe('agent resource settings IPC business body', () => {
     [{ key: 'processPriority', value: 19 }, 'must be one of'],
     [{ key: 'capToolchainThreads', value: 1 }, 'must be a boolean'],
     [{ key: 'capToolchainThreads', value: 'yes' }, 'must be a boolean'],
+    [{ key: 'maxDelegationDepth', value: '5' }, 'must be an integer'],
+    [{ key: 'maxDelegationDepth', value: 3.5 }, 'must be an integer'],
+    [{ key: 'maxDelegationDepth', value: -1 }, 'must be >= 0'],
+    [{ key: 'maxDelegationDepth', value: 17 }, 'must be <= 16'],
   ])('hard-rejects invalid payload %j with INVALID_PARAMS', (body, messagePart) => {
     const { ipc, write } = makeIpc();
     expect(() => ipc.set(EVENT, body)).toThrow(`[INVALID_PARAMS]`);
@@ -109,6 +114,8 @@ describe('agent resource settings IPC business body', () => {
     ['maxConcurrentCommands', 64],
     ['processPriority', 'lowest'],
     ['capToolchainThreads', true],
+    ['maxDelegationDepth', 0],
+    ['maxDelegationDepth', 16],
   ] as const)('accepts boundary/valid value %s=%j', (key, value) => {
     const { ipc } = makeIpc();
     const next = ipc.set(EVENT, { key, value });

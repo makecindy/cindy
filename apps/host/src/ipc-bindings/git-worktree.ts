@@ -29,7 +29,10 @@ import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef 
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../../../desktop/src/main/workdirDiagnostics.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { MainProcessWorkdirProbeError } from '../../../desktop/src/main/workdir-probe-host/MainProcessWorkdirProbeClient.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
@@ -48,6 +51,67 @@ import {
   type HostWorktreeMeta,
   type OwnerStampLike,
 } from '../agent/worktree-read-scope.js';
+
+const log = createLogger('host-ipc-git-worktree');
+const SESSION_GIT_SCOPE_WARN_INTERVAL_MS = 30_000;
+const MAX_SESSION_GIT_SCOPE_WARN_KINDS = 16;
+const sessionGitScopeWarnings = new Map<string, { lastAt: number; suppressed: number }>();
+let sessionGitScopeWarnEpoch: number | undefined;
+
+function isAlreadyLoggedProbeError(error: unknown): boolean {
+  if (error instanceof MainProcessWorkdirProbeError) return true;
+  try {
+    const code = (error as { code?: unknown } | null)?.code;
+    return code === 'WORKDIR_PROBE_TIMEOUT' || code === 'WORKDIR_PROBE_UNAVAILABLE';
+  } catch {
+    return false;
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  try {
+    return (error as { name?: unknown } | null)?.name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function safeErrorName(error: unknown): string {
+  if (error instanceof SyntaxError) return 'SyntaxError';
+  if (error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)) return error.name;
+  return typeof error;
+}
+
+function logSessionGitScopeFailure(error: unknown, sessionId: string, worktreePath: string): void {
+  if (isAbortError(error) || isAlreadyLoggedProbeError(error)) return;
+  const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+  if (epoch !== sessionGitScopeWarnEpoch) {
+    sessionGitScopeWarnEpoch = epoch;
+    sessionGitScopeWarnings.clear();
+  }
+  const code = isIpcError(error) ? error.code : workdirDiagnosticErrorCode(error);
+  const errorName = safeErrorName(error);
+  const kind = `${code}:${errorName}`;
+  const now = Date.now();
+  const state = sessionGitScopeWarnings.get(kind);
+  if (state && now >= state.lastAt && now - state.lastAt < SESSION_GIT_SCOPE_WARN_INTERVAL_MS) {
+    state.suppressed += 1;
+    return;
+  }
+  sessionGitScopeWarnings.delete(kind);
+  sessionGitScopeWarnings.set(kind, { lastAt: now, suppressed: 0 });
+  if (sessionGitScopeWarnings.size > MAX_SESSION_GIT_SCOPE_WARN_KINDS) {
+    const oldest = sessionGitScopeWarnings.keys().next().value;
+    if (oldest !== undefined) sessionGitScopeWarnings.delete(oldest);
+  }
+  log.warn('session git scope resolution failed; degrading to owner scope', JSON.stringify({
+    stage: 'session-git-scope',
+    code,
+    errorName,
+    ...workdirDiagnosticContext(sessionId, worktreePath),
+    ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+  }));
+}
 
 export interface GitWorktreeLifecycleReads {
   getForSession(
@@ -382,6 +446,22 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
+  async function sessionGitScope(
+    sessionId: string,
+    scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
+    owner: OwnerStampLike,
+  ) {
+    const row = scope.sessions.get(sessionId);
+    if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+    try {
+      return await deps.getWorktree().browse.sessionGitScope(sessionId, { scope, owner });
+    } catch (error) {
+      scope.signal?.throwIfAborted();
+      logSessionGitScopeFailure(error, sessionId, row.worktreePath);
+      return scope;
+    }
+  }
+
   async function repoInsideScope(
     workdir: string,
     scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
@@ -648,9 +728,10 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const shared = budgetFor(ctx);
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       if (!scope.sessions.has(sessionId)) return null;
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return findLiveLinkedWorktreeLive(sessionId, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
@@ -676,13 +757,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       const row = scope.sessions.get(sessionId);
       if (!row) return { workdir: null, head: null, source: null };
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return resolveSessionGitDirLive({
         sessionId,
         fallbackWorktreePath: row.worktreePath,
         fallbackWorkingDir: row.workingDir,
       }, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
