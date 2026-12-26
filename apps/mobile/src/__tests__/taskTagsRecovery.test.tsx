@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, it, expect, onTestFinished, vi } from "vitest";
+import { within } from "@testing-library/dom";
+import userEvent from "@testing-library/user-event";
+
+const display = vi.hoisted(() => ({
+  os: "android",
+  screen: { width: 400, height: 800 },
+  adjust: new WeakMap<Element, (event: { nativeEvent: { actionName: string } }) => void>(),
+}));
 vi.mock("@/session/SessionProjectMoveSheet", () => ({
   sessionAllowsProjectMove: () => false,
   useSessionProjectMoveSheet: () => ({ open: vi.fn(), parentClosed: vi.fn(), sheet: null }),
@@ -24,9 +32,12 @@ const h = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
   ScrollView: ({ children }: any) => <div>{children}</div>,
-  Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) => (
+  Platform: { get OS() { return display.os; } },
+  Dimensions: { get: (kind: string) => kind === "screen" ? display.screen : { width: 400, height: 800 } },
+  Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState }: any) => (
     <button
       aria-label={accessibilityLabel}
+      aria-pressed={accessibilityState?.selected}
       disabled={disabled}
       onClick={onPress}
     >
@@ -63,7 +74,12 @@ vi.mock("@/platform/gestureHandler", () => {
   const builder: any = new Proxy({}, { get: () => () => builder });
   return {
     Gesture: { Pan: () => builder },
-    GestureDetector: ({ children }: any) => children,
+    GestureDetector: ({ children }: any) => (
+      <div role="slider" tabIndex={0} aria-label={children.props.accessibilityLabel}
+        ref={(node) => { if (node) display.adjust.set(node, children.props.onAccessibilityAction); }}>
+        {children}
+      </div>
+    ),
   };
 });
 vi.mock("lucide-react-native", () => ({
@@ -254,6 +270,57 @@ it.each(["other", "host", "account"])(
     );
   },
 );
+it.each([
+  ["android", 1024, 800, 1],
+  ["android", 600, 900, 1],
+  ["android", 844, 390, 2],
+  ["ios", 1024, 800, 2],
+] as const)("exposes the expected tag stops on %s %i×%i in a 400 dp window", async (os, width, height, stops) => {
+  display.os = os;
+  display.screen = { width, height };
+  onTestFinished(() => {
+    node.remove();
+    display.os = "android";
+    display.screen = { width: 400, height: 800 };
+  });
+  const second = { ...tag, id: "second", name: "Later" };
+  h.invoke.mockImplementation(async (_host, _channel, [request]) => ({
+    tags: request.action === "reorder" ? [second, tag] : [tag, second],
+    sessions: [{ sessionId: session.id, tags: request.action === "attach" ? [tag] : [] }],
+  }));
+  document.body.append(node);
+  await act(async () => root.render(<TaskTagsPanel session={session} expanded onExpandedChange={onExpandedChange} />));
+  const ui = within(node);
+  const toggles = ui.getAllByRole("button", { name: "Work" });
+  expect(toggles).toHaveLength(stops);
+  if (stops !== 1) return;
+
+  const user = userEvent.setup({ delay: null });
+  const handle = ui.getAllByRole("slider")[0]!;
+  const edit = ui.getAllByRole("button", { name: "taskTags.editLabel" })[0]!;
+  handle.focus();
+  await user.tab();
+  expect(document.activeElement).toBe(toggles[0]);
+  expect(toggles[0]!.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => user.keyboard("{Enter}"));
+  expect(h.invoke.mock.calls.at(-1)![2][0]).toEqual({ action: "attach", sessionIds: ["task"], tagIds: ["tag"] });
+  expect(toggles[0]!.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => user.keyboard(" "));
+  expect(h.invoke.mock.calls.at(-1)![2][0]).toEqual({ action: "detach", sessionIds: ["task"], tagIds: ["tag"] });
+  expect(toggles[0]!.getAttribute("aria-pressed")).toBe("false");
+  await user.tab();
+  expect(document.activeElement).toBe(edit);
+  await act(async () => display.adjust.get(handle)!({ nativeEvent: { actionName: "increment" } }));
+  expect(h.invoke.mock.calls.at(-1)![2][0]).toEqual({
+    action: "reorder", tagIds: ["second", "tag"], expectedOrder: ["tag", "second"],
+  });
+  expect(ui.getByRole("button", { name: "Later" }).compareDocumentPosition(toggles[0]!))
+    .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(h.invoke.mock.calls.map((call) => call[2][0].action)).toEqual(["get", "attach", "detach", "reorder"]);
+  await act(async () => edit.click());
+  expect(h.input.value).toBe("Work");
+});
+
 it.each([false, true])(
   "preserves drafts across catalog pushes (external recolor: %s)",
   async (recolored) => {
