@@ -7711,8 +7711,9 @@ export function ChatInput({
                   ? ({
                       effort: atomicEffort,
                       fastMode: atomicFast,
+                      ...(selectedProviderId === 'openai' ? { taskChoice: true as const } : {}),
                       ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
-                    } as { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean })
+                    } as { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true })
                   : undefined,
               );
               if (remoteSetModelResult?.superseded) {
@@ -8259,8 +8260,9 @@ export function ChatInput({
               ? ({
                   effort: remoteAtomicEffort,
                   fastMode: restoredFast,
+                  ...(newProviderId === 'openai' ? { taskChoice: true as const } : {}),
                   ...(targetThinking !== undefined ? { thinking: targetThinking } : {}),
-                } as { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean })
+                } as { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true })
               : undefined,
           );
           if (remoteSetModelResult?.superseded) {

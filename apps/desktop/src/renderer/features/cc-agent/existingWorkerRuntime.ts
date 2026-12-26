@@ -344,6 +344,7 @@ async function writeSelection(
     await check();
     const result = await api.setModel(sessionId, next.model, next.providerId, revision, {
       effort: next.effort, fastMode: next.agentKind === 'acp' ? false : next.fastMode,
+      ...(modelChanged && next.providerId === 'openai' ? { taskChoice: true as const } : {}),
     });
     requireFinalWindowConfirmation(result);
     if (result?.superseded) throw new Error('[CONFLICT]');
