@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
@@ -210,6 +210,12 @@ vi.mock('@/layout/LayoutRoot', async () => {
 
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
 import { MainLayout } from '../MainLayout';
+import {
+  consumeAutomaticSessionRouteRestore,
+  consumePendingProjectFocus,
+  getPendingProjectFocus,
+  markAutomaticSessionRouteRestore,
+} from '@/state/pendingProjectFocus';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
@@ -693,5 +699,79 @@ describe('MainLayout session notifications across settings routes', () => {
     await visit('/cc-agent/new');
     expect(show).toHaveBeenCalledTimes(2);
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
+  });
+});
+
+describe('MainLayout session locate on route restoration', () => {
+  function mountLayout(path: string) {
+    installElectronApi('darwin');
+    let navigateTo: ((url: string) => void) | null = null;
+    const NavigatorProbe = () => {
+      const navigate = useNavigate();
+      useEffect(() => {
+        navigateTo = navigate;
+      }, [navigate]);
+      return <div />;
+    };
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<MainLayout />}>
+            <Route path="*" element={<NavigatorProbe />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+    return {
+      visit: (url: string) => act(async () => {
+        expect(navigateTo).not.toBeNull();
+        navigateTo?.(url);
+      }),
+    };
+  }
+
+  afterEach(() => {
+    consumePendingProjectFocus();
+    consumeAutomaticSessionRouteRestore('__reset__');
+  });
+
+  it('does not locate when the renderer reloads directly on an ordinary task', () => {
+    mountLayout('/cc-agent/reloaded-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not locate when the cc-agent index restores the last task', async () => {
+    const { visit } = mountLayout('/cc-agent');
+    markAutomaticSessionRouteRestore('/cc-agent/restored-task');
+    await visit('/cc-agent/restored-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not locate when leaving the cc-agent index without an explicit entry', async () => {
+    const { visit } = mountLayout('/cc-agent');
+    await visit('/cc-agent/restored-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('still locates an explicit navigation to an ordinary session route', async () => {
+    const { visit } = mountLayout('/settings');
+    await visit('/cc-agent/opened-task');
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'opened-task' });
+  });
+
+  it('still locates an ordinary session opened from a notification', async () => {
+    mountLayout('/cc-agent/reloaded-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    window.electronAPI.localDb = {
+      sessions: { get: vi.fn(async () => null) },
+    } as unknown as Window['electronAPI']['localDb'];
+    const focusSession = vi.mocked(window.electronAPI.onNotificationFocusSession).mock.calls[0]?.[0];
+    expect(typeof focusSession).toBe('function');
+    await act(async () => {
+      focusSession?.('notified-task');
+    });
+    await waitFor(() => {
+      expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'notified-task' });
+    });
   });
 });

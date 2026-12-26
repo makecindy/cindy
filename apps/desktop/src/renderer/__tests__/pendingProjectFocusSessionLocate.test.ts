@@ -4,13 +4,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   cancelSupersededSessionLocate,
+  consumeAutomaticSessionRouteRestore,
   consumePendingProjectFocus,
   createSessionNavigationSuppression,
   getPendingProjectFocus,
   locateDirectSessionRoute,
+  markAutomaticSessionRouteRestore,
   ordinarySessionTargetFromRoute,
   pendingFocusMatchesSession,
   requestProjectFocus,
+  shouldLocateDirectSessionRoute,
   usePendingProjectFocus,
 } from '@/state/pendingProjectFocus';
 
@@ -179,5 +182,100 @@ describe('session navigation suppression markers', () => {
     suppression.markTarget('/cc-agent/start', '/cc-agent/one');
     expect(suppression.consumeCommit('/settings')).toBe(false);
     expect(suppression.consumeCommit('/cc-agent/one')).toBe(false);
+  });
+});
+
+describe('automatic session route restoration suppression', () => {
+  afterEach(() => {
+    consumeAutomaticSessionRouteRestore('__reset__');
+  });
+
+  it('does not locate the initial route committed on renderer reload', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: null,
+      committedPath: '/cc-agent/session-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: null,
+      committedPath: '/cc-agent/session-1?device=device-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: null,
+      committedPath: '/cc-agent/orca/session-1',
+    })).toBe(false);
+  });
+
+  it('does not locate routes restored from the cc-agent index or marked as automatic restores', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent',
+      committedPath: '/cc-agent/session-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent',
+      committedPath: '/cc-agent/session-1?device=device-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent',
+      committedPath: '/cc-agent/lead-1?worker=worker-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/settings',
+      committedPath: '/cc-agent/session-1',
+      restored: true,
+    })).toBe(false);
+  });
+
+  it('still locates explicit session-route navigation', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/settings',
+      committedPath: '/cc-agent/session-1',
+    })).toBe(true);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-0',
+      committedPath: '/cc-agent/session-1',
+    })).toBe(true);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/new',
+      committedPath: '/cc-agent/session-1?device=device-1',
+    })).toBe(true);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-1?device=device-1',
+    })).toBe(true);
+  });
+
+  it('does not re-locate the same session when the route canonicalizes', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/session-1',
+      committedPath: '/cc-agent/session-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/orca/lead-1?worker=worker-1',
+      committedPath: '/cc-agent/lead-1?worker=worker-1',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/cc-agent/orca/lead-1',
+      committedPath: '/cc-agent/lead-1',
+    })).toBe(false);
+  });
+
+  it('consumes an automatic restore marker only for the matching commit', () => {
+    markAutomaticSessionRouteRestore('/cc-agent/session-1');
+    expect(consumeAutomaticSessionRouteRestore('/cc-agent/session-2')).toBe(false);
+    expect(consumeAutomaticSessionRouteRestore('/cc-agent/session-1')).toBe(false);
+    markAutomaticSessionRouteRestore('/cc-agent/session-1');
+    expect(consumeAutomaticSessionRouteRestore('/cc-agent/session-1')).toBe(true);
+    expect(consumeAutomaticSessionRouteRestore('/cc-agent/session-1')).toBe(false);
+  });
+
+  it('ignores non-session routes when deciding to locate', () => {
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/settings',
+      committedPath: '/cc-agent/new',
+    })).toBe(false);
+    expect(shouldLocateDirectSessionRoute({
+      previousCommittedPath: '/settings',
+      committedPath: '/cc-agent/scheduled',
+    })).toBe(false);
   });
 });

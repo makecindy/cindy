@@ -57,7 +57,16 @@ describe('Projects sidebar section', () => {
     );
     expect(mainLayoutSource).toContain('cancelSupersededSessionLocate(committedPath)');
     expect(mainLayoutSource).toContain('locateDirectSessionRoute(committedPath)');
+    expect(mainLayoutSource).toContain('shouldLocateDirectSessionRoute({ previousCommittedPath, committedPath, restored })');
     expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
+  });
+
+  it('marks cc-agent index redirects as automatic route restores', () => {
+    const indexRedirectSource = readFileSync(
+      resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentIndexRedirect.tsx'),
+      'utf8',
+    );
+    expect(indexRedirectSource).toContain('markAutomaticSessionRouteRestore(route)');
   });
 
   it('keeps the group fold state machine (section collapse itself is gone)', () => {

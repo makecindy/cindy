@@ -113,6 +113,40 @@ export function locateDirectSessionRoute(committedPath: string): void {
     : { sessionId: target.sessionId, deviceId: target.deviceId });
 }
 
+let automaticRestoredRoute: string | null = null;
+
+export function markAutomaticSessionRouteRestore(targetPath: string): void {
+  automaticRestoredRoute = targetPath;
+}
+
+export function consumeAutomaticSessionRouteRestore(committedPath: string): boolean {
+  const restored = automaticRestoredRoute === committedPath;
+  automaticRestoredRoute = null;
+  return restored;
+}
+
+function isCCAgentIndexPath(committedPath: string): boolean {
+  const url = new URL(committedPath, 'https://cindy.invalid');
+  return url.pathname === '/cc-agent' || url.pathname === '/cc-agent/';
+}
+
+export function shouldLocateDirectSessionRoute(args: {
+  previousCommittedPath: string | null;
+  committedPath: string;
+  restored?: boolean;
+}): boolean {
+  if (args.restored) return false;
+  if (args.previousCommittedPath === null) return false;
+  if (isCCAgentIndexPath(args.previousCommittedPath)) return false;
+  const target = ordinarySessionTargetFromRoute(args.committedPath);
+  if (!target) return false;
+  const previousTarget = ordinarySessionTargetFromRoute(args.previousCommittedPath);
+  if (previousTarget
+    && previousTarget.sessionId === target.sessionId
+    && (previousTarget.deviceId ?? undefined) === (target.deviceId ?? undefined)) return false;
+  return true;
+}
+
 export interface SessionNavigationSuppression {
   markTarget: (currentPath: string, targetPath: string) => void;
   consumeCommit: (committedPath: string) => boolean;
