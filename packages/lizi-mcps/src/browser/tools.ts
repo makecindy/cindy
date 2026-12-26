@@ -411,7 +411,6 @@ function limitAfterSnapshot(result: BrowserControlResult, maxChars?: number, lim
     const newline = prefix.lastIndexOf('\n');
     snapshot = newline >= 0 ? prefix.slice(0, newline) : prefix;
   }
-  // AI 树每行一个节点。扩展快照混排标题、正文和交互元素，由扩展按元素计数。
   if (limit !== undefined && data.backend !== 'user-browser') {
     let end = -1;
     for (let line = 0; line < limit; line++) {
