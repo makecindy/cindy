@@ -21,11 +21,11 @@ import { randomBytes } from 'node:crypto';
 import { createPreparedLinuxCredentialStore } from '../../credentials/store.mjs';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
+import { hostOutbound } from '../../outbound.mjs';
 import { createHostProviderConfig } from '../provider-config.js';
 import { wireWave4ModelProviders } from '../../assembly/wiring/wave4-model-providers.js';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { createProviderFetchSources } from './providerFetchSources.js';
-import { hostOutbound } from '../../outbound.mjs';
 import { providerCustomFamily } from '../../assembly/provider-custom.js';
 import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
 import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
@@ -567,4 +567,271 @@ test('modelsFetch and testConnection refresh keep providerConfig.oauth cache in 
 
   assert.equal(await config.oauth.readGenericOAuthAccessToken('fixture', oauthDescriptor), 'renewed-2');
   assert.deepEqual(tokenAttempts, ['refresh-1', 'refresh-2']);
+});
+
+async function oauthSyncHarness(t: TestContext, options: {
+  onToken(req: IncomingMessage, res: ServerResponse, sent: string, count: number): void;
+}) {
+  const realNow = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: realNow });
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'provider-oauth-concurrent-')));
+  configureUserDataDir(root);
+  const occupancy = await acquireHostAdmission(root, { async verifyRetirement() {}, async fenceDatabases() {} }, true);
+  const lease = Object.assign(occupancy.admission!, { assertDeliveryCurrent: () => occupancy.admission!.assertCurrent() });
+  const db = new Database(join(root, 'providers.db'));
+  db.exec("CREATE TABLE custom_providers (id TEXT PRIMARY KEY, name TEXT); INSERT INTO custom_providers VALUES ('fixture','original')");
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  setCurrentDbClient(client, 'owner');
+  const prevOwner = getActiveDataOwnerPushStamp();
+  configureHostOwner({ userDataDir: root, ownerId: 'owner' });
+  const owner = getActiveDataOwnerPushStamp();
+  const credentials = await createPreparedLinuxCredentialStore({ userDataDir: root, keyPromise: Promise.resolve(randomBytes(16)) });
+  const hold = { held: false, generation: 0 };
+  const config = createHostProviderConfig({
+    profileDir: root, ownerId: 'owner', credentials,
+    openExternal: async () => assert.fail('unexpected openExternal'),
+    isProfileHeld: () => hold.held, profileHoldGeneration: () => hold.generation,
+  });
+
+  const tokenAttempts: string[] = [];
+  let tokenCount = 0;
+  const server = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/token') {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const sent = new URLSearchParams(Buffer.concat(chunks).toString('utf8')).get('refresh_token') ?? '';
+        tokenAttempts.push(sent);
+        tokenCount += 1;
+        options.onToken(req, res, sent, tokenCount);
+      });
+      return;
+    }
+    if (req.url?.endsWith('/models')) {
+      res.end(JSON.stringify({ object: 'list', data: [{ id: 'model' }] }));
+      return;
+    }
+    res.end(JSON.stringify({ id: 'resp_1', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }], status: 'completed' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const url = 'http://127.0.0.1:' + address.port;
+  const oauthDescriptor = { authorizeUrl: url + '/authorize', tokenUrl: url + '/token', clientId: 'test', scopes: 'models' };
+  setCustomProviders([buildUserProvider({
+    id: 'fixture', name: 'Fixture', auth: { method: 'oauth', oauth: oauthDescriptor },
+    runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } },
+  })]);
+
+  const doc = new AbortController();
+  t.after(async () => {
+    doc.abort();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await config.close();
+    setCustomProviders([]);
+    clearCurrentDbClient(client);
+    db.close();
+    occupancy.release();
+    if (prevOwner.dataOwnerId) configureHostOwner({ userDataDir: root, ownerId: prevOwner.dataOwnerId });
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const authority = {
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+    profileHoldGeneration: () => hold.generation,
+    assertWritable: () => { if (hold.held) throw Error('profile held'); lease.assertCurrent(); },
+  };
+  const wired = wireWave4ModelProviders({
+    account: { authenticated: true, realm: 'global' },
+    admission: lease,
+    captureWave4: () => null,
+    eventHub: { publish() {} },
+    sessionControlAdmission: { current: () => lease },
+    taskWriteAdmission: authority,
+    hostWriteRefusal: () => null,
+    providerConfig: config,
+    hostLog: { warn() {} },
+    hostProviderSettings: { broadcastProviderChanged() {} },
+  } as unknown as Parameters<typeof wireWave4ModelProviders>[0]);
+
+  const fetchEntry = findHostIpcEntry('maker:provider:models-fetch')!;
+  const route = createHostIpcRoute({
+    instanceId: 'fixture-host', entries: [fetchEntry], readOwnerStamp: getActiveDataOwnerPushStamp,
+    assertWritable: () => lease.assertCurrent(),
+    bindings: {
+      [fetchEntry.channel]: ([input], req) => wired.providerDocument(req).diagnostics.modelsFetch(req, input as Parameters<ReturnType<typeof wired.providerDocument>['diagnostics']['modelsFetch']>[1]),
+    },
+  });
+  const stream = { id: 'fixture-stream', signal: doc.signal, registerDocument: () => ({ retire() {}, bindAuthenticatedRequest: () => true }) };
+  const call = (channel: string, body: object) => route.handle({
+    channel, caller: 'local-api:fixture-host', trustedNativeClient: true, documentStream: stream,
+    assertCallerAuthorized: () => doc.signal.throwIfAborted(),
+    headers: {
+      'x-cindy-host-instance': 'fixture-host', 'x-cindy-ipc-document': 'provider-settings',
+      'x-cindy-model-connection': stream.id,
+      'x-cindy-ipc-contract': channel === DOCUMENT_LIFETIME_CONTROL ? '' : hostIpcFingerprint(findHostIpcEntry(channel)!),
+    },
+    body: { ...body, owner },
+  });
+  const opened = await call(DOCUMENT_LIFETIME_CONTROL, { operation: 'open', born: Date.now() });
+  assert.equal(opened.status, 200);
+  const ticket = opened.body.result;
+  const modelsFetch = () => call(fetchEntry.channel, {
+    args: [{ baseUrl: url, agent: 'codex', savedProviderId: 'fixture', authMethod: 'oauth' }],
+    documentTicket: ticket,
+  });
+
+  const now = Date.now();
+  config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'initial', refresh_token: 'refresh-1', expires_at: now + 60_000,
+  }));
+  return { config, oauthDescriptor, hold, tokenAttempts, modelsFetch };
+}
+
+test('concurrent modelsFetch renewal does not fail an in-flight read when refresh tokens do not rotate', async t => {
+  const firstTokenArrived = Promise.withResolvers<void>();
+  const releaseFirstToken = Promise.withResolvers<void>();
+  let firstRes: ServerResponse | undefined;
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) {
+        firstRes = res;
+        firstTokenArrived.resolve();
+        void releaseFirstToken.promise.then(() => {
+          res.end(JSON.stringify({ access_token: 'renewed-from-chat', refresh_token: 'refresh-1', expires_in: 180 }));
+        });
+        return;
+      }
+      res.end(JSON.stringify({ access_token: 'renewed-from-models', refresh_token: 'refresh-1', expires_in: 180 }));
+    },
+  });
+
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await firstTokenArrived.promise;
+  assert.ok(firstRes);
+
+  const fetched = await h.modelsFetch();
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+
+  releaseFirstToken.resolve();
+  assert.equal(await chatRead, 'renewed-from-models');
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed-from-models');
+  assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+});
+
+test('concurrent modelsFetch renewal does not fail an in-flight read when rotating refresh token returns invalid_grant', async t => {
+  const chatTokenArrived = Promise.withResolvers<void>();
+  const releaseChatToken = Promise.withResolvers<void>();
+  let validRefresh = 'refresh-1';
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, sent, count) {
+      if (count === 1) {
+        chatTokenArrived.resolve();
+        void releaseChatToken.promise.then(() => {
+          if (sent !== validRefresh) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: 'invalid_grant' }));
+            return;
+          }
+          res.end(JSON.stringify({ access_token: 'renewed-chat', refresh_token: 'refresh-chat', expires_in: 180 }));
+        });
+        return;
+      }
+      if (sent !== validRefresh) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'invalid_grant' }));
+        return;
+      }
+      validRefresh = 'refresh-2';
+      res.end(JSON.stringify({ access_token: 'renewed-1', refresh_token: 'refresh-2', expires_in: 180 }));
+    },
+  });
+
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await chatTokenArrived.promise;
+
+  const fetched = await h.modelsFetch();
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+
+  releaseChatToken.resolve();
+  assert.equal(await chatRead, 'renewed-1');
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed-1');
+  assert.deepEqual(h.tokenAttempts, ['refresh-1', 'refresh-1']);
+});
+
+test('modelsFetch renewing a replacement account after a hold still advances login generation', async t => {
+  const chatTokenArrived = Promise.withResolvers<void>();
+  const releaseChatToken = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, sent) {
+      if (sent === 'refresh-1') {
+        chatTokenArrived.resolve();
+        void releaseChatToken.promise.then(() => {
+          res.end(JSON.stringify({ access_token: 'renewed-a', refresh_token: 'refresh-1', expires_in: 180 }));
+        });
+        return;
+      }
+      assert.equal(sent, 'refresh-b');
+      res.end(JSON.stringify({ access_token: 'renewed-b', refresh_token: 'refresh-b', expires_in: 180 }));
+    },
+  });
+
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await chatTokenArrived.promise;
+
+  h.hold.held = true;
+  h.hold.generation += 1;
+  h.config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 60_000,
+  }));
+  h.hold.held = false;
+
+  const fetched = await h.modelsFetch();
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+
+  releaseChatToken.resolve();
+  await assert.rejects(chatRead, /provider_oauth_login_changed/);
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'renewed-b');
+});
+
+test('modelsFetch renewal followed by a desktop account switch during a hold still rejects the stale chat read', async t => {
+  const chatTokenArrived = Promise.withResolvers<void>();
+  const releaseChatToken = Promise.withResolvers<void>();
+  const h = await oauthSyncHarness(t, {
+    onToken(_req, res, _sent, count) {
+      if (count === 1) {
+        chatTokenArrived.resolve();
+        void releaseChatToken.promise.then(() => {
+          res.end(JSON.stringify({ access_token: 'renewed-a-chat', refresh_token: 'refresh-1', expires_in: 180 }));
+        });
+        return;
+      }
+      res.end(JSON.stringify({ access_token: 'renewed-a-models', refresh_token: 'refresh-1', expires_in: 180 }));
+    },
+  });
+
+  const chatRead = h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor);
+  await chatTokenArrived.promise;
+
+  const fetched = await h.modelsFetch();
+  assert.equal(fetched.status, 200);
+  assert.equal((fetched.body.result as { ok: boolean }).ok, true);
+
+  h.hold.held = true;
+  h.hold.generation += 1;
+  h.config.recipeSecretIo.write('fixture', JSON.stringify({
+    access_token: 'account-b', refresh_token: 'refresh-b', expires_at: Date.now() + 300_000,
+  }));
+  h.hold.held = false;
+
+  releaseChatToken.resolve();
+  await assert.rejects(chatRead, /provider_oauth_login_changed/);
+  assert.equal(await h.config.oauth.readGenericOAuthAccessToken('fixture', h.oauthDescriptor), 'account-b');
 });

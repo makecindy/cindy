@@ -26,7 +26,7 @@ interface Ports {
   readKey(id: string, agent: AgentKind): string | null;
   readHeaders(id: string, agent: AgentKind): Record<string, string> | null;
   oauthStorage: GenericOAuthStorage;
-  onOAuthWrite?(providerId: string): void;
+  onOAuthWrite?(providerId: string, value: string, previous: string | null): void;
   outbound?: typeof hostOutbound.outboundFetch;
 }
 
@@ -119,9 +119,10 @@ export function createProviderFetchSources(ports: Ports) {
     oauth.configureGenericOAuth({ storage: { read, readStrict: read, write(key, value) {
       admit();
       if (!originals.has(key) || ports.oauthStorage.readStrict(key) !== originals.get(key)) refused();
+      const previous = originals.get(key) ?? null;
       if (!ports.oauthStorage.write(key, value)) refused();
       originals.set(key, value);
-      ports.onOAuthWrite?.(key);
+      ports.onOAuthWrite?.(key, value, previous);
       return true;
     }, remove: refused } });
     const models = createProviderModelFetch({ ...oauth, outboundFetch: outbound }, discoverOpenRouterImages);

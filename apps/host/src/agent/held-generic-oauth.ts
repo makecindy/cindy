@@ -10,7 +10,9 @@ export function createHeldGenericOAuth(ports: {
   holdGeneration(): number;
   outboundFetch: typeof fetch;
   openExternal(url: string): Promise<void>;
-}): GenericOAuth {
+}): GenericOAuth & {
+  syncRefreshedGenericOAuthToken(providerId: string, value: string, previous: string | null): void;
+} {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGenericOAuthMemoryCache(id) });
   const service = createGenericOAuthService({
     fetchImpl: holdCredentialFetch(ports.outboundFetch, () => ports.isProfileHeld(), 'this provider sign-in is not renewed'),
@@ -52,6 +54,18 @@ export function createHeldGenericOAuth(ports: {
         ...window ? { window: { ...window, check() { assertCurrent(); window.check(); } } } : {} });
     },
     removeGenericOAuthCredentialsReversibly: settled(service.removeGenericOAuthCredentialsReversibly),
+    syncGenericOAuthMemoryCache(providerId) {
+      cache.drop(providerId);
+      service.resetGenericOAuthMemoryCache(providerId);
+      return false;
+    },
+    syncRefreshedGenericOAuthToken(providerId, value, previous) {
+      if (cache.syncWritten(providerId, previous, value) !== 'matched') return;
+      if (!service.syncGenericOAuthMemoryCache(providerId, value)) {
+        cache.drop(providerId);
+        service.resetGenericOAuthMemoryCache(providerId);
+      }
+    },
     resetGenericOAuthMemoryCache(providerId) {
       if (providerId) cache.drop(providerId);
       else cache.clear();

@@ -240,6 +240,13 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
+function syncGenericOAuthMemoryCache(providerId: string, raw: string): boolean {
+  const blob = parseBlob(raw);
+  if (!blob) return false;
+  blobCache.set(providerId, blob);
+  return true;
+}
+
 function resetGenericOAuthMemoryCache(providerId?: string): void {
   if (providerId !== undefined) {
     blobCache.delete(providerId);
@@ -903,5 +910,5 @@ async function discoverGenericOAuthModels(
     ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
     : null;
 }
-return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
+return { readCopilotUsageCredential, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, syncGenericOAuthMemoryCache, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
 }

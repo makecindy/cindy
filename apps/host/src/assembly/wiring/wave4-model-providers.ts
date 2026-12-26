@@ -76,7 +76,7 @@ function bindDocument(ports: ProviderServices, life: AbortSignal, caller: HostIp
   });
   const diagnostics = createProviderFetchSources({ authority, admission: () => lease, document: scoped.captureDocument,
     readHeaders: config.readHeaders, readKey: config.readKey, oauthStorage: config.recipeSecretIo,
-    onOAuthWrite: id => config.oauth.resetGenericOAuthMemoryCache(id) });
+    onOAuthWrite: (id, value, previous) => config.oauth.syncRefreshedGenericOAuthToken(id, value, previous) });
   const notes = bindProviderShareOwner(() => ({
     sessionControl: { profile: lease.profile, current: () => lease },
     holdGeneration: () => authority.profileHoldGeneration(), readOwner: () => authority.readOwnerStamp(),
