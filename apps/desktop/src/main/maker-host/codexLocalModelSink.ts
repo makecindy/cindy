@@ -1,7 +1,12 @@
 import type { AgentDeps } from '@cindy/maker-core';
 import { getActiveAppSession } from '../appSessionState.js';
 import { mapCodexAppServerModelsToCatalog } from './codexModelMapping.js';
+import {
+  filterOfficialOpenAiCodexModels,
+  reportCodexNonOfficialModelsFilteredOnce,
+} from './codexConfigIsolationCore.js';
 import { getCustomProvider, updateCustomProviderIfUnchanged } from './custom-provider-store.js';
+import { desktopMakerLogger } from './logger-adapter.js';
 import { setDiscoveredCodexModels } from './active-catalog.js';
 
 export function createCodexLocalModelSink(refreshCustomProvidersIntoCatalog: () => Promise<unknown>): NonNullable<AgentDeps['onCodexLocalModelsListed']> {
@@ -24,6 +29,10 @@ export function createCodexLocalModelSink(refreshCustomProvidersIntoCatalog: () 
           if (updated) await refreshCustomProvidersIntoCatalog();
           return;
         }
-        setDiscoveredCodexModels(mapped, { source: 'list' });
+        const filtered = filterOfficialOpenAiCodexModels(mapped);
+        reportCodexNonOfficialModelsFilteredOnce('codex-local-model-sink', filtered.rejectedCount, (message, fields) => {
+          desktopMakerLogger.warn(message, fields);
+        });
+        setDiscoveredCodexModels(filtered.models, { source: 'list' });
       };
 }

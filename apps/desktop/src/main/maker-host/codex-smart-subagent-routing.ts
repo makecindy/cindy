@@ -224,7 +224,19 @@ export function withParentReasoningEffort(
   return routes.map((route) => ({ ...route, reasoningEffort }));
 }
 
+function readSmartModelCache(codexHome: string, targetCodexHome: string): unknown {
+  let sourceRaw: string;
+  try {
+    sourceRaw = fs.readFileSync(path.join(codexHome, 'models_cache.json'), 'utf8');
+  } catch (error) {
+    if (targetCodexHome === codexHome) throw error;
+    sourceRaw = fs.readFileSync(path.join(targetCodexHome, 'models_cache.json'), 'utf8');
+  }
+  return JSON.parse(sourceRaw);
+}
+
 export function prepareCodexSmartSubagentConfig(args: {
+  baseCatalog?: CodexSmartSubagentConfig['modelCatalog'];
   codexHome: string;
   outputCodexHome?: string;
   providerViews: readonly ProviderView[];
@@ -238,14 +250,7 @@ export function prepareCodexSmartSubagentConfig(args: {
   });
   if (candidates.length === 0) return null;
   const targetCodexHome = args.outputCodexHome ?? args.codexHome;
-  let sourceRaw: string;
-  try {
-    sourceRaw = fs.readFileSync(path.join(args.codexHome, 'models_cache.json'), 'utf8');
-  } catch (error) {
-    if (targetCodexHome === args.codexHome) throw error;
-    sourceRaw = fs.readFileSync(path.join(targetCodexHome, 'models_cache.json'), 'utf8');
-  }
-  const raw = JSON.parse(sourceRaw) as unknown;
+  const raw = args.baseCatalog ?? readSmartModelCache(args.codexHome, targetCodexHome);
   const built = buildCodexSmartModelCatalog(raw, candidates, args.oauthProviderId);
   if (!built || built.routes.length === 0) return null;
   const catalogPath = path.join(targetCodexHome, SMART_CATALOG_FILE);

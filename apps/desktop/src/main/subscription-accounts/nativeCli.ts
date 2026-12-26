@@ -1,5 +1,14 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { prepareCodexAccountReadCatalog } from '../maker-host/codex-custom-context-catalog.js';
+import {
+  prepareCodexAccountReadCatalog,
+  prepareCodexNativeIsolationCatalog,
+  type CodexModelCatalog,
+} from '../maker-host/codex-custom-context-catalog.js';
+import {
+  buildOfficialCodexConfigOverrideArgs,
+  inspectCodexConfigExternalOverridesSync,
+  reportCodexExternalConfigOverrideOnce,
+} from '../maker-host/codexConfigIsolationCore.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -367,8 +376,9 @@ export function codexAccountRpc(
   params: unknown,
   canDispatch?: () => boolean | Promise<boolean>,
   refreshId?: string,
+  onIsolatedProbe?: (modelCatalog: CodexModelCatalog) => void,
 ): Promise<unknown> {
-  return runCodexAccountRpc(directory, [{ method, params }], { canDispatch, refreshId })
+  return runCodexAccountRpc(directory, [{ method, params }], { canDispatch, refreshId, onIsolatedProbe })
     .then(([result]) => result);
 }
 
@@ -450,7 +460,7 @@ class CodexAccountConnectionClosedError extends Error {
   }
 }
 
-function isReadOnlyCodexAccountRpc(
+function isRetryableCodexAccountRpc(
   requests: ReadonlyArray<{ method: string; params: unknown }>,
 ): boolean {
   return requests.length > 0 && requests.every((request) => {
@@ -486,10 +496,11 @@ async function runCodexAccountRpcOnce(
   binary: string,
   directory: string,
   requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
-  { canDispatch, refreshId, checkCredential }: {
+  { canDispatch, refreshId, checkCredential, onIsolatedProbe }: {
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
     checkCredential?: () => void;
+    onIsolatedProbe?: (modelCatalog: CodexModelCatalog) => void;
   },
   attempt: number,
   willRetryOnClose: boolean,
@@ -497,11 +508,37 @@ async function runCodexAccountRpcOnce(
   const args: string[] = [...CODEX_ACCOUNT_RPC_BASE_ARGS];
   const accountOnly = requests.length > 0 && requests.every(request => request.method === 'account/rateLimits/read'
     || (request.method === 'account/read' && (request.params as { refreshToken?: unknown } | null)?.refreshToken === false));
-  const readOnly = isReadOnlyCodexAccountRpc(requests);
-  if (accountOnly && attempt === 1) {
+  const readOnly = isRetryableCodexAccountRpc(requests);
+  const overrides = inspectCodexConfigExternalOverridesSync(directory, {
+    userDataDir: getUserDataDir(),
+    diagnosticScope: 'subscription-native-cli',
+    warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+  });
+  reportCodexExternalConfigOverrideOnce('subscription-native-cli', directory, overrides, (message, fields) => {
+    desktopMakerLogger.warn(message, fields);
+  });
+  args.push(...buildOfficialCodexConfigOverrideArgs(overrides));
+  let isolatedCatalog: CodexModelCatalog | undefined;
+  const isolatedModelList = overrides.hasExternalOverride
+    && requests.some(request => request.method === 'model/list');
+  if (isolatedModelList) {
+    try {
+      const catalog = await prepareCodexNativeIsolationCatalog({
+        binaryPath: binary, codexHome: directory, outputCodexHome: getUserDataDir(),
+      });
+      isolatedCatalog = catalog.modelCatalog;
+      args.push(...catalog.extraArgs);
+    } catch (cause) {
+      throw new AccountServiceUnreachableError('Codex model catalog unavailable', { cause });
+    }
+  } else if (overrides.externalModelCatalog) {
+    const catalogArgs = await accountReadCatalogArgs();
+    if (!catalogArgs.length) throw new AccountServiceUnreachableError('Codex account catalog unavailable');
+    args.push(...catalogArgs);
+  } else if (accountOnly && attempt === 1) {
     args.push(...await accountReadCatalogArgs());
   }
-  return new Promise((resolve, reject) => {
+  const response = await new Promise<unknown[]>((resolve, reject) => {
     const child = spawn(binary, args, {
       cwd: homedir(),
       env: codexProfileEnv(directory),
@@ -621,6 +658,8 @@ async function runCodexAccountRpcOnce(
       },
     });
   });
+  if (isolatedCatalog) onIsolatedProbe?.(isolatedCatalog);
+  return response;
 }
 
 function runCodexAccountRpc(
@@ -630,11 +669,12 @@ function runCodexAccountRpc(
     canDispatch?: () => boolean | Promise<boolean>;
     refreshId?: string;
     checkCredential?: () => void;
+    onIsolatedProbe?: (modelCatalog: CodexModelCatalog) => void;
   },
 ): Promise<unknown[]> {
   const binary = getReadyBinaryPath('codex');
   if (!binary) return Promise.reject(codexFailure('codex_binary_missing'));
-  const retryable = isReadOnlyCodexAccountRpc(requests);
+  const retryable = isRetryableCodexAccountRpc(requests);
   const firstAttempt = runCodexAccountRpcOnce(binary, directory, requests, options, 1, retryable);
   if (!retryable) return firstAttempt;
   return firstAttempt.catch(async (error) => {
