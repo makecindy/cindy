@@ -165,7 +165,6 @@ describe('Windows background shell cleanup', () => {
     await vi.waitFor(() => {
       expect(groupKillCalls()).toHaveLength(1);
     }, { timeout: 1_500 });
-    // Wait until the timeout MSYS cleanup has settled and finalized, leaving the child unexited.
     await vi.waitFor(async () => {
       expect((await session.readBackground(id)).text).toContain('<status>timed_out</status>');
     }, { timeout: 4_000 });
