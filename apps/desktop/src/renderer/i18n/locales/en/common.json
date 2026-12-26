@@ -29514,7 +29514,7 @@
     },
     "rendererOom": {
       "title": "Cindy’s UI process ran out of memory",
-      "description": "The main window’s UI process ran out of memory, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+      "description": "A UI process exited because it ran out of memory, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
     },
     "diagnose": "Diagnose problem",
     "later": "Not now",

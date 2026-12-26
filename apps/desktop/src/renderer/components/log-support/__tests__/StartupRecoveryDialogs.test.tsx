@@ -108,11 +108,11 @@ it('explains a main renderer crash while keeping diagnosis and dismissal availab
   expect(mocks.dismiss).toHaveBeenCalledTimes(1);
 });
 
-it('explains a main renderer out-of-memory exit while keeping diagnosis and dismissal available', async () => {
+it('explains a renderer out-of-memory exit without assuming which window closed while keeping diagnosis and dismissal available', async () => {
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-oom' });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText('Cindy 上次的界面进程内存不足了');
-  expect(screen.getByText('主窗口的界面进程因内存不足退出，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.getByText('界面进程因内存不足退出，导致 Cindy 关闭。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
   expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();

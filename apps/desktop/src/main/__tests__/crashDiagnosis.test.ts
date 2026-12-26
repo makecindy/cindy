@@ -78,7 +78,7 @@ describe('restart diagnosis', () => {
     expect(launchFailed.summary()?.cause).toBeUndefined();
   });
 
-  it('classifies a previous run that exited because the main renderer ran out of memory', () => {
+  it('classifies a previous run that exited because a renderer ran out of memory', () => {
     const incomplete = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
       report('shutdown-incomplete', 'render-process-gone:oom'),
     ] });

@@ -29885,7 +29885,7 @@
     },
     "rendererOom": {
       "title": "O processo da interface do Cindy ficou sem memória",
-      "description": "O processo da interface da janela principal foi encerrado por falta de memória, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
+      "description": "Um processo da interface foi encerrado por falta de memória, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
     },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
