@@ -185,6 +185,7 @@ import {
   getActiveAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
+  prepareAppSessionInvalidation,
   LOCAL_DATA_OWNER_ID,
   type AppSessionMode,
 } from './appSessionState.js';
@@ -457,6 +458,7 @@ export function receiveHostAuthState(state: AuthState): void {
       : null;
   const ownerChanged = previousOwnerId !== nextOwnerId;
   if (ownerChanged) {
+    prepareAppSessionInvalidation();
     currentUser = null;
     accessToken = null;
     pendingAuthRealm = null;
@@ -4032,6 +4034,7 @@ function clearAuth(
     preserveResourceRefreshUncertainty?: boolean;
   } = {},
 ): void {
+  prepareAppSessionInvalidation();
   const notify = opts.notify ?? true;
   const epochBeforeClear = authStateEpoch;
   authStateEpoch += 1;
@@ -5852,6 +5855,7 @@ async function runColdStartRefreshFlow(
       },
       commit: () => {
         const authRealmChanged = storedRealm !== activeAuthRealm;
+        if (authRealmChanged || currentUser?.id !== refreshData.membership.id) prepareAppSessionInvalidation();
         if (authRealmChanged) {
           activateClientEndpointRealm(storedRealm);
           activeAuthRealm = storedRealm;
@@ -5897,6 +5901,7 @@ async function runColdStartRefreshFlow(
       err,
     );
     if (!epochChanged('catch')) {
+      prepareAppSessionInvalidation();
       accessToken = null;
       currentUser = null;
       if (refreshTimer !== null) {
@@ -6092,6 +6097,7 @@ async function completeLogin(
             commit: () =>
               commitWithClearedAccountDeletionReceipt(() => {
                 assertTransitionCurrent();
+                if (activeAuthRealm !== committedRealm || currentUser?.id !== nextUser.id) prepareAppSessionInvalidation();
                 pendingAccountToken = null;
                 pendingAccountRefreshToken = null;
                 pendingAccountMemberships = [];
@@ -6937,6 +6943,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
             }
           },
           commit: () => {
+            if (authRealmChanged || currentUser?.id !== nextUser.id) prepareAppSessionInvalidation();
             if (authRealmChanged) {
               activateClientEndpointRealm(refreshRealm);
               activeAuthRealm = refreshRealm;
@@ -6997,6 +7004,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           });
         },
         commit: () => {
+          if (authRealmChanged || currentUser?.id !== nextUser.id) prepareAppSessionInvalidation();
           if (authRealmChanged) {
             activateClientEndpointRealm(refreshRealm);
             activeAuthRealm = refreshRealm;

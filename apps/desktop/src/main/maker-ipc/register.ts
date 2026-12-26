@@ -1438,7 +1438,7 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
 import { createRestoredLocalTaskActionDeliveryGuard } from './taskActionHost.js';
@@ -11761,9 +11761,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const assertQuotaReopenOffer = reconnect?.assertQuotaReopenOffer;
     let reconnectHandoff: { commit(): Promise<void>; from: string; to?: string | null; published?: boolean } | undefined;
     const taskCreationSignal = o.id ? currentSessionCreationSignal(o.id) : undefined;
-    const creationSignal = reconnect?.signal && taskCreationSignal
-      ? AbortSignal.any([reconnect.signal, taskCreationSignal])
-      : reconnect?.signal ?? taskCreationSignal;
+    const ownerBoundStartup = createOwnerBoundStartupSignal([reconnect?.signal, taskCreationSignal]);
+    const creationSignal = ownerBoundStartup.signal;
     const pinnedRun = remoteRunResume.getStore();
     const remoteRunContinuation = pinnedRun && pinnedRun.sessionId === o.id ? pinnedRun : undefined;
     if (remoteRunContinuation) nativeHistoryResume = true;
@@ -11850,12 +11849,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       });
     }
-    o.hostStartupPreferences = {
-      userPrompt: o.userPrompt,
-      makerMemoryEnabled: o.makerMemoryEnabled,
-      displayReasoning: o.displayReasoning,
-    };
-    if (getInstanceConfig()) await captureHostPersonalization(o);
+    if (!o.hostStartupPreferences) {
+      o.hostStartupPreferences = {
+        userPrompt: o.userPrompt,
+        makerMemoryEnabled: o.makerMemoryEnabled,
+        displayReasoning: o.displayReasoning,
+      };
+      if (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
+    }
     startTimer.lap('workdir');
     assertAccess?.();
     if (o.id) setSendToSessionLockStage(o.id, 'bootstrap-account-models-ready');
@@ -12322,6 +12323,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     } finally {
       logSessionStartTiming(startTimer.finish(startOutcome));
       creationSignal?.removeEventListener('abort', closeCancelled);
+      ownerBoundStartup.close();
       if (o.id && claimedReconnectToken && getProviderGroupGuestSwitch().takeForOpen(o.id) === claimedReconnectToken) {
         getProviderGroupGuestSwitch().release(o.id);
       }

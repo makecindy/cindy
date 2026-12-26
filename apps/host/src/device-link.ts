@@ -310,6 +310,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   requestPluginOauth: 'refused-at-entry',
   invalidatePluginOauth: 'read',
   captureMessageDeleteAccess: 'service-gate',
+  captureCloudPrivateAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
   receivedCatalogGuard: 'service-gate',
   companionLiveGuard: 'service-gate',
@@ -2213,6 +2214,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       finally { pending.delete(work); }
     },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
+    captureCloudPrivateAccess: peer => captureControllerAccess(peer, true),
     captureMessageDeleteAccess(peer) {
       const controllerCurrent = captureControllerAccess(peer, true);
       const hold = deps.profileHoldGeneration?.();

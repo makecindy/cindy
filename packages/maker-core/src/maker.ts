@@ -75,6 +75,7 @@ export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal, start?: Readonly<CreateSessionOptions>) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
+  assertStartCurrent?: (sessionId: string, options: CreateSessionOptions) => void;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   beforeSessionPublish?: (session: Session, options: CreateSessionOptions) => Promise<void>;
@@ -793,6 +794,7 @@ export class Maker {
         });
       }
       observer?.assertStartCurrent();
+      this.lifecycleHooks.assertStartCurrent?.(id, startOpts);
       agentStartAttempted = true;
       if (startOpts.fastModePolicy && !(startOpts.fastModePolicy.isRequestAllowed?.() ?? startOpts.fastModePolicy.isAllowed())) startOpts.fastMode = false;
       if (opts.agentKind === 'acp') {
@@ -1154,7 +1156,7 @@ export class Maker {
       projectDir: meta.projectDir,
       workspaceKind: meta.workspaceKind,
       handle,
-      hostStartupPreferences: opts.hostStartupPreferences,
+      hostStartupPreferences: startOpts.hostStartupPreferences,
       beforeTurn: verifyRemoteWorkerOnFirstTurn || beforeTurn ? async (current, turnSignal) => {
         if (verifyRemoteWorkerOnFirstTurn && this.lifecycleHooks.beforeSessionPublish) {
           if (current.isRemoteOrcaWorker()) await this.lifecycleHooks.beforeSessionPublish(current, startOpts);
