@@ -361,6 +361,13 @@ function isLocalHistoryOverlayRow(message: ChatMessage): boolean {
         || Boolean(message.localSendPrecedingClientIds)));
 }
 
+function isRenderedHistoryOverlayRow(message: ChatMessage, overlay: BuddyHistoryOverlay): boolean {
+  return message.isStreaming === true
+    || isLocalHistoryOverlayRow(message)
+    || (message.role === 'assistant' && overlay.pending?.has(message.clientId) === true)
+    || overlay.tail?.has(message.clientId) === true;
+}
+
 function timelineOrderedMessages(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[],
@@ -377,12 +384,9 @@ function timelineOrderedMessages(
   const overlaysHistory = (message: ChatMessage) => message.isStreaming === true
     || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
     || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
-  const renderedTailOnly = (message: ChatMessage) => message.isStreaming === true
-    || isLocalHistoryOverlayRow(message)
-    || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
-    || overlay?.tail?.has(message.clientId) === true;
   const tailMessages = overlay
-    ? messages.filter((message) => historyById.has(message.clientId) || renderedTailOnly(message))
+    ? messages.filter((message) => historyById.has(message.clientId)
+      || isRenderedHistoryOverlayRow(message, overlay))
     : messages;
   const effective = (message: ChatMessage) => {
     const tail = tailById.get(message.clientId);
@@ -497,7 +501,9 @@ export function buddyLetterReplyTargets(
   overlay?: BuddyHistoryOverlay,
 ): ReadonlyMap<string, BuddyLetterReplyTarget> {
   const ordered = historyMessages.length === 0
-    ? messages
+    ? overlay
+      ? messages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
+      : messages
     : timelineOrderedMessages(messages, historyMessages, overlay);
   const byClientId = new Map(ordered.map((message) => [message.clientId, message]));
   const targets = new Map<string, BuddyLetterReplyTarget>();

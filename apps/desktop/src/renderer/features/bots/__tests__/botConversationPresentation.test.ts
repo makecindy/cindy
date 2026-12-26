@@ -1347,6 +1347,65 @@ describe('buddy letter reply capsule targets', () => {
     expect(tailReplyClientIds(messages).size).toBe(0);
   });
 
+  it('ignores rejected cached letters when the history snapshot is empty', () => {
+    const historyRow = (id: string, role: ChatMessage['role'], extra: Partial<ChatMessage> = {}): HistoryChatMessage =>
+      ({ id, clientId: id, role, content: id, ...extra }) as HistoryChatMessage;
+    const sender = { kind: 'session' as const, senderSessionId: 'sender-1', senderSessionTitle: 'Sender task' };
+    const pendingUser = historyRow('user', 'user', {
+      createdAt: '2026-12-25T10:00:20.000Z', isPendingPersist: true,
+    });
+    const staleLetter = historyRow('stale-letter', 'user', {
+      createdAt: '2026-12-25T10:00:25.000Z', automationOrigin: sender,
+    });
+    const steeredLetter = historyRow('steered-letter', 'user', {
+      createdAt: '2026-12-25T10:00:30.000Z', delivery: 'steer', automationOrigin: sender,
+      cacheReceipt: { run: 'live', order: 1 },
+    });
+    const answer = historyRow('answer', 'assistant', {
+      createdAt: '2026-12-25T10:00:40.000Z', replyToClientId: 'steered-letter', turnCompleted: true,
+      cacheReceipt: { run: 'live', order: 2 },
+    });
+    const live = [pendingUser, staleLetter, steeredLetter, answer];
+    const snapshotRows: HistoryChatMessage[] = [];
+    const snapshot: HistoryViewSnapshot<HistoryChatMessage> = {
+      items: projectHistoryView(snapshotRows, false),
+      details: new Map(),
+      expanded: new Set(),
+      nextCursor: null,
+      hasMore: false,
+      loading: false,
+      ready: true,
+      error: null,
+    };
+    const handoff = new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true);
+    const state = handoff.reconcile(snapshot, live);
+    expect([...state.tail]).toEqual(['steered-letter', 'answer']);
+    const rendered = renderHistoryView<HistoryChatMessage, HistoryChatMessage>({
+      view: {} as HistoryViewController<HistoryChatMessage>,
+      snapshot,
+      liveMessages: live,
+      streaming: false,
+      isLive: (row) => row.isStreaming === true,
+      pendingHandoff: state.pending,
+      staleTail: state.tail,
+      isLocalUser: (row) =>
+        row.role === 'user'
+        && (row.isPendingPersist === true || !!row.blockedByGhost || !!row.localSendPrecedingClientIds),
+      build: (rows) => [...rows],
+      structure: {
+        placeholder: () => { throw new Error('prose only'); },
+        children: () => undefined,
+        sourceIds: () => [],
+        rebuild: (item) => item,
+      },
+    });
+    expect(rendered.map((row) => row.clientId)).toEqual(['user', 'steered-letter', 'answer']);
+    const displayed = projectRemoteUsers(live, new Set(snapshotRows.map((row) => row.clientId)));
+    const overlay = { pending: state.pending, tail: state.tail };
+    expect(buddyLetterReplyTargets(displayed, snapshotRows, undefined, overlay).has('answer')).toBe(false);
+    expect(buddyLetterReplyTargets(live, snapshotRows, undefined, overlay).size).toBe(0);
+  });
+
   it('does not mark replies that still need reply access from the owner', () => {
     const messages = [
       letter('letter-1'),
