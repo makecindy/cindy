@@ -44,7 +44,9 @@ import {
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
+  extractMessagesFtsTokens,
   isSingleCompoundIdentifier,
+  queryHasNonHanToken,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
 import {
@@ -356,6 +358,12 @@ export async function searchConversations(
             cloudHistoryOnly: true,
           })) || poolCapped;
       }
+    }
+    if (parsedQuery.terms.some((term) => queryHasNonHanToken(extractMessagesFtsTokens(term.text)))) {
+      poolCapped =
+        (await scanExplicitMatches(null, EXPLICIT_CONTENT_MAX_PAGES, {
+          cloudHistoryOnly: true,
+        })) || poolCapped;
     }
     const hits = [...hitsBySession.values()]
       .flat()

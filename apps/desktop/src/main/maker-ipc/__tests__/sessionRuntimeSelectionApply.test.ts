@@ -270,6 +270,25 @@ describe('Pi model changes under the session lock', () => {
       by, reason, from: previousRoute, to: { model: target, providerId: 'openai' },
     });
   });
+
+  it('records a scheduled model selection as coming from the scheduler', async () => {
+    const { applyScheduledRuntimeModelSelection } = await import('../scheduledRuntimeModelSelection.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
+    const { select, row, live, catalog } = await selectPoolModel('hot');
+    Object.assign(catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    const previousRoute = { model: current, providerId: 'openai' };
+    const applyRuntimeSelection = (sessionId: string, model: string, providerId: string | null | undefined,
+      selection: Parameters<typeof select>[4], options: Parameters<typeof select>[5]) =>
+      select(sessionId, model, providerId, undefined, selection, options);
+    const result = await applyScheduledRuntimeModelSelection(applyRuntimeSelection, row.id, {
+      agentKind: 'pi', model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    expect(result).toBeUndefined();
+    expect(live.model).toBe(target);
+    expect(peekSessionRouteChange(row.id)).toMatchObject({
+      by: 'scheduler', reason: 'scheduled', from: previousRoute, to: { model: target, providerId: 'openai' },
+    });
+  });
 });
 
 describe('remembering a local model', () => {

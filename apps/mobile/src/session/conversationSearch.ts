@@ -147,13 +147,13 @@ function mergeDevicePages(
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
   if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
-    const foldedAliasQuery = foldConversationSearchCase(query);
+    const matchesAlias = compileOrdinaryConversationSearch(query);
     const aliasMatches = deps.getCachedSessions().filter((session) => {
       if (existingKeys.has(conversationSearchSessionCacheKey(session)) || session.workspaceKind !== 'project') {
         return false;
       }
       const alias = resolveProjectAliasForSessions([session], deps.projectAliases);
-      return alias != null && foldConversationSearchCase(alias).includes(foldedAliasQuery);
+      return alias != null && matchesAlias(alias);
     });
     for (const origin of origins) present.push(searchCachedDeviceSessions(
       origin, requestForOrigin(origin, keywordRequest), aliasMatches, deps.projectAliases,
@@ -279,11 +279,10 @@ export function searchCachedDeviceSessions(
   const trimmedQuery = request.query.trim();
   if (!trimmedQuery) return emptyConversationSearchResponse('');
 
-  const foldedQuery = foldConversationSearchCase(trimmedQuery);
   const parsed = parseConversationSearchQuery(trimmedQuery);
   const matches = parsed.explicit
     ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
-    : (text: string) => foldConversationSearchCase(text).includes(foldedQuery);
+    : compileOrdinaryConversationSearch(trimmedQuery);
   const hits: ConversationSearchResultItem[] = [];
   const status = conversationSearchStatusScope(request);
   sessions.forEach((session, index) => {
@@ -318,6 +317,16 @@ export function searchCachedDeviceSessions(
     },
     request,
   );
+}
+
+function compileOrdinaryConversationSearch(query: string): (text: string) => boolean {
+  const foldedQuery = foldConversationSearchCase(query);
+  const normalizedQuery = foldedQuery.normalize('NFC');
+  return (text) => {
+    const foldedText = foldConversationSearchCase(text);
+    return foldedText.includes(foldedQuery)
+      || foldedText.normalize('NFC').includes(normalizedQuery);
+  };
 }
 
 function sessionToSearchSummary(
