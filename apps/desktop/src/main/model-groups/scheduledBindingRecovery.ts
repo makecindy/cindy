@@ -3,7 +3,7 @@ import {
   modelGroupCandidateAccountId, modelGroupCandidateBaseKey, modelGroupCandidateKey,
   type ModelGroupCandidate, type ModelGroupSelection,
 } from '../../shared/modelGroups';
-import { targetMatchesPickedKey, type ModelGroupSessionBinding } from './sessionBindings';
+import { targetMatchesPickedKey, type ModelGroupPendingAlignment, type ModelGroupSessionBinding } from './sessionBindings';
 
 export interface ScheduledBindingRecoveryPorts {
   sessionId: string;
@@ -32,7 +32,7 @@ export interface ScheduledBindingRecoveryPorts {
     selection: ModelGroupSelection,
     pickedKey: string,
     now: number,
-    options: { taskEffort?: boolean; taskEffortLevel?: string },
+    options: { taskEffort?: boolean; taskEffortLevel?: string; completeAlignment?: ModelGroupPendingAlignment },
   ) => boolean;
   captureOwner: () => string;
   ownerMatches: (owner: string) => boolean;
@@ -84,7 +84,12 @@ export async function recoverScheduledCommittedBinding(
   }
   if (retired) {
     if (!ports.ownerMatches(owner)) throw new Error('Account changed during scheduled model selection');
+    const alignment = binding.alignment;
+    const completes = !!alignment && (alignment.targetKey === marked
+      || (modelGroupCandidateAccountId(alignment.targetKey) === undefined
+        && modelGroupCandidateBaseKey(marked) === alignment.targetKey));
     ports.bind(sessionId, binding.selection, marked, Date.now(), {
+      ...(completes ? { completeAlignment: alignment } : {}),
       ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
     });
   }

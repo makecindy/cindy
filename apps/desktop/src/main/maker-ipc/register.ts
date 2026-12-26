@@ -23129,6 +23129,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readDesktopModelGroupTaskAccount,
+        clearPreparedTaskAccount: (sid, providerId) => clearSessionSubscriptionAccount(sid, providerId, assertRouteCurrent),
         providerAccountSlot: localAccountBindingSlot,
         applySameEngineRoute: async ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(

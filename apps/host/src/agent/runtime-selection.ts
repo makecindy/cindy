@@ -1349,6 +1349,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           const subRef = resolveSubscriptionPoolProvider(providerId);
           return subRef ? `sub:${subRef.kind}` : null;
         },
+        clearPreparedTaskAccount: (sid, providerId) => clearSessionSubscriptionAccount(sid, providerId, assertRoute),
         usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProvider(providerId),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(

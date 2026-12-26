@@ -2327,4 +2327,65 @@ describe('persisted alignment', () => {
       pickedKey: fromAccountKey, recoveryTargetKey: toAccountKey,
     });
   });
+
+  it('rolls back an unmatched recovery marker and prepared task account before alignment-only routing', async () => {
+    const sessionId = 'recover-unmatched-account';
+    const sameBase = { agentKind: 'codex' as const, providerId: from.providerId, model: from.model };
+    const fromAccountKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    const toAccountKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromAccountKey, now - 10)).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, toAccountKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'no-alternative' as const }));
+    const clearPreparedTaskAccount = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      clearPreparedTaskAccount,
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(clearPreparedTaskAccount).toHaveBeenCalledWith(sessionId, from.providerId);
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey: fromAccountKey });
+    expect(readModelGroupSessionBinding(sessionId)?.recoveryTargetKey).toBeUndefined();
+  });
+
+  it('records alignment completion when recovering a retained alignment', async () => {
+    const sessionId = 'recover-retained-alignment';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment }])).toBe(true);
+    expect(markModelGroupRecoveryTarget(sessionId, targetKey)).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const retire = vi.fn(async () => true);
+    await expect(recoverScheduledCommittedBinding({
+      sessionId,
+      rawBaseline,
+      profile: { agentKind: 'codex', providerId: to.providerId, model: to.model, agentDeviceId: null },
+      binding: readModelGroupSessionBinding(sessionId),
+      readTaskAccount: () => undefined,
+      retire,
+      bind: bindModelGroupSession,
+      captureOwner: () => 'owner-a',
+      ownerMatches: () => true,
+      logWarn: vi.fn(),
+    })).resolves.toBe(true);
+    const next = readModelGroupSessionBinding(sessionId);
+    expect(next?.pickedKey).toBe(targetKey);
+    expect(next?.alignment).toBeUndefined();
+    expect(next?.alignedAt).toBeGreaterThan(0);
+  });
 });

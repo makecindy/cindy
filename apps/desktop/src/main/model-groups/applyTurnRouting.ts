@@ -82,6 +82,7 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
+  clearPreparedTaskAccount?(sessionId: string, providerId: string): Promise<boolean>;
   providerAccountSlot?(providerId: string): string | null;
   evaluateTurnRouting(
     sessionId: string,
@@ -486,6 +487,12 @@ export async function runModelGroupBeforeSend(
           bindingBlocked = true;
           throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
         }
+        return { switched: false };
+      }
+      if (scheduledBaselineHold && markedKey && !binding.alignment && !markedMatchesLive) {
+        ports.assertRouteCurrent?.();
+        await ports.clearPreparedTaskAccount?.(sessionId, savedScheduledBaseline?.providerId ?? row.providerId ?? '');
+        clearModelGroupRecoveryTarget(sessionId);
         return { switched: false };
       }
       if (liveKey && baselineRetargeted) {
