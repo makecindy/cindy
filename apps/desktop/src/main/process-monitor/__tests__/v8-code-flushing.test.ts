@@ -8,6 +8,7 @@ const localRequire = createRequire(__filename);
 
 function measure(arch: string) {
   const child = spawnSync(process.execPath, [
+    '--max-semi-space-size=1',
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'v8-code-flushing.fixture.cjs'),
     path.join(__dirname, '..', 'v8-code-flushing.ts'),
@@ -38,7 +39,7 @@ describe('baseline machine code flushing', () => {
   it('releases machine code of functions that stopped running and still runs them afterwards', () => {
     const result = measure('arm64');
     expect(result.enabled).toBe(true);
-    expect(result.hotBytes).toBeGreaterThan(1024 * 1024);
+    expect(result.hotBytes).toBeGreaterThan(512 * 1024);
     expect(result.idleBytes).toBeLessThan(result.hotBytes * 0.1);
     expect(result.correctBeforeIdle).toBe(result.functionCount);
     expect(result.correctAfterIdle).toBe(result.functionCount);

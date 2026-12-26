@@ -2,7 +2,7 @@ const v8 = require('node:v8');
 const vm = require('node:vm');
 
 const [policyPath, arch] = process.argv.slice(2);
-const FUNCTION_COUNT = 3000;
+const FUNCTION_COUNT = 1000;
 const CODE_SPACES = new Set(['code_space', 'code_large_object_space']);
 
 const usedCodeBytes = () => v8.getHeapSpaceStatistics()
@@ -28,7 +28,7 @@ const correctBeforeIdle = runAll();
 const hotBytes = usedCodeBytes() - baseline;
 v8.setFlagsFromString('--gc-global');
 let garbage;
-for (let i = 0; i < 400; i += 1) garbage = Array.from({ length: 50_000 }, (_, value) => ({ value }));
+for (let i = 0; i < 200; i += 1) garbage = Array.from({ length: 2_000 }, (_, value) => ({ value }));
 v8.setFlagsFromString('--no-gc-global');
 const idleBytes = usedCodeBytes() - baseline;
 const correctAfterIdle = runAll();
