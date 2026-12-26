@@ -144,6 +144,27 @@ describe('CollaborationSection', () => {
     expect(api.resetCollaborationSettings).not.toHaveBeenCalled();
   });
 
+  it.each(['success', 'failure', 'edited while pending'])('handles rotation drafts on section reset: %s', async scenario => {
+    const api = installElectronApi({ ...DEFAULT_WIRE, workerHardLimit: 12, isCustomized: true });
+    const reset = Promise.withResolvers<Wire>();
+    api.resetCollaborationSettings.mockReturnValueOnce(reset.promise);
+    render(<CollaborationSection />);
+    fireEvent.click(await screen.findByText('settings.collaboration.rotation.title'));
+    const tokens = () => screen.getByLabelText('settings.collaboration.rotation.contextTokens') as HTMLInputElement;
+    fireEvent.change(tokens(), { target: { value: '80000' } });
+    const idle = screen.getByLabelText('settings.collaboration.rotation.idleMinutes') as HTMLInputElement;
+    fireEvent.change(idle, { target: { value: '15' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.defaults.restore' }));
+    expect(api.resetCollaborationSettings).toHaveBeenCalledTimes(1);
+    if (scenario === 'edited while pending') fireEvent.change(tokens(), { target: { value: '90000' } });
+    if (scenario === 'failure') await act(async () => reset.reject(new Error('reset failed')));
+    else await act(async () => reset.resolve(DEFAULT_WIRE));
+    expect(idle.value).toBe(scenario === 'failure' ? '15' : '30');
+    expect(tokens().value).toBe(scenario === 'success' ? '' : scenario === 'failure' ? '80000' : '90000');
+    expect((screen.getByText('pluginUi.save') as HTMLButtonElement).disabled).toBe(scenario === 'success');
+    expect(api.setCollaborationSetting).not.toHaveBeenCalled();
+  });
+
   it('renders the three worker limits', async () => {
     installElectronApi(DEFAULT_WIRE);
     render(<CollaborationSection />);
