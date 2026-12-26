@@ -24,7 +24,44 @@ function trackListWrite<T>(method: string, work: () => Promise<T>): Promise<T> {
   return work().finally(() => { listWrites++; });
 }
 
-export function forgetSharedTaskList(): void {
+type RefreshView = 'owned' | 'list';
+const REFRESH_PAIR_WINDOW_MS = 2;
+let queuedRefresh: {
+  view: RefreshView; guard: () => void; key: string; writes: number;
+  dispatch(): void; result: Promise<SharedTaskListItem[]>;
+} | null = null;
+function listScopeKey(): string | null {
+  if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return null;
+  return JSON.stringify([activeOwnerScopeKey(), getActiveAuthRealm(), getClientEndpoint('deviceLinkApiBaseUrl'), agentNetSelectionKey()]);
+}
+
+async function refreshView(view: RefreshView, guard: () => void) {
+  guard();
+  const key = listScopeKey();
+  if (key === null) throw new SharedTaskScopeChangedError();
+  const pending = queuedRefresh;
+  if (pending && pending.view !== view && pending.guard === guard && pending.key === key && pending.writes === listWrites) {
+    pending.dispatch();
+    return pending.result;
+  }
+  const ready = Promise.withResolvers<void>();
+  const timer = setTimeout(dispatch, REFRESH_PAIR_WINDOW_MS);
+  function dispatch() {
+    clearTimeout(timer);
+    if (queuedRefresh?.result === result) queuedRefresh = null;
+    ready.resolve();
+  }
+  const result = ready.promise.then(() => {
+    guard();
+    if (listScopeKey() !== key) throw new SharedTaskScopeChangedError();
+    return accountApi.list();
+  });
+  queuedRefresh = { view, guard, key, writes: listWrites, dispatch, result };
+  return result;
+}
+
+export function forgetSharedTaskList(reason?: 'refresh'): void {
+  if (reason !== 'refresh') queuedRefresh = null;
   listCache = null;
 }
 
@@ -95,8 +132,9 @@ const accountApi = createSharedTaskApi({
 
 export const sharedTaskApi = {
   ...accountApi,
-  list(): Promise<SharedTaskListItem[]> {
-    if (callerGuard.getStore()) return accountApi.list();
+  list(view?: RefreshView): Promise<SharedTaskListItem[]> {
+    const guard = callerGuard.getStore();
+    if (guard) return view ? refreshView(view, guard) : accountApi.list();
     if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) return accountApi.list();
     const key = [activeOwnerScopeKey(), getActiveAuthRealm(), getClientEndpoint('deviceLinkApiBaseUrl'), agentNetSelectionKey()].join('\n');
     const cached = listCache;

@@ -45,10 +45,15 @@ export function registerSharedTaskIpc(available: () => boolean, relayOnline: () 
   ipcMain.handle(SHARED_TASK_ACCOUNT_CHANNEL, async (event, raw: unknown) => {
     if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'SharedTask account operations are local only');
     assertTrustedAppRendererEvent(event);
+    const command = raw && typeof raw === 'object' ? raw as { fresh?: unknown; action?: unknown } : null;
+    const view = command?.fresh === true && (command.action === 'owned' || command.action === 'list')
+      ? command.action : undefined;
+    const api = view
+      ? { ...sharedTaskApi, list: () => sharedTaskApi.list(view) } : sharedTaskApi;
     return dispatchSharedTaskAccountCommand(raw, {
       isStandby, inspect: () => inspectDeviceLinkSettings(), run, settings, waitForRelay,
-      available: availableOnline, forgetList: forgetSharedTaskList,
-      execute: () => executeSharedTaskAccountCommand(raw, sharedTaskApi, getCurrentUserId() ?? undefined, account),
+      available: availableOnline, forgetList: () => forgetSharedTaskList(view ? 'refresh' : undefined),
+      execute: () => executeSharedTaskAccountCommand(raw, api, getCurrentUserId() ?? undefined, account),
     });
   });
 }
