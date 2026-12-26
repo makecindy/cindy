@@ -391,6 +391,7 @@ function timelineOrderedMessages(
     seen.add(message.clientId);
     combined.push(effective(message));
   }
+  const historyIds = new Set(historyMessages.map((message) => message.clientId));
   const stamps = combined.map((message) => {
     const stamp = Date.parse(message.createdAt ?? '');
     return Number.isFinite(stamp) ? stamp : null;
@@ -400,14 +401,14 @@ function timelineOrderedMessages(
     messages.forEach((message, index) => {
       if (!tailIndex.has(message.clientId)) tailIndex.set(message.clientId, index);
     });
-    return combined
+    const sorted = combined
       .map((message, index) => ({ message, index, stamp: stamps[index]!, tail: tailIndex.get(message.clientId) }))
       .sort((a, b) => a.stamp - b.stamp
         || (a.tail !== undefined && b.tail !== undefined ? a.tail - b.tail : 0)
         || a.index - b.index)
       .map((entry) => entry.message);
+    return placeLocalHistoryRows(sorted, messages, historyIds);
   }
-  const historyIds = new Set(historyMessages.map((message) => message.clientId));
   const historyIndex = new Map<string, number>();
   historyMessages.forEach((message, index) => {
     if (!historyIndex.has(message.clientId)) historyIndex.set(message.clientId, index);
@@ -421,7 +422,7 @@ function timelineOrderedMessages(
       previousHistory = history;
     }
   });
-  if (anchors.length === 0) return combined;
+  if (anchors.length === 0) return placeLocalHistoryRows(combined, messages, historyIds);
   const ordered: ChatMessage[] = [];
   const emitted = new Set<string>();
   const emit = (message: ChatMessage) => {
@@ -448,7 +449,37 @@ function timelineOrderedMessages(
     if (!historyIds.has(message.clientId)) emit(message);
   }
   for (const message of combined) emit(message);
-  return ordered;
+  return placeLocalHistoryRows(ordered, messages, historyIds);
+}
+
+function placeLocalHistoryRows(
+  ordered: readonly ChatMessage[],
+  messages: readonly ChatMessage[],
+  historyIds: ReadonlySet<string>,
+): ChatMessage[] {
+  const byId = new Map(ordered.map((message) => [message.clientId, message]));
+  const isLocal = (message: ChatMessage) =>
+    !historyIds.has(message.clientId) && isLocalHistoryOverlayRow(message);
+  if (!ordered.some(isLocal)) return ordered as ChatMessage[];
+  const placed = ordered.filter((message) => !isLocal(message));
+  const placedIds = new Set(placed.map((message) => message.clientId));
+  let beforeClientId: string | undefined;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const row = byId.get(messages[index]!.clientId);
+    if (!row) continue;
+    if (placedIds.has(row.clientId)) {
+      beforeClientId = row.clientId;
+      continue;
+    }
+    if (!isLocal(row)) continue;
+    const before = beforeClientId === undefined
+      ? -1
+      : placed.findIndex((message) => message.clientId === beforeClientId);
+    placed.splice(before < 0 ? placed.length : before, 0, row);
+    placedIds.add(row.clientId);
+    beforeClientId = row.clientId;
+  }
+  return placed;
 }
 
 export function buddyLetterReplyTargets(
