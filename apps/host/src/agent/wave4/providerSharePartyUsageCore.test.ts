@@ -550,6 +550,130 @@ test('group reports apply once per sequence, stay with the reporting device, dro
   assert.deepEqual(tokensOf(h.party.views.partyUsage()), [{ model: 'gpt', tokens: 1 }]);
 });
 
+const groupUsage = (tokens: number, groupDeviceId = 'owner-pc') => ({ ...usage(tokens, 'device:host-1:openai'), groupDeviceId });
+
+test('group reports read only saved usage while a write is landing, in the same day window as the store, and read the new usage once it is saved', async t => {
+  const h = harness(t);
+  const day = (back: number) => providerUsageLocalDay(Date.now() - back * 86_400_000);
+  const saved = [0, 1, 3, 10].map((back, index) => ({
+    ...reportRow('device:host-1:openai', 30 + index), day: day(back), lastAt: Date.now() - back * 86_400_000, party: 'group', deviceId: 'owner-pc',
+  }));
+  mkdirSync(path.dirname(h.fileOf()), { recursive: true });
+  writeFileSync(h.fileOf(), JSON.stringify({ version: 1, rows: saved }));
+  const reporter = h.party.reporter();
+  const windows = [null, day(0), day(1), day(5), day(30)];
+  const read = (from = reporter) => ({ owners: from.owners(), rows: windows.map(since => from.rows('owner-pc', since)) });
+  const before = read();
+  assert.deepEqual(before.owners, ['owner-pc']);
+  assert.deepEqual(before.rows.map(rows => rows.map(row => row.inputTokens)), [[30, 31, 32, 33], [30, 31], [30, 31, 32], [30, 31, 32], [30, 31, 32, 33]]);
+  const landing = async (stage: 'before' | 'flush', write: () => Promise<unknown>, check: () => void) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    h.hooks[stage] = async () => { entered.resolve(); await release.promise; };
+    const writing = write();
+    await entered.promise;
+    h.hooks[stage] = null;
+    try {
+      check();
+    } finally {
+      release.resolve();
+    }
+    await writing;
+  };
+  const recorder = h.party.recorder();
+  await landing('before', () => recorder.group(groupUsage(12)), () => {
+    assert.deepEqual(read(), before);
+    assert.deepEqual(read(h.party.reporter()), before);
+    assert.deepEqual(h.party.views.partyUsage().groupReport('owner-pc', day(0)).map(row => row.inputTokens), [42, 31]);
+    assert.deepEqual(h.notified, []);
+  });
+  assert.deepEqual(h.notified, [['owner-pc', day(0)]]);
+  assert.deepEqual(reporter.rows('owner-pc', day(0)).map(row => row.inputTokens), [42, 31]);
+  await landing('flush', () => recorder.group(groupUsage(5, 'owner-new')), () => {
+    assert.deepEqual(reporter.owners(), ['owner-pc']);
+    assert.deepEqual(reporter.rows('owner-new', null), []);
+  });
+  assert.deepEqual(reporter.owners(), ['owner-pc', 'owner-new']);
+  assert.deepEqual(reporter.rows('owner-new', null).map(row => row.inputTokens), [5]);
+  const after = read();
+  await landing('before', () => recorder.local(usage(7)), () => assert.deepEqual(read(), after));
+  await landing('before', () => h.party.acceptReport('member-pc', { seq: 1, sinceDay: null, rows: [reportRow('device:x:openai', 9)] }, () => {}),
+    () => assert.deepEqual(read(), after));
+  assert.deepEqual(read(), after);
+  assert.deepEqual(h.opened, [h.fileOf()]);
+});
+
+test('usage whose save fails or loses its write right is never read by a group report, and the retried write is read exactly once', async t => {
+  const h = harness(t);
+  await h.party.recorder().group(groupUsage(30));
+  const before = h.disk();
+  const outside = AsyncLocalStorage.snapshot();
+  let handover: Promise<unknown> | null = null;
+  const tokens = (reporter = h.party.reporter()) => reporter.rows('owner-pc', null).map(row => row.inputTokens);
+  const cases: Array<[string, () => void, () => unknown, object, number[] | null]> = [
+    ['disk', () => { throw new Error('disk full'); }, () => {}, unsaved, [30]],
+    ['hold', () => h.hold(), () => h.releaseHold(), held, null],
+    ['handover', () => { handover = outside(() => h.host.handover({ confirmRetired: () => true })); }, () => handover, changed, null],
+  ];
+  const reporter = h.party.reporter();
+  for (const [name, fail, restore, matcher, during] of cases) {
+    let fired = 0;
+    h.hooks.check = () => {
+      if (h.staged('u1').length === 0 || fired++ > 0) return;
+      assert.deepEqual(tokens(reporter), [30], name);
+      try {
+        fail();
+      } finally {
+        if (during) assert.deepEqual(tokens(reporter), during, name);
+        else assert.throws(() => tokens(reporter), changed, name);
+      }
+    };
+    await assert.rejects(h.party.recorder().group(groupUsage(12)), matcher, name);
+    h.hooks.check = null;
+    assert.equal(fired, 1, name);
+    await restore();
+    assert.equal(h.disk('u1'), before, name);
+    assert.deepEqual(tokens(reporter), [30], name);
+    assert.equal(h.notified.length, 1, name);
+  }
+  assert.equal(await handover, 'handed');
+  await h.party.recorder().group(groupUsage(12));
+  assert.deepEqual(tokens(reporter), [42]);
+  assert.equal(h.notified.length, 2);
+  assert.deepEqual(tokens(h.restart().party.reporter()), [42]);
+});
+
+test('an account switch while group usage is being saved keeps that usage out of every report, and the new account only reports its own', async t => {
+  const h = harness(t);
+  await h.party.recorder().group(groupUsage(30));
+  const before = h.disk('u1');
+  const old = h.party.reporter();
+  let fired = 0;
+  h.hooks.check = () => {
+    if (h.staged('u1').length === 0 || fired++ > 0) return;
+    h.switchOwner('u2');
+    assert.throws(() => old.owners(), changed);
+    assert.throws(() => old.rows('owner-pc', null), changed);
+    const next = h.party.reporter();
+    assert.deepEqual(next.owners(), []);
+    assert.deepEqual(next.rows('owner-pc', null), []);
+  };
+  await assert.rejects(h.party.recorder().group(groupUsage(12)), changed);
+  h.hooks.check = null;
+  assert.equal(fired, 1);
+  assert.equal(h.disk('u1'), before);
+  assert.equal(h.disk('u2'), null);
+  await h.party.recorder().group(groupUsage(4, 'owner-two'));
+  const second = h.party.reporter();
+  assert.deepEqual(second.owners(), ['owner-two']);
+  assert.deepEqual(second.rows('owner-pc', null), []);
+  h.switchOwner('u1');
+  assert.throws(() => second.rows('owner-two', null), changed);
+  const back = h.party.reporter();
+  assert.deepEqual(back.owners(), ['owner-pc']);
+  assert.deepEqual(back.rows('owner-pc', null).map(row => row.inputTokens), [30]);
+});
+
 test('a share receipt revoked at its replace and a same-account report caught by a hold in the same writer leave both files as they were, and each resend is booked once, also after a restart', async t => {
   const h = harness(t);
   const OWNER = 'global:owner-u1';

@@ -6,6 +6,7 @@ import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxi
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
 import { claudeSubagentUsageBridge } from '../../../desktop/src/main/maker-host/claude-subagent-usage-bridge.js';
 import { createHostClaudeSubagentModelAccess } from './subagent-model-access.js';
+import { retireHostCodexAccountUsage } from './codexAccountUsageCore.js';
 import { createHostCodexAuthTokenReader } from './codex-token-reader.js';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.js';
 
@@ -967,10 +968,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ...(codex ? { codex } : {}),
     ...(pi ? { pi } : {}),
   };
-  options.providerConfig.codexAccounts.setCodexAccountRetirement(async id => {
+  options.providerConfig.codexAccounts.setCodexAccountRetirement(id => retireHostCodexAccountUsage(id, async () => {
     if (id === 'openai') await codex?.disposeLocalHostForCredentialChange('Host OpenAI credentials changed');
     else await codex?.disposeAccountHosts(id);
-  });
+  }));
   const capabilitiesByAgent = Object.fromEntries(
     Object.entries(agents).map(([kind, instance]) => [kind, instance.capabilities]),
   );

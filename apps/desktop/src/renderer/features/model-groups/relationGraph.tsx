@@ -24,6 +24,7 @@ import { isOpenAiSubscriptionProvider } from '@cindy/model-providers';
 import { isGeminiModel, recognizedModelFamily } from '@cindy/model-providers/model-identity';
 import {
   computeWeightedQuotaPool,
+  extractAccountQuotaState,
   isShortQuotaWindow,
   isSinglePluginQuotaPool,
   memberRecoveryTargetPercent,
@@ -31,6 +32,7 @@ import {
   quotaWindowGroupKey,
   type QuotaPoolMemberInput,
   type QuotaPoolWindow,
+  type WeightedQuotaMemberResult,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
 import { capacityGroupPoolKey, capacityIsOnePool, capacityIsPerQuotaGroup, capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
@@ -70,7 +72,7 @@ import {
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { createLogger } from '@/lib/logger';
-import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
+import { averageRemainingPercent } from '@/lib/quotaHeadline';
 import {
   clampPluginQuotaPercent,
   effectivePluginWindowMinutes,
@@ -360,6 +362,18 @@ function relatedGraph(
   return { nodes, edges: activeEdges };
 }
 
+function accountDisplayPercent(left: number, member?: WeightedQuotaMemberResult): number {
+  const raw = member?.mainWindow?.remainingPercent;
+  if (raw == null || raw <= 0 || raw >= 1 || (member?.shortWindow?.remainingPercent ?? 1) <= 0) return left;
+  return member?.usableNowPercent === left ? raw : left;
+}
+
+function sourceDisplayPercent(node: MapNode): number | null {
+  const left = node.subscriptionQuota?.left ?? node.left ?? null;
+  const members = node.poolSummary?.members;
+  return left != null && members?.length === 1 ? accountDisplayPercent(left, members[0]) : left;
+}
+
 type ScopedAccountBalance = { left: number | null; exhausted?: boolean };
 
 function scopedAccountBalance(
@@ -394,7 +408,8 @@ function scopedAccountBalance(
   for (const [account, entry] of new Map([...inactive, ...active])) {
     if (entry.whole) continue;
     const scopes = [...entry.scopes].map(scope => nodes.get(scope));
-    const left = tightestRemainingPercent(scopes.map(scope => scope?.scopedLeft?.[account]));
+    const balances = scopes.map(scope => scope?.scopedLeft?.[account]).filter((value): value is number => value != null && Number.isFinite(value));
+    const left = balances.length ? Math.min(...balances) : null;
     const exhausted = scopes.filter(scope => (scope?.scopedLeft?.[account] ?? null) === left)
       .flatMap(scope => {
         const state = scope?.scopedExhausted?.[account];
@@ -807,16 +822,21 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return { drawn: true, read };
     };
     const tightestModelOf = (
+      providerId: string,
       account: SubscriptionAccountView,
       models: readonly PluginQuotaModelRef[],
       options?: { knownMultiPool?: boolean; geminiFallback?: boolean },
     ) => {
       const matchOptions = matchOptionsFor(Boolean(options?.knownMultiPool));
       const pickFrom = (list: readonly PluginQuotaModelRef[]) => {
-        let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
+        let tightest: { model: PluginQuotaModelRef; left: number; raw: number } | null = null;
         for (const model of list) {
           const left = accountLeftPercent(account, t, now, model, matchOptions);
-          if (left !== null && (!tightest || left < tightest.left)) tightest = { model, left };
+          if (left === null || (tightest && left > tightest.left)) continue;
+          const raw = list.length > 1 && left <= 1
+            ? extractAccountQuotaState({ family: accountFamilyOf(providerId, account), usage: account.usage, model }, now)?.usableNowPercent ?? left
+            : left;
+          if (!tightest || left < tightest.left || raw < tightest.raw) tightest = { model, left, raw };
         }
         return tightest;
       };
@@ -1279,7 +1299,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         return (pool?.accounts ?? []).flatMap((account, index) => {
           if (isUnusedDefaultAccount(account) || account.paused || account.apiKey
             || account.status === 'signed-out' || account.status === 'unavailable') return [];
-          const reading = tightestModelOf(account, models);
+          const reading = tightestModelOf(providerId, account, models);
           const reset = reading?.left === 0 ? accountQuotaExhaustedResetMs(account, { nowMs: now, models, allowLocalCredits: false }) : null;
           display.push({
             deviceId, providerId, account, index, left: reading?.left ?? null, model: reading?.model ?? models[0] ?? { id: null },
@@ -1873,7 +1893,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const knownMultiPool = isAntigravitySource(candidate, providerLabel);
       const matchOptions = matchOptionsFor(knownMultiPool);
       const model = node.quotaModels?.length
-        ? tightestModelOf(only, node.quotaModels, { knownMultiPool, geminiFallback: node.geminiScope })?.model ?? node.quotaModels[0]!
+        ? tightestModelOf(candidate.providerId, only, node.quotaModels, { knownMultiPool, geminiFallback: node.geminiScope })?.model ?? node.quotaModels[0]!
         : !node.provider
           ? { id: candidate.model, displayName: namesOf(candidate).modelName }
           : scopedModel
@@ -1991,7 +2011,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
             const key = nodeId('account', (account.accountKey ? sameLogin.get(account.accountKey)?.key : undefined)
               ?? `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000${account.id}`);
-            const tightest = tightestModelOf(account, models, { knownMultiPool, geminiFallback: node.geminiScope });
+            const tightest = tightestModelOf(candidate.providerId, account, models, { knownMultiPool, geminiFallback: node.geminiScope });
             const left = tightest?.left ?? null;
             const resetModels = tightest ? [tightest.model, ...models] : models;
             const soon = account.paused
@@ -2046,7 +2066,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               key: row.account.id,
               title: row.name,
               showRemaining: true,
-              window: { utilization: 100 - row.left! },
+              window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
               ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
               ...(scopedPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
                 ? { sharePercent: poolMember.sharePercent }
@@ -2061,7 +2081,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         .flatMap((account, index) => {
           if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
           const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-          const tightest = tightestModelOf(account, models, { knownMultiPool, geminiFallback: node.geminiScope });
+          const tightest = tightestModelOf(candidate.providerId, account, models, { knownMultiPool, geminiFallback: node.geminiScope });
           const left = tightest?.left ?? null;
           const resetModels = tightest ? [tightest.model, ...models] : models;
           const soon = account.paused
@@ -2121,7 +2141,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: row.account.id,
             title: row.name,
             showRemaining: true,
-            window: { utilization: 100 - row.left! },
+            window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
             ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(scopedLocalPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
@@ -2181,7 +2201,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           if (picked && !picked.has(account.id)) return [];
           const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
           const geminiModels = geminiModelsFromWindows(account.usage?.plugin?.windows);
-          const tightest = tightestModelOf(account, geminiModels, { knownMultiPool: true });
+          const tightest = tightestModelOf(item.providerId, account, geminiModels, { knownMultiPool: true });
           const left = tightest?.left ?? null;
           const soon = account.paused
             ? null
@@ -2227,7 +2247,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             key: row.account.id,
             title: row.name,
             showRemaining: true,
-            window: { utilization: 100 - row.left! },
+            window: { utilization: 100 - accountDisplayPercent(row.left!, poolMember) },
             ...(memberRecovery != null ? { cycleRemainingPercent: memberRecovery } : {}),
             ...(localPool.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? { sharePercent: poolMember.sharePercent }
@@ -2288,7 +2308,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const sourceBalances = new Map<string, ScopedAccountBalance>();
           for (const sourceNode of sub.groups.flatMap((group) => group.sources)) {
             sourceBalances.set(sourceNode.id, {
-              left: sourceNode.subscriptionQuota?.left ?? sourceNode.left ?? null,
+              left: sourceDisplayPercent(sourceNode),
               exhausted: sourceNode.subscriptionQuota?.exhausted,
             });
             if (!sourceNode.scopedLeft) continue;
@@ -2557,7 +2577,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (devices) cell.detail = deviceDetail(devices);
       else if (showDevice && !cell.detail) cell.detail = t('providerGroup.member.local');
       const quota = paused ? undefined : accountEdgeUnavailable(account, providerId, providerLabel, undefined, scopeForNode(node));
-      const left = node.subscriptionQuota?.left ?? node.left;
+      const left = sourceDisplayPercent(node);
       node.scopedLeft = left == null ? {} : { [cell.id]: left };
       if (node.subscriptionQuota) node.scopedExhausted = { [cell.id]: node.subscriptionQuota.exhausted };
       localSourceAccounts.set(node.id, cell);
@@ -2578,6 +2598,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           reference.scopedExhausted[account.id] = exhausted
             || (previous === left && reference.scopedExhausted[account.id] === true);
         }
+      }
+    }
+    for (const node of all.values()) {
+      if (node.kind === 'account' && node.left != null && node.poolSummary?.members.length === 1) {
+        node.left = accountDisplayPercent(node.left, node.poolSummary.members[0]);
+      }
+      if (!node.scopedLeft || referenceSourceBalances.has(node)) continue;
+      for (const member of node.poolSummary?.members ?? []) {
+        const left = node.scopedLeft[member.id];
+        if (left != null) node.scopedLeft[member.id] = accountDisplayPercent(left, member);
       }
     }
     const sourceRank = new Map(graphSources.map((node, index) => [node.id, index]));

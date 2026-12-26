@@ -6669,6 +6669,38 @@ describe('official Feishu group settings negotiation', () => {
     await checkSync();
   });
 
+  it('keeps local Feishu group settings on a non-working computer until it becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...FEISHU_CONFIRMED,
+      workingDevice: { name: 'Office PC', isCurrent: false },
+    }), () => true);
+    const syncFrames = () => sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    await Promise.resolve();
+    expect(syncFrames()).toHaveLength(0);
+    await expect(manager.syncFeishuGroupSettings!(appId)).resolves.toMatchObject({ ok: true });
+    expect(syncFrames()).toHaveLength(0);
+
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await vi.waitFor(() => expect(syncFrames()).toHaveLength(1));
+    const frame = syncFrames()[0]!;
+    if (frame.type !== 'tool.request') throw new Error('Missing group settings sync');
+    expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+      args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+    opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
+  });
+
   it('answers group decisions only for a confirmed binding and applies explicit settings per app and group', () => {
     const appId = FEISHU_CONFIRMED.scopeId!;
     const { manager, transports } = feishuLaneHarness({}, {

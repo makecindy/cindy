@@ -839,6 +839,59 @@ describe('Pi Google AI Ultra', () => {
     }
   });
 
+  it('starts local Review sessions with the Google AI Ultra credential', async () => {
+    const authFile = path.join(fixture.root, 'ultra-auth.json');
+    const agentHome = path.join(fixture.root, 'pi-agent-home');
+    const workingDir = path.join(fixture.root, 'workspace');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.writeFileSync(authFile, JSON.stringify({ 'google-ai-ultra': ultraCredential }), { mode: 0o600 });
+    const logger: Logger = {
+      trace() {},
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      fatal() {},
+      child: () => logger,
+    };
+    const native = buildPiGoogleAiUltraProvider({
+      file: authFile,
+      assertCurrent: () => undefined,
+      persistSessionAuth: () => undefined,
+    });
+    const handle = await new PiAgent({
+      binaryPath: '/fixture/pi',
+      logger,
+      runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth', identity: 'Google AI Ultra (Pi)' }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => undefined,
+      },
+      resolvePiAgentHome: () => agentHome,
+      resolvePiGlobalContextHome: () => fixture.root,
+      resolvePiNativeProviders: async () => ({ providers: [native], env: {} }),
+    }).startSession({
+      sessionId: 'google-ai-ultra-review',
+      workingDir,
+      providerId: 'google-ai-ultra',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      reviewMode: true,
+    });
+
+    try {
+      const configHome = fixture.rpcEnv.PI_CODING_AGENT_DIR;
+      expect(configHome).toBeTruthy();
+      expect(JSON.parse(fs.readFileSync(path.join(configHome!, 'auth.json'), 'utf8'))).toEqual({
+        'google-ai-ultra': ultraCredential,
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the login in its owner profile and clears it on disconnect', async () => {
     const { pending, terminal } = await openLogin();
     expect(terminal.args).toEqual(['auth', 'login', 'google-ai-ultra', '--no-browser']);

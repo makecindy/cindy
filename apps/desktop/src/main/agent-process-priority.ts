@@ -18,6 +18,7 @@ export {
   buildLinuxPathMarkers,
 } from './process-monitor/agent-scan.js';
 import { createLogger } from './logger';
+import { markMainLoopOperation } from './diagnostics/eventLoopLagMonitorCore.js';
 import {
   readAgentResourceSettings,
   type AgentProcessPriority,
@@ -425,6 +426,7 @@ export function createAgentProcessPriorityWatcher(
     start() {
       if (timer) return;
       timer = setInterval(() => {
+        markMainLoopOperation('timer:agent-process-priority');
         void tickOnce();
       }, intervalMs);
       timer.unref?.();

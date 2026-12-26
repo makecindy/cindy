@@ -47,7 +47,8 @@ import { useAuth } from "@/auth/AuthContext";
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { errorText, nextFileTrace } from "@/debug/fileDiagnostics";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
-import { useDeviceLink } from "./DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "./deviceLinkStateStore";
+import { useDeviceLinkActions } from "./useDeviceLinkActions";
 import { revokedDevicesStore } from "./revokedDevicesStore";
 import { getSelfHostedRelayRouteGeneration } from "./selfHostedRelayRouting";
 import {
@@ -126,7 +127,8 @@ export function encodePeerAttachmentChunkBase64(bytes: Uint8Array): string {
 
 export function PeerFileTransport() {
   const auth = useAuth(),
-    link = useDeviceLink();
+    link = useDeviceLinkActions(),
+    { status, connectionEpoch } = useDeviceLinkPeerConnection();
   const view = useRef<WebView>(null);
   const peerClosed = useRef<((id: string) => void) | null>(null);
   const [foreground, setForeground] = useState(
@@ -175,8 +177,8 @@ export function PeerFileTransport() {
   useEffect(() => () => {
     peerDownloadResumes.clearAll();
   }, [account]);
-  const owner = `${account}:${link.connectionEpoch}:${link.status}`;
-  const enabled = foreground && auth.isAuthenticated && link.status === "online";
+  const owner = `${account}:${connectionEpoch}:${status}`;
+  const enabled = foreground && auth.isAuthenticated && status === "online";
   const transportOwner = `${owner}:${crashes}`;
   const liveOwner = useRef(transportOwner);
   liveOwner.current = transportOwner;
@@ -1141,6 +1143,20 @@ export function PeerFileTransport() {
               try { onProgress?.(cached.size, cached.size); } catch { }
               mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
               return cached;
+            }
+            if (metadata?.mimeType.startsWith('video/') && !metadata.skipCache && !normalizedPreview && !videoCompat) {
+              const resumed = await cache?.resumeVideo(device, cacheUrl, metadata, () => active() && !signal?.aborted,
+                async range => {
+                  const part = await transfer(device, url, signal, readTrace, undefined, range);
+                  const uri = part && peerMediaUri(part);
+                  if (!uri) return null;
+                  try {
+                    check();
+                    return await new File(uri).bytes();
+                  } finally { releasePeerMedia(uri); }
+                }, onProgress).catch(() => null);
+              check(resumed);
+              if (resumed) return resumed;
             }
             if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();

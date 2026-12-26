@@ -892,7 +892,7 @@ export function RemoteDesktopSession({
     if (!fieldTap) return;
     const current = active.current;
     if (!current || fieldTap.lease !== current.lease || !caps?.editableClick || !canInput ||
-        !focused || appState !== "active" || operations || keyboard || handoff || screenPlugin) {
+        !focused || appState !== "active" || operations || keyboard || screenPlugin) {
       setFieldTap(null);
       return;
     }
@@ -912,7 +912,7 @@ export function RemoteDesktopSession({
     }, 90);
     return () => { valid = false; clearTimeout(timer); };
   }, [fieldTap, caps?.editableClick, canInput, focused, appState, operations, keyboard,
-      handoff, screenPlugin, request, lease?.lease]);
+      screenPlugin, request, lease?.lease]);
   const viewerSession = useMemo(
     () => ({ current: new RemoteDesktopViewerSession(request) }),
     [request],

@@ -67,7 +67,7 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, CircleAlert: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
   RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
@@ -759,6 +759,40 @@ it('keeps cancellation available when a queued message has a stranded edit lock'
   expect(steer).not.toHaveBeenCalled();
 });
 
+it('labels a workdir-blocked queue head as not sent instead of queued', () => {
+  const queued = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask',
+    workingDir: '/tmp', createOpts: { agentKind: 'codex', workingDir: '/tmp' },
+    chatMessage: {
+      clientId: 'a', role: 'user' as const, content: 'hello', isStreaming: false,
+      createdAt: '2026-07-30T00:00:00.000Z',
+    },
+  } as unknown as QueuedRemoteMessage;
+  const projection = {
+    ...EMPTY_INPUT_PROJECTION,
+    sessionId: 's-a',
+    pendingQueue: [queued],
+    error: 'WORKDIR_MISSING: working directory is missing for session s-a',
+    errorRetryText: 'hello',
+    recovery: { kind: 'queue-head', clientId: 'a', workdirFailureId: 'f1' },
+  };
+  const presentation = buildQueueRowPresentation({
+    item: queued, originalIndex: 0, queueLength: 1, projection,
+  });
+  const [pending] = buildPendingSendItems({
+    queue: [queued], settling: [], outbox: [], editingClientId: null,
+    hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+    presentationByClientId: new Map([['a', { actions: presentation.actions, hint: presentation.hint }]]),
+    projection,
+  });
+  expect(pending.workdirMissing).toBe(true);
+  show(pending);
+  const trigger = handlers.get('pendingSend.queueStatus.a');
+  expect(trigger?.accessibilityLabel).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).not.toContain('message.queue.queued');
+});
+
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');
@@ -891,6 +925,21 @@ it('forwards a short body as non-long text through the real bubble plain path', 
     onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
   expect(renderText).toHaveBeenCalledExactlyOnceWith('hello', 0, false);
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
+});
+
+it('forwards a long queued task letter body as long text when expanded', async () => {
+  const text = '排队长正文'.repeat(700);
+  const renderText = vi.fn((body: string, _index: number, longMessage: boolean) =>
+    <span data-long-message={String(longMessage)}>{body}</span>);
+  const actions: PendingSendBubbleActions = { selectedClientId: null, onSelect: select, onRemove: remove,
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox };
+  await act(async () => root.render(<PendingSendBubble item={{ ...item, text }} actions={actions} taskLetter={LETTER}
+    onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
+  expect(renderText).not.toHaveBeenCalled();
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  await act(async () => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(renderText).toHaveBeenCalledWith(text, 0, true);
 });
 
 it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {

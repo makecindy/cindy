@@ -9,16 +9,27 @@ import { planInputs, snapshot } from './fixtures.js';
 import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
 import { SETUP_MIGRATION_IPC, type SetupMigrationApplyResponse, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
+import {
+  DeviceLinkError,
+  SETUP_TRANSFER_CHANNEL,
+  SETUP_TRANSFER_SKILLS_VERSION,
+  type SetupTransferRequest,
+} from '@cindy/device-link';
+import { DeviceLinkReadinessError } from '../../device-link/backgroundLink.js';
 
 const h = vi.hoisted(() => {
   const blocked = vi.fn((): never => { throw new Error('unexpected host boundary in register test'); });
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() };
   log.child.mockReturnValue(log);
+  const remoteBackgroundInvoke = vi.fn<
+    (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>
+  >(async () => blocked());
   return {
     applyWindowRequest: vi.fn(),
     reserveHostPlan: vi.fn(),
     seal: vi.fn(async () => ({ offer: 'offer', token: 'token' })),
     blocked, log, ipcHandle: vi.fn(), snapshotHandler: vi.fn(), transferHandler: vi.fn(),
+    remoteBackgroundInvoke,
     scanAllSkills: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
       throw new Error('unexpected Skill scan in register test');
     }),
@@ -88,13 +99,16 @@ vi.mock('../rendererPrefsHost.js', () => ({ registerSetupMigrationRendererHost: 
 vi.mock('../../device-link/dispatch.desktop.js', () => ({
   setSetupSnapshotRemoteHandler: h.snapshotHandler, setSetupTransferRemoteHandler: h.transferHandler,
 }));
-vi.mock('../transfer.js', () => ({
-  createSetupTransferSource: (deps: Record<string, unknown>) => {
-    h.transferSourceDeps = deps;
-    return h.blocked;
-  },
-  requestSetupTransfer: h.blocked,
-}));
+vi.mock('../transfer.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../transfer.js')>();
+  return {
+    createSetupTransferSource: (deps: Record<string, unknown>) => {
+      h.transferSourceDeps = deps;
+      return h.blocked;
+    },
+    requestSetupTransfer: actual.requestSetupTransfer,
+  };
+});
 
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'owner-a',
@@ -112,7 +126,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   setGhostEnabledForUser: h.blocked,
   storeGhostUserSecretsForSetup: h.blocked,
 }));
-vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.blocked }));
+vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.remoteBackgroundInvoke }));
 vi.mock('../../instance-runtime/config.js', () => ({ getInstanceConfig: () => h.instance }));
 vi.mock('../../device-link/ipc.js', () => ({ defaultDeps: h.blocked, handleListDevices: h.blocked }));
 vi.mock('../../device-link/settings-store.desktop.js', () => ({ readDeviceLinkSettings: h.deviceLinkSettings }));
@@ -139,12 +153,19 @@ vi.mock('../../remote-ssh/ssh-keys.js', () => ({ generateNewKey: h.blocked }));
 vi.mock('../../remote-ssh/setupMigrationSsh.js', () => ({ addAndCheckSetupSshHost: h.blocked, authorizeSetupSshKey: h.blocked, listSetupSshHosts: h.blocked, localSshHostIds: h.blocked }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: h.assertTrustedRenderer }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
-vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
+vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({
+  currentLocalSkillImportIdentity: () => ({ userId: 'user-a', dataOwnerId: 'owner-a' }),
+  importLocalSkill: h.blocked,
+  inspectLocalSkill: h.blocked,
+}));
 vi.mock('../../skillhub/installService.desktop.js', () => ({ install: h.blocked }));
 vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked, getSkillInstallLockOwner: () => null }));
 vi.mock('../../skillhub/scanner.js', () => ({ scanAllSkills: h.scanAllSkills }));
 vi.mock('../../skillhub/zipPacker.js', () => ({ pack: h.blocked }));
-vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: h.blocked }));
+vi.mock('../../utils/ipcValidate.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../utils/ipcValidate.js')>();
+  return { throwIpcError: actual.throwIpcError };
+});
 vi.mock('../setupApplyWriterCore.js', () => ({
   createSetupApplyFence: () => ({
     admit: (work: () => Promise<unknown>) => work(),
@@ -195,6 +216,8 @@ beforeEach(() => {
   h.cache = null;
   h.oldBearer.mockClear();
   h.blocked.mockClear();
+  h.remoteBackgroundInvoke.mockReset();
+  h.remoteBackgroundInvoke.mockImplementation(async () => h.blocked());
 });
 
 describe('real setup-migration registration callbacks', () => {
@@ -415,6 +438,63 @@ describe('real setup-migration registration callbacks', () => {
     const bundle = await collectSecrets(req);
     expect(bundle.providers.map((p) => p.id)).toEqual(['gw']);
   });
+});
+
+describe('setup migration transfer boundary', () => {
+  const secrets = { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] };
+  const successReply = (request: SetupTransferRequest) => {
+    if (request.action === 'caps') return { ok: true, result: { setupTransfer: SETUP_TRANSFER_SKILLS_VERSION } };
+    if (request.action === 'transfer') {
+      return {
+        ok: true,
+        result: { publicKey: null, sealed: null, ssh: null, skills: [{ name: 'notes', outcome: 'approved' }] },
+      };
+    }
+    throw new Error(`unexpected transfer action ${request.action}`);
+  };
+  const localReadiness = () =>
+    new DeviceLinkReadinessError(new DeviceLinkError('NOT_CONNECTED', 'device-link client not initialized'));
+  const peerClosed = () => new DeviceLinkError('NOT_CONNECTED', 'control link closed by peer');
+
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'reports a local readiness failure during %s as a local connection error',
+    async (action) => {
+      h.remoteBackgroundInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        expect(channel).toBe(SETUP_TRANSFER_CHANNEL);
+        const request = args[0] as SetupTransferRequest;
+        if (request.action === action) throw localReadiness();
+        return successReply(request);
+      });
+      const transfer = deps().transfer('dev-old').transfer;
+      if (action === 'skill-chunk') {
+        const outcome = await transfer({ secrets: null, ssh: null, skills: ['notes'], onCode: () => {} });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
+      } else {
+        await expect(transfer({ secrets, ssh: null, onCode: () => {} })).rejects.toThrow(
+          'SETUP_LOCAL_CONNECTION_UNAVAILABLE',
+        );
+      }
+    },
+  );
+
+  it.each(['caps', 'transfer', 'skill-chunk'] as const)(
+    'does not report a peer link close during %s as a local connection error',
+    async (action) => {
+      h.remoteBackgroundInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        expect(channel).toBe(SETUP_TRANSFER_CHANNEL);
+        const request = args[0] as SetupTransferRequest;
+        if (request.action === action) throw peerClosed();
+        return successReply(request);
+      });
+      const transfer = deps().transfer('dev-old').transfer;
+      if (action === 'skill-chunk') {
+        const outcome = await transfer({ secrets: null, ssh: null, skills: ['notes'], onCode: () => {} });
+        await expect(outcome.fetchSkillArchive!('notes')).rejects.toThrow('SKILL_TRANSFER_FAILED');
+      } else {
+        await expect(transfer({ secrets, ssh: null, onCode: () => {} })).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+      }
+    },
+  );
 });
 
 function hostSetupSkillHarness() {

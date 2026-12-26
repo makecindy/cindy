@@ -186,6 +186,72 @@ it.each([false, true])('uses the local pool for this computer in a remote group 
   }
 });
 
+it.each(['remote invocation off', 'disconnected provider', 'alias provider'])('leaves a remote group member out of the group usage when it is not usable (%s)', async scenario => {
+  const providers = h.providers;
+  const previous = window.electronAPI;
+  const hostId = 'usage-host';
+  const peerId = 'usage-peer';
+  const openai = { ...providers[0], id: 'openai', auth: { method: 'oauth', native: 'codex' }, remoteInvocationEnabled: true };
+  const peer = {
+    ...openai,
+    connected: scenario !== 'disconnected provider',
+    remoteInvocationEnabled: scenario !== 'remote invocation off',
+    subscriptionPoolAlias: scenario === 'alias provider',
+  };
+  const group = { strategy: 'expiring', autoSwitch: true, members: [
+    { kind: 'local' },
+    { kind: 'device', agentDeviceId: peerId, providerId: 'openai' },
+  ] };
+  const now = Date.now();
+  const account = (accountKey: string, usedPercent: number) => ({
+    id: 'default', accountKey, directory: '/fixture/subscription', status: 'ready',
+    identity: 'demo@example.com', plan: 'Plus', paused: false, limit: 4, weight: 1, running: 0,
+    usage: { codex: {
+      buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: now,
+        primary: { usedPercent, windowMinutes: 300, resetsAt: Math.floor(now / 1000) + 3600 },
+        secondary: { usedPercent, windowMinutes: 10_080, resetsAt: Math.floor(now / 1000) + 3 * 86_400 } } },
+      credits: null,
+    } },
+  });
+  const pool = (accountKey: string, usedPercent: number) => ({
+    providerId: 'openai', kind: 'openai', configured: true, strategy: 'expiring',
+    accounts: [account(accountKey, usedPercent)],
+  });
+  const invoke = vi.fn(async (deviceId: string) => deviceId === hostId ? pool('openai:host', 90) : pool('openai:peer', 0));
+  const source = { providerId: 'openai', agentDeviceId: hostId };
+  try {
+    h.providers = [openai];
+    h.routeDevices = [{ deviceId: hostId, name: 'Host' }, { deviceId: peerId, name: 'Peer' }];
+    h.remoteCatalogs = new Map([
+      [hostId, { providers: [{ ...openai, group }] }],
+      [peerId, { providers: [peer] }],
+    ]);
+    setCurrentAuthDeviceId('usage-self');
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command: vi.fn(), onChanged: () => () => {} },
+      deviceLink: { invoke },
+    } });
+    const { result } = renderHook(() => useSourceOptions([], [source]));
+    const option = () => result.current.options.find(item => item.agentDeviceId === hostId);
+    await waitFor(() => expect(invoke.mock.calls.length).toBeGreaterThan(0));
+    const startedReads = invoke.mock.calls.length;
+    await waitFor(() => expect(option()?.remoteGroupAccounts).toHaveLength(startedReads));
+    expect(option()?.remoteGroupAccounts?.map(item => item.accountKey)).toEqual(['openai:host']);
+    const rendered = render(<SourceRouteDetail route={{ id: 'auto:usage', name: 'Group', strategy: 'order', auto: true, sources: [source] }}
+      config={{ routes: [] }} options={result.current.options} save={async () => true} onBack={() => undefined} />);
+    const row = rendered.container.querySelector('[data-source-route-member]')!;
+    expect(row.querySelector('[data-source-quota-percent]')?.textContent).toBe('10%');
+  } finally {
+    cleanup();
+    Object.assign(window, { electronAPI: previous });
+    h.providers = providers;
+    h.routeDevices = [];
+    h.remoteCatalogs = new Map();
+    setCurrentAuthDeviceId(null);
+    resetSharedQuotaReadsForTest();
+  }
+});
+
 it.each([
   { scenario: '3 effective accounts', expected: 3 },
   { scenario: 'duplicate account keys', expected: 2 },
