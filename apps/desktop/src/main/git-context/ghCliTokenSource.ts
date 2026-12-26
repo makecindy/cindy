@@ -292,13 +292,23 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           ['auth', 'token', '--hostname', 'github.com', '--user', login],
           { timeout: GH_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
           (err, stdout) => {
-            if (err) noteLoginTokenFailure('exec', err);
+            if (err) {
+              if (classifyExecError(err) === 'gh-missing') {
+                log.debug('gh auth token unavailable', { stage: 'exec', reason: 'gh-missing' });
+              } else {
+                noteLoginTokenFailure('exec', err);
+              }
+            }
             const token = err ? '' : stdout.trim();
             resolve(token.length > 0 ? token : null);
           },
         );
       } catch (err) {
-        noteLoginTokenFailure('spawn', err);
+        if (err instanceof Error && classifyExecError(err) === 'gh-missing') {
+          log.debug('gh auth token unavailable', { stage: 'spawn', reason: 'gh-missing' });
+        } else {
+          noteLoginTokenFailure('spawn', err);
+        }
         resolve(null);
       }
     });

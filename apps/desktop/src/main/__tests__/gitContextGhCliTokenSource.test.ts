@@ -224,6 +224,28 @@ describe('createGhCliTokenSource', () => {
     expect(ghLogWarn).not.toHaveBeenCalled();
   });
 
+  it('gh 二进制不存在(ENOENT)时读取候选账号 token 不记录失败告警', async () => {
+    ghLogWarn.mockClear();
+    const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).not.toHaveBeenCalled();
+  });
+
+  it('gh 二进制不存在(spawn 抛出 ENOENT)时读取候选账号 token 不记录失败告警', async () => {
+    ghLogWarn.mockClear();
+    const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const execFileFn = vi.fn(() => { throw err; });
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.readTokenForLogin('work')).toBeNull();
+    expect(ghLogWarn).not.toHaveBeenCalled();
+  });
+
   it('候选账号凭证读取失败记录受控诊断并节流，不泄露原始错误', async () => {
     ghLogWarn.mockClear();
     let now = 0;
