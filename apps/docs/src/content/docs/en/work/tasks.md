@@ -4,6 +4,8 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/KeyboardShortcutsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/VoiceInputSection.tsx"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
@@ -73,8 +75,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-26
+verifiedRevision: 61dc9d9afd04f3827b110b9a520f18049787c6e8
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -218,7 +220,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 
 Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
 
-On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
+On desktop, open **Settings > Keyboard Shortcuts** and select **Voice input shortcut**. Cindy opens **Voice** and briefly highlights **Shortcut**. Select a new shortcut there. On Wayland, set the shortcut first, then focus a Cindy input field to use it.
 
 ## Start a thread from a message
 
