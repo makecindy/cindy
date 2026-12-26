@@ -7,7 +7,9 @@ import { checkAccountLeave } from '@/lib/accountLeaveNotice';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
 
-export function useSignInToCindy(returnTo?: string): () => Promise<void> {
+export type SignInToCindyResult = 'proceeded' | 'cancelled';
+
+export function useSignInToCindy(returnTo?: string): () => Promise<SignInToCindyResult> {
   const { mode, exitLocalMode } = useAuth();
   const confirmDialog = useOptionalConfirmDialog();
   const confirm = confirmDialog?.confirm;
@@ -16,15 +18,16 @@ export function useSignInToCindy(returnTo?: string): () => Promise<void> {
   const leavingRef = useRef(false);
 
   return useCallback(() => {
-    if (leavingRef.current) return Promise.resolve();
+    if (leavingRef.current) return Promise.resolve<SignInToCindyResult>('cancelled');
     leavingRef.current = true;
-    const navigateAfterExit = async () => {
+    const navigateAfterExit = async (): Promise<SignInToCindyResult> => {
       try {
         if (mode === 'local') {
-          if ((await checkAccountLeave(confirm, t, 'add-account')) === 'cancelled') return;
+          if ((await checkAccountLeave(confirm, t, 'add-account')) === 'cancelled') return 'cancelled';
           await exitLocalMode();
         }
         navigate('/login', returnTo ? { state: { returnTo } } : undefined);
+        return 'proceeded';
       } finally {
         leavingRef.current = false;
       }

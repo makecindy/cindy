@@ -151,7 +151,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageFetch': { status: 'not-applicable', reason: 'The Host passes a checked outbound transport on each usage resolution' },
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageKeyReader': { status: 'not-applicable', reason: 'The active Host provider configuration supplies the key reader per document' },
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageNow': { status: 'not-applicable', reason: 'Test clock override. Production usage uses the system clock' },
-  'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageOAuthReader': { status: 'not-applicable', reason: 'The Host reads only its own cached OAuth token per request' },
+  'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageOAuthReader': { status: 'not-applicable', reason: 'The Host supplies its scoped OAuth reader per request and refreshes Kimi OAuth before reading usage' },
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageOwnerStampReader': { status: 'not-applicable', reason: 'Host checks the captured owner, document, lease and credential revision per request' },
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setAccountUsageProviderReader': { status: 'not-applicable', reason: 'Host resolves providers from the active catalog per request' },
   'apps/desktop/src/main/maker-host/provider-account-usage.ts#setBailianCodingUsageAdapter': { status: 'not-applicable', reason: 'Coding plan confirmations run on the original desktop window partition' },

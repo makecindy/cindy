@@ -6559,6 +6559,31 @@ it.each([undefined, 'thread-root'])('sends a rich answer independently of the co
   expect(byId('rich-group-send')!.disabled).toBe(true);
 });
 
+it('disables card replies in a locked thread and restores them after unlock', async () => {
+  const threadRootId = 'thread-root';
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const thread = (locked: boolean) => group({
+    openPlan: null, plans: [], serverBacked: true, supportsTopicLock: true,
+    messages: [
+      message(threadRootId, 1, { locked, content: 'Root', replyCount: 1 }),
+      message('rich-screen', 2, { authorBotId: 'mimi', content, threadRootId }),
+    ],
+  });
+  await render(thread(true), 'ready', threadRootId, '');
+  expect(byId('botGroup.topicRootLocked')).not.toBeNull();
+  await click('rich-group-send');
+  expect(h.chat.act).not.toHaveBeenCalledWith('send', expect.anything());
+  expect(byId('rich-group-send')!.disabled).toBe(true);
+
+  await render(thread(false), 'ready', threadRootId, '');
+  expect(byId('rich-group-send')!.disabled).toBe(false);
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({
+    text: 'Visible rich reply', mentions: { all: false, botIds: ['mimi'] }, skipRootAuthorInference: true,
+  }));
+});
+
 it('sends a mobile rich answer without a mention when its author has left the group', async () => {
   h.chat.server = true;
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
@@ -9600,6 +9625,101 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.composer.newTopic')).not.toBeNull();
   });
 
+  it('dismisses the keyboard when posting a new topic collapses the Android composer', async () => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      messages: [],
+      plans: [],
+      round: { status: 'idle', speakers: [], canContinue: false },
+    }), 'ready', undefined, '');
+
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('New topic body');
+      h.inputs['botGroup.composer.titleInput'].onChangeText('New topic title');
+    });
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await click('botGroup.composer.send');
+
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({
+      title: 'New topic title',
+      text: 'New topic body',
+    }));
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+  });
+
+  it.each(['reopened topic', 'standard chat', 'another screen', 'topic search'])('does not blur the %s editor when the previous topic send finishes', async (editor) => {
+    h.platform.OS = 'android';
+    h.chat.server = true;
+    let finishSend: () => void = () => {};
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishSend = resolve;
+    }));
+    const data = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      messages: [],
+      plans: [],
+      round: { status: 'idle', speakers: [], canContinue: false },
+    });
+    await render(data, 'ready', undefined, '');
+
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('First topic body');
+      h.inputs['botGroup.composer.titleInput'].onChangeText('First topic title');
+    });
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    await click('botGroup.composer.send');
+
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(h.inputBlur).toHaveBeenCalled();
+    expect(h.keyboardDismiss).toHaveBeenCalled();
+
+    h.inputBlur.mockClear();
+    h.keyboardDismiss.mockClear();
+    if (editor === 'topic search') {
+      await click('botGroup.threadsButton');
+      await act(async () => {
+        h.inputs['botGroup.threadIndex.search'].onChangeText('query');
+      });
+      h.keyboardDismiss.mockClear();
+    } else if (editor === 'another screen') {
+      h.focused = false;
+      await render(data, 'ready', undefined, '');
+    } else {
+      if (editor === 'reopened topic') {
+        await click('botGroup.composer.newTopic');
+      } else {
+        await render({ ...data, chatMode: 'standard' }, 'ready', undefined, '');
+      }
+      await act(async () => {
+        h.row.onFocus();
+      });
+    }
+    await act(async () => {
+      finishSend();
+    });
+
+    if (editor === 'reopened topic') expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    else expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(h.inputBlur).not.toHaveBeenCalled();
+    expect(h.keyboardDismiss).not.toHaveBeenCalled();
+  });
+
   it('shows read-only managers-only notice to ordinary members in topic mode', async () => {
     h.chat.server = true;
     await render(group({
@@ -10221,5 +10341,57 @@ describe('group composer sends a single current topic snapshot', () => {
     expect(sent).toMatchObject({ text: body.trim(), clientId: expectedId });
     if (expectedTitle === undefined) expect(sent).not.toHaveProperty('title');
     else expect(sent).toHaveProperty('title', expectedTitle);
+  });
+});
+
+describe('group tail read receipts when content changes without a size or scroll event', () => {
+  const replies = (count: number) => Array.from({ length: count }, (_, i) => message('reply-' + (i + 1), i + 1, {
+    authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: 'Reply ' + (i + 1),
+  }));
+  const data = (count: number, overrides: Partial<BotGroupRemoteChatData> = {}) => group({
+    plans: [], openPlan: null, messages: replies(count), ...overrides,
+  });
+  const frames = () => act(async () => {
+    for (let i = 0; i < 12; i++) await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  });
+  const openAtTail = async (verified: boolean, overrides: Partial<BotGroupRemoteChatData> = {}) => {
+    h.chat.server = true;
+    h.chat.verified = verified;
+    h.chat.threadMeta = { shares: {}, readSeq: '6' };
+    h.chat.markRead = vi.fn(async () => {});
+    h.nativeRows = { height: 70 };
+    await render(data(6, overrides), 'ready', undefined, '');
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } });
+      h.scroll.onContentSizeChange(390, 450);
+      h.scroll.onLoad();
+    });
+    await frames();
+  };
+
+  it.each([['group', {}], ['direct', { conversationKind: 'direct' as const }]] as const)('acknowledges an appended message that still fits in a %s timeline', async (_name, overrides) => {
+    await openAtTail(true, overrides);
+    expect(h.chat.markRead).toHaveBeenLastCalledWith(replies(6).map(reply => reply.id));
+    h.chat.markRead.mockClear();
+    await render(data(7, overrides), 'ready', undefined, '');
+    await frames();
+    expect(h.chat.markRead).toHaveBeenLastCalledWith(replies(7).map(reply => reply.id));
+  });
+
+  it('acknowledges the tail when verification publishes an equal page in the main group timeline', async () => {
+    await openAtTail(false);
+    expect(h.chat.markRead).not.toHaveBeenCalled();
+    h.chat.verified = true;
+    await render(data(6), 'ready', undefined, '');
+    await frames();
+    expect(h.chat.markRead).toHaveBeenLastCalledWith(replies(6).map(reply => reply.id));
+  });
+
+  it('does not acknowledge an appended main-group message below the viewport', async () => {
+    await openAtTail(true);
+    h.chat.markRead.mockClear();
+    await render(data(10), 'ready', undefined, '');
+    await frames();
+    expect(h.chat.markRead).not.toHaveBeenCalled();
   });
 });

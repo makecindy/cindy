@@ -1,4 +1,5 @@
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
@@ -364,7 +365,7 @@ type RemoteTerminalSessionTombstone = {
   deviceId: string;
   sessionId: string;
   status: 'deleted' | 'archived';
-  missedCompletion?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
+  missedAttention?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
 };
 
 const remoteTerminalSessionTombstones = new Map<string, RemoteTerminalSessionTombstone>();
@@ -396,7 +397,7 @@ function takeArchivedRemoteTombstone(sessionId: string, deviceId: string): boole
   const tombstone = remoteTerminalSessionTombstones.get(key);
   if (tombstone?.status !== 'archived') return false;
   remoteTerminalSessionTombstones.delete(key);
-  const missed = tombstone.missedCompletion;
+  const missed = tombstone.missedAttention;
   return !!missed && isDataOwnerGenerationCurrent(missed.owner) &&
     remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === missed.lifecycleEpoch;
 }
@@ -551,6 +552,7 @@ export interface ChatMessage {
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
+  remoteToolReceipt?: HistoryCacheReceipt & { workRevision?: string; readReceipt?: HistoryCacheReceipt };
   botPrivateReply?: boolean;
   replyToClientId?: string;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
@@ -853,6 +855,7 @@ export interface AskUserDraft {
 
 export interface PendingPlanReview {
   submitting?: boolean;
+  annotations?: PlanAnnotation[];
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -6892,11 +6895,20 @@ export function handleStreamEvent(
       }
 
       const assistantMetaFields = getAssistantMetaFields();
+      const remoteView = !incomingMeta?.parentUuid && isHistoryDetailTool(toolName, input) && isRemoteSession(event.sessionId)
+        ? getRemoteHistoryView(event.sessionId) : undefined;
+      const remoteSnapshot = remoteView?.getSnapshot();
+      const tail = remoteSnapshot?.items.at(-1);
       return {
         ...finalized,
         messages: appendMessage(finalized.messages, {
           clientId,
           role: 'tool_use',
+          ...(remoteView && { remoteToolReceipt: {
+            ...nextHistoryCacheReceipt(),
+            workRevision: tail?.type === 'work' ? tail.summary.revision : undefined,
+            readReceipt: remoteSnapshot?.readReceipt,
+          } }),
           content: formatToolUseSummary(toolName, input),
           toolUseId,
           toolName,
@@ -9992,7 +10004,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
-        phase?: unknown;
         attention?: unknown;
       } | null;
       const inboundSid = inboundPayload?.sessionId;
@@ -10020,12 +10031,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           requestRemoteReseed(push.deviceId);
         } else if (
           push.channel === 'local-db:sessions:activity' &&
-          inboundPayload?.phase === 'completed' && inboundPayload.attention === true &&
+          inboundPayload?.attention === true &&
           !isScopedPeer(push.deviceId)
         ) {
           const tombstone = remoteTerminalSessionTombstones.get(remoteActionableActivityKey(inboundSid, push.deviceId));
           if (tombstone?.status === 'archived') {
-            tombstone.missedCompletion = {
+            tombstone.missedAttention = {
               owner: getDataOwnerGeneration(),
               lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId),
             };
@@ -16442,6 +16453,7 @@ async function sendMessageCore(
     .catch((err) => {
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
         if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       }
@@ -16833,11 +16845,17 @@ async function steerMessageCore(
       return false;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       rollbackOptimisticSteer();
+      if (imageUnsupported) return false;
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        error: remoteErrorMessageForBanner(err),
         usageLimitRecovery: null,
         recoverableError: null,
         errorRetryText: null,
@@ -16967,6 +16985,10 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         })
         .catch((err) => {
           unmarkLocalSentUserMessage(sessionId, clientId);
+          if (isModelImageInputUnsupportedError(err)) {
+            toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+            return false;
+          }
           const message = remoteErrorMessageForBanner(
             err instanceof Error ? err.message : String(err),
           );
@@ -18383,7 +18405,11 @@ async function sendProtectedQuestionSupplement(
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
-      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      if (isModelImageInputUnsupportedError(error)) {
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      } else {
+        toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      }
     }
   } finally {
     questionDecisionsInFlight.delete(key);
@@ -18850,6 +18876,11 @@ function submitPlanReviewDecision(
         : m,
     ),
   })));
+}
+
+function setPlanReviewAnnotations(sessionId: string, requestId: string, annotations: PlanAnnotation[]): void {
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, annotations } } : s);
 }
 
 function updatePendingPlanReviewContent(
@@ -19552,6 +19583,7 @@ export const makerChatStore = {
   respondToPluginSetup,
   respondToPlanReview,
   cancelPlanReview,
+  setPlanReviewAnnotations,
   updatePendingPlanReviewContent,
   setFastMode,
   resetFastMode,

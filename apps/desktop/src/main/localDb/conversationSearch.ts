@@ -202,7 +202,7 @@ export async function searchConversations(
   const cloudCandidateByBot = new Map<string, SessionRow>();
   const botDirectSessionIds = new Map<string, string[]>();
   for (const row of sessionRows) {
-    if (!row.companionId || row.companionStatus !== 'active') continue;
+    if (!row.companionId || row.companionStatus === 'deleting') continue;
     if (row.companionRole === 'canonical' && row.status === 'active') {
       cloudCandidateByBot.set(row.companionId, row);
     }

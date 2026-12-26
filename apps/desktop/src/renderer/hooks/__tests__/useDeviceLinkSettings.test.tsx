@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkSettings } from '../useDeviceLinkSettings';
@@ -595,5 +595,113 @@ describe('useDeviceLinkSettings deletion', () => {
       ownerTesting.reset();
       vi.useRealTimers();
     }
+  });
+});
+
+describe('useDeviceLinkSettings when the state of this computer cannot be read', () => {
+  const peer: DeviceLinkDeviceView = {
+    deviceId: 'mac-peer',
+    name: 'Mac Peer',
+    platform: 'darwin',
+    appVersion: '0.1.171',
+    lastSeenAt: null,
+    online: true,
+    busy: false,
+    remoteControlEnabled: true,
+    controlEnabled: true,
+    isSelf: false,
+  };
+  const allowed = {
+    remoteControlEnabled: true,
+    keepAwake: false,
+    linkStatus: 'online' as const,
+    connectionIssue: null,
+    standby: false,
+    controlledBy: [],
+    revokedControllers: [],
+    disabledControlDeviceIds: [],
+    unresponsiveDeviceIds: [],
+  };
+  type Status = 'stopped' | 'connecting' | 'online';
+  let statusChanged: ((payload: { status: Status }) => void) | undefined;
+  const getState = vi.fn<() => Promise<typeof allowed>>();
+  const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-a', 1);
+    getState.mockReset().mockResolvedValue(allowed);
+    const off = () => () => undefined;
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: {
+          getState,
+          listDevices: vi.fn(async () => ({ devices: [peer] })),
+          onOwnershipChanged: off,
+          onControlEnabledChanged: off,
+          onControlledState: off,
+          onPresenceChanged: off,
+          onStatusChanged: (callback: typeof statusChanged) => {
+            statusChanged = callback;
+            return () => undefined;
+          },
+          onConnectionIssue: off,
+          onControlTargetChanged: off,
+        },
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    ownerTesting.reset();
+  });
+
+  it.each([
+    ['with the next poll', () => settle(30_000)],
+    ['when the list is loaded again', (refresh: () => Promise<void>) => act(refresh)],
+  ])('leaves it unknown instead of off and reads it again %s', async (_name, again) => {
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: false, devices: [peer] });
+    await again(() => result.current.refresh(true));
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ stateKnown: true, enabled: true, linkStatus: 'online' });
+    await settle(60_000);
+    expect(getState).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it('reads it again even while the device list has to wait', async () => {
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    act(() => statusChanged?.({ status: 'stopped' }));
+    await settle(30_000);
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(result.current.stateKnown).toBe(true);
+    unmount();
+  });
+
+  it('keeps what it knew when reading it once more fails', async () => {
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    getState.mockRejectedValueOnce(new Error('unreadable'));
+    act(() => statusChanged?.({ status: 'online' }));
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: true, enabled: true });
+    unmount();
+  });
+
+  it('does not take a remembered list without this computer for its state', async () => {
+    getState.mockReturnValue(new Promise(() => undefined));
+    const first = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    first.unmount();
+    const { result, unmount } = renderHook(() => useDeviceLinkSettings());
+    await settle();
+    expect(result.current).toMatchObject({ stateKnown: false, devices: [peer] });
+    unmount();
   });
 });
