@@ -594,7 +594,6 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const stale = target.enrolledFingerprint !== key.fingerprint;
     if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
       && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) && !hasFakeIpDirectEndpoint(target)) {
-      // The peer revision cannot tell us whether this computer has changed networks.
       const endpoint = target.endpoint;
       const reachable = endpoint?.transport !== 'direct' || await ports.probeAddress(endpoint.hostname, endpoint.port);
       assertCurrent(captured);
