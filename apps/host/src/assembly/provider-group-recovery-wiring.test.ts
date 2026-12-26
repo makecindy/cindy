@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -1321,10 +1321,24 @@ test('a restore while the saved waits or the task row cannot be read keeps the w
   const h = await networkBuild(t);
   assert.equal(await h.toNetwork(), true);
   const file = h.networkFile();
-  chmodSync(file, 0);
-  await h.restart();
+  const target = path.resolve(file);
+  const stat = fs.statSync;
+  let deniedReads = 0;
+  const statMock = t.mock.method(fs, 'statSync', (...args: Parameters<typeof stat>) => {
+    const [candidate] = args;
+    if (typeof candidate === 'string' && path.resolve(candidate) === target) {
+      deniedReads += 1;
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    }
+    return stat(...args);
+  });
+  try {
+    await h.restart();
+  } finally {
+    statMock.mock.restore();
+  }
+  assert.ok(deniedReads >= 1, 'the unreadable-store fault intercepted the saved waits read');
   assert.equal(h.app.current().hasNetworkRecoveryWait(SESSION), false, 'an unreadable store restores nothing');
-  chmodSync(file, 0o600);
   assert.equal(h.saved().length, 1, 'and is left as it was');
   h.net.rowFaults = 1;
   assert.equal(await h.app.wiring.restoreAll(), true);
