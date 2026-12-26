@@ -78,6 +78,8 @@ export interface AgentInputSerializedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -320,6 +322,7 @@ export interface AgentInputQueuedMessage {
         senderSessionTitle?: string;
         replyUnavailable?: true;
         groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -361,6 +364,12 @@ export type AgentInputRecovery =
 
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {

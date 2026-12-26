@@ -56,6 +56,9 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
   const h = harness();
   h.coordinator.steerControlInput.mockImplementation(async () => { h.pause(); return outcome; });
   await h.run();
+  expect(h.coordinator.steerControlInput).toHaveBeenCalledWith(
+    'task', expect.objectContaining({ touchUserSend: true }), expect.anything(),
+  );
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
   expect(h.coordinator.resume).not.toHaveBeenCalled();
   expect(h.noteAsyncQuestionReplyClientId).toHaveBeenCalledWith(

@@ -849,7 +849,7 @@ async function smokeManager({ bundle, root, cwd }) {
       protocolVersion: 5,
       clientId: "isolated-smoke",
     });
-    assert.equal(hello.managerVersion, "0.0.11");
+    assert.equal(hello.managerVersion, "0.0.12");
     const sessionId = randomUUID();
     await request("query/start", {
       sessionId,

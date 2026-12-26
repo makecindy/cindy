@@ -7,7 +7,9 @@ import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalT
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
-import { PLUGIN_UI_INTEREST_LIMIT, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
+import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
+import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
+import { useMessageAction } from './PluginMessageSurface';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -18,7 +20,7 @@ import { Select } from '@/components/ui/select';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/lib/toast';
-import { ChevronDown, ChevronRight, FolderOpen, Puzzle, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, FolderOpen, Languages, Puzzle, Sparkles } from 'lucide-react';
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
@@ -92,6 +94,7 @@ export interface PluginUiMessageCandidates {
   messageBody: boolean;
   toolBody: boolean;
   messageActions: boolean;
+  messageAccess?: boolean;
   turnFooter: boolean;
   userMenu: readonly PluginUiEntry[];
   assistantMenu: readonly PluginUiEntry[];
@@ -106,6 +109,7 @@ export function usePluginUiMessageCandidates(sessionId?: string | null): PluginU
   const messageBody = !!directory.get('message.body')?.length;
   const toolBody = !!directory.get('tool.body')?.length;
   const messageActions = !!directory.get('message.actions')?.length;
+  const messageAccess = directory.get('message.actions')?.some(entry => entry.contribution.messageAccess !== undefined);
   const turnFooter = !!directory.get('turn.footer')?.length;
   const menu = directory.get('message.menu') ?? NO_ENTRIES;
   const disabled = !!sessionId && !!getStickySessionDeviceId(sessionId);
@@ -118,9 +122,9 @@ export function usePluginUiMessageCandidates(sessionId?: string | null): PluginU
         (!match?.roles || match.roles.includes(role)));
       return entries.length ? entries : NO_ENTRIES;
     };
-    return { messageBody, toolBody, messageActions, turnFooter,
+    return { messageBody, toolBody, messageActions, messageAccess, turnFooter,
       userMenu: forRole('user'), assistantMenu: forRole('assistant') };
-  }, [messageBody, toolBody, messageActions, turnFooter, menu, disabled]);
+  }, [messageBody, toolBody, messageActions, messageAccess, turnFooter, menu, disabled]);
 }
 
 const compiledDirectories = new WeakMap<readonly InstalledGhost[], ReturnType<typeof compileDirectory>>();
@@ -224,6 +228,7 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const { role, tool, plugin } = target;
   return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution }) => {
     const { match } = contribution;
+    if (contribution.messageAccess && role !== 'assistant') return false;
     return (!deviceId || allowsRemotePluginStatus(ghost, contribution)) &&
       (!match?.roles || !!role && match.roles.includes(role)) &&
       (!match?.tools || !!tool && match.tools.includes(tool)) &&
@@ -248,14 +253,15 @@ export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, 
   </DropdownMenuItem>;
 }
 
-export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string | null, value?: string, workingDir?: string): Promise<void> {
+export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string | null, value?: string, workingDir?: string,
+  input?: PluginActionMessage): Promise<void> {
   const action = entry.contribution;
   value ??= entry.item?.id;
   if (action.view) return openPluginUiView(entry.instanceId, action.view, sessionId,
     { ...action.arguments, ...(value === undefined ? {} : { value }) }, workingDir);
   if (!action.tool) return;
   const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action',
-    instanceId: entry.instanceId, id: action.id, value });
+    instanceId: entry.instanceId, id: action.id, value, ...(input ? { input } : {}) });
   if (result && typeof result === 'object' && 'isError' in result && result.isError) throw new Error('MCP_APP_ACTION_FAILED');
 }
 
@@ -585,7 +591,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId, entry.deviceId]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
-  const state = entry.itemState ?? observedState;
+  const { prepare, state } = useMessageAction(entry, sessionId, clientId, active, entry.itemState ?? observedState);
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
@@ -593,13 +599,14 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     const endPending = beginPending();
     if (!endPending) return;
     try {
-      await runPluginUiEntry(entry, sessionId, next);
+      const input = prepare ? await prepare() : undefined;
+      await runPluginUiEntry(entry, sessionId, next, undefined, input);
       if (next !== undefined) setValues(current => ({ ...current, [task]: next }));
     }
     catch { toast.error(t('pluginUi.actionFailed')); }
     finally { endPending(); }
   };
-  if (!visible || entry.deviceId && !state) return null;
+  if (!visible || entry.deviceId && !state || action.messageAccess && !prepare) return null;
   const title = state?.title ?? action.title;
   const header = appearance === 'composer-header';
   const iconOnly = header && Boolean(action.icon);
@@ -613,6 +620,16 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
+  if (action.position === 'message.actions' && action.iconOnly === true && action.icon && !action.presentation) {
+    const ActionIcon = action.icon === 'languages' ? Languages : action.icon === 'sparkles' ? Sparkles : Icon;
+    const waiting = pending || !!state?.message?.busy && !state.message.items.length;
+    return <Tip text={title}><button type="button" className={MESSAGE_ACTION_BUTTON_CLASS}
+      aria-label={title} aria-description={sourceTitle} aria-busy={waiting} disabled={waiting || state?.disabled}
+      onClick={event => { event.stopPropagation(); void run(); }}>
+      {waiting ? <Spinner size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />
+        : <ActionIcon size={14} strokeWidth={2} className={MESSAGE_ACTION_ICON_CLASS} />}
+    </button></Tip>;
+  }
   if (entry.inlineComposerAction) {
     return <InlineComposerActionButton entry={entry} active={active} disabled={state?.disabled === true}
       title={title} controlTitle={controlTitle} />;

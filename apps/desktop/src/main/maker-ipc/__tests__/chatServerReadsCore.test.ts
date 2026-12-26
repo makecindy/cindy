@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  createInvitePreview, createMessageReaders, createReactorReads, createThreadList, threadInput, threadReadAdvance,
+  createInvitePreview, createMessageReaders, createReactorReads, createThreadFailureCache, createThreadList, threadInput, threadReadAdvance,
 } from '../chatServerReadsCore.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import type { Member, Message } from '../chatServerGroupCore.js';
@@ -172,5 +172,34 @@ describe('chatServerReadsCore', () => {
     await expect(invites.previewLink(TOKEN, check)).rejects.toThrow('CHAT_RESPONSE_INVALID');
     await expect(invites.previewLink('nonsense', check)).rejects.toMatchObject({ name: 'ZodError' });
     expect(post).toHaveBeenCalledTimes(3);
+  });
+
+  it('caches thread execution failures per sourceMessageId and only fetches newly added IDs', async () => {
+    let clock = 1_000;
+    const cache = createThreadFailureCache(() => clock);
+    const fetchedBatches: string[][] = [];
+    const fetch = vi.fn(async (missingIds: readonly string[]) => {
+      fetchedBatches.push([...missingIds]);
+      return missingIds.includes('m2')
+        ? [{ executionId: 'e2', epoch: 1, sourceMessageId: 'm2', botId: ANN, botName: 'Ann', code: 'RUNTIME_TIMEOUT' as const, planId: null, updatedAt: 1 }]
+        : [];
+    });
+
+    const first = await cache.read(ROOM, 'rev-1', ['m1', 'm2'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2']]);
+    expect(first.map(item => item.sourceMessageId)).toEqual(['m2']);
+
+    const grown = await cache.read(ROOM, 'rev-1', ['m1', 'm2', 'm3'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2'], ['m3']]);
+    expect(grown.map(item => item.sourceMessageId)).toEqual(['m2']);
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])?.map(item => item.sourceMessageId)).toEqual(['m2']);
+
+    cache.forget(ROOM);
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])).toBeUndefined();
+    await cache.read(ROOM, 'rev-1', ['m1', 'm2'], fetch);
+    expect(fetchedBatches).toEqual([['m1', 'm2'], ['m3'], ['m1', 'm2']]);
+
+    clock += 31_000;
+    expect(cache.peek(ROOM, 'rev-1', ['m1', 'm2'])).toBeUndefined();
   });
 });

@@ -139,6 +139,8 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => new Map(),
   useAgentIslandActivitiesFor: () => new Map(),
   useLocalTurnInboxPolicies: () => state.localInboxPolicies,
+  useLocalAutoRunStarts: () => new Map(),
+  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({
   useSessionDisplayRunningState: () => ({ displayRunningSessionIds: new Set<string>() }),
@@ -158,6 +160,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => null,
+  getRemoteSessionLifecycle: () => undefined,
   getRemoteTurnInboxPolicy: () => undefined,
   isRemoteSessionActivityActive: () => false,
   useRemoteSessionActivityRevision: () => 0,

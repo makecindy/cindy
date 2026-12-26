@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { SCHEDULE_STATUS } from './_enums.js';
-import { readDeviceShape, readOnDevices } from './_devices.js';
+import { deviceScope, readDeviceShape, readOnDevices } from './_devices.js';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 
@@ -111,7 +111,7 @@ export function registerScheduleListTool(
     name: 'schedule_list',
     category: 'scheduler',
     description:
-      '列出定时任务。默认只列本机的（与本机 GUI 列表同源同形）；定时任务保存在各自的电脑上，要确认「有没有 / 是否在跑」须传 device="all" 把其它电脑一并查到，结果按电脑分组，没查到的电脑会写明原因（partial=true 时不能断言不存在）。可按 status（active / paused / expired）、targetSessionId（精确匹配绑定任务 id）和 query（按名称、提示词、绑定任务 id、工作目录、检查脚本命令做文本匹配，如 PR 链接）筛选。默认返回 Schedule[] 完整字段；数量较多时推荐传 compact=true 只返回关键摘要（省略长 prompt / 脚本正文），需要详情再对单条调 schedule_get。',
+      '列出定时任务。' + deviceScope(deps, '默认只列本机的（与本机 GUI 列表同源同形）；定时任务保存在各自的电脑上，要确认「有没有 / 是否在跑」须传 device="all" 把其它电脑一并查到，结果按电脑分组，没查到的电脑会写明原因（partial=true 时不能断言不存在）') + '。可按 status（active / paused / expired）、targetSessionId（精确匹配绑定任务 id）和 query（按名称、提示词、绑定任务 id、工作目录、检查脚本命令做文本匹配，如 PR 链接）筛选。默认返回 Schedule[] 完整字段；数量较多时推荐传 compact=true 只返回关键摘要（省略长 prompt / 脚本正文），需要详情再对单条调 schedule_get。',
     inputShape: {
       status: z
         .enum(SCHEDULE_STATUS)
@@ -133,7 +133,7 @@ export function registerScheduleListTool(
         .boolean()
         .optional()
         .describe('true = 返回轻量摘要（省略 prompt / preRunHook / scriptConfig 正文，防止列表过大触发输出溢出）；省略或 false = 返回完整 Schedule[]。'),
-      ...readDeviceShape,
+      ...readDeviceShape(deps),
     },
     handler: async ({ status, targetSessionId, query, compact, device }) =>
       readOnDevices(

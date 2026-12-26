@@ -311,6 +311,31 @@ describe('redact', () => {
   });
 });
 
+describe('截断的带引号敏感值', () => {
+  const secret = 'fake-secret-value';
+  const lines = `${secret}\\nline`.repeat(2_000);
+
+  it.each([
+    ['字段名', `token: "${lines}`],
+    ['带引号的键', `{"token":"${lines}`],
+    ['命令行参数', `tool --token "${lines}`],
+    ['转义引号里的命令行参数', `[\\"--api-key\\",\\"${lines}`],
+    ['Windows 路径', `tool --password "${'C\\dir'.repeat(2_000)}`],
+  ])('缺少闭合引号且转义符很多时仍能很快处理完：%s', (_name, text) => {
+    const start = performance.now();
+    redact(text);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
+  it.each([
+    ['token: "C:\\\\secret-dir\\" tail', 'token=<redacted:sensitive-field> tail'],
+    ['{"token":"secret\\\\"} tail', '{"token":<redacted:sensitive-field>} tail'],
+    ['tool --token "secret\\" tail', 'tool --token <redacted:sensitive-field> tail'],
+  ])('值以反斜杠结尾时仍连同引号一起抹掉：%s', (text, expected) => {
+    expect(redact(text)).toBe(expected);
+  });
+});
+
 describe('homeUserName', () => {
   it.each([
     ['/Users/sam', 'sam'],
