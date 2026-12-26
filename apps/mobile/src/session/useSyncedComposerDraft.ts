@@ -365,7 +365,6 @@ export interface UseSyncedComposerDraftOptions {
   preserveLocalDraftOnRebind?: boolean;
   getCurrentText: () => string;
   getCurrentAttachments: () => readonly RemoteSerializedAttachment[];
-  /** Attachments this page holds that are not in getCurrentAttachments yet: uploads, paste placeholders, a picker. */
   hasLocalAttachmentInput?: () => boolean;
   onApplyRemoteText: (text: string) => void;
   onApplyRemoteAttachments: (attachments: RemoteSerializedAttachment[]) => void;
@@ -2060,8 +2059,6 @@ export function useSyncedComposerDraft(
       const targetDeviceId = optionsRef.current.deviceId;
       const targetSessionKey = optionsRef.current.sessionKey;
       if (!targetDeviceId || !targetSessionKey || optionsRef.current.paused) return;
-      // This page has left, and the task may be open again on a new page that still holds attachments:
-      // then nothing is cleared, nothing is broadcast, and that page keeps what it has.
       if (!mountedRef.current && hasLiveComposerAttachments(targetSessionKey)) return;
       if (textTimerRef.current) {
         clearTimeout(textTimerRef.current);

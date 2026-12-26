@@ -1896,8 +1896,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [hasStashedEditingAttachments],
   );
   localAttachmentInputSeenRef.current = { uploads: pendingUploads.length > 0, placeholders: pastePlaceholderCount > 0 };
-  // Remembers whether a task had attachments, synced or still only local, at the moment this page left
-  // it, so a Goal result that arrives after leaving can still tell. No record means it cannot be confirmed.
   const draftAttachmentsAtLeaveRef = useRef(new Map<string, { deviceId: string; any: boolean }>());
   const noteDraftAttachmentsAtLeave = useCallback((leftSessionId: string, leftDeviceId: string) => {
     const previous = draftAttachmentsAtLeaveRef.current.get(leftSessionId);
@@ -1908,7 +1906,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         || hasLocalComposerAttachmentInput(),
     });
   }, [hasLocalComposerAttachmentInput]);
-  // Every way of leaving a task goes through this: record the attachments first, then discard them.
   const leaveSessionComposerAttachments = useCallback((leftSessionId: string, leftDeviceId: string) => {
     noteDraftAttachmentsAtLeave(leftSessionId, leftDeviceId);
     discardAllPendingUploadsForScopeChange();
@@ -3850,13 +3847,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const current = readComposerDocumentDraftSync(sessionId);
     if (!current || !composerDocumentsEqual(current, submitted)
       || submitted.nodes.some((node) => node.type === 'quote')) return;
-    // Keep the draft unless this page can still confirm the task has no attachments: no record of the
-    // moment it was left, attachments still local then, no synced draft on record, or a page that is open
-    // for the task again and still holds attachments are all reasons to leave everything in place.
     const left = draftAttachmentsAtLeaveRef.current.get(sessionId);
     const synced = left ? readSyncedComposerDraftSync(left.deviceId, sessionId) : undefined;
     if (!left || left.any || !synced || synced.attachments.length > 0) return;
-    // The task may be open again on a new page that holds attachments this page cannot see: keep everything.
     if (hasLiveComposerAttachments(sessionId)) return;
     saveComposerDocumentDraft(sessionId, emptyComposerDocument());
     saveComposerDraft(sessionId, '');

@@ -993,8 +993,6 @@ describe('existing task /goal send boundary', () => {
       writeSyncedComposerDraft('host', 'existing-task', null);
       setMobileAuthOwner(null);
     });
-    // Starts from the only state that may be cleared: the page saw no attachments when it left the task
-    // and the synced draft is on record with none.
     function leavingHarness(args?: string, submitted = textComposerDocument(`/goal ${args ?? 'target'}`)) {
       const h = existingHarness(args);
       h.bindings.composerDocumentRef.current = submitted;
