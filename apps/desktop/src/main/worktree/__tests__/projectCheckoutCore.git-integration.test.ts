@@ -12,6 +12,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { withProjectCheckout } from '../../../../../../packages/maker-core/src/agents/shared/project-checkout';
@@ -1690,4 +1691,47 @@ it.each([false, true])('preserves the selected subproject across checkout (onDem
   expect(git(workingDir, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('original entry');
   expect(await fs.readFile(file, 'utf8')).toBe('local change');
+}, 30_000);
+
+it('hydrates promised trees for immediate subproject checkout while keeping deferred snapshots no-fetch', async () => {
+  const { repo: origin } = await initProject();
+  git(origin, 'config', 'uploadpack.allowfilter', 'true');
+  const originProject = path.join(origin, 'group', 'app');
+  await fs.mkdir(originProject, { recursive: true });
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'main entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'main subproject');
+  git(origin, 'checkout', '-qb', 'feature');
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'feature entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'feature subproject');
+  const featureCommit = git(origin, 'rev-parse', 'HEAD');
+  git(origin, 'checkout', '-qb', 'deferred-feature', 'main');
+  await fs.writeFile(path.join(originProject, 'entry.txt'), 'deferred entry');
+  git(origin, 'add', '.');
+  git(origin, 'commit', '-qm', 'deferred subproject');
+  git(origin, 'checkout', '-q', 'main');
+
+  const clone = path.join(root, 'partial-' + randomUUID());
+  execFileSync('git', ['clone', '-q', '--filter=tree:0', pathToFileURL(origin).href, clone], { encoding: 'utf8' });
+  const subproject = path.join(clone, 'group', 'app');
+
+  const deferredId = randomUUID();
+  const deferred = await createWorktree({
+    sessionId: deferredId, baseRepo: subproject, name: 'partial-deferred', sourceBranch: 'origin/deferred-feature',
+    onDemand: true, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true });
+  expect(deferred.ok).toBe(false);
+  expect(getForRead(deferredId)).toBeFalsy();
+
+  const immediateId = randomUUID();
+  const immediate = await createWorktree({
+    sessionId: immediateId, baseRepo: subproject, name: 'partial-immediate', sourceBranch: 'origin/feature',
+    onDemand: false, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true });
+  if (!immediate.ok) throw new Error(immediate.error.message);
+  const workingDir = path.join(immediate.meta.path, 'group', 'app');
+  expect(immediate.meta).toMatchObject({ baseRepo: clone, projectSubdir: 'group/app' });
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(featureCommit);
+  expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('feature entry');
 }, 30_000);

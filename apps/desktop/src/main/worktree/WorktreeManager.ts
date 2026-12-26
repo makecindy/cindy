@@ -1976,7 +1976,11 @@ async function createWorktreeInner(
       if (projectSubdir) {
         if (!projectCommit) throw new Error('Unable to pin the selected branch');
         const tree = await gitExec(['--no-replace-objects', 'cat-file', '-t', projectCommit + ':' + projectSubdir], baseRepo, {
-          signal, extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+          signal,
+          idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
+          extraEnv: deferCheckout
+            ? { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' }
+            : { GIT_TERMINAL_PROMPT: '0' },
         });
         if (tree.stdout.trim() !== 'tree') throw new Error('The selected project is not a directory in the source commit');
       }
