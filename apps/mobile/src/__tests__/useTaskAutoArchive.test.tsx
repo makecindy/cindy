@@ -51,6 +51,7 @@ vi.mock('@/session/remoteSessionStore', () => ({
 }));
 vi.mock('@/session/TaskArchiveUndoNotice', () => ({ showTaskArchiveUndo: (...args: unknown[]) => h.undo(...args) }));
 
+import * as syncedDrafts from '../session/syncedComposerDraftStore';
 import { taskAutoArchive } from '../plugins/taskAutoArchive';
 import { useTaskAutoArchive } from '../session/useTaskAutoArchive';
 
@@ -99,6 +100,17 @@ async function leaveAfterSeeing(): Promise<unknown[]> {
 }
 
 describe('auto-archive when leaving the phone task page', () => {
+  it.each(['device', 'index'] as const)('keeps the task when only the %s lookup finds a synced draft', async (lookup) => {
+    const check = vi.spyOn(syncedDrafts, 'hasSyncedComposerDraft').mockImplementation(async (id, deviceId) =>
+      id === session.id && (lookup === 'device' ? deviceId === 'mac' : deviceId === undefined));
+    try {
+      expect(await leaveAfterSeeing()).toEqual([]);
+      expect(h.undo).not.toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
+  });
+
   it('archives a visited task after leaving when the PR merged while it was open', async () => {
     patches.length = 0;
     h.sessions = [session];
