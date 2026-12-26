@@ -150,7 +150,11 @@ function decodeRouteSegment(segment: string): string {
   }
 }
 
-function locateSessionIdForCommittedRoute(route: string, sessionId: string): string | null {
+function locateSessionIdForCommittedRoute(
+  route: string,
+  sessionId: string,
+  expectedDeviceId?: string,
+): string | null {
   if (route === `/cc-agent/${encodeURIComponent(sessionId)}`) return sessionId;
   let url: URL;
   try {
@@ -162,6 +166,8 @@ function locateSessionIdForCommittedRoute(route: string, sessionId: string): str
   if (!match?.[1]) return null;
   const ownerId = decodeRouteSegment(match[1]);
   if (!ownerId) return null;
+  const rawDevice = url.searchParams.get('device');
+  if ((rawDevice ?? undefined) !== expectedDeviceId) return null;
   const rawWorkerId = url.searchParams.get('worker');
   if (rawWorkerId === null) return ownerId === sessionId ? ownerId : null;
   return rawWorkerId === sessionId ? ownerId : null;

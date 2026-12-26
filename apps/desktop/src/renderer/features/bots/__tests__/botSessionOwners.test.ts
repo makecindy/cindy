@@ -336,6 +336,53 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(locateOrdinarySession).not.toHaveBeenCalled();
   });
 
+  it('does not locate from a deferred device-less entry when a same-id remote task route commits', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    open.locationCommitted('/cc-agent/same-id?device=remote-mac');
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not locate from a pending device-less locate when a same-id route for another device commits', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/same-id?device=remote-mac');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not locate from a pending device-less locate when an explicit local route commits', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    await Promise.resolve();
+    await Promise.resolve();
+    open.locationCommitted('/cc-agent/same-id?device=local');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
   it('skips the deferred locate after another route superseded the entry', async () => {
     let resolveBot!: (target: BotSessionEntryTarget | null) => void;
     const locateOrdinarySession = vi.fn();
