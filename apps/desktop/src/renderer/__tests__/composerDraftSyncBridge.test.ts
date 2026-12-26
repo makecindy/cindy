@@ -2044,6 +2044,47 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'newer' ? newer : undefined);
   });
 
+  it.each(['remote', 'local', 'manual', 'list'] as const)('defers Host retirement of an unowned replay: %s', async mode => {
+    const sessionKey = 'pending-replay';
+    const text = await seedMissingHandlerDraft(sessionKey);
+    let local = false;
+    let device: string | null = null;
+    const bridge = createBridge({ isKnownLocalSession: () => local, resolveRemoteSessionDeviceId: () => device });
+    const clearedAt = Date.now() + 10;
+    if (mode === 'list') localList.mockResolvedValueOnce({ revision: 7, drafts: [], clearedBySessionKey: { [sessionKey]: clearedAt } });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    if (mode !== 'list') localPushCb?.({ sessionKey, op: 'clear', draft: null, revision: 7, updatedAt: clearedAt, clearedAt },
+      { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toEqual(text);
+    expect(readMissingHostDrafts(ownerPrefix)).toMatchObject([{ text }]);
+    if (mode === 'manual') await bridge.pushClear(sessionKey);
+    local = mode === 'local';
+    device = local ? null : 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+    if (local) expect(activeText.get(sessionKey)).toBeNull();
+    if (local || mode === 'manual') expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+    else expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text, dirtyText: true } }]);
+  });
+
+  it.each([-1, 0, 1])('hands off the newest durable text with a replay timestamp offset of %i', async offset => {
+    const sessionKey = 'mixed-handoff';
+    const replay = await seedMissingHandlerDraft(sessionKey);
+    const legacy = plainTextToComposerDocument('legacy');
+    const updatedAt = readMissingHostDrafts(ownerPrefix)[0].updatedAt - offset;
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, legacy, updatedAt)).toBe(true);
+    let device: string | null = null;
+    const bridge = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    device = 'mac-mini';
+    bridge.resumeLegacyDrafts();
+    const text = offset >= 0 ? replay : legacy;
+    expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text, dirtyText: true } }]);
+    await bridge.syncRemoteDraft(device, sessionKey);
+    expect(remoteInvoke).toHaveBeenCalledWith(device, COMPOSER_DRAFT_MUTATE_CHANNEL,
+      [expect.objectContaining({ op: 'setText', richDoc: text })]);
+  });
+
   it.each(['sent', 'confirmed', 'push', 'newer', 'same text newer'] as const)('retires a replay-only draft on remote handoff: %s', async mode => {
     const sessionKey = 'replay-only';
     const text = await seedMissingHandlerDraft(sessionKey);
@@ -2272,6 +2313,9 @@ describe('composerDraftSyncBridge', () => {
       v: 1, text: newer, updatedAt: Date.now() + 1000, missingHostHandler: true,
     })).toBe(true);
     bridge.resumeLegacyDrafts();
+    if (mode === 'newer') {
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text: newer, dirtyText: true } }]);
+    }
     if (mode === 'late failure') {
       pending.reject(new Error('No handler registered'));
       await save;
