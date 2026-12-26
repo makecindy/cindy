@@ -157,7 +157,7 @@ import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
-import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
+import type { HostPluginPipeInteractions, HostPluginPipeQueryAssemblyDeps } from './pluginPipeQueryAssembly.js';
 import {
   createHostPluginInvocationSlot, type HostPluginInvocationRuntimeCarrier, type HostPluginRecordedUsage,
 } from './pluginInvocationLedgerCore.js';
@@ -168,7 +168,7 @@ let activeRuntimeProbe: ((id: string) => boolean) | null = null;
 
 interface PluginRuntimeOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
-  modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  modelRouteSources: HostPluginPipeQueryAssemblyDeps['modelRouteSources'];
   agentTaskHandoff?(): HostPluginAgentHandoff | null;
   isProfileHeld?(): boolean;
   assertWritable?(): void;

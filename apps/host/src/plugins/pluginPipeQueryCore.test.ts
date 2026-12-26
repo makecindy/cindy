@@ -305,8 +305,16 @@ test('observe-request serves project-tasks and local session-status while enforc
 
 test('companions-request serves local directory plus companions homed elsewhere as offline without a device link, avatar, reply, history, watch/unwatch and fails closed on open without a window and unknown answers', async t => {
   const taskControls: HostPluginTaskControlPorts = {};
+  let mutableReads = 0;
+  let snapshotReads = 0;
+  let snapshotAvailable = true;
   const f = await createQueryRuntimeFixture(t, {
     taskControls,
+    modelRouteSources: () => ({
+      localAgents: () => ['claude-code'],
+      localViews: async () => { mutableReads++; return []; },
+      localViewsReadOnly: snapshotAvailable ? async () => { snapshotReads++; return localTaskCatalog().views; } : undefined,
+    }),
     plugins: [
       {
         id: 'comp-full',
@@ -485,6 +493,7 @@ test('companions-request serves local directory plus companions homed elsewhere 
   const readModel = () => fullPage.send('send', {
     type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
   });
+  let profile = route;
   let demote = false;
   const reads: string[] = [];
   taskControls.runtime = {
@@ -493,20 +502,30 @@ test('companions-request serves local directory plus companions homed elsewhere 
       if (demote) companionHomes.update(companionSnapshot({
         enabled: true, selfDeviceId: 'local-dev', humanActorId: null, actors: [], demotedBotIds: ['bot-alpha'],
       }));
-      return { ok: true, runtime: { effectiveProfile: route } } as never;
+      return { ok: true, runtime: { effectiveProfile: profile } } as never;
     },
     async readRuntimeProfiles() { return null; },
     readPendingSwitch() { throw new Error('unexpected pending read'); },
     async setSessionRuntime() { throw new Error('unexpected write'); },
   };
   assert.deepEqual(await readModel(), { ok: true, data: { route } });
+  assert.equal(snapshotReads, 0);
+  profile = { ...route, agentKind: 'claude-code', model: 'claude-sonnet-4-6', providerId: '' };
+  assert.deepEqual(await readModel(), {
+    ok: true, data: { route: { ...profile, agentKind: 'cc', providerId: 'xd' } },
+  });
+  snapshotAvailable = false;
+  assert.partialDeepStrictEqual(await readModel(), { ok: false, error: { code: 'HOST_NOT_READY' } });
+  assert.equal(snapshotReads, 1);
+  assert.equal(mutableReads, 0);
+  profile = route;
   demote = true;
   const hidden = { ok: false, error: { code: 'TARGET_UNAVAILABLE' } };
   assert.partialDeepStrictEqual(await readModel(), hidden);
   assert.equal(companionHomes.isHomeHere('bot-alpha'), true);
   assert.equal(companionHomes.isShadowed('bot-alpha'), true);
   assert.partialDeepStrictEqual(await readModel(), hidden);
-  assert.deepEqual(reads, ['sess-bot-alpha', 'sess-bot-alpha']);
+  assert.deepEqual(reads, Array(4).fill('sess-bot-alpha'));
   assertSlowFsObserved(t);
 });
 

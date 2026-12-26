@@ -2011,6 +2011,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     taskControls: createHostPluginTaskControls({ sessionControl: () => hostSessionControl, pendingSwitch: id => runtimeSelection.pendingSwitches.get(id), runtimeProfiles: id => runtimeSelection.readSessionRuntimeProfiles(id), updateSession: () => serverDeps.updateSession }),
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
+      localViewsReadOnly: () => providerConfig?.publicViewsReadOnly(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
       localAgents: () => agentGraph?.maker.listAvailableAgents() ?? [],
     }),
     isProfileHeld: () => Boolean(hostWriteRefusal()),

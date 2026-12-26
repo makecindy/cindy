@@ -80,7 +80,9 @@ export interface HostPluginPipeQueryAssemblyDeps {
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
   remoteDevices?: HostPluginObserveDevicePorts;
-  modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  modelRouteSources(): ReturnType<RuntimePluginHostPorts['modelRouteSources']> & {
+    localViewsReadOnly?: ReturnType<RuntimePluginHostPorts['modelRouteSources']>['localViews'];
+  };
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
   availableGhosts(): readonly InstalledGhost[];
@@ -758,7 +760,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
             return result.ok ? result.runtime.effectiveProfile ?? null : null;
           },
           async resolve(agentKind, model) {
-            const views = await deps.modelRouteSources().localViews();
+            const sources = deps.modelRouteSources();
+            if (!sources.localViewsReadOnly) throw coded('HOST_NOT_READY');
+            const views = await sources.localViewsReadOnly();
             return effectiveSourceIdForModel(views, null, model, agentKind);
           },
         });
