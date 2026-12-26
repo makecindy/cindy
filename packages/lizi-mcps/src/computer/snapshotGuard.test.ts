@@ -952,6 +952,46 @@ describe('password fields', () => {
     }
   });
 
+  it('keeps unindexed password protection when a secure element reports a true focus alias alongside a false alias', async () => {
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          elements: [
+            { element_index: 0, role: 'Edit', is_password: true, focused: false, is_focused: true },
+            { element_index: 1, role: 'Edit', focused: false },
+          ],
+        }
+      : { effect: 'confirmed' });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-focus-alias' });
+    const target = { pid: 1, window_id: 2 };
+    try {
+      await h.call('get_window_state', target);
+      expect(await h.call('type_text', { ...target, text: 'sample' })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('refuses unindexed text when a password field has no focus metadata and another element reports unfocused', async () => {
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? {
+          elements: [
+            { element_index: 0, role: 'Edit', is_password: true },
+            { element_index: 1, role: 'Edit', focused: false },
+          ],
+        }
+      : { effect: 'confirmed' });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-mixed-focus' });
+    const target = { pid: 1, window_id: 2 };
+    try {
+      await h.call('get_window_state', target);
+      expect(await h.call('type_text', { ...target, text: 'sample' })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('fails closed when the secure-target probe throws and checks AX secure roles and printable press_key', async () => {
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
       ? {

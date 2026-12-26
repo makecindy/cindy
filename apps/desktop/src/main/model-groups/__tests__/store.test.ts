@@ -618,6 +618,22 @@ describe('model groups store', () => {
     expect(remote.routes[0]?.note).toBe('复杂架构设计');
   });
 
+  it('persists the note of a converted provider route without sending it to other devices', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'expert', name: '专家', strategy: 'order' as const, sources: [] };
+    writeModelGroupsConfig(normalizeModelGroupsConfig({
+      routes: [],
+      sourceRoutes: [{ ...route, note: '  复杂架构设计\x07  ' }, { ...route, id: 'plain', note: '   ' }],
+    }), [], [{ id: 'expert', change: 'members' }, { id: 'plain', change: 'members' }]);
+
+    const stored = readStoredModelGroupsConfig();
+    expect(stored.sourceRoutes?.find((item) => item.id === 'expert')?.note).toBe('复杂架构设计');
+    expect(stored.sourceRoutes?.find((item) => item.id === 'plain')).not.toHaveProperty('note');
+    const remote = modelGroupsConfigForRemote(stored, { includeSourceRoutes: true });
+    expect(remote.sourceRoutes?.map((item) => item.id)).toEqual(['expert', 'plain']);
+    expect(JSON.stringify(remote)).not.toContain('复杂架构设计');
+  });
+
   it('waits for an in-flight refresh of a previously populated remote catalog', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let clock = 200_000;

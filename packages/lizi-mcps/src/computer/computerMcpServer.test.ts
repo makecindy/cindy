@@ -232,6 +232,27 @@ describe('createComputerMcpServer', () => {
       expect(payload).toMatchObject({ data: { attempted: 1, succeeded: 0, failed: 1 } });
     } finally { await h.cleanup(); await fs.rm(root, { recursive: true, force: true }); }
   });
+  it('replays a recorded zoom action that carries the driver session argument', async () => {
+    const root = await makeWorkingDir();
+    const dispatch = vi.fn(async () => ({ ok: true }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, {
+      sessionId: 'replay-zoom', getSessionContext: () => ({ sessionId: 'replay-zoom', agentKind: 'test', workingDir: root }),
+    });
+    try {
+      const dir = await writeTrajectory(root, [
+        {
+          tool: 'zoom',
+          arguments: { pid: 1, window_id: 2, x1: 0, y1: 0, x2: 10, y2: 10, session: 'recorded-driver-session' },
+        },
+      ]);
+      const payload = textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name: 'replay_trajectory', args: { dir, delay_ms: 0 } } }));
+      expect(payload).toMatchObject({ ok: true, data: { attempted: 1, succeeded: 1, failed: 0 } });
+      expect(dispatch).toHaveBeenCalledWith('zoom', expect.objectContaining({
+        pid: 1, window_id: 2, x1: 0, y1: 0, x2: 10, y2: 10, session: 'replay-zoom',
+      }), expect.anything());
+    } finally { await h.cleanup(); await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it('lists desktop computer-use tools', async () => {
     const deps: ComputerMcpDeps = {
       getStatus: vi.fn(),

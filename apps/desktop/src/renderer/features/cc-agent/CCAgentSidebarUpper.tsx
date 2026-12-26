@@ -26,7 +26,6 @@ import {
 } from 'react';
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
-import { createPortal } from 'react-dom';
 import {
   Archive,
   Bot,
@@ -74,7 +73,7 @@ import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/Sideb
 import { shouldIgnoreSidebarBlankContextMenu } from './sidebar/sidebarBlankContextMenu';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivity, useUnreadPluginPageIds } from '@/state/agentIslandActivity';
+import { useUnreadPluginPageIds } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -117,7 +116,7 @@ import {
   summarizeWorktreesForRemoval,
   type DeleteWorktreeWarningKey,
 } from '@/lib/worktreeRemovalWarning';
-import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -246,14 +245,12 @@ import {
   type AutomationSessionGroup,
 } from './lib/automationSidebarGrouping';
 import {
-  getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
   useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
-  useRemoteSessionActivity,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { resolveCollapsedProjectAttentionTone } from './sidebar/projectCollapsedAttention';
@@ -276,9 +273,16 @@ import {
   SIDEBAR_RAIL_ICON_BUTTON_CLASS,
 } from '@/components/sidebar/SidebarIconButton';
 import { RailNav } from './sidebar/RailNav';
+import {
+  RAIL_PANEL_KEEPALIVE_SELECTOR,
+  RAIL_PROJECT_KEEPALIVE_SELECTOR,
+  RailPanelHead,
+  RailPanelShell,
+} from './sidebar/RailPanelShell';
 import { aggregateSessionLamps, remoteLampOf } from './lib/sessionLampAggregation';
 import {
   panelHasBlockingOverlay,
+  panelHasInteractivePopper,
   panelHasEditingFocus,
   railPanelStore,
 } from './sidebar/railPanelStore';
@@ -1064,6 +1068,7 @@ function ExpandedView({
   searchResultTaskMenu,
   searchTaskMenuHandlersRef,
 }: ExpandedProps) {
+  const railCollapsed = useSidebarCollapsedState();
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const localPlatform = window.electronAPI.platform;
@@ -1360,8 +1365,16 @@ function ExpandedView({
       void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
     },
   );
+  const { mode: taskListMode } = useTaskListMode();
+  const runningStateSessions = useMemo(
+    () => taskListMode === 'inbox'
+      ? allSessionsForAttention.filter((session) =>
+          session.status === 'active' || (session.status === 'archived' && session.pinnedAt != null))
+      : sessions,
+    [taskListMode, allSessionsForAttention, sessions],
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
-    sessions,
+    runningStateSessions,
     runningSessionIds,
   );
   const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
@@ -1596,7 +1609,6 @@ function ExpandedView({
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
-  const { mode: taskListMode } = useTaskListMode();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;
@@ -1701,10 +1713,17 @@ function ExpandedView({
     includeEmptyLocalProjects,
   );
   const inboxProjectSessions = useMemo(
-    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    () =>
+      hideEmptyProjectRows && taskListMode === 'inbox'
+        ? inboxSourceSessions.filter(
+            (session) =>
+              isTaskListSession(session) &&
+              (session.pinnedAt != null || session.status === 'active'),
+          )
+        : null,
     [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
   );
-  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
+  const reusableProjectGroups = canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
     inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
@@ -1842,25 +1861,6 @@ function ExpandedView({
     taskListMode,
     hideEmptyProjectRows,
   ]);
-
-  const focusableProjects = useMemo(
-    () =>
-      mergeSidebarFocusProjects(
-        groupsWithPinnedProjects.projects,
-        visiblePinnedProjects.map(({ project }) => project),
-        projectKeyScope,
-      ),
-    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
-  );
-  useSidebarProjectFocus({
-    projects: focusableProjects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -2102,6 +2102,25 @@ function ExpandedView({
     hostProjectSort,
     projectPriorityContext,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        visibleProjectsWithVendor,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [visibleProjectsWithVendor, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const inboxProjectComparisonKeys = useMemo(
     () => inboxFilter.projectsAsSet === null ? null : buildProjectKeyComparisonSet(
@@ -2549,71 +2568,6 @@ function ExpandedView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [hasSidebarSelection, handleClearSelection]);
-
-
-  const activeSessionRemoteReceiptKey = useMemo(() => {
-    if (!viewedSessionId) return undefined;
-    const deviceId = getSessionDeviceId(viewedSessionId);
-    if (!deviceId) return undefined;
-    const remote = remoteProjectSessions.find((s) => s.id === viewedSessionId);
-    return `${deviceId}:${remote?.deviceLinkConnectionStatus ?? 'unknown'}`;
-  }, [viewedSessionId, remoteProjectSessions]);
-  const activeRemoteActivity = useRemoteSessionActivity(
-    viewedSessionId ?? '',
-    getSessionDeviceId(viewedSessionId ?? ''),
-  );
-  const activeRemoteAttention = activeRemoteActivity?.attention === true;
-  const activeRemoteActivitySig = activeRemoteActivity
-    ? `${activeRemoteActivity.phase}|${activeRemoteActivity.attention === true ? 1 : 0}|${activeRemoteActivity.interactionKind ?? ''}|${activeRemoteActivity.compactDetail}`
-    : 'none';
-  const [activeRemoteAttentionRev, setActiveRemoteAttentionRev] = useState(0);
-  const prevActiveRemoteActivitySigRef = useRef<string | null>(null);
-  useEffect(() => {
-    const prevSig = prevActiveRemoteActivitySigRef.current ?? activeRemoteActivitySig;
-    if (activeRemoteAttention && activeRemoteActivitySig !== prevSig) {
-      setActiveRemoteAttentionRev((rev) => rev + 1);
-    }
-    prevActiveRemoteActivitySigRef.current = activeRemoteActivitySig;
-  }, [activeRemoteActivitySig, activeRemoteAttention]);
-  const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
-    if (viewedSessionDeviceId) {
-      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
-    } else {
-      clearSystemSessionAttention(viewedSessionId);
-    }
-  }, [
-    viewedSessionId,
-    viewedSessionDeviceId,
-    activeSessionRemoteReceiptKey,
-    activeRemoteAttentionRev,
-    markAutomationSessionRunsRead,
-    scheduleSessionIndex,
-    remoteScheduleIndex,
-    viewingOrdinarySession,
-  ]);
-
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession) return;
-    const handler = () => {
-      clearSystemSessionAttention(viewedSessionId);
-    };
-    window.addEventListener('focus', handler);
-    return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewingOrdinarySession]);
-
-  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
-  const activeLocalUnreadCompletion =
-    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
-      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
-      : null;
-  useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
-    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
-    clearSystemSessionAttention(viewedSessionId);
-  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
@@ -3895,7 +3849,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
+            <TeammatesSection railCollapsed={railCollapsed} scrollAnchor={sidebarScrollAnchor} inboxNow={inboxNow} onTaskAction={handleInboxAction} onCompleteTask={handlePartnerTaskComplete} />
             <SharedTasksSection scrollAnchor={sidebarScrollAnchor} activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
@@ -4213,6 +4167,8 @@ function ExpandedView({
   );
 }
 
+const isTeammatesRailPanelOpen = () => railPanelStore.getSnapshot().openSection === 'teammates';
+
 interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   allSearchProjects: ProjectNode[];
@@ -4254,6 +4210,11 @@ function CollapsedView({
   const isCollapsed = useSidebarCollapsedState();
   const projectFilterRequest = useConversationSearchRequest();
   const teammateUnread = useNavigationAttention().teammates;
+  const teammatesPanelOpen = useSyncExternalStore(railPanelStore.subscribe, isTeammatesRailPanelOpen);
+  const openTeammatesPanel = (el: HTMLElement, viaKeyboard = false) => {
+    const rect = el.getBoundingClientRect();
+    railPanelStore.openSection('teammates', { right: rect.right, top: rect.top }, el, viaKeyboard);
+  };
   const { navigateToView } = useActiveMainView();
   const onBotsRoute = location.pathname === '/bots' || location.pathname.startsWith('/bots/');
   const selectedMachineId = useEffectiveSelectedMachineId();
@@ -4343,10 +4304,22 @@ function CollapsedView({
         badge={teammateUnread > 0 ? (
           <CountBadge count={teammateUnread} label={t('sidebar.teammateUnreadCount', { count: teammateUnread })} />
         ) : undefined}
-        onMouseEnter={() => {
+        data-rail-panel-trigger="teammates"
+        aria-haspopup="menu"
+        aria-expanded={teammatesPanelOpen}
+        panelOpen={teammatesPanelOpen}
+        onMouseEnter={(event) => {
           preloadBotChatRoute('home');
           preloadBotChatRoute('local');
           preloadBotChatRoute('group');
+          if (teammatesPanelOpen) railPanelStore.cancelClose();
+          else openTeammatesPanel(event.currentTarget);
+        }}
+        onMouseLeave={() => railPanelStore.scheduleClose()}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          openTeammatesPanel(event.currentTarget, true);
         }}
         onFocus={() => {
           preloadBotChatRoute('home');
@@ -4372,68 +4345,6 @@ function CollapsedView({
         onReorderPinned={onReorderPinned}
       />
     </div>
-  );
-}
-
-const RAIL_PANEL_KEEPALIVE_SELECTOR =
-  '[data-rail-panel],[data-rail-panel-trigger],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-const RAIL_PROJECT_KEEPALIVE_SELECTOR =
-  '[data-rail-panel-level="2"],[data-radix-popper-content-wrapper],[role="dialog"],[role="alertdialog"]';
-
-function RailPanelShell({
-  anchorRight,
-  anchorTop,
-  level,
-  onEnter,
-  onLeave,
-  children,
-}: {
-  anchorRight: number;
-  anchorTop: number;
-  level: 1 | 2;
-  onEnter: () => void;
-  onLeave: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState<number | null>(null);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const desired = anchorTop - 6;
-    setTop(Math.max(8, Math.min(desired, window.innerHeight - el.offsetHeight - 8)));
-  }, [anchorTop, children]);
-
-  return createPortal(
-    <div
-      ref={ref}
-      role="menu"
-      data-rail-panel="true"
-      data-rail-panel-level={level}
-      onMouseEnter={onEnter}
-      onMouseLeave={(e) => {
-        const next = e.relatedTarget instanceof Element ? e.relatedTarget : null;
-        const keepalive =
-          level === 1 ? RAIL_PANEL_KEEPALIVE_SELECTOR : RAIL_PROJECT_KEEPALIVE_SELECTOR;
-        if (next?.closest(keepalive)) return;
-        onLeave();
-      }}
-      className={cn(
-        'fixed w-[264px] rounded-xl border border-sidebar-border bg-[var(--surface-elevated)] p-1.5',
-        'shadow-[shadow:var(--shadow-menu)]',
-        level === 1 ? 'z-[48]' : 'z-[49]',
-      )}
-      style={{
-        left: anchorRight + (level === 1 ? 12 : 8),
-        top: top ?? anchorTop - 6,
-        visibility: top === null ? 'hidden' : undefined,
-      }}
-    >
-      {children}
-    </div>,
-    document.body,
   );
 }
 
@@ -4616,11 +4527,7 @@ function RailPanels({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (panelHasEditingFocus()) return;
-      if (
-        document.querySelector('[data-radix-popper-content-wrapper]') ||
-        panelHasBlockingOverlay()
-      )
-        return;
+      if (panelHasInteractivePopper() || panelHasBlockingOverlay()) return;
       railPanelStore.closeAll();
     };
     const onDown = (e: MouseEvent) => {
@@ -4733,13 +4640,7 @@ function RailPanels({
   } as const;
 
   const panelHead = (title: string, count: number, action?: ReactNode) => (
-    <div className="flex items-baseline gap-1.5 px-2.5 pb-1 pt-1.5">
-      <span className="min-w-0 flex-1 truncate text-12 font-semibold text-foreground">{title}</span>
-      <span className="shrink-0 text-10 text-[var(--text-tertiary)]">
-        {t('ccAgent.sidebar.railNavCount', { count })}
-      </span>
-      {action}
-    </div>
+    <RailPanelHead title={title} count={t('ccAgent.sidebar.railNavCount', { count })} action={action} />
   );
 
   const panelHeadCreateButton = (
@@ -4782,7 +4683,7 @@ function RailPanels({
     );
   };
 
-  if (!panelState.openSection || !panelState.anchor) return null;
+  if (!panelState.openSection || panelState.openSection === 'teammates' || !panelState.anchor) return null;
 
   const openProject =
     panelState.openSection === 'projects' && panelState.openProjectKey

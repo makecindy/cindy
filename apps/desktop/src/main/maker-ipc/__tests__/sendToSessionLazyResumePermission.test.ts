@@ -983,7 +983,11 @@ describe('scheduled session delegation', () => {
 describe('a child task answering its archived dispatcher', () => {
   const PRIOR_ARCHIVED_AT = 1_000;
 
-  function archivedDispatcher(options: { enqueue?: () => Promise<void>; queued?: Array<Record<string, unknown>> } = {}) {
+  function archivedDispatcher(options: {
+    enqueue?: () => Promise<void>;
+    queued?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+    activeQuietArchive?: Readonly<Record<string, unknown>>;
+  } = {}) {
     const row = { status: 'archived', archivedAt: PRIOR_ARCHIVED_AT as number | null, permissionMode: 'ask', planModeEnabled: false };
     const order: string[] = [];
     let queueRestored = false;
@@ -997,6 +1001,7 @@ describe('a child task answering its archived dispatcher', () => {
       order.push('rearchive');
       Object.assign(row, { status: 'archived', archivedAt });
     });
+    const busy = (options.queued?.length ?? 0) > 0 || options.activeQuietArchive !== undefined;
     const h = botTaskDispatchHarness({ dispatcher: row }, {}, {
       getDbClient: () => ({ drizzle: { select: () => chain },
         queryOne: async (_sql: string, params: unknown[]) => params.includes('child') ? { hit: 1 } : undefined }),
@@ -1007,9 +1012,12 @@ describe('a child task answering its archived dispatcher', () => {
       withSendToSessionLock: async (_id: string, run: () => Promise<unknown>) => {
         try { return await run(); } finally { order.push('unlock'); }
       },
+      turnNotificationRegistry: {
+        getActiveRecord: () => options.activeQuietArchive ? { quietArchive: options.activeQuietArchive } : undefined,
+      },
       inputCoordinator: {
         ensureQueueRestored: async () => { queueRestored = true; },
-        shouldQueueNewTurn: () => false, wakeSession: () => undefined,
+        shouldQueueNewTurn: () => busy, wakeSession: () => undefined,
         getQueueControlSnapshot: () => ({ pendingQueue: queueRestored ? options.queued ?? [] : [], steeringQueueClientIds: [] }),
       },
       isDeviceLinkInvoke: () => false,
@@ -1063,6 +1071,20 @@ describe('a child task answering its archived dispatcher', () => {
   it('keeps a second child result quiet while the first, saved before a restart, is still queued', async () => {
     const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT };
     const h = archivedDispatcher({ queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: quietArchive }] });
+    Object.assign(h.row, { status: 'active', archivedAt: null });
+    const sent = await h.sendAs('child');
+    expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(sent).not.toHaveProperty('restoredFromArchive');
+    expect(h.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ silent: true, quietArchiveOnSilentComplete: quietArchive }));
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['queued', { queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }] }],
+    ['running', { activeQuietArchive: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }],
+  ] as const)('keeps a second child result quiet while the first result of a dispatcher archived without a timestamp is %s', async (_state, options) => {
+    const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null };
+    const h = archivedDispatcher(options);
     Object.assign(h.row, { status: 'active', archivedAt: null });
     const sent = await h.sendAs('child');
     expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
@@ -1502,6 +1524,45 @@ describe('external handoff to hidden group lanes', () => {
       agentKind: 'acp', providerId, model: 'chosen', permissionMode: 'ask',
     }) }));
     push(undefined);
+  });
+
+  it('treats an unconfirmed local plugin catalog as model unavailable for group fallback', async () => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const providerId = 'acp-plugin:fixture:engine';
+    const selection = { providerId, modelId: 'chosen', permissionMode: 'plan' };
+    const engine = {
+      key: 'fixture:engine', providerId, name: 'Fixture Engine', availability: { state: 'available' },
+      models: [{ id: 'chosen' }], permissionModes: [{ id: 'plan' }, { id: 'ask' }], defaultPermissionMode: 'ask',
+    };
+    const localModel = { harness: 'codex', model: 'gpt-local', providerId: 'openai', effort: 'medium', fastMode: false };
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute,
+      admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: async () => {
+        throw createIpcError('MODEL_CATALOG_UNCONFIRMED', 'The model list could not be confirmed. The saved model selection has been kept.');
+      },
+      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
+      listPluginEngineViews: () => [engine], teammatePluginEngineModelChoices: () => [],
+      inspectAppDefaultModel: vi.fn(async () => ({ available: [{ route: localModel }] })),
+      openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
+      getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: (mode: string | undefined) => mode ?? 'ask', log: { warn: vi.fn() },
+      maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'acp' }) },
+    });
+    const push = (selectedPluginEngine: unknown) => syncNewMakerDraftCache({ ownerStamp: owner,
+      selectedPluginEngine, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+    expect(push(selection)).toBe(true);
+    try {
+      expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null }))
+        .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'gpt-local' } });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        agentKind: 'codex', providerId: 'openai', model: 'gpt-local',
+      }) }));
+    } finally {
+      push(undefined);
+    }
   });
 
   it.each(['provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
@@ -2779,7 +2840,8 @@ describe('idle forwarded request authorization', () => {
       maker: { getSession: () => undefined, getSessionMeta: async (id: string) => ({ ...(id === 'parent' ? parent : child), workDir: '/repo' }) },
       activeModelGroupBinding: async () => ({ selection, pickedKey: 'first', at: 1,
         ...(choice ? { taskEffort: true, taskEffortLevel: choice === 'legacy' ? undefined : choice } : {}) }),
-      modelGroupSessionStart: start, pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
+      modelGroupSessionStart: start, isModelGroupAutoSwitchEnabledForSelection: async () => false,
+      pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
       randomUUID: () => 'child', worktreeManager: {}, resolveHandoffBaseRepo: async () => ({ baseRepo: '/repo' }),
       handoffProvisioningHolder: worktree ? { beginProvisioning: async () => ({ state: 'provisioning' }), isBlocked: () => false } : null,
       awaitAgentInputQueueSnapshotPersistence: async () => {},
@@ -2885,6 +2947,7 @@ describe('idle forwarded request authorization', () => {
       }),
       worktreeManager: {}, resolveFreshSourceBranch: vi.fn(), prepareHandoffWorktree,
       modelGroupSessionStart: { prepare, attach: vi.fn(), dispatched: vi.fn() },
+      isModelGroupAutoSwitchEnabledForSelection: async () => false,
       pinRoutedLocalSource,
       markModelGroupSessionTaskEffort,
       openSession: async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>

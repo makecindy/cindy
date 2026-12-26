@@ -58,6 +58,7 @@ export const REGIONAL_IM_CHANNELS = [
   'wechatBot:get-state',
   'wechatBot:reset-working-directory',
   'wechatBot:set-companion',
+  'wechatBot:set-sync-desktop-replies',
   'wechatBot:unbind',
   'wecomGroupNotification:clear',
   'wecomGroupNotification:get-state',
@@ -716,6 +717,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     adapter.sessions.ensureWorkingDir = bot => { check(); return resolveWechatWorkingDir(bot, session.root); };
     const orchestrator = createImOrchestrator(adapter, {
       companionBotId() { check(); return readWechatChannelSettings(session.root, 'write').companionBotId ?? null; },
+      mirrorLocalTurns() { check(); return readWechatChannelSettings(session.root).syncDesktopReplies === true; },
     });
     runtime.attachTurnRuntime({
       runner: orchestrator.turnRunner,
@@ -1171,6 +1173,13 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
                 && (options as { allowReassign?: unknown }).allowReassign === true,
               );
               const result = await live.operations.setCompanion(botId, allowReassign, domesticScope);
+              delivery();
+              return result;
+            }
+            if (channel === 'wechatBot:set-sync-desktop-replies') {
+              const [enabled] = args;
+              if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+              const result = await live.operations.setSyncDesktopReplies(enabled, domesticScope);
               delivery();
               return result;
             }

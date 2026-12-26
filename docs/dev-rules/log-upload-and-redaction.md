@@ -31,7 +31,7 @@
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
 | `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
-| `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起 |
+| `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起。仅 `action=microphone` 时另带 `stage`、`reason`、`source` 和 `capturedAudioMs`，含义见下文「通话为什么以麦克风错误结束」 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`。听写中断按取消收尾。`engine` 为实际尝试的云端引擎（`volcengine`、`qwen`、`whisper` 或 `unknown`），`retryCount` 为本轮已发起的识别恢复次数（含空稿重试和混合通道自主恢复），`capturedAudioMs` 为采集或回放的音频时长 |
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
 | `MOBILE_VIDEO_START_SLOW` | 可见的本地转发视频请求自动播放、累计前台时长达到 10 秒时仍在起点加载就记一次（也可能恰在切到后台的那一刻记录），首帧和开始播放分开计量。`durationMs` 是达到 10 秒时累计的前台时长，可超过门限，不是实际起播耗时。`action` 只记上报那一刻能直接读到的事实，不推断是否调用过播放：`frame`/`no_frame` 表示当前播放器在可见期间是否收到过首帧回调。隐藏期间到达的回调不计，所以 `no_frame` 不能证明原生层从未出帧；重新显示或重播不清零，所以 `frame` 不能证明本轮已出帧。`phase` 只描述本次观察期间看到的、已交给手机本地播放地址的连续数据范围。「交出」指原生层已接受这段数据的回包，不保证已写入连接，也不保证播放器已读到；不区分数据来自电脑还是手机缓存，也不据此判断慢在链路还是播放器。取值：`none` 还没交出任何数据、`opening` 只交出了开头预取的那一段、`beyond` 交出的连续范围已超过开头、`complete` 已交出全部数据、`gap` 观察到不连续的范围后停止观察、`ended` 起播判断已满足并停止观察（后两种在停止之后的交出情况不再观察）；`unknown` 本次观察之前这条流已有数据交出、同一条流先后或同时有多个观察（例如隐藏再显示、播放器重建、两个播放器共用一条流），无法确定本次观察完整；`unwatched` 这条流不上报交出进度（安卓或未走分段快读的流），或这条流已关闭。`phase` 为 `unknown` 或 `unwatched` 时，不单凭 `action` 下结论 |
@@ -40,7 +40,37 @@
 
 - 卡顿和内存事件都带：`heapSizeMiBTotal` 是 JS 堆已向系统申请的容量，`externalMiBTotal` 是堆外由 JS 对象持有的内存，`historyConsumerCount` 是正在使用历史窗口的任务页数，`storeSubscriberCount` 是任务数据的订阅数。
 - 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
+- `JS_STALL_BURST` 另带四项用时，取自最长的那次卡顿，用来缩小排查范围。因字段数上限，它不带 `heapSizeMiBTotal`、`externalMiBTotal`、`gcCount` 和 `storeSubscriberCount`：
+  - `longTaskMs` 是心跳超期那段时间里，被 React Native 长任务覆盖的时长，不会超过 `durationMs`。长任务指连续至少 50 毫秒没有检查是否该让出线程的任务。
+    - 接近 `durationMs`：这段时间几乎都有长任务占着 JS 线程，任务里等待原生调用的时间也算在内。
+    - 接近 0：已结束并记录下来的长任务只覆盖了很少的超期时间。优先查心跳送达晚了（Android 的定时器依赖界面线程）、进程被短暂挂起或短任务连续占用，但不能排除频繁检查让出的长渲染：只要每次检查的间隔都短于 50 毫秒，它就不会被记为长任务。
+    - 没有这个字段：未知，不等于 0。系统不支持、读取失败或缓冲记录可能不完整时都不带。
+  - `frameHandleMs` 是分发设备连接消息的用时。它不含传输帧解码，也不含请求结果返回后的后续处理，但分发过程中的同步数据转换仍计入。
+  - `messageBuildMs` 是任务页解析 Markdown 和生成消息列表数据的用时，不含 React 渲染。
+  - `cryptoMs` 是设备连接签名和验签的用时。
+  - 后三项互不重叠，统计的是两次心跳之间的整段时间，短任务也算，所以不能用 `longTaskMs` 减去它们来推算其他工作的用时。`longTaskMs` 高而三项都低，只说明耗时在没有单独计时的地方，例如 React 渲染。
 - 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
+
+`JS_RENDER_ERROR` 与 `JS_UNCAUGHT_ERROR` 的 `stack` 只含打包后的行列号，不含函数名、文件名和报错原文。默认保留 3 帧；`meta.reason` 为 `react_error_185`（更新层数超限）时保留 16 帧，因为前几帧通常是 React 和列表库内部，发起更新的调用方在更后面。`meta.component` 是错误冒出处最内层的页面边界，不等于循环起点；群聊页的 `group-latest` 是最新消息列表，`group-reading` 是从未读处开始的列表。布局回调、定时器里抛出的错误不经过页面边界，所以缺少这个字段不能排除列表。
+
+#### 通话为什么以麦克风错误结束
+
+`MOBILE_VOICE_CALL_DROPPED` 的 `action=microphone` 时，先看 `stage` 是哪条路径结束了通话：
+
+| `stage` | 含义 |
+| --- | --- |
+| `startup_timeout` | 接通后 60 秒内采集没有就绪 |
+| `start_failed` | 第一次打开采集就被拒绝 |
+| `not_resumable` | 系统中断后不允许恢复，或等待恢复超过 15 秒 |
+| `recovery_exhausted` | 自动恢复两次后仍然失败 |
+
+- `reason` 是最后一次收到的采集失败，`source` 是同一串失败里的第一次；两者只记录收到了什么，不等于根因。恢复后，从未静音且未重连时收到的首个音频块起，满 10 秒再收到符合条件的块就重新计；中间静音或重连不暂停计时，再次安排恢复会重置起点。没有收到过失败时两项都不带。`startup_timeout` 带着原因时，那是超时之前的失败，不代表后来卡住的那次启动也是同一原因。
+- 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 预检通过后，音频错误被归类为权限相关、`watch_unavailable` 手表断开、`other` 未识别。
+- `capturedAudioMs` 是通话最近一次请求打开采集之后收到的音频时长，静音期间收到的也算。每次请求都从零计，请求后因静音没有真正启动的也会清零；原生层自行恢复的不清零。为 0 表示那次请求之后没有收到声音，也可能是一直静音。
+
+#### 远程桌面为什么退回截图画面
+
+`RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 限时内没有完成应答处理（电脑没有应答，或手机收到后没能及时处理完）、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪（只有网页查看器会报；iOS 原生查看器把它作为 `host` 返回，不记录）。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。
 
 #### 订阅确认在等什么
 
@@ -108,5 +138,7 @@
 
 - `source` 区分触摸被取消（`touchCancelled`）、手势取消或失败（`gestureCancelled`、`gestureFailed`）、视图离窗或换窗（`windowDetached`、`windowChanged`）、离窗时抬手（`releaseWhileDetached`）、应用进入后台（`appBackground`）和系统音频中断（`audioInterruption`，有时带 `audioReason`）。
 - `touchElapsedMs` 从触摸开始算，`nativeElapsedMs` 从原生浮层启动算。浮层动作的 `elapsedMs` 从 JS 处理开始事件算。原生中断时的 `targetInWindow` 与 JS 观察到的 `targetDetached` 可能不同。
+- `touchCancelled` 带 `resumed: true` 表示录音没有结束，浮层已改为点按操作，之后的 `overlay action` 是用户的选择。没有 `resumed` 时仍按中断收尾，旧原生包全部如此。
+- `hold-to-talk started` 和触摸中断都带触摸信息，供正常与被取消的长按对照：`touchX`、`touchY` 是窗口坐标，`touchTravel` 是离起点的最大位移，`touchRadius` 是最大接触半径，`touchCount` 是同时触摸的最大数量，`windowWidth`、`windowHeight` 是窗口尺寸。不记录触摸轨迹。
 - `overlay action` 中的 `interrupted` 最后可能得到 `cancelled`，与主动选择 `cancel` 分开统计。只有旧记录时无法反推原生中断来源。
 - 长按控件被移除后，模块仍按完整会话编号传递收尾动作，日志只保留短编号。若看到 `windowDetached` 和 `targetDetached=true`，检查已启动的采集是否有 `stop requested` 和最终结果。若只有 `start failed` 且阶段为 `microphone`，另查前一次结束提示音和本次音频会话激活，避免混作手势中断。

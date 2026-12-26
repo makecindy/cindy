@@ -23,6 +23,7 @@ import {
   FileTreeView,
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
+import { TreeLoadErrorPlaceholder } from '@/features/cc-agent/workdir-browse/TreeLoadErrorPlaceholder';
 import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import {
   useFileTree,
@@ -654,8 +655,6 @@ function FileBrowserBodyWithWorkdir({
                   void revealFileInTree(path);
                 }}
               />
-            ) : tree.loadError && tree.entries.size === 0 ? (
-              <TreeLoadErrorPlaceholder kind={tree.loadError} onRetry={handleRefresh} />
             ) : (
               <div className="rsb-fbody-tree-scroll min-h-0 flex-1">
                 <FileTreeView
@@ -666,6 +665,7 @@ function FileBrowserBodyWithWorkdir({
                   selectedPath={state.selectedFilePath ?? directory}
                   onSelectFolder={browseDirectory}
                   onSelectFile={openFile}
+                  onRetry={handleRefresh}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
                   onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
@@ -746,32 +746,6 @@ function TreeHeader({
           ignoredDirsUnsupported={ignoredDirsUnsupported}
         />
       </div>
-    </div>
-  );
-}
-
-function TreeLoadErrorPlaceholder({
-  kind,
-  onRetry,
-}: {
-  kind: 'channel-not-allowed' | 'load-failed';
-  onRetry: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-      <span className="text-12 text-[var(--text-tertiary)]">
-        {t(
-          kind === 'channel-not-allowed'
-            ? 'rightSidebar.fileBrowser.channelNotAllowed'
-            : 'rightSidebar.fileBrowser.loadFailed',
-        )}
-      </span>
-      {kind === 'load-failed' && (
-        <Button variant="secondary" size="xs" compact tone="quiet" type="button" onClick={onRetry}>
-          {t('ccAgent.workdirBrowse.treeAction.refresh')}
-        </Button>
-      )}
     </div>
   );
 }

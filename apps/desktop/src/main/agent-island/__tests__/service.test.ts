@@ -1741,6 +1741,71 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it.each(['stale-resolves-first', 'fresh-resolves-first', 'stale-rejects-first'] as const)(
+    're-reads inbox facts after a snooze patch when an older read is already in flight for the same stamp (%s)',
+    async (order) => {
+      vi.useFakeTimers();
+      const start = Date.parse('2026-01-01T00:00:00.000Z');
+      vi.setSystemTime(start);
+      try {
+        const { AgentIslandService } = await import('../service.js');
+        const activeFacts = {
+          status: 'active', kind: 'task' as const,
+          userSendAt: new Date(start).toISOString(), lastActivityAt: new Date(start).toISOString(),
+        };
+        const snoozedFacts = {
+          ...activeFacts,
+          snoozedUntil: new Date(start + 3_600_000).toISOString(), snoozedAt: new Date(start + 1000).toISOString(),
+        };
+        const staleRead = Promise.withResolvers<typeof activeFacts>();
+        const freshRead = Promise.withResolvers<typeof activeFacts>();
+        mocks.readSessionInboxFacts
+          .mockResolvedValueOnce(activeFacts)
+          .mockReturnValueOnce(staleRead.promise)
+          .mockReturnValueOnce(freshRead.promise);
+        const service = new AgentIslandService({
+          getMainWindow: () => null,
+          nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+        });
+        service.setEnabled(false);
+        const meta = { sessionId: 'stale-read', agentKind: 'codex' as const };
+        service.handleUserPrompt(meta, 'run tests');
+        service.handleAgentEvent(meta, textEvent('Tests pass.', true));
+        service.handleAgentEvent(meta, doneEvent());
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(start + 1000);
+        service.handleAgentEvent(meta, textEvent('More output.', true));
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(2);
+
+        const overview = vi.fn(() => { service.getForegroundTaskActivity(); });
+        service.subscribeTaskOverview(overview);
+        service.handleSessionInboxFactsChanged(meta.sessionId);
+        expect(overview).toHaveBeenCalled();
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(3);
+        if (order === 'fresh-resolves-first') {
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          if (order === 'stale-rejects-first') staleRead.reject(new Error('locked'));
+          else staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('re-reads cached phone-share facts when a completed task gains its first automatic run', async () => {
     vi.useFakeTimers();
     const start = Date.parse('2026-01-01T00:00:00.000Z');
@@ -9790,6 +9855,35 @@ describe('restored unread results in the phone share', () => {
       clearTimeout(pending);
       vi.useRealTimers();
     }
+  });
+
+  it('reads a restored result again after its first lookup finds no row yet', async () => {
+    const service = await launch(await persistUnreadResults(['s1']));
+    mocks.getSessionRowSnapshot.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    changed.mockClear();
+    service.getForegroundTaskActivity();
+    await vi.waitFor(() => expect(service.getForegroundTaskActivity()).toMatchObject({
+      unreadCount: 1, selected: { sessionId: 's1', title: 'Weekly report' },
+    }));
+    expect(changed).toHaveBeenCalled();
+  });
+
+  it('keeps caching an empty lookup for a live task as before', async () => {
+    mocks.getSessionRowSnapshot.mockReset().mockResolvedValue(null);
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-unread-'));
+    storageDirs.push(dir);
+    const service = await launch(dir);
+    service.handleUserPrompt({ sessionId: 'live-1', agentKind: 'codex' }, 'write the report');
+    await settleAsyncReads();
+    const cache = (service as unknown as { metadataCache: Map<string, { title: unknown; companion?: unknown }> }).metadataCache;
+    expect(mocks.getSessionRowSnapshot).toHaveBeenCalledWith('live-1');
+    expect(cache.get('live-1')).toMatchObject({ title: null, companion: null });
   });
 
   it.each([

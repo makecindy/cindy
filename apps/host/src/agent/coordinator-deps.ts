@@ -147,6 +147,16 @@ export interface HostCoordinatorContext {
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
   publishAuthStateChanged?(payload: Record<string, unknown>): void;
+  groupRecovery?: {
+    afterProjection(sessionId: string): void;
+    providerGroupSwitchCandidate?: Deps['providerGroupSwitchCandidate'];
+    onUsageLimitedTurnError?: Deps['onUsageLimitedTurnError'];
+    onNetworkRecoverableError?: Deps['onNetworkRecoverableError'];
+    onUserAction?(sessionId: string): void;
+    onSchedulerQueueHeadRetryClaim?: Deps['onSchedulerQueueHeadRetryClaim'];
+    onAutoUiRetry?(sessionId: string, clientId: string): void;
+    onDispatchedRetry?(sessionId: string, item: AgentInputQueuedMessage): void;
+  } | null;
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
@@ -284,7 +294,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
     createUserMessage: ctx.autoResume.createUserMessage,
     touchUserSend: deps.touchUserSend ?? (async () => {}) as unknown as Deps['touchUserSend'],
-    emitProjection: ctx.publish,
+    emitProjection: ctx.groupRecovery
+      ? projection => { ctx.publish(projection); ctx.groupRecovery!.afterProjection(projection.sessionId); }
+      : ctx.publish,
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
@@ -452,6 +464,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
+      if (queueHeadAttemptToken === undefined) ctx.groupRecovery?.onDispatchedRetry?.(id, item);
       const runToken = item.autoResume ? attemptToken : queueHeadAttemptToken;
       if (item.origin?.kind === 'scheduler' && item.origin.runId && runToken != null) {
         ctx.autoResume.schedulerAutoResume.settleDispatched(id, item.origin.runId, runToken);
@@ -465,6 +478,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
       const bookkeeping = ctx.autoResume.autoResumeBookkeeping;
+      if (source === 'auto') ctx.groupRecovery?.onAutoUiRetry?.(id, clientId);
       bookkeeping.claimSuppressedErrorForRetry(id, clientId, source);
       if (source === 'auto' && attemptToken !== undefined) bookkeeping.bindSuppressedErrorToClient(id, attemptToken, clientId);
       if (source === 'manual') {
@@ -512,21 +526,22 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           : undefined,
       });
     },
-    onUsageLimitedTurnError: undefined,
+    onUsageLimitedTurnError: ctx.groupRecovery?.onUsageLimitedTurnError,
     onAutoResumeDispatchFailed: undefined,
     shouldHoldTurnForSleep: () => false,
-    onNetworkRecoverableError: undefined,
+    onNetworkRecoverableError: ctx.groupRecovery?.onNetworkRecoverableError,
     isScheduledQuotaInput: undefined,
     onScheduledStartupRejected: (id, item, message) => ctx.scheduleBridge().rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (id, item) => ctx.scheduleBridge().modelFallbackAllowed(id, item),
-    onSchedulerQueueHeadRetryClaim: undefined,
+    onSchedulerQueueHeadRetryClaim: ctx.groupRecovery?.onSchedulerQueueHeadRetryClaim,
     bindSchedulerRetryDispatch: (id, runId, attemptToken, _clientId, _autoResume, turn) =>
       ctx.autoResume.schedulerAutoResume.bindDispatch(id, runId, attemptToken, turn),
     onUserAction: (id) => {
       ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);
+      ctx.groupRecovery?.onUserAction?.(id);
     },
-    providerGroupSwitchCandidate: undefined,
+    providerGroupSwitchCandidate: ctx.groupRecovery?.providerGroupSwitchCandidate,
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     describeQueueBehindDispatch: undefined,
     onQueueEmptied: undefined,
