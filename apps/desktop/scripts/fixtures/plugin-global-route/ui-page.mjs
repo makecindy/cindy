@@ -24,7 +24,7 @@ const inert = Object.fromEntries([
   ['features/provider-share/ProviderShareGlobalHost', 'ProviderShareGlobalHost'],
   ['features/relay-share/RelayShareGlobalHost', 'RelayShareGlobalHost'],
   ['components/sidebar/UpdateBanner', 'FloatingUpdateBanner'],
-  ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog'],
+  ['components/sidebar/MobileDownloadDialog', 'MobileDownloadDialog,resolveMobileDownloadUrl'],
   ['components/auth/LegalTermsUpdateGate', 'LegalTermsUpdateGate'],
   ['hooks/usePendingAlertAttention', 'usePendingAlertAttention,noteSessionTurnStartedForAlerts,refreshPendingAlerts'],
   ['hooks/useCorruptionRestoredToast', 'useCorruptionRestoredToast'],

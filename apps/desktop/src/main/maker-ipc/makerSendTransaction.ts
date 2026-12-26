@@ -21,6 +21,7 @@ import {
 } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
+import { ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE } from '../../shared/inputError.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
@@ -152,6 +153,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  delegatedReceiptRejected,
   extractAutoReviewComposerQuotes,
   isUntrustedInputSource,
   readAutoReviewUserText,
@@ -1845,8 +1847,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const current = sess;
         const assertSessionCurrent = () => {
           if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
-            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId
-            || `native:${current.sdkSessionId}` !== identity.nativeKey) throw codexAccountReadRetryIdentityChanged();
+            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId)
+            throw codexAccountReadRetryIdentityChanged();
         };
         try {
           assertSessionCurrent();
@@ -1869,7 +1871,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
         && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
-        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE));
       }
       if (
         requestedSendOpts.ackInterruptedTurnOnDispatch !== undefined &&
@@ -2292,6 +2294,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         && !persistUserMessage?.botTaskCoordination
         && hasInterruptedReceipt;
       let applyInterruptedScope = false;
+      let rejectTaskReceiptContinuation = false;
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
         const history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
@@ -2300,6 +2303,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           restoredAutoReviewIntent = restored.intent;
           applyInterruptedScope = Boolean(deps.readAutoReviewHistory) && (restored.intent === '' || restored.scoped);
         } else {
+          rejectTaskReceiptContinuation = delegatedReceiptRejected(history, forwardedReceipt, sessionId);
           restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history, forwardedReceipt, sessionId);
         }
       }
@@ -2589,7 +2593,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !resolveScheduledIntent
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !rejectTaskReceiptContinuation && !resolveScheduledIntent && restoredAutoReviewIntent !== ''
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
             : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined

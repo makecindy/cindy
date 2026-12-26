@@ -186,6 +186,7 @@ describe('UpdateBanner relaunch entry', () => {
       version: '1.2.3',
       errorCode: 'windows_vc_runtime_missing',
     };
+    anyActivityBlockingRelaunch.mockResolvedValue(false);
     render(<UpdateBanner isCollapsed={false} />);
 
     await screen.findByText('update.windowsRuntimeMissing.title');
@@ -205,13 +206,93 @@ describe('UpdateBanner relaunch entry', () => {
     expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.retry' }));
-    expect(relaunchToUpdate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(relaunchToUpdate).toHaveBeenCalledTimes(1));
+    expect(anyActivityBlockingRelaunch).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.later' }));
     await waitFor(() => {
       expect(screen.queryByText('update.windowsRuntimeMissing.title')).toBeNull();
     });
     expect(screen.getByRole('button', { name: 'update.banner.ariaExpanded' })).toBeTruthy();
+  });
+
+  it('asks for confirmation instead of relaunching when a Windows runtime retry finds active work', async () => {
+    updateStatus.current = {
+      status: 'ready',
+      version: '1.2.3',
+      errorCode: 'windows_vc_runtime_missing',
+    };
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    render(<UpdateBanner isCollapsed={false} />);
+
+    await screen.findByText('update.windowsRuntimeMissing.title');
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.retry' }));
+
+    expect(await screen.findByRole('button', { name: 'update.banner.confirmAria' })).toBeTruthy();
+    expect(anyActivityBlockingRelaunch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('update.windowsRuntimeMissing.title')).toBeNull();
+    expect(screen.getByText('update.banner.confirmBusyHint')).toBeTruthy();
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'update.banner.confirmAria' }));
+    expect(relaunchToUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a failed Windows busy probe as busy and asks for confirmation', async () => {
+    updateStatus.current = {
+      status: 'ready',
+      version: '1.2.3',
+      errorCode: 'windows_vc_runtime_missing',
+    };
+    anyActivityBlockingRelaunch.mockRejectedValue(new Error('ipc channel closed'));
+    render(<UpdateBanner isCollapsed={false} />);
+
+    await screen.findByText('update.windowsRuntimeMissing.title');
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.retry' }));
+
+    expect(await screen.findByRole('button', { name: 'update.banner.confirmAria' })).toBeTruthy();
+    expect(screen.queryByText('update.windowsRuntimeMissing.title')).toBeNull();
+    expect(screen.getByText('update.banner.confirmBusyHint')).toBeTruthy();
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('cancelling a Windows recheck ignores its late busy=%s result', async (busy) => {
+    updateStatus.current = {
+      status: 'ready',
+      version: '1.2.3',
+      errorCode: 'windows_vc_runtime_missing',
+    };
+    const settle = deferredProbe();
+    render(<UpdateBanner isCollapsed={false} />);
+
+    await screen.findByText('update.windowsRuntimeMissing.title');
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.later' }));
+    settle(busy);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'update.banner.confirmAria' })).toBeNull();
+  });
+
+  it.each([false, true])('opening the Windows runtime download during a recheck ignores its late busy=%s result', async (busy) => {
+    updateStatus.current = {
+      status: 'ready',
+      version: '1.2.3',
+      errorCode: 'windows_vc_runtime_missing',
+    };
+    const settle = deferredProbe();
+    render(<UpdateBanner isCollapsed={false} />);
+
+    await screen.findByText('update.windowsRuntimeMissing.title');
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'update.windowsRuntimeMissing.download' }));
+    settle(busy);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openExternal).toHaveBeenCalledWith('https://aka.ms/vs/17/release/vc_redist.x64.exe');
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'update.banner.confirmAria' })).toBeNull();
   });
 
   it('warns about the interruption instead of relaunching when main reports live activity', async () => {

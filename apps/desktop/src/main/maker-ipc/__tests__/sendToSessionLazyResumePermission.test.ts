@@ -51,7 +51,7 @@ import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedI
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
-import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
@@ -330,7 +330,7 @@ function botTaskDispatchHarness(
     TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
-    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, readAutoReviewHistory, verifiedOwnerRequestText,
+    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, isSessionAgentRequestReceipt, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
       getSession: (id: string) => live[id],
       getSessionMeta: async (id: string) => ({
@@ -364,6 +364,7 @@ function botTaskDispatchHarness(
     sessions: {},
     botSessionLinks: {},
     botProfiles: {},
+    botGroupChatServiceHolder: null,
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
@@ -402,6 +403,7 @@ function botTaskDispatchHarness(
       wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
+    awaitAgentInputQueueSnapshotPersistence: asyncNoop,
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     agentSwitchPending: new Map(),
     notifyAgentIslandUserPrompt: noop,
@@ -718,6 +720,29 @@ it('releases the remote follow-up receipt when the real send path fails to read 
   expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
 });
 
+it('awaits queue snapshot persistence before acknowledging a plain queued delivery', async () => {
+  let release!: () => void;
+  const persisted = new Promise<void>(resolve => { release = resolve; });
+  const awaitPersistence = vi.fn(() => persisted);
+  const enqueue = vi.fn(async () => undefined);
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+    captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+    enqueueSendToSessionMessage: enqueue,
+    awaitAgentInputQueueSnapshotPersistence: awaitPersistence,
+  });
+  let settled = false;
+  const pending = h.sendToSession({ targetSessionId: 'child', message: 'Follow up' }).then(result => {
+    settled = true;
+    return result;
+  });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  expect(awaitPersistence).toHaveBeenCalledWith('child');
+  expect(settled).toBe(false);
+  release();
+  await expect(pending).resolves.toMatchObject({ ok: true, wakeKind: 'queued' });
+});
+
 it('stamps plugin Host input without a dispatcher task and preserves target permissions', async () => {
   const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
   const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: true } }, {}, {
@@ -958,7 +983,11 @@ describe('scheduled session delegation', () => {
 describe('a child task answering its archived dispatcher', () => {
   const PRIOR_ARCHIVED_AT = 1_000;
 
-  function archivedDispatcher(options: { enqueue?: () => Promise<void>; queued?: Array<Record<string, unknown>> } = {}) {
+  function archivedDispatcher(options: {
+    enqueue?: () => Promise<void>;
+    queued?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+    activeQuietArchive?: Readonly<Record<string, unknown>>;
+  } = {}) {
     const row = { status: 'archived', archivedAt: PRIOR_ARCHIVED_AT as number | null, permissionMode: 'ask', planModeEnabled: false };
     const order: string[] = [];
     let queueRestored = false;
@@ -972,6 +1001,7 @@ describe('a child task answering its archived dispatcher', () => {
       order.push('rearchive');
       Object.assign(row, { status: 'archived', archivedAt });
     });
+    const busy = (options.queued?.length ?? 0) > 0 || options.activeQuietArchive !== undefined;
     const h = botTaskDispatchHarness({ dispatcher: row }, {}, {
       getDbClient: () => ({ drizzle: { select: () => chain },
         queryOne: async (_sql: string, params: unknown[]) => params.includes('child') ? { hit: 1 } : undefined }),
@@ -982,9 +1012,12 @@ describe('a child task answering its archived dispatcher', () => {
       withSendToSessionLock: async (_id: string, run: () => Promise<unknown>) => {
         try { return await run(); } finally { order.push('unlock'); }
       },
+      turnNotificationRegistry: {
+        getActiveRecord: () => options.activeQuietArchive ? { quietArchive: options.activeQuietArchive } : undefined,
+      },
       inputCoordinator: {
         ensureQueueRestored: async () => { queueRestored = true; },
-        shouldQueueNewTurn: () => false, wakeSession: () => undefined,
+        shouldQueueNewTurn: () => busy, wakeSession: () => undefined,
         getQueueControlSnapshot: () => ({ pendingQueue: queueRestored ? options.queued ?? [] : [], steeringQueueClientIds: [] }),
       },
       isDeviceLinkInvoke: () => false,
@@ -1038,6 +1071,20 @@ describe('a child task answering its archived dispatcher', () => {
   it('keeps a second child result quiet while the first, saved before a restart, is still queued', async () => {
     const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT };
     const h = archivedDispatcher({ queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: quietArchive }] });
+    Object.assign(h.row, { status: 'active', archivedAt: null });
+    const sent = await h.sendAs('child');
+    expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(sent).not.toHaveProperty('restoredFromArchive');
+    expect(h.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ silent: true, quietArchiveOnSilentComplete: quietArchive }));
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['queued', { queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }] }],
+    ['running', { activeQuietArchive: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }],
+  ] as const)('keeps a second child result quiet while the first result of a dispatcher archived without a timestamp is %s', async (_state, options) => {
+    const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null };
+    const h = archivedDispatcher(options);
     Object.assign(h.row, { status: 'active', archivedAt: null });
     const sent = await h.sendAs('child');
     expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
@@ -1477,6 +1524,45 @@ describe('external handoff to hidden group lanes', () => {
       agentKind: 'acp', providerId, model: 'chosen', permissionMode: 'ask',
     }) }));
     push(undefined);
+  });
+
+  it('treats an unconfirmed local plugin catalog as model unavailable for group fallback', async () => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const providerId = 'acp-plugin:fixture:engine';
+    const selection = { providerId, modelId: 'chosen', permissionMode: 'plan' };
+    const engine = {
+      key: 'fixture:engine', providerId, name: 'Fixture Engine', availability: { state: 'available' },
+      models: [{ id: 'chosen' }], permissionModes: [{ id: 'plan' }, { id: 'ask' }], defaultPermissionMode: 'ask',
+    };
+    const localModel = { harness: 'codex', model: 'gpt-local', providerId: 'openai', effort: 'medium', fastMode: false };
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute,
+      admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: async () => {
+        throw createIpcError('MODEL_CATALOG_UNCONFIRMED', 'The model list could not be confirmed. The saved model selection has been kept.');
+      },
+      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
+      listPluginEngineViews: () => [engine], teammatePluginEngineModelChoices: () => [],
+      inspectAppDefaultModel: vi.fn(async () => ({ available: [{ route: localModel }] })),
+      openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
+      getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: (mode: string | undefined) => mode ?? 'ask', log: { warn: vi.fn() },
+      maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'acp' }) },
+    });
+    const push = (selectedPluginEngine: unknown) => syncNewMakerDraftCache({ ownerStamp: owner,
+      selectedPluginEngine, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+    expect(push(selection)).toBe(true);
+    try {
+      expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null }))
+        .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'gpt-local' } });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        agentKind: 'codex', providerId: 'openai', model: 'gpt-local',
+      }) }));
+    } finally {
+      push(undefined);
+    }
   });
 
   it.each(['provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
@@ -1919,6 +2005,42 @@ describe('external handoff to hidden group lanes', () => {
       clientId: 'input-handoff-result:request', onAccepted: h.accepted })).toMatchObject({ ok: true });
     expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
     expect(h.accepted).toHaveBeenCalledOnce();
+  });
+});
+
+describe('local group task reuse return hints', () => {
+  it.each([
+    ['an unbound task', false, null, true],
+    ['a task already returned to this opener', true, { roomId: 'room', botId: 'bot', requesterId: 'user' }, true],
+    ['a task already returned to another opener', true, null, false],
+  ] as const)('keeps or suppresses the send_to_session hint for %s', async (_label, authorized, target, keepsHint) => {
+    const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Group B',
+        dispatcherBot: { id: 'bot-b', name: 'Buddy' }, dispatcherRole: 'group' }),
+      botGroupChatServiceHolder: {
+        hasTaskReturnAuthorization: vi.fn(() => authorized),
+        taskReturnTarget: vi.fn(() => target),
+      },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', dispatcherSessionId: 'group-b',
+      message: 'Follow up', forceQueue: true })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const origin = (enqueue.mock.calls[0]?.[0] as { origin?: Record<string, unknown> } | undefined)?.origin;
+    expect(origin).toMatchObject({ kind: 'session', senderSessionId: 'group-b', senderBotId: 'bot-b' });
+    expect(origin?.groupTaskReturnUnavailable === true).toBe(!keepsHint);
+    const note = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    if (keepsHint) {
+      expect(note).toContain('name="send_to_session"');
+      expect(note).toContain('target_session_id="group-b"');
+    } else {
+      expect(note).toContain('把结果留在当前任务里');
+      expect(note).not.toContain('send_to_session');
+      expect(note).not.toContain('target_session_id');
+    }
   });
 });
 
@@ -2718,7 +2840,8 @@ describe('idle forwarded request authorization', () => {
       maker: { getSession: () => undefined, getSessionMeta: async (id: string) => ({ ...(id === 'parent' ? parent : child), workDir: '/repo' }) },
       activeModelGroupBinding: async () => ({ selection, pickedKey: 'first', at: 1,
         ...(choice ? { taskEffort: true, taskEffortLevel: choice === 'legacy' ? undefined : choice } : {}) }),
-      modelGroupSessionStart: start, pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
+      modelGroupSessionStart: start, isModelGroupAutoSwitchEnabledForSelection: async () => false,
+      pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
       randomUUID: () => 'child', worktreeManager: {}, resolveHandoffBaseRepo: async () => ({ baseRepo: '/repo' }),
       handoffProvisioningHolder: worktree ? { beginProvisioning: async () => ({ state: 'provisioning' }), isBlocked: () => false } : null,
       awaitAgentInputQueueSnapshotPersistence: async () => {},
@@ -2824,6 +2947,7 @@ describe('idle forwarded request authorization', () => {
       }),
       worktreeManager: {}, resolveFreshSourceBranch: vi.fn(), prepareHandoffWorktree,
       modelGroupSessionStart: { prepare, attach: vi.fn(), dispatched: vi.fn() },
+      isModelGroupAutoSwitchEnabledForSelection: async () => false,
       pinRoutedLocalSource,
       markModelGroupSessionTaskEffort,
       openSession: async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
@@ -4233,5 +4357,76 @@ describe('group-thread dispatcher reply guidance', () => {
     const identity = await setup.actualReadSenderIdentity('a-group-main', undefined, 'ordinary-target');
     expect(identity).not.toHaveProperty('dispatcherGroupThread');
     expect(identity).not.toHaveProperty('dispatcherGroupReplyUnavailable');
+  });
+});
+
+describe('task receipt dispatch through production send admission', () => {
+  const receiptText = '任务完成：已修复问题并跑通相关测试。';
+  const receipt = (sessionId: string, clientId = 'owner-1') => ({
+    kind: 'agent-request' as const,
+    request: { sessionId, clientId, plainBody: true as const },
+  });
+  const dispatchOrigin = (text: string) => ({
+    kind: 'session' as const,
+    senderSessionId: 'child-task',
+    displayText: text,
+    dispatchReceipt: { status: 'done' as const },
+  });
+
+  it.each(['live', 'resumed'] as const)('queues a verified task receipt for an idle %s target instead of sending directly', async path => {
+    const live: Record<string, object> = path === 'live' ? { partner: {
+      id: 'partner', agentKind: 'claude-code', remoteHostId: null,
+      isTurnRunning: () => false, getStatus: () => 'active',
+    } } : {};
+    const h = botTaskDispatchHarness({ partner: { permissionMode: 'auto', planModeEnabled: false } }, live, {
+      sessionQueueOriginForDispatcher,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'partner',
+      dispatcherSessionId: 'child-task',
+      message: receiptText,
+      origin: dispatchOrigin(receiptText),
+      autoReviewUserText: receipt('partner'),
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'partner', wakeKind: 'queued' });
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId: 'partner',
+      message: receiptText,
+      autoReviewUserText: receipt('partner'),
+      origin: dispatchOrigin(receiptText),
+    }));
+    expect(h.sendOptions).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
+  it.each([
+    { label: 'without a dispatch receipt', origin: (text: string) => ({
+      kind: 'session' as const, senderSessionId: 'child-task', displayText: text,
+    }), autoReviewUserText: receipt('partner') },
+    { label: 'for another session', origin: dispatchOrigin, autoReviewUserText: receipt('other-session') },
+    { label: 'from a plugin source', origin: dispatchOrigin, autoReviewUserText: receipt('partner'),
+      sourcePlugin: { pluginId: 'demo', name: 'Demo' } },
+  ])('keeps $label out of the continuation path and clears the live intent', async ({ origin, autoReviewUserText, ...rest }) => {
+    const live = { partner: {
+      id: 'partner', agentKind: 'claude-code', remoteHostId: null,
+      isTurnRunning: () => false, getStatus: () => 'active',
+    } };
+    const h = botTaskDispatchHarness({ partner: { permissionMode: 'auto', planModeEnabled: false } }, live, {
+      sessionQueueOriginForDispatcher,
+    });
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'partner',
+      dispatcherSessionId: 'child-task',
+      message: receiptText,
+      origin: origin(receiptText),
+      autoReviewUserText,
+      ...rest,
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'partner', wakeKind: 'already-active' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sendOptions).toHaveLength(1);
+    const opts = h.sendOptions[0]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
   });
 });

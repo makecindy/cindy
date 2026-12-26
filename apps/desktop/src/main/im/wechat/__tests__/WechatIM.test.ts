@@ -102,6 +102,41 @@ describe('WechatIM host boundary', () => {
     } finally { await im.dispose(); }
   });
 
+  it('sends long Markdown in ordered messages within the text limit and stops once disconnected', async () => {
+    const { im, db, transport } = restoredConnection(() => 0);
+    const context = encryptWechatContextToken('private-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+    const query = vi.mocked(db.queryOne);
+    const originalQuery = query.getMockImplementation()!;
+    query.mockImplementation((async (sql: string, params: unknown[]) => sql.includes('context_nonce AS contextNonce')
+      ? { taskId: 'owner-message', sessionId: 'companion-canonical',
+        contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag }
+      : originalQuery(sql, params)) as DbClient['queryOne']);
+    const sent: string[] = [];
+    transport.sendMessage = vi.fn(async ({ clientId, text }) => { sent.push(text); return { clientId }; });
+    const long = '字'.repeat(8_000);
+    await im.init();
+    try {
+      const fitting = '字'.repeat(3_500);
+      await im.sendMarkdownText('owner', fitting);
+      expect(sent).toEqual([fitting]);
+      sent.length = 0;
+      const { messageId } = await im.sendMarkdownText('owner', long);
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent.every(text => Array.from(text).length <= 3_500)).toBe(true);
+      expect(sent.join('')).toBe(long);
+      expect(messageId).toBe(vi.mocked(transport.sendMessage).mock.lastCall![0].clientId);
+
+      sent.length = 0;
+      vi.mocked(transport.sendMessage).mockImplementationOnce(async ({ clientId, text }) => {
+        sent.push(text);
+        await im.dispose();
+        return { clientId };
+      });
+      await expect(im.sendMarkdownText('owner', long)).rejects.toThrow('WECHAT_NO_ACTIVE_CONTEXT');
+      expect(sent).toHaveLength(1);
+    } finally { await im.dispose(); }
+  });
+
   it('discards owner discovery when the connection ends during the inbox read', async () => {
     const { im, db } = restoredConnection(() => 0);
     await im.init();
@@ -281,6 +316,71 @@ describe('WechatIM host boundary', () => {
     }
   });
 
+  it('connects when the initial queued count fails once and refreshes the count', async () => {
+    vi.useFakeTimers();
+    const queued = 2;
+    const { im, db } = restoredConnection(() => queued, false, Date.now);
+    const readOne = vi.mocked(db.queryOne).getMockImplementation()!;
+    let failures = 1;
+    vi.mocked(db.queryOne).mockImplementation((async (sql: string, params: unknown[]) => {
+      if (sql.includes('COUNT(*)') && failures > 0) {
+        failures -= 1;
+        throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+      }
+      return readOne(sql, params);
+    }) as DbClient['queryOne']);
+    try {
+      await expect(im.init()).resolves.toBeUndefined();
+      expect(im.getState()).toMatchObject({ phase: 'connected' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 2 });
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the connection when counting after received messages fails', async () => {
+    vi.useFakeTimers();
+    const { im, transport, db } = restoredConnection(() => 1, false, Date.now);
+    const readOne = vi.mocked(db.queryOne).getMockImplementation()!;
+    let failCounts = false;
+    let sendMessage = false;
+    vi.mocked(transport.poll).mockImplementation(async () => {
+      if (sendMessage) {
+        sendMessage = false;
+        failCounts = true;
+        return {
+          cursor: 'next',
+          messages: [{ messageId: 'm1', senderId: 'peer', contextToken: 'ctx', text: 'hi', media: [] }],
+        };
+      }
+      return { cursor: 'next', messages: [] };
+    });
+    vi.mocked(db.tx).mockImplementation((async (name: string) => name === 'wechatCommitPollBatch'
+      ? { committed: true, insertedTaskIds: ['m1'], duplicateTaskIds: [], rejectedTaskIds: [], history: [] } : null) as DbClient['tx']);
+    vi.mocked(db.queryOne).mockImplementation((async (sql: string, params: unknown[]) => {
+      if (sql.includes('COUNT(*)') && failCounts) {
+        throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+      }
+      return readOne(sql, params);
+    }) as DbClient['queryOne']);
+    im.attachTurnRuntime({ repo: { findActiveSession: async () => ({ id: 'session' }) }, runner: {} } as never);
+    try {
+      await im.init();
+      sendMessage = true;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 1 });
+      expect(im.getState().errorCode).toBeUndefined();
+      failCounts = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 1 });
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('clears reconnecting after an empty successful poll', async () => {
     vi.useFakeTimers();
     const { im, transport, db } = restoredConnection(() => 0);
@@ -440,6 +540,85 @@ describe('WechatIM host boundary', () => {
       expect(im.getState().errorCode).toBeUndefined();
     } finally {
       await im.dispose();
+    }
+  });
+
+  it('keeps a re-authorization attempt alive when the old binding outbox reports AUTH_EXPIRED', async () => {
+    vi.useFakeTimers();
+    let active = 'epoch';
+    const credentials = { bindingEpoch: 'epoch', botToken: 'test-token', ilinkBotId: 'wechat-bot',
+      userId: 'owner', baseUrl: 'https://ilinkai.weixin.qq.com', boundAt: 1 };
+    const testHost = host({ secretRead: (name) => name === 'wechat_data_key_v1'
+      ? Buffer.alloc(32, 3).toString('base64') : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null });
+    const context = encryptWechatContextToken('test-context', Buffer.alloc(32, 3), 'epoch', 'reply-task');
+    const outbox: Array<Record<string, unknown>> = [];
+    const db = fakeDb({
+      query: vi.fn(async (sql: string) => sql.includes('FROM wechat_outbox') ? [...outbox] : []) as DbClient['query'],
+      queryOne: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM wechat_sync_state')) return { bindingEpoch: active, cursor: '' };
+        if (sql.includes('COUNT(*)')) return { count: 0 };
+        if (sql.includes('context_nonce AS nonce')) {
+          return { peerId: 'peer', nonce: context.nonce, ciphertext: context.ciphertext, tag: context.tag };
+        }
+        return undefined;
+      }) as DbClient['queryOne'],
+      exec: vi.fn(async (sql: string, params: unknown[]) => {
+        if (!sql.includes("SET status = 'sending'")) return { changes: 0, lastInsertRowid: 0 };
+        const index = outbox.findIndex(item => item.id === params[1]);
+        if (index < 0) return { changes: 0, lastInsertRowid: 0 };
+        outbox.splice(index, 1);
+        return { changes: 1, lastInsertRowid: 0 };
+      }) as DbClient['exec'],
+      tx: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'wechatActivateBindingEpoch') {
+          const previousActiveEpoch = active;
+          active = String(args.bindingEpoch);
+          return { activated: true, previousActiveEpoch, activeBindingEpoch: active };
+        }
+        if (name === 'wechatCloseBindingEpoch') return { closed: true };
+        if (name === 'wechatUnbindCleanup') return { deletedTasks: 0, deletedMediaRefs: 0, filePaths: [] };
+        if (name === 'wechatRecordOutboxFailure') return { retryWithFreshContext: false };
+        return null;
+      }) as DbClient['tx'],
+    });
+    const oldLive = blockingLiveTransport();
+    oldLive.sendMessage = vi.fn(async () => {
+      throw new WechatIlinkError('AUTH_EXPIRED', 'expired', false);
+    });
+    const newLive = blockingLiveTransport();
+    const authTransport = {
+      beginAuthorization: vi.fn(async () => ({ id: 'challenge', qrCodeUrl: 'https://ilinkai.weixin.qq.com/qr/first', createdAt: 1 })),
+      waitAuthorization: vi.fn(async (_challenge: unknown, signal: AbortSignal) => {
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        throw new WechatIlinkError('ABORTED', 'cancelled', false);
+      }),
+    } as unknown as WechatTransport;
+    const live = [oldLive, newLive];
+    const im = new WechatIM(deps({
+      host: testHost,
+      getDbClient: () => db,
+      createTransport: ({ credentials: bound }) => (bound ? live.shift()! : authTransport),
+      now: Date.now,
+    }));
+    try {
+      await im.init();
+      expect(im.getState().phase).toBe('connected');
+      expect(await im.authorize()).toEqual({ started: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(authTransport.waitAuthorization).toHaveBeenCalled();
+      expect(im.getState().phase).toBe('waiting_confirmation');
+      outbox.push({
+        id: 'reply-1', taskId: 'reply-task', clientId: 'reply-1', kind: 'final', chunkIndex: 0, text: 'reply-1',
+        mediaJson: '[]', attempts: 0, createdAt: Date.now(), receivedAt: Date.now(), taskPayloadJson: '{}',
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(oldLive.sendMessage).toHaveBeenCalledOnce();
+      expect(im.getState().phase).toBe('waiting_confirmation');
+      im.cancelAuthorization();
+      expect(im.getState().phase).toBe('needs_reauth');
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
     }
   });
 

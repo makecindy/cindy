@@ -792,7 +792,7 @@ test('Host measures only the registered local session worktree and shares the si
   assert.deepEqual(responses[0].body.result, responses[1].body.result);
   assert.deepEqual((await request('session-a', 'own-size-cached')).body.result, responses[0].body.result);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
-    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+    [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
   if (process.platform === 'darwin') assert.deepEqual(priorityCommands, ['du']);
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
@@ -818,7 +818,7 @@ test('current size shares the registered checkout cache with a local borrower', 
     assert.equal((await measure('session-idle', 'borrowed-rejected')).body.result, null);
   }
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
-    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+    [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
 
   update.run(linked, null);
   const registry = JSON.parse(fs.readFileSync(path.join(profile, 'worktrees.json.bak'), 'utf8'));
@@ -871,7 +871,7 @@ test('current size measures a registered local checkout without a project direct
   assert.ok(response.body.result.bytes > 0);
   assert.deepEqual((await measure('no-project-directory-cached')).body.result, response.body.result);
   assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
-    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+    [[process.platform === 'win32' ? 'current-size:robocopy' : 'current-size:du', 1]]);
 });
 
 test('current size rejects mismatched checkout metadata without a project directory', { timeout: 15_000 }, async t => {
@@ -1001,6 +1001,30 @@ test('closing the IPC request aborts the current size subscriber', { timeout: 15
   await assert.rejects(read, { name: 'AbortError' });
   await cancelled.promise;
   assert.equal(signal.aborted, true);
+});
+
+test('Host checks managed worktrees whose file listing exceeds the regular Git read limit', { timeout: 90_000 }, async t => {
+  const { repo, idle, invoke } = await fixture(t);
+  const inIdle = (args: string[], input?: string) => execFileSync('git', args, { cwd: idle, encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 });
+  const blob = inIdle(['hash-object', '-w', '--stdin'], '').trim();
+  const folder = Array.from({ length: 4 }, () => 'n'.repeat(190)).join('/');
+  const names = Array.from({ length: 5_600 }, (_, index) => folder + '/' + index);
+  inIdle(['update-index', '--index-info'], names.map(name => `100644 ${blob}\t${name}\n`).join(''));
+  inIdle(['update-index', '--skip-worktree', '--stdin'], names.join('\n') + '\n');
+  inIdle(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.hooksPath=', 'commit', '-qm', 'large']);
+  assert.ok(inIdle(['ls-files', '-v', '-z']).length > 4 * 1024 * 1024);
+  const response = await invoke('worktree:cleanup-candidates:v3', [{ baseRepo: repo, viewId: 'large-listing', currentPath: idle }]);
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  const candidate = response.body.result.items.find((item: { path: string }) => item.path === idle);
+  assert.notEqual(candidate.protectedReason, 'check-unavailable');
+  assert.equal(candidate.unchecked, undefined);
+  assert.equal(candidate.dirtyFiles, 0);
+
+  const size = await invoke('worktree:candidate-size:v1', [{ viewId: 'large-listing', path: idle }]);
+  assert.equal(size.status, 200, JSON.stringify(size.body));
+  assert.ok(size.body.result.bytes > 0);
+  const unknownView = await invoke('worktree:candidate-size:v1', [{ viewId: 'other-view', path: idle }]);
+  assert.equal(unknownView.body.result, null);
 });
 
 test('Host scope hides foreign registrations and the passive summary never browses checkouts', { timeout: 25_000 }, async t => {
@@ -1284,13 +1308,16 @@ test('an unreadable checkout index is protected and excluded from reclaimable st
   const rejected = candidates.items.find((item: { path: string }) => item.path === linked);
   assert.equal(rejected?.category, 'protected');
   assert.equal(rejected?.protectedReason, 'check-unavailable');
-  assert.ok(rejected?.sizeBytes > 0);
-  const remaining = candidates.items.find((item: { path: string }) => item.path === idle);
+  const sizeOf = async (directory: string) =>
+    (await read('candidate-size:v1', { viewId: 'test-candidates', path: directory })).bytes;
+  assert.ok(await sizeOf(rejected.path) > 0);
+  const remainingBytes = await sizeOf(idle);
+  assert.ok(remainingBytes > 0);
   const storage = await read('storage-overview');
   assert.equal(storage.unavailableCount, 1);
   assert.deepEqual(storage.repos[0].safePaths, [idle]);
-  assert.equal(storage.totalIdleBytes, remaining.sizeBytes);
-  assert.equal(storage.safeReclaimableBytes, remaining.sizeBytes);
+  assert.equal(storage.totalIdleBytes, remainingBytes);
+  assert.equal(storage.safeReclaimableBytes, remainingBytes);
   assert.deepEqual(fingerprint(root, true), before);
 });
 

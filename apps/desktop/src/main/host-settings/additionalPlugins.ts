@@ -1,4 +1,5 @@
 import { getHostPluginPreferenceContext } from '../cindy-brain/index.js';
+import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { getHostPluginCindyStore, inspectGhostCindyPrefs } from '../cindy-brain/cindyPrefsStore.js';
 import { getHostPluginErrandStore, inspectGhostErrandPrefs } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { readKnownWorkspaces } from './readKnownWorkspaces.js';
@@ -102,32 +103,35 @@ export const nativePluginSettings = {
     validate();
     if (domain === 'pluginErrand') {
       const next = { ...before.value, ...Object.fromEntries(change.clear.map(key => [key, []])), ...change.set };
-      const state = await getHostPluginErrandStore().commitAtomic((current, rawOverrides) => {
-        const errand = structuredClone(rawOverrides.errand ?? current.value.errand);
-        const previousPaths = new Map(Object.values(errand).filter(entry => entry.workingDir).map(entry => [workspaceId(entry.workingDir!), entry.workingDir!]));
-        const paths = new Map([...previousPaths, ...readKnownWorkspaces().knownWorkspaces.map(dir => [workspaceId(dir), dir] as const)]);
-        for (const field of [...change.clear, ...Object.keys(change.set)]) {
-          for (const entry of Object.values(errand)) for (const key of field === 'routes' ? errandRouteKeys : field === 'permissions' ? ['permissionMode'] as const : ['workingDir'] as const) delete entry[key];
-          for (const row of next[field] as Values[]) {
-            const entry = errand[String(row.ghostId)] ??= {};
-            if (field === 'routes') {
-              if (row.harness) entry.agentKind = row.harness === 'claude-code' ? 'cc' : row.harness as 'codex' | 'pi';
-              if (row.providerId) entry.providerId = String(row.providerId);
-              if (row.modelId) entry.model = String(row.modelId);
-              if (row.effort) entry.effort = row.effort as typeof entry.effort;
-              if (row.fastMode !== null) entry.fastMode = row.fastMode === true;
-            } else if (field === 'permissions') entry.permissionMode = row.permissionMode as typeof entry.permissionMode;
-            else {
-              const dir = paths.get(String(row.workspaceId));
-              if (!dir) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
-              entry.workingDir = dir;
+      const leaveWriter = desktopTaskWriter.enter();
+      try {
+        const state = await getHostPluginErrandStore().commitAtomic((current, rawOverrides) => {
+          const errand = structuredClone(rawOverrides.errand ?? current.value.errand);
+          const previousPaths = new Map(Object.values(errand).filter(entry => entry.workingDir).map(entry => [workspaceId(entry.workingDir!), entry.workingDir!]));
+          const paths = new Map([...previousPaths, ...readKnownWorkspaces().knownWorkspaces.map(dir => [workspaceId(dir), dir] as const)]);
+          for (const field of [...change.clear, ...Object.keys(change.set)]) {
+            for (const entry of Object.values(errand)) for (const key of field === 'routes' ? errandRouteKeys : field === 'permissions' ? ['permissionMode'] as const : ['workingDir'] as const) delete entry[key];
+            for (const row of next[field] as Values[]) {
+              const entry = errand[String(row.ghostId)] ??= {};
+              if (field === 'routes') {
+                if (row.harness) entry.agentKind = row.harness === 'claude-code' ? 'cc' : row.harness as 'codex' | 'pi';
+                if (row.providerId) entry.providerId = String(row.providerId);
+                if (row.modelId) entry.model = String(row.modelId);
+                if (row.effort) entry.effort = row.effort as typeof entry.effort;
+                if (row.fastMode !== null) entry.fastMode = row.fastMode === true;
+              } else if (field === 'permissions') entry.permissionMode = row.permissionMode as typeof entry.permissionMode;
+              else {
+                const dir = paths.get(String(row.workspaceId));
+                if (!dir) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
+                entry.workingDir = dir;
+              }
             }
           }
-        }
-        for (const [id, entry] of Object.entries(errand)) if (!Object.keys(entry).length) delete errand[id];
-        return { set: { errand } };
-      }, { ...options, assertCurrent: validate });
-      return ready(domain, state.revision, next);
+          for (const [id, entry] of Object.entries(errand)) if (!Object.keys(entry).length) delete errand[id];
+          return { set: { errand } };
+        }, { ...options, assertCurrent: validate });
+        return ready(domain, state.revision, next);
+      } finally { leaveWriter(); }
     }
     if (domain === 'pluginSidebar') {
       const hidden = change.clear.includes('hidden') ? [] : change.set.hidden as string[];
