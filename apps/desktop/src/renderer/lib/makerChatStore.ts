@@ -16975,7 +16975,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
     () => Promise.resolve(false),
     () => {
       markLocalSentUserMessage(sessionId, clientId);
-      return withSteerImageNames(sessionId, remoteDeviceId ? undefined : queued.chatMessage, () =>
+      return withSteerImageNames(sessionId, queued.chatMessage, () =>
         steerApi.input.steer(sessionId, queued, {
           removeFromQueue: true,
           ...getRemoteInputClearBoundaryOpts(sessionId),
@@ -18385,9 +18385,10 @@ async function sendProtectedQuestionSupplement(
     };
     const operation = beginInputProjectionOperation(sessionId, origin);
     if (state.agentStatus.isRunning && !state.turnStoppedByUser) {
-      const steered = await operation.api.input.steer(sessionId, queued, {
-        touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
-      });
+      const steered = await withSteerImageNames(sessionId, queued.chatMessage, () =>
+        operation.api.input.steer(sessionId, queued, {
+          touchUserSend: true, ...getRemoteInputClearBoundaryOpts(sessionId),
+        }));
       if (steered === true) {
         if (current()) clear();
         return;

@@ -6,8 +6,12 @@ import type {
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 
+const aroundClientId = vi.fn(async () => [] as unknown[]);
+const sessionGet = vi.fn(async () => null as unknown);
+
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => ({ items: [], hasMore: false, oldestId: null })),
+  aroundClientId: (...args: unknown[]) => aroundClientId(...(args as [])),
   create: vi.fn(async () => ({}) as unknown),
   updateContent: vi.fn(async () => ({}) as unknown),
   dismissError: vi.fn(async () => true),
@@ -16,7 +20,7 @@ vi.mock('@/lib/messageService', () => ({
 vi.mock('@/lib/sessionService', () => ({
   touchUserSend: vi.fn(async () => {}),
   update: vi.fn(async () => ({})),
-  get: vi.fn(async () => null),
+  get: (...args: unknown[]) => sessionGet(...(args as [])),
 }));
 
 vi.mock('@/lib/sessionsBus', () => ({
@@ -102,27 +106,33 @@ function deferred<T>() {
 }
 
 const steer = vi.fn<(sessionId: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<boolean>>();
+const enqueue = vi.fn(async (sessionId: string) => projection(sessionId));
+const resolveInteraction = vi.fn(async () => ({ accepted: false }));
 const getProjection = vi.fn(async (sessionId: string) => projection(sessionId));
+const deviceInvoke = vi.fn<(deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>>(async () => undefined);
 let projectionHandler: ((projection: AgentInputProjection) => void) | null = null;
+let interactionRequestHandler: ((data: unknown) => void) | null = null;
 
 function installBridge(): void {
   projectionHandler = null;
+  interactionRequestHandler = null;
   const w = globalThis as unknown as { window?: Record<string, unknown> };
   if (!w.window) w.window = {};
   w.window.electronAPI = {
     maker: {
-      input: { steer, getProjection, enqueue: vi.fn(async (sessionId: string) => projection(sessionId)) },
+      input: { steer, getProjection, enqueue },
+      resolveInteraction,
       onInputProjection: vi.fn((cb: (projection: AgentInputProjection) => void) => { projectionHandler = cb; return vi.fn(); }),
       onEvent: vi.fn(() => vi.fn()),
       onStatusChanged: vi.fn(() => vi.fn()),
-      onInteractionRequest: vi.fn(() => vi.fn()),
+      onInteractionRequest: vi.fn((cb: (data: unknown) => void) => { interactionRequestHandler = cb; return vi.fn(); }),
       onInteractionDismissed: vi.fn(() => vi.fn()),
       autoTitle: vi.fn(async () => ({})),
       generateTitle: vi.fn(async () => ({ title: 't' })),
       listActive: vi.fn(async () => []),
     },
     localDb: { messages: { onCreated: vi.fn(() => vi.fn()) } },
-    deviceLink: { invoke: vi.fn().mockResolvedValue(undefined) },
+    deviceLink: { invoke: deviceInvoke },
   };
 }
 
@@ -405,5 +415,123 @@ describe('omitted image notice during a local steer', () => {
     const message = { clientId: steer.mock.calls[0]![1].clientId, role: 'user' as const, content: 'photo',
       isStreaming: false, createdAt: '2026-12-16T00:00:00Z', images: [image(HASH, path)] };
     expect(handleStreamEvent({ ...EMPTY_SESSION_STATE, messages: [message] }, event).recoverableError).toBe(notice('photo.png'));
+  });
+
+  it('names the attachment of a remote queued steer before the message sync arrives and forgets it when refused', async () => {
+    const sid = track(newSession());
+    projectionHandler?.(projection(sid, { pendingQueue: [
+      row('remote-menu', [image(HASH, 'remote menu photo.png')]),
+    ] }));
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const pending = deferred<boolean>();
+    deviceInvoke.mockImplementationOnce(async (_deviceId: string, channel: string) => {
+      expect(channel).toBe('maker:input:steer');
+      return pending.promise;
+    });
+    const steering = makerChatStore.steerQueuedMessage(sid, 'remote-menu');
+    await vi.waitFor(() => expect(deviceInvoke).toHaveBeenCalledWith(
+      'mac-mini', 'maker:input:steer', expect.any(Array),
+    ));
+    expect(omit(sid)).toBe(notice('remote menu photo.png'));
+
+    pending.resolve(false);
+    await expect(steering).resolves.toBe(false);
+    expect(omit(sid)).toBe(notice(HASH));
+  });
+
+  it('names the attachment of an async question supplement steer before the message is persisted and forgets it when falling back to queue', async () => {
+    const sid = track(newSession());
+    makerChatStore.__applyStreamEventForTest(sid, {
+      sessionId: sid, type: 'error', source: 'claude-code', data: { message: 'retrying', isTerminal: false },
+    } as never);
+    expect(makerChatStore.getSnapshot(sid).agentStatus.isRunning).toBe(true);
+    interactionRequestHandler?.({
+      sessionId: sid,
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'async-img-req',
+        delivery: 'async',
+        questions: [{ id: 'q1', question: 'Check this image?' }],
+      },
+      persistId: 'async-img-card',
+    });
+    makerChatStore.setAskUserDraft(sid, {
+      requestId: 'async-img-req',
+      currentIndex: 0,
+      answers: { q1: 'See attached' },
+      started: true,
+    });
+    resolveInteraction.mockResolvedValue({ accepted: false });
+    aroundClientId.mockResolvedValue([{
+      clientId: 'async-img-card',
+      role: 'ask_user',
+      content: JSON.stringify({ requestId: 'async-img-req', status: 'cancelled' }),
+    }]);
+    sessionGet.mockResolvedValue({
+      id: sid,
+      agentKind: 'cc',
+      model: MODEL,
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/repo',
+    });
+
+    const acceptedPending = deferred<boolean>();
+    steer.mockReturnValueOnce(acceptedPending.promise);
+    makerChatStore.answerUserQuestion(
+      sid,
+      'async-img-req',
+      { q1: 'See attached' },
+      [attachment(HASH, 'question photo.png')],
+    );
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce());
+    expect(omit(sid)).toBe(notice('question photo.png'));
+    acceptedPending.resolve(true);
+    await settle();
+    expect(omit(sid)).toBe(notice('question photo.png'));
+
+    const refusedSid = track(newSession());
+    makerChatStore.__applyStreamEventForTest(refusedSid, {
+      sessionId: refusedSid, type: 'error', source: 'claude-code', data: { message: 'retrying', isTerminal: false },
+    } as never);
+    expect(makerChatStore.getSnapshot(refusedSid).agentStatus.isRunning).toBe(true);
+    interactionRequestHandler?.({
+      sessionId: refusedSid,
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'async-img-refused',
+        delivery: 'async',
+        questions: [{ id: 'q1', question: 'Check this image?' }],
+      },
+      persistId: 'async-img-refused-card',
+    });
+    makerChatStore.setAskUserDraft(refusedSid, {
+      requestId: 'async-img-refused',
+      currentIndex: 0,
+      answers: { q1: 'See attached' },
+      started: true,
+    });
+    aroundClientId.mockResolvedValueOnce([{
+      clientId: 'async-img-refused-card',
+      role: 'ask_user',
+      content: JSON.stringify({ requestId: 'async-img-refused', status: 'cancelled' }),
+    }]);
+    sessionGet.mockResolvedValueOnce({
+      id: refusedSid,
+      agentKind: 'cc',
+      model: MODEL,
+      effort: 'medium',
+      permissionMode: 'default',
+      workingDir: '/repo',
+    });
+    steer.mockResolvedValueOnce(false);
+    makerChatStore.answerUserQuestion(
+      refusedSid,
+      'async-img-refused',
+      { q1: 'See attached' },
+      [attachment(HASH, 'queued fallback.png')],
+    );
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    expect(omit(refusedSid)).toBe(notice(HASH));
   });
 });
