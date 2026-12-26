@@ -90,7 +90,7 @@ const attentionCode = ts.transpileModule(
 
 type IslandActivity = { phase: string; attention: boolean; completionToken?: string; lastActivityAtMs?: number | null };
 
-function attentionSidebar() {
+function attentionSidebar(viewedSessionDeviceId?: string) {
   const clearAttention = vi.fn();
   const islandActivity = new Map<string, IslandActivity>();
   const bindings = {
@@ -122,7 +122,7 @@ function attentionSidebar() {
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
     releaseManualUnreadHold: vi.fn(),
     clearNotification: vi.fn(), activeSessionIdRef: { current: 'shown' },
-    viewedSessionDeviceId: undefined,
+    viewedSessionDeviceId,
     viewedSessionDeviceIdRef: { current: undefined },
     remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
@@ -336,6 +336,14 @@ describe('sidebar system attention consumers', () => {
     view.unmount();
     fireEvent(window, new Event('focus'));
     expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('keeps remote focus receipts scoped to the viewed device', () => {
+    const { Component, clearAttention } = attentionSidebar('phone');
+    render(createElement(Component, { viewedSessionId: 'shared' }));
+    clearAttention.mockClear();
+    fireEvent(window, new Event('focus'));
+    expect(clearAttention).toHaveBeenCalledExactlyOnceWith('shared', 'passive', 'phone');
   });
 
   it('leaves plugin task attention for the page readiness handler', async () => {

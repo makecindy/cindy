@@ -277,20 +277,21 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
     const handler = () => {
-      clearSystemSessionAttention(viewedSessionId);
+      if (viewedSessionDeviceId) clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
+      else clearSystemSessionAttention(viewedSessionId);
     };
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewingOrdinarySession]);
+  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession]);
   const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
   const activeLocalUnreadCompletion =
     activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
       ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
       : null;
   useEffect(() => {
-    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
+    if (!viewedSessionId || viewedSessionDeviceId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
     if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
     clearSystemSessionAttention(viewedSessionId);
-  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
+  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession, activeLocalUnreadCompletion]);
   return null;
 }

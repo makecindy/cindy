@@ -709,3 +709,20 @@ describe('appBadgeService', () => {
     });
   });
 });
+
+it('retires Windows completions only after a trusted local read succeeds', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  const channel = 'notification:clear-session-attention';
+  const clear = () => registeredHandlers.get(channel)!({ sender: mainWebContents }, 'local', 'passive');
+  const { runDeviceLinkInvokeContext } = await import('../device-link/invoke-context.js');
+  await runDeviceLinkInvokeContext({ channel, controllerDeviceId: 'phone' }, clear);
+  confirm.mockReturnValueOnce({ cleared: false });
+  await clear();
+  assertTrustedAppRendererEvent.mockImplementationOnce(() => { throw new Error('untrusted'); });
+  await expect(clear()).rejects.toThrow('untrusted');
+  expect(dismiss).not.toHaveBeenCalled();
+  await clear();
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith('local');
+});

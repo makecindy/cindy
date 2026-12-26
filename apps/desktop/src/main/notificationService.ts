@@ -1,5 +1,6 @@
 import { app, ipcMain, nativeImage, Notification, type BrowserWindow } from 'electron';
 import type { FeishuIM } from '@cindy/im';
+import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 
 import { markSessionNeedsAttention } from './appBadgeService';
@@ -118,6 +119,26 @@ const interactionNotifications = new Map<string, Set<InteractionNotification>>()
 function sessionDesktopNotificationKey(sessionId: string, deviceId?: string): string {
   const owner = captureDataOwnerBroadcastScope();
   return JSON.stringify([owner.ownerScopeKey ?? owner.ownerStamp ?? null, deviceId ?? null, sessionId]);
+}
+
+const pendingWindowsCompletions = new Set<{ key: string }>();
+const windowsCompletions = new Map<string, { key: string; dismiss: () => void }>();
+
+function windowsCompletionKey(sessionId: string, kind: SessionEventKind, markAttention: boolean, deviceId?: string) {
+  return process.platform === 'win32' && kind === 'done' && sessionId && markAttention && !deviceId
+    ? sessionDesktopNotificationKey(sessionId) : undefined;
+}
+
+export function dismissReadCompletions(sessionId: string): void {
+  const key = sessionDesktopNotificationKey(sessionId);
+  for (const pending of pendingWindowsCompletions) {
+    if (pending.key === key) pendingWindowsCompletions.delete(pending);
+  }
+  for (const [id, entry] of windowsCompletions) {
+    if (entry.key !== key) continue;
+    windowsCompletions.delete(id);
+    entry.dismiss();
+  }
 }
 
 function trackInteractionNotification(sessionId: string, deviceId?: string): InteractionNotification | undefined {
@@ -406,6 +427,7 @@ export function showDesktopSessionEvent(
   const replyKey = process.platform === 'darwin' && kind === 'done' && sessionId
     ? sessionDesktopNotificationKey(sessionId, payload.deviceId)
     : undefined;
+  const completionKey = windowsCompletionKey(sessionId, kind, isLocalSession, payload.deviceId);
   const interaction = kind === 'needs-reply' ? trackInteractionNotification(sessionId, payload.deviceId) : undefined;
   try {
     return showDesktopToast(safeTitle, kind, () => {
@@ -414,7 +436,7 @@ export function showDesktopSessionEvent(
         ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
         ...(payload.messageClientId ? { messageClientId: payload.messageClientId } : {}),
       });
-    }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId, replyKey, interaction);
+    }, payload.body, payload.teammate, payload.avatarJpeg, !sessionId, replyKey, interaction, completionKey);
   } catch (error) {
     interaction?.release();
     throw error;
@@ -476,6 +498,9 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
       if (markAttention) markSessionNeedsAttention(sessionId);
       if (markAttention && isSessionNotificationsMutedSync(sessionId)) return;
 
+      const completionKey = wantDesktop && windowsCompletionKey(sessionId, kind, markAttention, payload.remoteDeviceId);
+      const pendingCompletion = completionKey ? { key: completionKey } : undefined;
+      if (pendingCompletion) pendingWindowsCompletions.add(pendingCompletion);
       const interactionDelivery = kind === 'needs-reply' && wantDesktop
         ? trackInteractionNotification(sessionId, payload.remoteDeviceId) : undefined;
 
@@ -622,7 +647,7 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           alert.id === inflightPartner.alertEventId || alert.anchorId === inflightPartner.alertEventId,
         ) ?? false);
         const collapsedIntoInflight = priorAlert === undefined && partnerAlreadyDecided;
-        if (wantDesktop && (kind === 'done'
+        if (wantDesktop && (!pendingCompletion || pendingWindowsCompletions.has(pendingCompletion)) && (kind === 'done'
           ? !wasReplyNotified(desktopKey, eventId)
           : priorAlert === undefined && !collapsedIntoInflight)) {
           try {
@@ -710,7 +735,10 @@ export function initNotificationService(deps: NotificationServiceDeps): void {
           }
         }
       })().catch((err) => log.warn('[notification] reply notification failed (non-fatal)', err))
-        .finally(() => interactionDelivery?.release());
+        .finally(() => {
+          if (pendingCompletion) pendingWindowsCompletions.delete(pendingCompletion);
+          interactionDelivery?.release();
+        });
 
       if (wantFeishu && kind !== 'done') {
         if (payload.inputHandoffRequestId) {
@@ -775,7 +803,7 @@ function assertValidSessionEventPayload(
 function showDesktopToast(
   safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string,
   teammate = false, avatarJpeg?: string, keepSystemSound = false, replyKey?: string,
-  interaction?: InteractionNotification,
+  interaction?: InteractionNotification, completionKey?: string,
 ): boolean {
   const body = previewBody ?? getSessionNotificationBody(kind);
 
@@ -791,7 +819,9 @@ function showDesktopToast(
   }
 
   const avatar = avatarJpeg ? nativeImage.createFromBuffer(Buffer.from(avatarJpeg, 'base64')) : undefined;
+  const completionId = completionKey ? randomBytes(8).toString('hex') : undefined;
   const notif = new Notification({
+    ...(completionId ? { id: completionId } : {}),
     title: teammate && safeTitle.trim().toLowerCase() === 'cindy'
       ? CLIENT_NOTIFICATION_NAME : `${CLIENT_NOTIFICATION_NAME} · ${safeTitle}`,
     body,
@@ -843,6 +873,30 @@ function showDesktopToast(
       replyScope.shownOrder = replyOrder;
       if (previous?.notification !== notif) previous?.dismiss();
     });
+  }
+  if (completionKey && completionId) {
+    // A timed-out banner still has a history entry. Electron uses the original
+    // toast Tag on close(), even after the native close event has fired.
+    const forget = () => windowsCompletions.delete(completionId);
+    let read = false;
+    rememberBoundedMapEntry(windowsCompletions, completionId, {
+      key: completionKey,
+      dismiss: () => { read = true; dismiss(); },
+    });
+    notif.once('click', forget);
+    notif.once('failed', forget);
+    notif.on('close', event => {
+      if (event?.reason === 'userCanceled' || event?.reason === 'applicationHidden') forget();
+    });
+    notif.on('show', () => { if (read) dismiss(); });
+    try {
+      const shown = showLocalDesktopNotification(notif, release);
+      if (!shown) forget();
+      return shown;
+    } catch (error) {
+      forget();
+      throw error;
+    }
   }
   return showLocalDesktopNotification(notif, release);
 }
