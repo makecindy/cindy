@@ -7368,6 +7368,7 @@ function CCAgentSessionContent({
     onLoadMore: handleLoadMoreMessages,
     isLoadingMore: effectiveIsLoadingMore,
     hasMoreMessages: effectiveHasMoreMessages,
+    hasMoreLocalMessages: hasMoreMessages,
     historyWindowHasIsland,
     bottomPadding: overlayHeight,
     bottomCenterClearanceOffset,

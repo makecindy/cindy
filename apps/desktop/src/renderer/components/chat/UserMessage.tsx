@@ -185,7 +185,7 @@ interface UserMessageProps {
   isFirstUserMessage?: boolean;
   isLastUserMessage?: boolean;
   isPendingPersist?: boolean;
-  forkDisabled?: boolean;
+  cloudOnly?: boolean;
   simplifiedBotConversation?: boolean;
   replyQuote?: ChatReplyQuote;
   automationOrigin?: MessageAutomationOrigin;
@@ -757,7 +757,7 @@ export function UserMessage({
   isFirstUserMessage,
   isLastUserMessage,
   isPendingPersist,
-  forkDisabled = false,
+  cloudOnly = false,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -985,7 +985,7 @@ export function UserMessage({
   const canFork =
     !sharedGuest &&
     !isPendingPersist &&
-    !forkDisabled &&
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -1030,6 +1030,7 @@ export function UserMessage({
   );
 
   const canRewindTarget =
+    !cloudOnly &&
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
@@ -1127,7 +1128,7 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
       editDisabledReason={batchEditDisabledReason}
       editInMenu={sessionRunning === true && !batchEditDisabledReason}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -44,6 +44,27 @@ function renderItem(message: ChatMessage) {
 }
 
 describe('cloud-only scrollback fork visibility in ordinary session view', () => {
+  it.each(['user', 'assistant'] as const)('limits local menu actions to persisted %s rows', async (role) => {
+    const message = {
+      id: 'cloud:m',
+      clientId: 'cloud-history:m',
+      role,
+      content: 'message',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+    for (const persisted of [false, true]) {
+      const { unmount } = renderItem(persisted ? { ...message, id: 'db-row' } : message);
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' }), {
+        button: 0, ctrlKey: false,
+      });
+      await screen.findByRole('menu');
+      const action = (key: string) => screen.queryByRole('menuitem', { name: `chat.messageActionBar.${key}` });
+      expect(Boolean(action('delete'))).toBe(persisted);
+      expect(Boolean(action('rewind'))).toBe(persisted && role === 'user');
+      unmount();
+    }
+  });
+
   it('hides Fork for synthetic cloud-only assistant and user rows while keeping Copy', () => {
     const cloudAssistant: ChatMessage = {
       id: 'cloud:m-a',

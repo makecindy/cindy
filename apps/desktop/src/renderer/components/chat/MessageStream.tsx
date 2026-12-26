@@ -506,6 +506,7 @@ type MessageStreamProps = {
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
   isLoadingMore?: boolean;
   hasMoreMessages?: boolean;
+  hasMoreLocalMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
   wallpaperViewport?: boolean;
@@ -831,7 +832,7 @@ export function findFirstUserMessageClientId(
 ): string | null {
   if (hasMoreOlderMessages) return null;
   for (const m of messages) {
-    if (m.role === 'user' && !m.isSyntheticTrigger) return m.clientId;
+    if (m.role === 'user' && !m.isSyntheticTrigger && !isCloudScrollbackMessage(m)) return m.clientId;
   }
   return null;
 }
@@ -3252,6 +3253,7 @@ export function MessageStream({
   onLoadMore: loadTailHistory,
   isLoadingMore: tailLoadingMore,
   hasMoreMessages: fullHasMoreMessages,
+  hasMoreLocalMessages = fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
   wallpaperViewport,
@@ -3299,8 +3301,8 @@ export function MessageStream({
     return section.getSnapshot().nextCursor !== before;
   }, [section, historySnapshot?.hasMore]);
   const onLoadMore = section ? loadSectionHistory : loadTailHistory;
-  const hasMoreMessages = (section || historyVisibleAfter !== undefined) && historySnapshot
-    ? historySnapshot.hasMore : fullHasMoreMessages;
+  const scopedHistory = (section || historyVisibleAfter !== undefined) && historySnapshot;
+  const hasMoreMessages = scopedHistory ? scopedHistory.hasMore : fullHasMoreMessages;
   const displayMessages = useMemo(() => {
     if (!historySnapshot) return messages;
     const historyIds = new Set(
@@ -7374,9 +7376,11 @@ export function MessageStream({
     if (cannotMove) settleChipJump();
   }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump, settleChipJump]);
 
+  // Cloud pagination cannot supply a local fork anchor.
+  const hasOlderLocalRows = scopedHistory ? scopedHistory.hasMore : hasMoreLocalMessages;
   const firstUserMessageClientId = useMemo(
-    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
-    [metadataMessages, hasMoreMessages],
+    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasOlderLocalRows)),
+    [metadataMessages, hasOlderLocalRows],
   );
 
   const lastUserMessageClientId = useMemo(
@@ -8185,7 +8189,7 @@ export const MessageItem = memo(function MessageItem({
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
             isPendingPersist={message.isPendingPersist}
-            forkDisabled={isCloudOnly}
+            cloudOnly={isCloudOnly}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
@@ -8264,7 +8268,7 @@ export const MessageItem = memo(function MessageItem({
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}
-            forkDisabled={isCloudOnly}
+            cloudOnly={isCloudOnly}
             sessionRunning={sessionRunning}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}
