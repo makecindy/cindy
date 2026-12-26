@@ -241,7 +241,7 @@ function hasWorkContent(item: RenderItem): boolean {
   return true;
 }
 
-function liftRepliesFromWorkGroup(
+export function liftRepliesFromWorkGroup(
   group: WorkGroupItem,
   isReply: (message: ChatMessage) => boolean,
 ): RenderItem[] {

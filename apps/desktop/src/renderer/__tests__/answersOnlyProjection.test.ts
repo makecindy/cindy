@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectAnswersOnly, projectDensityTimeline } from '../components/chat/answersOnlyProjection';
-import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
+import { botProcessItems, buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { MessageRenderItem, RenderItem } from '../components/chat/messageWorkGroups';
 import type { ChatMessage } from '../lib/makerChatStore';
 
@@ -314,5 +314,139 @@ describe('codex review follow-ups', () => {
     expect(raw.map((item) => item.type)).toEqual(['message', 'message', 'message']);
     const result = projectDensityTimeline(raw, 'standard', false, (items) => groupWorkRuns(items, false));
     expect(result.map((item) => item.type)).toEqual(['work_group']);
+  });
+});
+
+function toolRow(key: string): RenderItem {
+  const call = row(`call-${key}`, 'tool_use', { createdAt: '2026-01-01T00:00:02.000Z' });
+  return {
+    type: 'tool_segment',
+    key,
+    toolCalls: [call.message],
+    resultMap: new Map([[call.message.clientId, 'ok']]),
+    resultTsMap: new Map(),
+    settledIds: new Set([call.message.clientId]),
+  };
+}
+
+function collectClientIds(items: readonly RenderItem[]): string[] {
+  return items.flatMap((item) => {
+    if (item.type === 'message') return [item.message.clientId];
+    if (item.type === 'work_group') return collectClientIds(item.children);
+    return [];
+  });
+}
+
+describe('latest codex review findings', () => {
+  it('treats answered async question inputs as continuations of the personal turn', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const asyncAnswer = row('question-reply:answered:q1:digest', 'user', {
+      isSyntheticTrigger: true,
+      content: '',
+    });
+    const resumed = row('resumed', 'assistant', {
+      replyToClientId: asyncAnswer.message.clientId,
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [question, asyncAnswer, resumed];
+    expect(projectAnswersOnly(items, false)).toEqual([question, resumed]);
+    expect(projectDensityStandard(items, false)).toEqual([question, resumed]);
+  });
+
+  it('keeps answered async question continuations hidden after a machine turn', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const asyncAnswer = row('question-reply:answered:q1:digest', 'user', {
+      isSyntheticTrigger: true,
+      content: '',
+    });
+    const resumed = row('resumed', 'assistant', {
+      replyToClientId: asyncAnswer.message.clientId,
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [internal, receipt, asyncAnswer, resumed];
+    expect(projectAnswersOnly(items, false)).toEqual([]);
+    expect(projectDensityStandard(items, false)).toEqual([]);
+  });
+
+  it('retains the complete contiguous personal answer run before its terminal block', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const part1 = row('answer-part-1', 'assistant', { replyToClientId: 'question', content: 'part 1' });
+    const part2 = row('answer-part-2', 'assistant', {
+      replyToClientId: 'question',
+      content: 'part 2',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [question, part1, part2];
+    expect(projectAnswersOnly(items, false)).toEqual([question, part1, part2]);
+    expect(projectDensityStandard(items, false)).toEqual([question, part1, part2]);
+  });
+
+  it('drops unmarked progress separated from the final block by work', () => {
+    const progress = row('progress', 'assistant', { replyToClientId: 'question', content: 'working' });
+    const final = row('final', 'assistant', {
+      replyToClientId: 'question',
+      content: 'done',
+      assistantPhase: 'final_answer',
+    });
+    expect(projectAnswersOnly([question, progress, toolRow('tool-1'), final], false)).toEqual([question, final]);
+  });
+
+  it('minimal retains grouped outline replies from both raw and outline-backed timelines', () => {
+    const replyA = row('reply-a', 'assistant', { replyToClientId: 'question', content: 'part A', turnCompleted: true });
+    const replyB = row('reply-b', 'assistant', { replyToClientId: 'question', content: 'part B', turnCompleted: true });
+    const raw: RenderItem[] = [question, replyA, toolRow('tool-1'), replyB];
+    const outline = groupWorkRuns(raw, false);
+    expect(outline.some((item) => item.type === 'work_group')).toBe(true);
+    expect(projectAnswersOnly(raw, false)).toEqual([question, replyA, replyB]);
+    expect(projectAnswersOnly(outline, false)).toEqual([question, replyA, replyB]);
+  });
+
+  it('standard lifts personal replies before filtering in raw and outline-backed timelines', () => {
+    const replyA = row('reply-a', 'assistant', { replyToClientId: 'question', content: 'part A', turnCompleted: true });
+    const replyB = row('reply-b', 'assistant', { replyToClientId: 'question', content: 'part B', turnCompleted: true });
+    const raw: RenderItem[] = [question, replyA, toolRow('tool-1'), replyB];
+    const outline = groupWorkRuns(raw, false);
+    for (const source of [raw, outline]) {
+      const result = projectDensityTimeline(source, 'standard', false, (items) => groupWorkRuns(items, false));
+      expect(result.flatMap((item) => item.type === 'message' ? [item.message.clientId] : [])).toEqual([
+        'question', 'reply-a', 'reply-b',
+      ]);
+      expect(result.some((item) => item.type === 'work_group')).toBe(true);
+    }
+  });
+
+  it('standard filters nested machine receipts before botProcessItems can lift them', () => {
+    const machineOld = row('machine-old', 'assistant', {
+      replyToClientId: 'internal',
+      content: 'old receipt',
+      turnCompleted: true,
+    });
+    const machineLatest = row('machine-latest', 'assistant', {
+      replyToClientId: 'internal',
+      content: 'latest receipt',
+      turnCompleted: true,
+    });
+    const rawMachine: RenderItem[] = [
+      question,
+      reply,
+      internal,
+      machineOld,
+      toolRow('tool-1'),
+      machineLatest,
+    ];
+    const outlineMachine = groupWorkRuns(rawMachine, false);
+    const groupedOld = outlineMachine.some(
+      (item) => item.type === 'work_group' && collectClientIds([item]).includes('machine-old'),
+    );
+    expect(groupedOld).toBe(true);
+    for (const source of [rawMachine, outlineMachine]) {
+      const projected = projectDensityTimeline(source, 'standard', false, (items) => groupWorkRuns(items, false));
+      const presented = botProcessItems(projected, false);
+      expect(collectClientIds(projected)).not.toContain('machine-old');
+      expect(collectClientIds(presented)).not.toContain('machine-old');
+      expect(collectClientIds(presented)).not.toContain('machine-latest');
+      expect(collectClientIds(presented)).toContain('reply');
+    }
   });
 });

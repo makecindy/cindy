@@ -3,8 +3,16 @@ import {
   INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
   isRemoteExecBackgroundWakeupClientId,
 } from '@cindy/maker-shared/synthetic-trigger';
+import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { liftRepliesFromWorkGroup } from '@/features/bots/botConversationPresentation';
 import type { ChatMessage } from '@/lib/makerChatStore';
-import type { MessageRenderItem, RenderItem } from './messageWorkGroups';
+import {
+  isCompletedAssistantMessage,
+  type MessageRenderItem,
+  type RenderItem,
+  type WorkGroupChildItem,
+} from './messageWorkGroups';
 
 const MINIMAL_ALLOWED_SYSTEM_CARDS = new Set<NonNullable<ChatMessage['systemCardType']>>([
   'mcp-app',
@@ -30,7 +38,41 @@ function isTurnContinuation(message: ChatMessage): boolean {
   return message.isContinuationTrigger === true
     || message.clientId.startsWith(BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX)
     || message.clientId.startsWith(INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX)
-    || isRemoteExecBackgroundWakeupClientId(message.clientId);
+    || isRemoteExecBackgroundWakeupClientId(message.clientId)
+    || isAnsweredAsyncQuestionClientId(message.clientId);
+}
+
+function flattenWorkGroups(items: readonly RenderItem[]): RenderItem[] {
+  const result: RenderItem[] = [];
+  for (const item of items) {
+    if (item.type === 'work_group') result.push(...flattenWorkGroups(item.children));
+    else result.push(item);
+  }
+  return result;
+}
+
+function isLiftedReply(message: ChatMessage): boolean {
+  if (message.role !== 'assistant' || message.systemCardType || message.failedSamplingAttempt) return false;
+  if (!message.content.trim()) return false;
+  if (message.assistantPhase === 'commentary' && !message.explicitDelivery && !hasRichAnswer(message.content)) return false;
+  return isCompletedAssistantMessage(message)
+    || message.assistantPhase === 'final_answer'
+    || message.explicitDelivery === true
+    || Boolean(message.sourceGroup)
+    || hasRichAnswer(message.content);
+}
+
+function liftWorkGroupReplies(items: readonly RenderItem[]): RenderItem[] {
+  return items.flatMap((item) => {
+    if (item.type !== 'work_group') return [item];
+    const children = item.children.flatMap((child) =>
+      child.type === 'work_group' ? liftWorkGroupReplies([child]) as WorkGroupChildItem[] : [child]);
+    const group = children.length === item.children.length
+      && children.every((child, index) => child === item.children[index])
+      ? item
+      : { ...item, children };
+    return liftRepliesFromWorkGroup(group, isLiftedReply);
+  });
 }
 
 function answerRow(item: MessageRenderItem): MessageRenderItem {
@@ -56,14 +98,20 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
   let personalTurn = true;
   let turnHead: string | undefined;
   let humanSteered = false;
-  let fallback: { item: MessageRenderItem; index: number } | undefined;
+  let fallback: { items: MessageRenderItem[]; index: number } | undefined;
+  let answerRunOpen = false;
   const finishTurn = () => {
-    if (fallback) result.splice(fallback.index, 0, answerRow(fallback.item));
+    if (fallback) {
+      const last = fallback.items[fallback.items.length - 1]!;
+      result.splice(fallback.index, 0, answerRow(last));
+    }
     fallback = undefined;
+    answerRunOpen = false;
   };
 
-  for (const item of items) {
+  for (const item of flattenWorkGroups(items)) {
     if (item.type !== 'message') {
+      answerRunOpen = false;
       if (item.type === 'bot_started_tasks' && item.replyAccess?.length) {
         result.push({ ...item, tasks: [] });
       } else if ((item.type === 'generated_files' || item.type === 'tool_media' || item.type === 'ghost_card') && personalTurn) {
@@ -98,10 +146,12 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
         }
       }
       if (personal || message.blockedByGhost || message.askUserStatus === 'pending') result.push(item);
+      answerRunOpen = false;
       continue;
     }
     if (message.role === 'ask_user' || message.role === 'plan_review' ||
       message.systemCardType === 'bot-authorization' || message.actionRequired) {
+      answerRunOpen = false;
       result.push(item);
       continue;
     }
@@ -113,30 +163,52 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
     const receipt = message.replyToClientId
       ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
       : turnIsMachine;
-    if (message.botPrivateReply || message.parentToolUseId) continue;
+    if (message.botPrivateReply || message.parentToolUseId) {
+      answerRunOpen = false;
+      continue;
+    }
     if (!visible || (receipt && !humanSteered)) {
+      answerRunOpen = false;
       if (humanSteered && message.replyToClientId === turnHead && message.role === 'assistant' &&
         message.assistantPhase === 'final_answer' && !message.systemCardType && !message.failedSamplingAttempt) {
-        fallback = { item, index: result.length };
+        fallback = { items: [item], index: result.length };
       }
       continue;
     }
     if (message.role === 'error') {
+      answerRunOpen = false;
       if (inherited) continue;
       fallback = undefined;
       result.push(item);
       continue;
     }
     if (message.role !== 'assistant' || message.failedSamplingAttempt ||
-      message.assistantPhase === 'commentary') continue;
-    if (message.systemCardType && !MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType)) continue;
-    if (inherited && message.assistantPhase !== 'final_answer') continue;
-    if (message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery ||
-      (message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType))) {
+      message.assistantPhase === 'commentary') {
+      answerRunOpen = false;
+      continue;
+    }
+    if (message.systemCardType && !MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType)) {
+      answerRunOpen = false;
+      continue;
+    }
+    if (inherited && message.assistantPhase !== 'final_answer') {
+      answerRunOpen = false;
+      continue;
+    }
+    const terminalAnswer = !message.systemCardType && (
+      message.assistantPhase === 'final_answer' || message.turnCompleted || message.explicitDelivery);
+    const allowedCard = Boolean(message.systemCardType && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType));
+    if (terminalAnswer || allowedCard) {
+      if (terminalAnswer && fallback && answerRunOpen) {
+        result.splice(fallback.index, 0, ...fallback.items.map(answerRow));
+      }
       fallback = undefined;
+      answerRunOpen = false;
       result.push(answerRow(item));
     } else if (!message.isStreaming && message.turnCompleted !== false) {
-      fallback = { item, index: result.length };
+      if (fallback && answerRunOpen) fallback.items.push(item);
+      else fallback = { items: [item], index: result.length };
+      answerRunOpen = true;
     }
   }
   if (!isSessionStreaming) finishTurn();
@@ -190,5 +262,7 @@ export function projectDensityTimeline(
   groupWorkRuns: (items: RenderItem[]) => RenderItem[],
 ): RenderItem[] {
   const grouped = groupWorkRuns(items);
-  return displayDensity === 'standard' ? projectDensityStandard(grouped, isSessionStreaming) : grouped;
+  return displayDensity === 'standard'
+    ? projectDensityStandard(liftWorkGroupReplies(grouped), isSessionStreaming)
+    : grouped;
 }
