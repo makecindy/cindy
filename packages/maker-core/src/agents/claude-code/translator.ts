@@ -128,6 +128,7 @@ export interface RuntimeState {
   activeUsageSegmentByParent: Map<string, string>;
   usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number; streamModel?: string }>;
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
+  settleMainRequestContext(tracker: UsageTracker): UsageSnapshot | undefined;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   activeUsageRequestedAtBySegment: Map<string, number>;
@@ -157,6 +158,17 @@ export function newRuntimeState(): RuntimeState {
     activeUsageSegmentByParent: new Map(),
     usageSegmentIdByRequest: new Map(),
     mainOpenRequest: null,
+    settleMainRequestContext(tracker) {
+      if (!this.mainOpenRequest) return;
+      const segmentId = this.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
+      this.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
+      this.mainOpenRequest = null;
+      if (!segmentId) return;
+      const previousContext = tracker.snapshot().contextTokens;
+      tracker.settleStreamContext(segmentId);
+      const settled = tracker.snapshot();
+      return settled.contextTokens !== previousContext ? settled : undefined;
+    },
     activeUsagePriceVariantByParent: new Map(),
     pendingUsagePriceVariantByParent: new Map(),
     activeUsageRequestedAtBySegment: new Map(),
@@ -211,14 +223,25 @@ function mainActiveSegmentHasOutput(ctx: TranslateContext): boolean {
   return false;
 }
 
-function settleMainRequest(ctx: TranslateContext): void {
-  const open = ctx.rt.mainOpenRequest;
-  if (!open) return;
-  if (open.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
+function settleMainRequest(ctx: TranslateContext): boolean {
+  if (ctx.rt.mainOpenRequest?.sawAssistant && !mainActiveSegmentHasOutput(ctx)) {
     noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
   }
-  ctx.rt.activeUsageSegmentByParent.delete(CLAUDE_MAIN_USAGE_PARENT);
-  ctx.rt.mainOpenRequest = null;
+  return ctx.rt.settleMainRequestContext(ctx.tracker) !== undefined;
+}
+
+function finishStreamRequest(
+  queue: EventQueue,
+  ctx: TranslateContext,
+  parentToolUseId: string | undefined,
+  reason: 'message_stop' | 'api_retry',
+): void {
+  if (!parentToolUseId && settleMainRequest(ctx)) publishLiveStatus(queue, ctx, true);
+  if (reason === 'api_retry') {
+    const parentKey = parentToolUseId ?? CLAUDE_MAIN_USAGE_PARENT;
+    clearUsageSegmentRequestsForParent(ctx, parentKey);
+    ctx.rt.activeUsageSegmentByParent.delete(parentKey);
+  }
 }
 
 function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamKey: string): void {
@@ -228,14 +251,15 @@ function clearUsageSegmentRequestsForParent(ctx: TranslateContext, parentStreamK
   }
 }
 
-function observeMainAssistant(ctx: TranslateContext, requestId: string | undefined): void {
+function observeMainAssistant(ctx: TranslateContext, requestId: string | undefined): boolean {
   const open = ctx.rt.mainOpenRequest;
   if (open && (!requestId || !open.requestId || open.requestId === requestId)) {
     open.sawAssistant = true;
-    return;
+    return false;
   }
-  settleMainRequest(ctx);
+  const contextChanged = settleMainRequest(ctx);
   noteClaudeParentStreamedOutputIncomplete(ctx.rt.generation);
+  return contextChanged;
 }
 
 function applySubagentLiveReliability(ctx: TranslateContext): void {
@@ -264,24 +288,30 @@ function liveParentOutputTokens(
   return mainOutput;
 }
 
-function ccLiveStatus(
+function shouldUpdateProvisionalContext(
   ctx: TranslateContext,
-  status: string,
-  isRunning: boolean,
-): { status: string; isRunning: boolean } & ReturnType<UsageTracker['snapshot']> {
+  input: number,
+  cacheRead: number,
+  cacheCreate: number,
+): boolean {
+  return !ctx.rt.mainOpenRequest || cacheRead > 0 || cacheCreate > 0 || input >= ctx.tracker.snapshot().contextTokens;
+}
+
+function publishLiveStatus(queue: EventQueue, ctx: TranslateContext, notifyUsage: boolean): void {
   applySubagentLiveReliability(ctx);
-  return {
-    status,
-    ...attachLiveGeneration(ctx.tracker.snapshot(), {
-      tokenSpeed: ctx.rt.generation.tokenSpeed.snapshot(),
-      outputTokens: mainTurnOutputTokens(ctx.tracker),
-      durationMs: ctx.rt.generation.outputDurationMs,
-      openStartedAt: ctx.rt.generation.startedAt,
-      reliable: ctx.rt.generation.reliable,
-    }),
-    requestUsage: ctx.tracker.getRequestMetering(),
-    isRunning,
-  };
+  const interrupted = ctx.turn.interruptRequested && ctx.turn.interruptGeneration === ctx.turn.generation;
+  const snapshot = attachLiveGeneration(ctx.tracker.snapshot(), {
+    tokenSpeed: ctx.rt.generation.tokenSpeed.snapshot(),
+    outputTokens: mainTurnOutputTokens(ctx.tracker),
+    durationMs: ctx.rt.generation.outputDurationMs,
+    openStartedAt: interrupted ? null : ctx.rt.generation.startedAt,
+    reliable: ctx.rt.generation.reliable,
+  });
+  const data = interrupted
+    ? claudeStoppedUsageStatus(ctx.tracker, ctx.preserveUnmeasuredContext, snapshot)
+    : { status: 'Generating...', ...snapshot, requestUsage: ctx.tracker.getRequestMetering(), isRunning: true };
+  queue.push({ type: 'status', data, source: 'claude-code' });
+  if (notifyUsage) ctx.onUsageUpdate?.(snapshot.contextTokens, snapshot.contextWindow);
 }
 
 function matchesConfirmedReceipt(receipt: UsageSegment, sdk: UsageSegment, assistantOnly: boolean): boolean {
@@ -837,6 +867,20 @@ export function claudeDoneUsageSnapshot(
   return remainingUsage;
 }
 
+export function claudeStoppedUsageStatus(
+  tracker: UsageTracker,
+  preserveUnmeasuredContext?: boolean,
+  snapshot = tracker.snapshot(),
+) {
+  return {
+    status: 'Idle',
+    ...claudeDoneUsageSnapshot(tracker, preserveUnmeasuredContext, snapshot),
+    ...(tracker.hasMeasuredContext ? { contextSnapshotAuthoritative: true } : {}),
+    requestUsage: tracker.getRequestMetering(),
+    isRunning: false,
+  };
+}
+
 export function translateSdkMessage(
   rawMsg: unknown,
   queue: EventQueue,
@@ -1232,12 +1276,11 @@ function handleSystem(
   }
   if (msg.subtype === 'api_retry') {
     ctx.rt.generation.tokenSpeed.pause();
-    const retryParentId = msg.parent_tool_use_id;
-    const retryParentKey = typeof retryParentId === 'string' && retryParentId
-      ? retryParentId
-      : CLAUDE_MAIN_USAGE_PARENT;
-    clearUsageSegmentRequestsForParent(ctx, retryParentKey);
-    ctx.rt.activeUsageSegmentByParent.delete(retryParentKey);
+    const retryParentId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
+      ? msg.parent_tool_use_id
+      : undefined;
+    const retryParentKey = retryParentId ?? CLAUDE_MAIN_USAGE_PARENT;
+    finishStreamRequest(queue, ctx, retryParentId, 'api_retry');
     const previous = ctx.turn.pendingApiError;
     if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError)) return;
     const hasAssistantEnvelope = previous?.agentMeta !== undefined;
@@ -1724,7 +1767,7 @@ function handleAssistant(
     ctx.rt.streamRequestIdByParent.delete(parentStreamKey);
   }
   if (parentToolUseId) observeClaudeSubagentStream(ctx, parentToolUseId);
-  else observeMainAssistant(ctx, assistantRequestId);
+  const contextChanged = !parentToolUseId && observeMainAssistant(ctx, assistantRequestId);
   const assistantModel = typeof assistantMeta.model === 'string' && assistantMeta.model
     ? assistantMeta.model
     : undefined;
@@ -1808,10 +1851,14 @@ function handleAssistant(
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: hasCompleteUsageSnapshot,
         },
-        { updateContext: !parentToolUseId, streamPrompt: 'provisional' },
+        {
+          updateContext: !parentToolUseId && shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate),
+          streamPrompt: 'provisional',
+        },
       );
     }
   }
+  if (contextChanged) publishLiveStatus(queue, ctx, true);
   if (parentToolUseId && assistantModel) {
     ctx.rt.streamModelByParentToolUseId.set(parentToolUseId, assistantModel);
     const actualModel = ctx.rt.resolvedSubagentModelByParentToolUseId.get(parentToolUseId)
@@ -1998,7 +2045,7 @@ function observeClaudeTokenSpeed(
   ctx: TranslateContext,
 ): void {
   if (observeClaudeSpeedEvent(ctx.rt.generation, event)) {
-    queue.push({ type: 'status', data: ccLiveStatus(ctx, 'Generating...', true), source: 'claude-code' });
+    publishLiveStatus(queue, ctx, false);
   }
 }
 
@@ -2163,7 +2210,12 @@ function handleStreamEvent(
         cacheCreateTokens: usage.cache_creation_input_tokens ?? undefined,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      }, { updateContext: !parentToolUseId, streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional' });
+      }, {
+        updateContext: !parentToolUseId && (
+          hasCompleteUsageSnapshot || shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate)
+        ),
+        streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional',
+      });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -2186,19 +2238,13 @@ function handleStreamEvent(
         delta: { in: dIn, out: dOut, cacheRead: dCacheRead, cacheCreate: dCacheCreate },
         cumulative: ctx.tracker.snapshot(),
       });
-      const snap = ctx.tracker.snapshot();
-      queue.push({
-        type: 'status',
-        data: ccLiveStatus(ctx, 'Generating...', true),
-        source: 'claude-code',
-      });
-      ctx.onUsageUpdate?.(snap.contextTokens, snap.contextWindow);
+      publishLiveStatus(queue, ctx, true);
     }
     return;
   }
 
   if (event.type === 'message_stop') {
-    if (!parentToolUseId) settleMainRequest(ctx);
+    finishStreamRequest(queue, ctx, parentToolUseId, 'message_stop');
     return;
   }
 
@@ -2219,7 +2265,7 @@ function handleStreamEvent(
       model: event.message?.model ?? ctx.getModel(),
     });
     ctx.turn.apiCalls += 1;
-    if (!parentToolUseId) settleMainRequest(ctx);
+    const contextChanged = !parentToolUseId && settleMainRequest(ctx);
     const requestKey = typeof eventRequestId === 'string' && eventRequestId
       ? `${parentStreamKey}:${eventRequestId}`
       : undefined;
@@ -2274,7 +2320,10 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        }, { updateContext: !parentToolUseId, streamPrompt: 'provisional' });
+        }, {
+          updateContext: !parentToolUseId && shouldUpdateProvisionalContext(ctx, dIn, dCacheRead, dCacheCreate),
+          streamPrompt: 'provisional',
+        });
       }
     }
 
@@ -2283,11 +2332,7 @@ function handleStreamEvent(
       ctx.rt.mainRequestToolUseIds.clear();
       beginClaudeGenerationAtRequestStart(ctx.rt.generation);
     }
-    queue.push({
-      type: 'status',
-      data: ccLiveStatus(ctx, 'Generating...', true),
-      source: 'claude-code',
-    });
+    publishLiveStatus(queue, ctx, contextChanged);
     return;
   }
 }
@@ -2508,6 +2553,8 @@ function handleResult(
     ctx.turn.apiCalls > 0 &&
     turnUsageDeltaAllZero;
 
+  const openRequestId = ctx.rt.mainOpenRequest?.sawAssistant ? undefined : ctx.rt.mainOpenRequest?.requestId;
+  settleMainRequest(ctx);
   const resultError = typeof msg.result === 'string' ? msg.result : '';
   const pendingError = ctx.turn.pendingApiError?.message ?? '';
   const isContextOverflowTurn = Boolean(msg.is_error) && !ctx.turn.interruptRequested
@@ -2549,8 +2596,6 @@ function handleResult(
     (knownCacheBaseline && resultUsage?.cacheReadTokens !== undefined && resultUsage.cacheCreateTokens !== undefined));
   const finalTextForLogs = msg.is_error ? redactSensitiveText(finalText) : finalText;
 
-  const openRequestId = ctx.rt.mainOpenRequest?.sawAssistant ? undefined : ctx.rt.mainOpenRequest?.requestId;
-  settleMainRequest(ctx);
   finalizeClaudeGeneration(ctx.rt.generation);
   const liveTurnOutput = liveParentOutputTokens(
     ctx,

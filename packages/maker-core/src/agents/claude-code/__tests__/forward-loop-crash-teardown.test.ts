@@ -428,7 +428,83 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     const doneEvents = events.filter((e) => e.type === 'done');
     expect(doneEvents).toHaveLength(1);
     expect(doneEvents[0]?.data).toMatchObject({ reason: 'remote_daemon_closed' });
+    expect(events).not.toContainEqual(expect.objectContaining({
+      type: 'status', data: expect.objectContaining({ status: 'Done' }),
+    }));
     await expect(handle.send({ type: 'user', content: 'follow-up' })).rejects.toThrow(/input queue is closed/i);
+  });
+
+  it('does not publish a second terminal status when a settled stream closes', async () => {
+    const { handle, stream, events, collected } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'hello' });
+    stream.emit({ type: 'stream_event', event: { type: 'message_start', message: { usage: { input_tokens: 120 } } } });
+    stream.emit({ type: 'result', subtype: 'success', result: 'ok', usage: { input_tokens: 120, output_tokens: 0 } });
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    await handle.close();
+    stream.end();
+    await withTimeout(collected, 'settled stream should close');
+
+    expect(events.filter(event => event.type === 'status' && (event.data as { isRunning?: boolean }).isRunning === false))
+      .toMatchObject([{ data: { contextTokens: 120, tokenUsage: 120 } }]);
+  });
+
+  it('keeps a cache-only turn at zero tokens after a completed turn', async () => {
+    const { handle, stream, events, collected } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'first' });
+    stream.emit({ type: 'result', subtype: 'success', result: 'ok', usage: { input_tokens: 500, output_tokens: 75 } });
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+    await handle.send({ type: 'user', content: 'next' });
+    stream.emit({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { id: 'cached', usage: {
+        input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 40,
+      } } },
+    });
+    stream.end();
+    await withTimeout(collected, 'cache-only turn should finish');
+
+    expect(events.filter(event => event.type === 'status' && (event.data as { isRunning?: boolean }).isRunning === false))
+      .toMatchObject([{ data: { tokenUsage: 575 } }, { data: { tokenUsage: 0, contextTokens: 40 } }]);
+  });
+
+  it.each([
+    { reason: 'sdk_stream_crashed', before: 'none', expected: 120 },
+    { reason: 'remote_daemon_closed', before: 'none', expected: 120 },
+    { reason: 'stream_end', before: 'none', expected: 120 },
+    { reason: 'sdk_stream_crashed', before: 'compact_boundary', expected: 80 },
+    { reason: 'sdk_stream_crashed', before: 'api_retry', expected: 120 },
+  ])('settles the deferred main context on $reason (prior event: $before)', async ({ reason, before, expected }) => {
+    const { handle, stream, events, collected } = await startCrashableSession();
+    await handle.send({ type: 'user', content: 'hello' });
+    const send = (event: object, parentToolUseId: string | null = null) =>
+      stream.emit({ type: 'stream_event', parent_tool_use_id: parentToolUseId, event });
+    send({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 500, cache_read_input_tokens: 200 } } });
+    send({ type: 'message_stop' });
+    send({ type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } });
+    send({ type: 'message_delta', usage: { output_tokens: 2 } });
+    send({ type: 'message_start', message: { id: 'child', usage: { input_tokens: 40 } } }, 'tool-1');
+    if (before === 'compact_boundary') stream.emit({ type: 'system', subtype: before, compact_metadata: { post_tokens: 80 } });
+    if (before === 'api_retry') stream.emit({ type: 'system', subtype: before });
+    if (reason === 'stream_end') {
+      await vi.waitFor(() => expect(handle.getUsageSnapshot()).toMatchObject({ tokenUsage: 662, contextTokens: 700 }));
+      await handle.close();
+    }
+    if (reason === 'sdk_stream_crashed') stream.fail(new Error('SDK stream crashed'));
+    else stream.end();
+    await withTimeout(collected, 'synthetic turn should finish');
+
+    const statuses = events.filter(event => event.type === 'status').map(event => event.data);
+    expect(statuses.findLast(data => (data as { isRunning?: boolean }).isRunning)).toMatchObject({
+      contextTokens: before === 'api_retry' ? 120 : 700,
+    });
+    expect(statuses.filter(data => (data as { status?: string }).status === 'Done')).toMatchObject([
+      { isRunning: false, contextTokens: expected, tokenUsage: 662 },
+    ]);
+    expect(events.slice(-2).map(event => event.type)).toEqual(['status', 'done']);
+    expect(handle.getUsageSnapshot().contextTokens).toBe(expected);
+    expect(events.filter(event => event.type === 'done').map(event => event.data)).toMatchObject([
+      { reason, usage: { input_tokens: 660, cache_read_input_tokens: 200, output_tokens: 2 } },
+    ]);
   });
 
   it.each(['sdk_stream_crashed', 'remote_daemon_closed'] as const)(
@@ -468,6 +544,8 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
       }
       await withTimeout(collected, `event stream should end after ${mode}`);
 
+      expect(events.filter(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done'))
+        .toMatchObject([{ data: { tokenUsage: 575 } }]);
       const doneEvents = events.filter((e) => e.type === 'done');
       expect(doneEvents).toHaveLength(1);
       expect(doneEvents[0]?.data).toMatchObject({

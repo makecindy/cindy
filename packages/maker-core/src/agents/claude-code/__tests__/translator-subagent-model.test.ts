@@ -64,6 +64,99 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
 
 describe('Claude Code request context at settlement', () => {
   it.each([
+    { input: 398_696, read: 393_728 },
+    { input: 175_000, read: 0 },
+  ])('keeps the previous context until the streamed prompt settles ($read cached)', async ({ input, read }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const stream = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    ctx.tracker.setContextWindow(1_048_576);
+    ctx.tracker.ingestApiCallUsage({ inputTokens: 377_476, cacheReadTokens: 376_320, outputTokens: 2 });
+    ctx.tracker.endTurn();
+
+    const message = { id: 'next', usage: { input_tokens: 189_510, cache_read_input_tokens: 0, output_tokens: 0 } };
+    stream({ type: 'message_start', message });
+    translateSdkMessage({ type: 'assistant', message: { ...message, content: [{ type: 'text', text: 'ok' }] } }, queue, ctx);
+    stream({ type: 'message_delta', usage: { output_tokens: 1 } });
+    stream({ type: 'message_delta', usage: { input_tokens: input, cache_read_input_tokens: read, output_tokens: 2 } });
+    stream({ type: 'message_stop' });
+
+    const events = await collect(queue);
+    const statuses = events.filter(event => event.type === 'status').map(event => event.data);
+    expect(statuses).toMatchObject([
+      { contextTokens: 753_796 },
+      { contextTokens: 753_796 },
+      { contextTokens: input + read },
+    ]);
+    expect(ctx.tracker.getTurnUsage()).toEqual({ input, cacheRead: read, cacheCreate: 0, output: 2 });
+    expect(ctx.tracker.getTurnUsageSegments()).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'message_stop', boundary: { type: 'stream_event', event: { type: 'message_stop' } } },
+    { name: 'api_retry', boundary: { type: 'system', subtype: 'api_retry' } },
+    { name: 'next start', boundary: { type: 'stream_event', event: { type: 'message_start', message: { id: 'next' } } } },
+    { name: 'next assistant', boundary: { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'ok' }] } } },
+    { name: 'result', boundary: { type: 'result', result: 'ok' } },
+  ].flatMap(entry => ['running', 'stopped', 'superseding'].map(phase => ({ ...entry, phase }))))('publishes the deferred context once at $name while $phase', async ({ name, boundary, phase }) => {
+    const ctx = { ...createCtx(), onUsageUpdate: vi.fn() };
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (message: object) => translateSdkMessage(message, queue, ctx);
+    ctx.tracker.setContextWindow(1_024);
+    ctx.tracker.ingestApiCallUsage({ inputTokens: 500, cacheReadTokens: 200, outputTokens: 1 });
+    ctx.tracker.endTurn();
+    if (phase === 'superseding') {
+      ctx.turn.interruptRequested = true;
+      ctx.turn.generation += 1;
+    }
+    send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', usage: { input_tokens: 120 } } } });
+    send({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: 2 } } });
+    send({ type: 'stream_event', parent_tool_use_id: 'child', event: { type: 'message_stop' } });
+    if (name === 'api_retry') send({ ...boundary, parent_tool_use_id: 'child' });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(700);
+    if (phase === 'stopped') ctx.turn.interruptRequested = true;
+    send(boundary);
+    if (name === 'message_stop' || name === 'api_retry') send(boundary);
+
+    expect(ctx.tracker.snapshot().contextTokens).toBe(120);
+    const events = await collect(queue);
+    expect(events.filter(event => event.type === 'status').map(event => event.data)).toMatchObject([
+      { contextTokens: 700, isRunning: true },
+      { contextTokens: 700, isRunning: true },
+      {
+        contextTokens: 120,
+        isRunning: phase !== 'stopped' && boundary.type !== 'result',
+        tokenUsage: 122,
+        ...(phase === 'stopped' && boundary.type !== 'result' ? { status: 'Idle', generationActive: false } : {}),
+      },
+    ]);
+    expect(events.filter(event => event.type === 'done')).toHaveLength(boundary.type === 'result' ? 1 : 0);
+    expect(ctx.onUsageUpdate.mock.calls).toEqual([[700, 1_024], [120, 1_024]]);
+  });
+
+  it.each(['message_stop', 'api_retry'])('uses the last main prompt at result after output-only deltas and %s', async (boundary) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const stream = (event: object) => translateSdkMessage({ type: 'stream_event', event }, queue, ctx);
+    stream({ type: 'message_start', message: { id: 'first', usage: { input_tokens: 500 } } });
+    stream({ type: 'message_delta', usage: { input_tokens: 500, cache_read_input_tokens: 200, output_tokens: 1 } });
+    stream({ type: 'message_stop' });
+    stream({ type: 'message_start', message: { id: 'next', usage: { input_tokens: 120 } } });
+    stream({ type: 'message_delta', usage: { output_tokens: 2 } });
+    if (boundary === 'api_retry') translateSdkMessage({ type: 'system', subtype: 'api_retry' }, queue, ctx);
+    else stream({ type: 'message_stop' });
+    translateSdkMessage({ type: 'result', result: 'ok', num_turns: 2, usage: {
+      input_tokens: 620, cache_read_input_tokens: 200, output_tokens: 3,
+    } }, queue, ctx);
+
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: 120 });
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({
+      usageSegments: [{ inputTokens: 500, outputTokens: 1 }, { inputTokens: 120, outputTokens: 2 }],
+    });
+  });
+
+  it.each([
     { name: 'missing read', fields: {}, expected: 498069 },
     { name: 'null read', fields: { cache_read_input_tokens: null }, expected: 498069 },
     { name: 'known zero', fields: { cache_read_input_tokens: 0 }, expected: 277 },
