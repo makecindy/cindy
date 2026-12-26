@@ -56,6 +56,7 @@ function notAutoResumeAgentMetaSql() {
 }
 
 export interface PriorUserRoundCost {
+  targetCost?: RegionalMoney;
   amounts?: RegionalMoney[];
   conversationAmounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
@@ -660,6 +661,14 @@ async function readPriorUserRoundBoundary(
   }
 }
 
+function assistantSegmentCost(meta: ReturnType<typeof parseAgentMetaRecord>) {
+  const money = normalizeRegionalMoney(meta?.turnCost) ??
+    (typeof meta?.turnCostUsd === 'number' && Number.isFinite(meta.turnCostUsd) && meta.turnCostUsd > 0
+      ? legacyUsdMoney(meta.turnCostUsd) : undefined);
+  return money && (money.kind === 'value-estimate' || meta?.turnCostIsEstimate === true)
+    ? asValueEstimateMoney(money) : money;
+}
+
 export async function readPriorUserRoundCost(
   sessionId: string,
   assistantClientId: string,
@@ -667,7 +676,7 @@ export async function readPriorUserRoundCost(
 ): Promise<PriorUserRoundCost> {
   const db = client.drizzle;
   const [target] = await db
-    .select({ createdAt: messages.createdAt, rowid: messageRowid })
+    .select({ createdAt: messages.createdAt, rowid: messageRowid, agentMeta: messages.agentMeta })
     .from(messages)
     .where(
       and(
@@ -740,19 +749,10 @@ export async function readPriorUserRoundCost(
   }
   for (const row of assistantRows) {
     const meta = parseAgentMetaRecord(row.agentMeta);
-    const structured = normalizeRegionalMoney(meta?.turnCost);
-    const legacy =
-      typeof meta?.turnCostUsd === 'number' &&
-      Number.isFinite(meta.turnCostUsd) &&
-      meta.turnCostUsd > 0
-        ? legacyUsdMoney(meta.turnCostUsd)
-        : undefined;
-    const rawSegment = structured ?? legacy;
-    const isEstimate = rawSegment?.kind === 'value-estimate' || meta?.turnCostIsEstimate === true;
-    const segment = rawSegment && isEstimate ? asValueEstimateMoney(rawSegment) : rawSegment;
+    const segment = assistantSegmentCost(meta);
     if (segment && segment.amount > 0) {
       values.push(segment);
-      if (isEstimate) estimatedCurrencies.add(segment.currency);
+      if (segment.kind === 'value-estimate') estimatedCurrencies.add(segment.currency);
     }
     for (const value of supplementalConversationAmounts(meta)) {
       values.push(value);
@@ -765,6 +765,7 @@ export async function readPriorUserRoundCost(
   return {
     ...(amounts.length > 1 && { amounts }),
     ...(additionalCosts.some(cost => cost.kind === 'value-estimate') && {
+      targetCost: assistantSegmentCost(parseAgentMetaRecord(target.agentMeta)),
       conversationAmounts: sumUsageAmounts(values.slice(additionalCosts.length)),
     }),
     money,

@@ -1,3 +1,5 @@
+import { recordTurnCostOnMessage, recordTurnUsageOnMessage, type TurnCostDeps } from '../../../turnCostBroadcasterCore';
+import { buildTurnUsageDetails } from '../../../../shared/turnUsageDetails';
 import { readFileSync } from 'node:fs';
 import { setTraceOperationObserver } from '../../../performance-trace/measure';
 import { updateVideoSettlementTurn } from '../../worker/opHandlers/videoSettlementTx';
@@ -151,6 +153,7 @@ import {
   findPendingForkOrigin,
   getMessageDeletionTarget,
   markLatestAgentHandoffConsumed,
+  patchMessageAgentMetaWithResult,
   readPriorUserRoundCost,
   registerMessageIpc,
   updateMessageContent,
@@ -4172,6 +4175,30 @@ describe('media user-round costs', () => {
     await recordByokMediaValueWith(ports, { ...input, target: { ...target, key: 'invocation-2' } });
     expect(meta('user').mediaValueDetails).toHaveLength(2);
     expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
+  });
+
+  it.each([0, 15])('retains paid chat and estimated media on a usage-only update with %i tokens', async inputTokens => {
+    const { sqlite } = fixture();
+    const chat = { amount: 1, currency: 'CNY', approximate: false, kind: 'actual-cost' } as const;
+    const media = { amount: 0.26, currency: 'CNY', approximate: true, kind: 'value-estimate' };
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1, agentMeta: { mediaValueEstimates: [media] } });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2 });
+    const broadcast = vi.fn();
+    const deps: TurnCostDeps = {
+      patchAgentMeta: patchMessageAgentMetaWithResult,
+      readPriorUserRoundCost,
+      applyScheduleRunCostChange: async () => {},
+      enqueue: async (_label, write) => write(),
+      broadcast,
+    };
+    const target = { sessionId: 's1', clientId: 'answer' };
+    expect(await recordTurnCostOnMessage({ ...target, money: chat }, deps)).toBe(true);
+    const turnUsageDetails = buildTurnUsageDetails({ inputTokens, turnDurationMs: 6_500 });
+    expect(await recordTurnUsageOnMessage({ ...target, turnUsageDetails }, deps)).toBe(true);
+    const meta = JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get('answer')));
+    const details = { userTurnConversationAmounts: [chat], additionalCosts: [media], turnDurationMs: 6_500 };
+    expect(meta).toMatchObject({ userTurnCost: { amount: 1.26 }, turnUsageDetails: details });
+    expect(broadcast.mock.calls[1][0]).toMatchObject({ userTurnMoney: { amount: 1.26 }, turnUsageDetails: details });
   });
 
   it('keeps paid chat separate from same-currency media estimates on refresh and reload', async () => {

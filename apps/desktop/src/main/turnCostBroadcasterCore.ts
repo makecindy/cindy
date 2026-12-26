@@ -47,6 +47,7 @@ export interface TurnCostDeps {
     next: Record<string, unknown>,
   ): Promise<void>;
   readPriorUserRoundCost(sessionId: string, clientId: string): Promise<{
+    targetCost?: RegionalMoney;
     amounts?: RegionalMoney[];
     conversationAmounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
@@ -264,23 +265,29 @@ export async function recordTurnUsageOnMessage(
     let persistedTurnUsageDetails = turnUsageDetails;
     const outcome = await deps.enqueue(`turn-usage:${sessionId}:${clientId}`, async () => {
       const prior = await deps.readPriorUserRoundCost(sessionId, clientId);
+      // A terminal usage update can reuse the assistant message that already owns the charge.
+      const round = prior.targetCost
+        ? userRoundCostProjection(prior, prior.targetCost, turnUsageDetails)
+        : null;
+      const amounts = round?.userTurnAmounts ?? prior.amounts;
+      const conversationAmounts = round?.userTurnConversationAmounts ?? prior.conversationAmounts;
+      const userTurnCostIsEstimate = round?.isEstimate ?? prior.hasEstimatedValue;
       const detailsWithAdditional = withFirstUserRound({
         ...turnUsageDetails,
         ...(prior.additionalCosts?.length && { additionalCosts: prior.additionalCosts }),
         ...(prior.videoSettlements?.length && { videoSettlements: prior.videoSettlements }),
-        ...(prior.amounts && { userTurnAmounts: prior.amounts }),
-        ...(prior.conversationAmounts && { userTurnConversationAmounts: prior.conversationAmounts }),
+        ...(amounts && { userTurnAmounts: amounts }),
+        ...(conversationAmounts && { userTurnConversationAmounts: conversationAmounts }),
       },
       prior.isFirstUserRound) ?? turnUsageDetails;
-      const userTurnMoney =
-        prior.money && prior.money.amount > 0 ? prior.money : null;
+      const userTurnMoney = round?.money ?? (prior.money && prior.money.amount > 0 ? prior.money : null);
       const patch: Record<string, unknown> = { turnUsageDetails: detailsWithAdditional };
       if (turnOrigin?.kind === 'scheduler' && turnOrigin.runId) {
         patch.origin = turnOrigin;
       }
       if (userTurnMoney) {
         patch.userTurnCost = userTurnMoney;
-        patch.userTurnCostIsEstimate = prior.hasEstimatedValue;
+        patch.userTurnCostIsEstimate = userTurnCostIsEstimate;
         if (userTurnMoney.currency === 'USD') {
           patch.userTurnCostUsd = userTurnMoney.amount;
         }
@@ -294,7 +301,7 @@ export async function recordTurnUsageOnMessage(
       );
       if (!patchedMeta) return null;
       persistedTurnUsageDetails = patchedMeta.turnUsageDetails ?? turnUsageDetails;
-      return { userTurnMoney, userTurnCostIsEstimate: prior.hasEstimatedValue };
+      return { userTurnMoney, userTurnCostIsEstimate };
     });
     if (!outcome) return false;
     ownerScope = turnUsageBroadcastScope(ownerScope, captureOwnerScope);
