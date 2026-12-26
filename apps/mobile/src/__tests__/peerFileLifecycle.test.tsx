@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   open: vi.fn(),
   stats: vi.fn(),
   holdReceive: false,
+  rejectReadOnClose: null as (() => void) | null,
   rangeFile: undefined as any,
   debug: false,
   log: vi.fn(),
@@ -80,6 +81,10 @@ vi.mock("react-native-webview", async () => {
           const message = JSON.parse(match[1]);
           state.commands.push(message);
           if (message.action === "receive" && state.holdReceive) return;
+          if (message.action === "close" && state.rejectReadOnClose) {
+            state.rejectReadOnClose();
+            state.rejectReadOnClose = null;
+          }
           const reply = (value: string) => {
             props.onMessage({
               nativeEvent: {
@@ -263,6 +268,7 @@ beforeEach(() => {
   state.app = "active";
   state.commands = [];
   state.holdReceive = false;
+  state.rejectReadOnClose = null;
   state.rangeFile = undefined;
   state.debug = false;
   state.written = [];
@@ -693,7 +699,31 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-it.each([false, true])("finishes a slow playback range while bytes keep arriving (queued behind slow download: %s)", async queued => {
+it("cools down queued downloads after an initial write followed by silence", async () => {
+  state.holdReceive = true;
+  const normal = state.rpc.getMockImplementation()!;
+  state.rpc.mockImplementation((...args) => args[2][0].action === "open"
+    ? Promise.resolve({ ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size: 1024 * 1024, mimeType: "text/html" })
+    : normal(...args));
+  const settled = vi.fn();
+  const queue = [1, 2, 3].map(n => state.download("device", `file-${n}`).then(settled));
+  const results = Promise.allSettled(queue);
+  await vi.advanceTimersByTimeAsync(1000);
+  const receive = state.commands.find(c => c.action === "receive");
+  act(() => message({ type: "write", id: "initial", args: [receive.args[0], 0, Buffer.alloc(65536).toString("base64")] }));
+  await vi.advanceTimersByTimeAsync(15999);
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledTimes(3);
+  await results;
+  expect(settled.mock.calls).toEqual([[null], [null], [null]]);
+  expect(state.commands.filter(c => c.action === "receive")).toHaveLength(1);
+  expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "stalled" }));
+});
+
+it.each(["alone", "queued", "pending read"])("finishes a slow playback range while bytes keep arriving (%s)", async mode => {
+  const queued = mode !== "alone";
+  let pendingRead: Promise<unknown> | undefined;
   state.holdReceive = true;
   const size = 1024 * 1024, version = "a".repeat(64);
   state.rangeFile = { ticket: "b".repeat(36), size, mimeType: "video/mp4", version };
@@ -712,10 +742,17 @@ it.each([false, true])("finishes a slow playback range while bytes keep arriving
     const bytes = 20 * 1024;
     const chunk = Buffer.alloc(bytes).toString("base64");
     for (let second = 0; second < 15; second++) {
+      if (mode === "pending read" && second === 13) {
+        state.invokeHandler = () => new Promise((_, reject) => { state.rejectReadOnClose = reject; });
+        pendingRead = read();
+        await vi.advanceTimersByTimeAsync(0);
+        state.invokeHandler = null;
+      }
       act(() => message({ type: "write", id: `write-${second}`, args: [first.args[0], second * bytes, chunk] }));
       await vi.advanceTimersByTimeAsync(1000);
     }
     await expect(download).resolves.toBeNull();
+    if (mode === "pending read") await expect(pendingRead).resolves.toBeNull();
     expect(state.log).toHaveBeenCalledWith("debug", "files", "slow transfer fallback", expect.objectContaining({ reason: "slow" }));
   }
   const receive = state.commands.filter(c => c.action === "receive")[queued ? 1 : 0];
@@ -733,7 +770,7 @@ it.each([false, true])("finishes a slow playback range while bytes keep arriving
 
 it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
   const delayed = mode === "near-end" || mode === "slow";
-  const size = delayed ? (64 + 64 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
+  const size = delayed ? (64 + 192 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
   const version = "a".repeat(64), abort = new AbortController();
   const ranges: unknown[] = [], progress: number[] = [];
   let disconnected = false, opens = 0;
@@ -754,8 +791,10 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
         if (mode === "cancelled") abort.abort();
         throw Object.assign(new Error("interrupted"), { code: mode === "revoked" ? "ACCESS_REVOKED" : "DEVICE_OFFLINE" });
       }
-      if (delayed && request.ticket === "b".repeat(36) && request.offset === 65536)
-        await new Promise(resolve => setTimeout(resolve, 15500));
+      if (delayed && request.ticket === "b".repeat(36)) {
+        if (request.offset === 65536) await new Promise(resolve => setTimeout(resolve, 14500));
+        if (request.offset === 196608) await new Promise(resolve => setTimeout(resolve, 15500));
+      }
       const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
       return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
     }
