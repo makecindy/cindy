@@ -16,7 +16,7 @@ const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpAp
 const secondEntry = { ...entry, contribution: { ...entry.contribution, id: 'details', title: 'Plan details' } };
 
 function Specimen() {
-  const multiple = ['multiple', 'restored'].includes(window.__uiPage.ctx.case);
+  const multiple = ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
   const [mount, setMount] = useState(0);
   useEffect(() => {
     setDataOwnerGeneration('fixture-owner');

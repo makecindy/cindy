@@ -11,10 +11,11 @@ export default {
       export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
+        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored'].includes(fixtureCase));
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         return <div>
           {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
-          <div ref={sidebarViewportRef} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (fixtureCase === 'clipped' || (fixtureCase === 'multiple' && details) ? 420 : 132), overflowY: 'auto', padding: 12 }}>
+          <div ref={sidebarViewportRef} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : 132), overflowY: 'auto', padding: 12 }}>
             <div style={{ height: 600 }}>Fixture plugin content</div>
           </div>
         </div>;
@@ -34,12 +35,37 @@ export default {
     approval: { about: 'A pending approval occupies space without contributing to the saved plugin height', viewport: { width: 900, height: 600 } },
     multiple: { about: 'Resizing one automatic section does not release extra space to its sibling', viewport: { width: 900, height: 600 } },
     restored: { about: 'Remounting preserves both automatic and saved manual sections within the list limit', viewport: { width: 900, height: 900 } },
+    'collapse-restored': { about: 'Collapsing a restored section leaves enough room for its resized sibling', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'collapse-restored') {
+      const details = page.getByRole('separator', { name: 'Plan details' });
+      await separator.press('Home');
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
+      await page.locator('[data-sidebar-mount="1"]').waitFor();
+      await details.waitFor();
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 80);
+      await details.press('ArrowUp');
+      const toggle = page.getByRole('button', { name: 'Weekly plan · Planner' });
+      await toggle.click();
+      await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+      const geometry = () => details.evaluate(el => {
+        const list = el.parentElement.parentElement;
+        const body = list.querySelector('[data-plugin-page="details"]');
+        return { height: list.clientHeight, content: list.scrollHeight, body: Math.round(body.getBoundingClientRect().height) };
+      });
+      assert.deepEqual(await geometry(), { height: 512, content: 512, body: 428 });
+      await ui.capture('collapsed-restored-section');
+      await toggle.click();
+      await separator.press('Enter');
+      await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+      assert.deepEqual(await geometry(), { height: 656, content: 656, body: 428 });
+      return;
+    }
     if (ui.case === 'restored') {
       const detailsSeparator = page.getByRole('separator', { name: 'Plan details' });
       const details = page.locator('[data-plugin-page="details"]');
