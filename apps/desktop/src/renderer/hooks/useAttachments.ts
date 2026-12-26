@@ -49,6 +49,10 @@ export interface AttachmentRejection {
 
 export type PendingFolder = string | { path: string; source: 'task' } | { path: string; source: 'local'; file: File };
 
+export interface UseAttachmentsOptions {
+  ephemeral?: boolean;
+}
+
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   pendingImages?: readonly PendingImage[];
@@ -173,7 +177,11 @@ export function cleanupRemovedCachedImage(file: Pick<AttachedFile, 'url'> | unde
   }
 }
 
-export function useAttachments(sessionId?: string, draftKey?: string): UseAttachmentsReturn {
+export function useAttachments(
+  sessionId?: string,
+  draftKey?: string,
+  opts?: UseAttachmentsOptions,
+): UseAttachmentsReturn {
   const { t } = useTranslation();
   const [attachments, setAttachments] = useState<AttachedFile[]>([]);
   const pendingRef = useRef(new Map<string, PendingImage & { scope: TrackedAttachmentScope }>());
@@ -186,7 +194,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return () => { mountedRef.current = false; };
   }, []);
 
-  const storageKey = draftKey ?? sessionId;
+  const storageKey = opts?.ephemeral ? undefined : draftKey ?? sessionId;
   const dataOwner = getDataOwnerGeneration();
   const discardToken = useMemo(
     () => (storageKey ? captureDraftDiscardToken(storageKey) : undefined),

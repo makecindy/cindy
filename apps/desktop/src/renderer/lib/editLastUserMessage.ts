@@ -14,14 +14,8 @@ import { quoteSegmentsToComposerDocument } from '@/lib/composerQuoteDocument';
 import type { JSONContent } from '@tiptap/core';
 import { expandGhostCommand } from '@/cindy-brain/ghostCommand';
 import { filterGhostsForWorkdir } from '@/cindy-brain/ghostWorkdirFilter';
-import {
-  buildRewindDraftAttachments,
-  dropMissingAnnotationSources,
-  hasRestorableAnnotationSources,
-  type RewindDraftImage,
-} from '@/lib/rewindDraftAttachments';
 import type { AttachedFile } from '@/lib/fileTypes';
-import type { FileRef, PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
+import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { Session } from '@/lib/ccAgent.types';
 import type { AgentInputReference } from '../../shared/agentInputQueue';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn';
@@ -30,8 +24,7 @@ export interface CommitEditAndResendOptions {
   sessionId: string;
   clientId: string;
   text: string;
-  images?: readonly RewindDraftImage[];
-  files?: readonly FileRef[];
+  attachments?: readonly AttachedFile[];
   fallbackWorkingDir: string;
   quotesEncoded?: boolean;
   agentReferences?: AgentInputReference[];
@@ -152,14 +145,7 @@ export async function commitEditAndResend(
   opts: CommitEditAndResendOptions,
   deps: CommitEditAndResendDeps = defaultDeps,
 ): Promise<boolean> {
-  const images =
-    opts.images && hasRestorableAnnotationSources(opts.images)
-      ? await dropMissingAnnotationSources(opts.images)
-      : opts.images;
-  const attachments = buildRewindDraftAttachments({
-    images,
-    files: opts.files,
-  });
+  const attachments = opts.attachments ? [...opts.attachments] : [];
   if (!opts.text.trim() && attachments.length === 0) {
     throw new Error('edit-last-message: refusing to resend empty message');
   }
