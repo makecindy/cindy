@@ -1,6 +1,7 @@
 import { pluginTargetRejectionMessage, type PluginTargetStore, type PluginTargetTerminal } from '../cindy-brain/pluginTargetSlot.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { AcceptedCallbackDispatchCancelled, AcceptedInputRejected } from './acceptedCallbackRunner.js';
 import type { SessionExecutionIdentity } from './sessionExecutionOwnership.js';
 
@@ -25,8 +26,10 @@ export async function assertPluginTargetQueuedInput(
     }
     try {
       await ports.store().settle(item.clientId, taskId, { ...ports.execution(), outcome: 'failed' });
-    } catch {
-      log.warn('Plugin target terminal receipt could not be saved');
+    } catch (settleError) {
+      log.warn('Plugin target terminal receipt could not be saved', {
+        sessionId: taskId, clientId: item.clientId, error: describeErrorChain(settleError),
+      });
     }
     throw new AcceptedInputRejected(pluginTargetRejectionMessage(item.sourcePlugin, error));
   }

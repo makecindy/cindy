@@ -19128,7 +19128,8 @@ describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', ()
     const h = createHarness();
     const sid = 'accept-rejected';
     const reason = 'Message from plugin "Notes" was not delivered: the delivery was withdrawn';
-    if (rewindFails) h.rewindPersistedUserMessageAfterClear.mockRejectedValueOnce(new Error('disk unavailable'));
+    if (rewindFails) h.rewindPersistedUserMessageAfterClear.mockRejectedValueOnce(
+      Object.assign(new Error('rollback failed'), { cause: Object.assign(new Error('disk unavailable'), { code: 'SQLITE_IOERR' }) }));
     h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _opts, sendOpts) => {
       try {
         await persistQueuedUserMessage(sessionId, sendOpts);
@@ -19146,6 +19147,10 @@ describe('AgentInputCoordinator scheduler 排队心跳(review 反馈回归)', ()
 
     expect(h.rewindPersistedUserMessageAfterClear).toHaveBeenCalledExactlyOnceWith(sid, 'rejected-row', { discard: true });
     expect(latestProjection(h.projections).error === reason).toBe(!rewindFails);
+    if (rewindFails) {
+      expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('rejected input rollback failed'),
+        expect.objectContaining({ error: 'rollback failed <- disk unavailable (SQLITE_IOERR)' }));
+    }
     if (!rewindFails) {
       expect(latestProjection(h.projections).recovery).toBeNull();
       expect(latestProjection(h.projections).errorCanContinue).not.toBe(true);

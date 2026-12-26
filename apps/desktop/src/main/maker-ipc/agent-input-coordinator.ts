@@ -97,6 +97,7 @@ import {
 } from './networkRecoveryAutoResume.js';
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
 import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import {
   observeSendDiagnostic, recordSendDiagnostic, remoteSendFailureOf, sendDiagnosticRef, withRemoteSendDiagnosticScope, type RemoteSendFailure,
 } from '../remote-agent/sendDiagnostics.js';
@@ -8141,7 +8142,7 @@ export class AgentInputCoordinator {
       await this.deps.rewindPersistedUserMessageAfterClear(sessionId, item.clientId, { discard: true });
     } catch (err) {
       log.warn('rejected input rollback failed; retaining failure presentation', {
-        sessionId, clientId: item.clientId, error: errorMessage(err),
+        sessionId, clientId: item.clientId, error: describeErrorChain(err),
       });
       return false;
     }
