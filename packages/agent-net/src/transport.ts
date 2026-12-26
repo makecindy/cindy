@@ -437,7 +437,6 @@ export class CoreChannel implements PeerChannel {
     if (!batch) return;
     if (batch.append) this.router.appendCandidates(batch.candidates);
     else {
-      // A daemon can outlive interface changes without receiving networkChanged.
       this.router.setCandidates(batch.candidates, this.localNetwork?.(true));
     }
   }
@@ -880,7 +879,6 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     try {
       return localInterfaceCandidates(endpoint);
     } catch {
-      // A transient enumeration failure should not interrupt a handshake.
       return localInterfaces;
     }
   };
