@@ -2197,6 +2197,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || ((pluginEngineSwitchEligible || pendingCreationModelPickerOpen) && (modelCatalogOpen || pluginEngineTargetIsRemote)),
     pushRefreshActive: pluginPushRefreshActive,
     discoverAll: (pluginEngineSwitchEligible || pendingCreationModelPickerOpen) && modelCatalogOpen,
+    pickerOpen: modelCatalogOpen,
+    refreshOnDiscoveryOpen: true,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
@@ -5869,7 +5871,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
   const focusedMessageRequestKey = activeSearchHit
-    ? `search:${JSON.stringify([searchQuery, activeSearchHit.sourceKey])}`
+    ? `search:${JSON.stringify([searchQuery, activeSearchHit.itemKey])}`
     : jumpFocusedItemKey && jumpFocusTarget
       ? `jump:${jumpFocusTarget.seq}:${jumpFocusTarget.clientId}`
       : routeFocusedItemKey && routeFocusKey
@@ -7346,6 +7348,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         presentationByClientId,
         getImagePreview: getSentImagePreview,
         outboxWaitingFor,
+        projection: inputProjection,
       });
     },
     [
@@ -11348,7 +11351,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     currentPluginEngineIsRemote, pluginEngineTask, requestPostSettleModelSync, runControlAction, sessionAgentSwitchSupported, sessionId, showTransientNotice, t]);
   const refreshSessionPluginEngines = useStableCallback(() => {
     pluginEngines.refresh();
-    remotePluginEngines.refresh();
   });
   const composerPluginEngineOptions = useMemo(() => {
     if (!pluginEngineSwitchEligible && !pluginEngineTask) return undefined;

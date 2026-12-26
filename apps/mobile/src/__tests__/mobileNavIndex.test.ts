@@ -68,6 +68,14 @@ describe('mobile question index', () => {
       .toMatchObject({ attachmentKind: 'file', imSenderName: 'Alex', source: { hookSource: { im: 'telegram', channelName: 'Group' } } });
   });
 
+  it('keeps the attachment type from the index for attachment-only prompts', () => {
+    const image = { ...entry('image', 13), preview: 'photo.png', attachmentKind: 'image' as const };
+    const file = { ...entry('file', 14), preview: 'notes.pdf', attachmentKind: 'file' as const };
+    expect(mapNavIndexEntryToMyQuestion(image).attachmentKind).toBe('image');
+    expect(mapNavIndexEntryToMyQuestion(file).attachmentKind).toBe('file');
+    expect(mapNavIndexEntryToMyQuestion({ ...entry('unnamed', 15), attachmentsOnly: 1 }).attachmentKind).toBe('file');
+  });
+
   it('stops at the side-chat boundary while keeping equal and missing timestamps', () => {
     const entries = [entry('before', 9), entry('equal', 10), { ...entry('invalid'), sender: { createdAt: 'invalid' } }, entry('missing')];
     expect(filterNavIndexByBoundary(entries, 10)).toEqual({ entries: entries.slice(1), hitBoundary: true });

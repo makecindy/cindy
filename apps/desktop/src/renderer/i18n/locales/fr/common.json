@@ -622,6 +622,7 @@
       "modelUnavailable": "Modèle indisponible"
     },
     "memberTokenLimit": {
+      "repairOwner": "Impossible de lire la limite enregistrée. Saisissez une nouvelle limite ou décochez la case pour la supprimer, puis enregistrez.",
       "menuItem": "Limite d’utilisation",
       "title": "Limite d’utilisation",
       "description": "Définissez le plafond de tokens pour {{name}} sur les 30 derniers jours calendaires. Illimité par défaut. Compte uniquement les tokens d’entrée et de sortie (hors cache), n’affecte pas votre propre usage et s’applique aussi aux appels repartagés par cette personne.",
@@ -14974,7 +14975,7 @@
   },
   "update": {
     "banner": {
-      "title": "Mis à jour vers {{version}}",
+      "title": "Version {{version}} prête",
       "subtitle": "Relancer pour appliquer",
       "nativeBuildTitle": "Version Apple silicon prête",
       "nativeBuildSubtitle": "Redémarrez pour basculer ; vos tâches et réglages sont conservés",
@@ -21792,6 +21793,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "L’ordinateur qui exécute le modèle ne peut pas reprendre cette tâche. Créez une nouvelle tâche depuis la liste des tâches et copiez le contenu nécessaire pour continuer. La tâche d’origine et les messages en attente sont conservés.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "La limite d’utilisation sur 30 jours de ce fournisseur suspend les requêtes à distance. Vérifiez votre consommation dans « Accès distant et partage », augmentez ou désactivez la limite, puis renvoyez le message.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Ce modèle a atteint la limite de partage de modèle définie par son propriétaire. Choisissez un autre modèle disponible pour continuer.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Ce fournisseur partagé a atteint la limite d’utilisation sur 30 jours fixée par la personne qui partage. Passez à un autre fournisseur ou demandez-lui d’ajuster la limite.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Cet ordinateur ne vous a pas ouvert ce fournisseur ou le modèle sélectionné. S’il s’agit de votre propre ordinateur, activez « Autoriser l'utilisation à distance » pour ce fournisseur sur cet ordinateur. S’il vous a été partagé, demandez à son propriétaire d’ajuster l’accès dans Accès distant et partage. Vous pouvez aussi choisir un autre modèle.",
       "REMOTE_AGENT_FORK_FAILED": "L'ordinateur qui exécute l'Agent n'a pas pu démarrer une nouvelle tâche à partir d'ici. Réessayez, ou essayez avec un autre message.",
       "REMOTE_AGENT_SHARE_PAUSED": "Le propriétaire a suspendu ce partage pour vous : ces modèles ne peuvent donc pas être utilisés tant qu'il n'est pas réactivé. Passez à un autre modèle pour continuer.",

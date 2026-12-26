@@ -2326,7 +2326,7 @@ function installHostClientMode(): boolean {
   });
   const regionalClient = createDesktopRegionalClientCoordinator({
     gate: regionalClientGate,
-    profileDir: () => app.getPath('userData'),
+    profileDir: () => resolveAttachedServiceProfile(app.getPath('userData')),
     publicKey: nativeWindowPublicKey,
     readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
     readRealm: () => authManager.getActiveAuthRealm(),

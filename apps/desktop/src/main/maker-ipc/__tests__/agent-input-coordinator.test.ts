@@ -42,7 +42,7 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
-import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createDirectSteerHarness, createInputEnqueueHarness, createInputSteerHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
@@ -620,11 +620,14 @@ describe('task action dispatch authorization', () => {
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
 
-  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+  it.each(['before group replies', 'inline group reply slot', 'legacy plugin reply slot', 'current', 'revoked after restore'] as const)(
     'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
       const sid = 'target';
       const item = makeItem('queued-before-upgrade', 'Approved body', {
-        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        origin: {
+          kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body',
+          ...(version === 'legacy plugin reply slot' ? { pluginReply: { pluginId: 'plugin-a' } } : {}),
+        },
         taskActionRequiresAuthorization: true,
       });
       const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
@@ -663,7 +666,9 @@ describe('task action dispatch authorization', () => {
         } else {
           const textDigest = version === 'before group replies'
             ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
-            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+            : version === 'legacy plugin reply slot'
+              ? '21a0d093f1d7fd4500be820f4e50451dc5a5cacaea5435793e05802ba851a69f'
+              : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
           sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
             item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
             { type: 'queue-user-paused', version: 1 },
@@ -1420,6 +1425,93 @@ describe('new images for a text-only local Codex task', () => {
   });
 
   it.each<[string, CodexImageRoute]>([
+    ['catalog says text only', { model: textOnly }],
+    ['pinned interface is text only', { model: alternate, pinnedImageInput: false }],
+  ])('stops a running-task image before steer when the %s', async (_name, codexImageRoute) => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh'))).rejects.toMatchObject(unsupported);
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [], steeringQueueClientIds: [], error: null, recovery: null,
+    });
+    const steerDirect = vi.fn(async () => { throw createModelImageInputUnsupportedError(); });
+    await expect(createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage))
+      .rejects.toMatchObject(unsupported);
+    expect(steerDirect).not.toHaveBeenCalled();
+  });
+
+  it('lets the coordinator handle an image that was already queued before the route became text only', async () => {
+    const route: CodexImageRoute = { model: { id: 'fixture-model', supportsImageInput: true } };
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, imageItem('queued-image', '.png', route.model.id));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(({ clientId }) => clientId)).toContain('queued-image');
+
+    route.model.supportsImageInput = false;
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute: route });
+    await expect(steer({}, sid, imageItem('queued-image', '.png', route.model.id), { removeFromQueue: true }))
+      .resolves.toBe(false);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'queued-image' }],
+      error: expect.stringContaining('[MODEL_IMAGE_INPUT_UNSUPPORTED]'),
+      recovery: { kind: 'queue-head', clientId: 'queued-image' },
+    });
+  });
+
+  it('does not cancel startup auto-resume when rejecting a text-only image enqueue or steer', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const noteStartupUserInput = vi.fn();
+    const codexImageRoute = { model: textOnly };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(enqueue({}, sid, imageItem('fresh-enqueue'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(steer({}, sid, imageItem('fresh-steer'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct image steer when the account changes during the route check', async () => {
+    let owner: object | null = {};
+    const route: CodexImageRoute = {
+      model: { id: 'fixture-model', supportsImageInput: true },
+      beforeRead: async () => { owner = {}; },
+    };
+    const steer = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness(route, {
+      steer, getCurrentDbClientSnapshot: () => owner,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steer).not.toHaveBeenCalled();
+
+    const steerWithoutOwner = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness({ model: textOnly }, {
+      steer: steerWithoutOwner, getCurrentDbClientSnapshot: () => null,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steerWithoutOwner).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CodexImageRoute]>([
     ['the model supports images', { model: { id: 'fixture-model', supportsImageInput: true } }],
     ['the capability is unknown', { model: { id: 'fixture-model' } }],
     ['only the model name suggests text only', { model: { id: 'deepseek/deepseek-v4-pro' } }],
@@ -1450,6 +1542,15 @@ describe('new images for a text-only local Codex task', () => {
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, imageMessage);
     expect(send).toHaveBeenCalledOnce();
+
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh', '.png', codexImageRoute.model.id))).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const steerDirect = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage);
+    expect(steerDirect).toHaveBeenCalledOnce();
   });
 
   it('does not stop GIF files, text, a requested route change or input from another device', async () => {
@@ -1465,11 +1566,20 @@ describe('new images for a text-only local Codex task', () => {
       await enqueue({}, sid, item);
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      await expect(createInputSteerHarness(h.coordinator, { remote, codexImageRoute })
+        .steer({}, sid, { ...item, clientId: item.clientId + '-steer' })).resolves.toBe(true);
+      expect(h.steerToAgent).toHaveBeenCalledOnce();
     }
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, { type: 'user', content: 'text' });
     await createDirectSendHarness(codexImageRoute, { send, remote: true })(sid, imageMessage);
     expect(send).toHaveBeenCalledTimes(2);
+    const directSteer = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer })(sid, { type: 'user', content: 'text' });
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer, remote: true })(sid, imageMessage);
+    expect(directSteer).toHaveBeenCalledTimes(2);
   });
 
   it('keeps one recoverable message when dispatch rejects an image the early check allowed', async () => {
@@ -1525,6 +1635,80 @@ describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task
       message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
     });
     expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe('INPUT_ENQUEUE remote ACP companion input', () => {
+  const sid = 'companion-chat';
+  const canonical = {
+    clearedAt: null, agentKind: 'acp', source: 'bot', companion: { id: 'bot-1', role: 'canonical' },
+    orcaRole: null, orcaRemoteLead: null,
+  };
+  function companionInput() {
+    const item = makeItem('companion-input', 'Hello');
+    item.createOpts.agentKind = 'acp';
+    item.createOpts.providerId = 'acp-plugin:fixture:engine';
+    return item;
+  }
+
+  it('accepts a canonical conversation once and keeps its ACP route on a desktop retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow: async () => canonical });
+    const item = companionInput();
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    expect(accept).toHaveBeenCalledOnce();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: item.clientId, createOpts: item.createOpts }),
+    ]);
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { orcaRole: 'worker' },
+    { orcaRole: 'lead' },
+    { orcaRemoteLead: '{' },
+    { companion: null },
+    { companion: { id: 'bot-1', role: 'history' } },
+    { source: 'user' },
+    { agentKind: 'pi' },
+  ] as const)('rejects a session outside the canonical ACP case (%j)', async patch => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      getInputSessionRow: async () => ({ ...canonical, ...patch }),
+    });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing controller', 'scoped peer', 'Orca input'])('does not admit %s as ordinary companion input', async scenario => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: scenario === 'scoped peer' ? sharedTaskHostPeer('share', 'host') :
+        scenario === 'missing controller' ? '' : 'desktop',
+      getInputSessionRow: async () => canonical,
+    });
+    const item = companionInput();
+    if (scenario === 'Orca input') item.origin = makeOrcaBatchItem(item.clientId, item.text).origin;
+    await expect(enqueue({}, sid, item)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('rechecks the companion role under the send lock before enqueue', async () => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const getInputSessionRow = vi.fn().mockResolvedValueOnce(canonical).mockResolvedValueOnce(canonical)
+      .mockResolvedValue({ ...canonical, orcaRole: 'worker' });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(getInputSessionRow).toHaveBeenCalledTimes(3);
+    expect(accept).not.toHaveBeenCalled();
   });
 });
 
@@ -22767,6 +22951,53 @@ describe('Orca report durable recovery', () => {
         expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.clientId).toBe('report-1');
       }
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    { mode: 'result', shutdown: false },
+    { mode: 'throw', shutdown: false },
+    { mode: 'result', shutdown: true },
+    { mode: 'throw', shutdown: true },
+  ])('recovers an unaccepted report only on service shutdown ($mode, shutdown=$shutdown)', async ({ mode, shutdown }) => {
+    const h = createHarness();
+    const failure = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner]';
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>(resolve => { releaseSend = resolve; });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>(resolve => { releaseAbort = resolve; });
+    h.abortSession.mockImplementationOnce(() => abortGate);
+    const entered = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      entered();
+      await sendGate;
+      if (mode === 'throw') throw new Error(failure);
+      return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: failure };
+    });
+    h.onResumableTurnError.mockImplementation((_sid, signals) => {
+      if (!canRecoverUndeliveredOrcaReport(signals.message)) return null;
+      return { reason: 'orca-report-preparation', error: signals.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 };
+    });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.enqueue('lead', report());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+    try {
+      if (shutdown) h.coordinator.enqueue('lead', makeItem('ordinary', 'queued manual input'));
+      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true }, shutdown ? 'service-shutdown' : undefined);
+      releaseSend();
+      await flush();
+      if (shutdown) {
+        expect(h.coordinator.getProjection('lead').autoResumePending).toMatchObject({ reason: 'orca-report-preparation' });
+      } else {
+        expect(h.onResumableTurnError).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+      }
+    } finally {
+      releaseAbort();
+      await flush();
+    }
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved[0].clientId).toBe('report-1');
+    expect(saved[0].orcaReportDelivery?.recoveryBlocked).toBe(shutdown ? undefined : true);
   });
 
   it.each(['unknown', 'denied', 'budget', 'capacity', 'unsupported', 'history'])('retains a classified %s failure without automatic replay', async reason => {

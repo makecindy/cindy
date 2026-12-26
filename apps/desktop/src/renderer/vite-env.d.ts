@@ -1582,6 +1582,7 @@ interface ElectronAPI {
         purpose?: 'debug';
       }) => void,
     ) => () => void;
+    onForgeOidcInstallConfirmDismissed: (callback: (payload: { requestId: string }) => void) => () => void;
     resolveForgeOidcInstallConfirm: (
       requestId: string,
       confirmed: boolean,
@@ -3162,6 +3163,7 @@ interface ElectronAPI {
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
+      selectLocalRoute?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
       agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
       providerId?: string;

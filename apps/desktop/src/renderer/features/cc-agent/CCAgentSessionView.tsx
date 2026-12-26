@@ -397,7 +397,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
-import { watchQueuedSteer } from './lib/queuedSteerFeedback';
+import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
@@ -431,6 +431,7 @@ import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuot
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
 import {
   mergeCloudPrependMessages,
+  resolveCompanionCloudScrollbackBotId,
   useCompanionCloudScrollback,
 } from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
@@ -973,6 +974,7 @@ export function SessionMessageStream({
         wallpaperViewport
         prioritizeViewport={prioritizeViewport}
         messages={liveTimelineMessages}
+        includeCloudScrollback={!!prependMessages?.length || restProps.simplifiedBotConversation}
         taskUpdates={liveTaskUpdates}
       />
     );
@@ -2013,6 +2015,7 @@ function CCAgentSessionContent({
     askUserDraft,
     setAskUserDraft,
     pendingPlanReview,
+    setPlanReviewAnnotations,
     respondToPlanReview,
     cancelPlanReview,
     planViewerState,
@@ -2860,7 +2863,7 @@ function CCAgentSessionContent({
       },
     );
     active.set(clientId, cancel);
-    return sendQueuedSteer(clientId).catch(() => false);
+    return settleQueuedSteerWatch(active, clientId, cancel, sendQueuedSteer(clientId));
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));
@@ -3494,44 +3497,30 @@ function CCAgentSessionContent({
     });
   }, [errorTailMsg, markCurrentUnreadFailedScheduleRun, remoteDeviceId, sessionId]);
   const [sessionInterruptAcked, setSessionInterruptAcked] = useState(false);
+  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   useEffect(() => {
     setSessionInterruptAcked(false);
-  }, [sessionId]);
+  }, [sessionId, turnActiveDeviceId, session?.interruptedTurnStartedAt]);
   useEffect(() => {
     if (syntheticContinuationPending && sessionInterruptAcked) {
       setSessionInterruptAcked(false);
     }
   }, [syntheticContinuationPending, sessionInterruptAcked]);
   const activeTurnStartedAt = session?.activeTurnStartedAt ?? null;
-  const turnActiveDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? null;
   const mainTurnActiveForSession = useSessionTurnActiveTruth({
-    sessionId,
-    activeTurnStartedAt,
+    session,
     deviceId: turnActiveDeviceId,
     online: remoteConn === 'local' || remoteConn === 'connected',
   });
   useEffect(() => {
     if (agentStatus.isRunning || remoteTurnActive || mainTurnActiveForSession === true) setSessionInterruptAcked(true);
   }, [sessionId, agentStatus.isRunning, remoteTurnActive, mainTurnActiveForSession]);
-  const interruptedFromSession = useMemo(
-    () =>
-      resolveSessionInterruptCandidate({
-        acked: sessionInterruptAcked,
-        remoteTurnActive,
-        mainTurnActive: mainTurnActiveForSession,
-        activeTurnStartedAt,
-        lastTurnEndedAt: session?.lastTurnEndedAt ?? null,
-        clearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
-      }),
-    [
-      activeTurnStartedAt,
-      session?.lastTurnEndedAt,
-      session?.clearedAt,
-      sessionInterruptAcked,
-      remoteTurnActive,
-      mainTurnActiveForSession,
-    ],
-  );
+  const interruptedFromSession = resolveSessionInterruptCandidate({
+    acked: sessionInterruptAcked,
+    remoteTurnActive,
+    mainTurnActive: mainTurnActiveForSession,
+    session,
+  });
   const interruptedAwaitingAskClientId = useInterruptedAskClientId(
     interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
@@ -7227,9 +7216,17 @@ function CCAgentSessionContent({
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
   const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudScrollbackBotId = resolveCompanionCloudScrollbackBotId({
+    botChatIdentity,
+    session,
+    companionStatus: leadCompanion?.status,
+    remoteDeviceId,
+    readOnly,
+    sideChatCreatedAt,
+  });
   const cloudScrollback = useCompanionCloudScrollback({
-    enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
-    botId: botChatIdentity?.id ?? null,
+    enabled: cloudScrollbackBotId !== null,
+    botId: cloudScrollbackBotId,
     sessionId: confirmedSessionId,
     localHasMore: hasMoreMessages,
     clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
@@ -7391,6 +7388,7 @@ function CCAgentSessionContent({
     onLoadMore: handleLoadMoreMessages,
     isLoadingMore: effectiveIsLoadingMore,
     hasMoreMessages: effectiveHasMoreMessages,
+    hasMoreLocalMessages: hasMoreMessages,
     historyWindowHasIsland,
     bottomPadding: overlayHeight,
     bottomCenterClearanceOffset,
@@ -7691,6 +7689,7 @@ function CCAgentSessionContent({
         <DiffPanelContainer
           className="wallpaper-message-viewport relative min-h-0 flex-1"
           data-plugin-ui-element="messages"
+          data-plugin-ui-selection-task={viewVisible && localTaskComposer ? confirmedSessionId : undefined}
         >
           {import.meta.env.DEV ? (
             <Profiler id="message-stream" onRender={onStreamProfile}>
@@ -7856,6 +7855,7 @@ function CCAgentSessionContent({
                 ) : pendingPlanReview ? (
                   <PlanReviewCards
                     pending={pendingPlanReview}
+                    onAnnotationsChange={setPlanReviewAnnotations}
                     viewerState={planViewerState}
                     workingDir={session?.workingDir ?? ''}
                     lastExpandedState={lastExpandedPlanViewerState}

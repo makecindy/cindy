@@ -1,3 +1,4 @@
+import type { TurnUsageDetails } from '../shared/turnUsageDetails.js';
 import type { VideoSettlementDisplay } from '../shared/videoSettlementDisplay.js';
 import type { MessageAgentMetaPatchResult } from './localDb/messageMutations.js';
 import type { ModelPricingMap } from './usage/modelPricingCore.js';
@@ -21,7 +22,10 @@ export interface UsageBroadcastPorts {
     patch: Record<string, unknown>,
   ): Promise<MessageAgentMetaPatchResult | null>;
   readPriorUserRoundCost(sessionId: string, assistantClientId: string): Promise<{
+    targetCost?: RegionalMoney;
+    targetUsage?: TurnUsageDetails;
     amounts?: RegionalMoney[];
+    conversationAmounts?: RegionalMoney[];
     additionalCosts?: RegionalMoney[];
     videoSettlements?: VideoSettlementDisplay[];
     money: RegionalMoney | null;

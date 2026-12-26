@@ -1549,3 +1549,34 @@ it('negotiates shared-prefs v2 for worktreeMode and fails closed on legacy Host'
     legacy.close();
   }
 });
+
+it('negotiates nav-index v2 when the Host offers it and keeps the old contract on legacy Host', async () => {
+  const v1 = findHostIpcEntry('local-db:messages:nav-index')!;
+  const v2 = findHostIpcEntry('local-db:messages:nav-index:v2')!;
+  const v2Result = {
+    entries: [{
+      id: 'u-img', sender: { createdAt: '2026-01-01T00:00:00.000Z' }, isOwn: true,
+      preview: '', attachmentsOnly: 1, attachmentKind: 'image',
+    }],
+    hasMore: false, nextCursor: null, clearedAtMs: null,
+  };
+  const current = fakeHost();
+  current.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  current.host.offered.set(v2.channel, hostIpcFingerprint(v2));
+  current.host.replies.push(() => ({ status: 200, body: { ok: true, result: v2Result } }));
+  await expect(current.proxy().invoke(v1, ['s1'])).resolves.toEqual(v2Result);
+  expect(current.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v2));
+
+  const v1Result = {
+    entries: [{
+      id: 'u-img', sender: { createdAt: '2026-01-01T00:00:00.000Z' }, isOwn: true,
+      preview: '', attachmentsOnly: 1,
+    }],
+    hasMore: false, nextCursor: null, clearedAtMs: null,
+  };
+  const legacy = fakeHost();
+  legacy.host.offered.set(v1.channel, hostIpcFingerprint(v1));
+  legacy.host.replies.push(() => ({ status: 200, body: { ok: true, result: v1Result } }));
+  await expect(legacy.proxy().invoke(v1, ['s1'])).resolves.toEqual(v1Result);
+  expect(legacy.host.ipc[0]?.headers[HOST_IPC_CONTRACT_HEADER]).toBe(hostIpcFingerprint(v1));
+});

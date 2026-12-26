@@ -616,6 +616,7 @@
       "modelUnavailable": "Model tidak tersedia"
     },
     "memberTokenLimit": {
+      "repairOwner": "Batas tersimpan tidak dapat dibaca. Masukkan batas baru atau hapus centang untuk menghapus batas, lalu simpan.",
       "menuItem": "Batas penggunaan",
       "title": "Batas penggunaan",
       "description": "Atur batas maksimum token untuk {{name}} selama 30 hari kalender terakhir. Tanpa batas secara default. Hanya menghitung token input + output (tidak termasuk cache), tidak memengaruhi penggunaan Anda sendiri, dan berlaku juga untuk panggilan bagikan ulang dari orang ini.",
@@ -14771,7 +14772,7 @@
   },
   "update": {
     "banner": {
-      "title": "Sudah diperbarui ke {{version}}",
+      "title": "Versi {{version}} siap",
       "subtitle": "Mulai ulang untuk menerapkan",
       "nativeBuildTitle": "Versi Apple silicon sudah siap",
       "nativeBuildSubtitle": "Mulai ulang untuk beralih; tugas dan pengaturan tetap tersimpan",
@@ -21528,6 +21529,7 @@
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",
       "REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED": "Permintaan jarak jauh dijeda oleh batas penggunaan 30 hari penyedia ini. Periksa penggunaan di Remote & Sharing, naikkan atau nonaktifkan batasnya, lalu kirim ulang pesan.",
       "REMOTE_AGENT_MEMBER_BUDGET_PAUSED": "Model ini sudah mencapai batas porsi model yang ditetapkan pemiliknya. Pilih model lain yang tersedia untuk melanjutkan.",
+      "REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED": "Penyedia bersama ini telah mencapai batas penggunaan 30 hari yang ditetapkan pembagi. Beralih ke penyedia lain atau minta pembagi menyesuaikan batas.",
       "REMOTE_AGENT_PROVIDER_NOT_ALLOWED": "Komputer itu belum membuka penyedia atau model yang dipilih untukmu. Jika itu komputermu sendiri, aktifkan “Izinkan komputer lain memakai model komputer ini” di pengaturan Koneksi Jarak Jauh-nya; jika orang lain membagikannya, minta mereka menyesuaikan akses di Remote & Sharing. Atau pilih model lain.",
       "REMOTE_AGENT_FORK_FAILED": "Komputer yang menjalankan Agent tidak dapat memulai tugas baru dari sini. Coba lagi, atau coba dengan pesan lain.",
       "REMOTE_AGENT_SHARE_PAUSED": "Pemilik sudah menjeda pembagian ini untukmu, jadi model tersebut tidak dapat dipakai sampai dilanjutkan. Beralih ke model lain untuk melanjutkan.",

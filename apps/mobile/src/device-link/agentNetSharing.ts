@@ -498,7 +498,7 @@ async function remember(
     const admissionChanged = !old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired;
     if (admissionChanged) {
       const now = Date.now();
-      const prevServerRetryAt = !route.retired ? (state.transportBackoff.get(key)?.serverRetryAt ?? 0) : 0;
+      const prevServerRetryAt = state.transportBackoff.get(key)?.serverRetryAt ?? 0;
       state.listedGuestTasks.delete(route.resourceId);
       if (prevServerRetryAt > now) {
         state.transportBackoff.set(key, { failures: 0, retryAt: prevServerRetryAt, serverRetryAt: prevServerRetryAt });
