@@ -3,8 +3,9 @@ import { activeOwnerScopeKey } from '../../../../../desktop/src/main/appSessionS
 import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../../../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { coolingScope, currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
-  type ProviderGroupCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
-import { readSubscriptionAccountCooling } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
+  type ProviderGroupCooling, type ProviderGroupPersistedCooling } from '../../../../../desktop/src/main/provider-group/cooling.js';
+import { mergeCooling, readSubscriptionAccountCooling,
+  type SubscriptionAccountCoolingStore } from '../../../../../desktop/src/main/provider-group/coolingStore.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import type { ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
@@ -20,6 +21,7 @@ import { effectiveConcurrencyLimit } from '../../../../../desktop/src/shared/pro
 import { DEFAULT_ROUTE_STRATEGY } from '../../../../../desktop/src/shared/routeStrategy.js';
 import type { SubscriptionAccountConfig, SubscriptionPoolConfig, SubscriptionPoolScheduling,
   SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import { PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers } from './boundedSourceCore.js';
 import type { AcquireMixedAccount } from './mixedPoolCore.js';
 
 type Check = () => void;
@@ -44,13 +46,20 @@ export interface MixedApiKeyFacts {
   revision(connectionId: string): number;
 }
 
+export interface MixedCoolingStore extends SubscriptionAccountCoolingStore {
+  epoch(): number;
+}
+
 export interface MixedAccountPorts {
   subscription?(accountId: string, check: Check): Promise<MixedSubscriptionFacts | null>;
+  knownSubscription?(accountId: string): MixedSubscriptionFacts | null;
+  coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
   routeAllows(providerId: string, model: string, access: Access): boolean;
   assertWritable(): void;
   now?(): number;
   changed?(providerId: string): void;
+  timers?: ProviderGroupBoundTimers;
 }
 
 interface Request extends Access {
@@ -78,6 +87,8 @@ interface Member extends SchedulableMember {
   belowReserve: boolean;
   planQuotaCooling: boolean;
 }
+
+export const MIXED_ACCOUNT_CLOSE_WAIT_MS = 5_000;
 
 const NO_ACCOUNT = 'No subscription account is available';
 const FULL = '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit';
@@ -108,6 +119,27 @@ function bare(model: string | undefined): string | undefined {
   return model?.replace(/^chatgpt\//, '');
 }
 
+function unseen(value: ProviderGroupCooling | undefined, seen: readonly ProviderGroupCooling[]): ProviderGroupCooling | undefined {
+  if (value === undefined || typeof value === 'number') return value === undefined || seen.includes(value) ? undefined : value;
+  const kept = Object.entries(value).filter(([scope, until]) =>
+    !seen.some(raw => typeof raw === 'number' ? scope === '' && raw === until : raw[scope] === until));
+  return kept.length ? Object.fromEntries(kept) : undefined;
+}
+
+function withoutSeen(current: ProviderGroupPersistedCooling, removing: ReadonlyMap<string, readonly ProviderGroupCooling[]>) {
+  const members = current.openai;
+  if (!members || !removing.size) return current;
+  const next = { ...members };
+  for (const [id, seen] of removing) {
+    const value = unseen(next[id], seen);
+    if (value === undefined) delete next[id];
+    else next[id] = value;
+  }
+  const result: ProviderGroupPersistedCooling = { ...current, openai: next };
+  if (!Object.keys(next).length) delete result.openai;
+  return result;
+}
+
 export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const owner = activeOwnerScopeKey();
   const running = new Map<string, Set<symbol>>();
@@ -117,7 +149,20 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const authCooling = new Map<string, number>();
   const legacyCooling = new Map<string, { owner: string; raw: number; scopes: Record<string, number> }>();
   const known = new Map<string, MixedSubscriptionFacts>();
+  const pausedReads = new Set<string>();
+  const cleared = new Map<string, number>();
+  let clearedAll = 0;
+  const clears = (id: string) => clearedAll + (cleared.get(id) ?? 0);
+  const hidden = new Map<string, ProviderGroupCooling[]>();
+  const removals = new Map<string, ProviderGroupCooling[]>();
+  const saves = new Map<string, { id: string; scope: string; until: number; cleared: number; epoch: number }>();
+  let epoch = ports.coolingStore?.epoch();
+  let flushing = false;
+  let again = false;
   let closed = false;
+  let abandoned = false;
+  let closing: Promise<void> | undefined;
+  let flight: Promise<void> = Promise.resolve();
   const now = () => ports.now?.() ?? Date.now();
   const live = () => { if (closed || activeOwnerScopeKey() !== owner) refused(); };
   const runningOf = (id: string) => running.get(id)?.size ?? 0;
@@ -173,7 +218,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   }
 
   function persistedCooling() {
-    try { return readSubscriptionAccountCooling().openai ?? {}; } catch { return {}; }
+    try { return (ports.coolingStore ? ports.coolingStore.read() : readSubscriptionAccountCooling()).openai ?? {}; } catch { return {}; }
   }
 
   function localCooling(id: string, at: number) {
@@ -183,10 +228,136 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return scopes;
   }
 
+  function writable() {
+    try {
+      ports.assertWritable();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function flush() {
+    const store = ports.coolingStore;
+    if (!store || abandoned) return;
+    if (flushing) {
+      again = true;
+      return;
+    }
+    flushing = true;
+    flight = (async () => {
+      try {
+        do {
+          again = false;
+          syncEpoch();
+          const at = store.epoch();
+          const fresh = (entry: { id: string; cleared: number }) => clears(entry.id) === entry.cleared;
+          const batch = [...saves.values()].filter(entry => entry.epoch === at && fresh(entry));
+          saves.clear();
+          const removing = new Map(removals);
+          if (!batch.length && !removing.size) break;
+          const guard = () => {
+            if (abandoned || activeOwnerScopeKey() !== owner || store.epoch() !== at) refused();
+            ports.assertWritable();
+          };
+          try {
+            await store.update(current => {
+              const delta: Record<string, Record<string, number>> = {};
+              for (const entry of batch) {
+                if (closed || !fresh(entry)) continue;
+                const scopes = delta[entry.id] ??= {};
+                scopes[entry.scope] = Math.max(scopes[entry.scope] ?? 0, entry.until);
+              }
+              return mergeCooling(withoutSeen(current, removing), Object.keys(delta).length ? { openai: delta } : {}, now());
+            }, guard);
+            for (const [id, seen] of removing) if (removals.get(id) === seen) removals.delete(id);
+          } catch {
+            for (const entry of batch) {
+              const key = JSON.stringify([entry.id, entry.scope]);
+              if (!saves.has(key) && fresh(entry)) saves.set(key, entry);
+            }
+            break;
+          }
+        } while (again && !abandoned);
+      } finally {
+        flushing = false;
+      }
+    })();
+  }
+
+  function clearable() {
+    if (activeOwnerScopeKey() !== owner) return false;
+    syncEpoch();
+    return removals.size > 0 && writable();
+  }
+
+  async function finishClears() {
+    if (flushing) await flight;
+    if (!clearable()) return;
+    flush();
+    await flight;
+  }
+
+  function shut(): Promise<void> {
+    closed = true;
+    running.clear();
+    pausedReads.clear();
+    saves.clear();
+    const abandon = () => {
+      abandoned = true;
+      removals.clear();
+    };
+    if (!clearable()) {
+      abandon();
+      return Promise.resolve();
+    }
+    const timers = ports.timers ?? PROVIDER_GROUP_REAL_TIMERS;
+    return new Promise(resolve => {
+      const limit = timers.set(() => done(), MIXED_ACCOUNT_CLOSE_WAIT_MS);
+      const done = () => {
+        timers.clear(limit);
+        abandon();
+        resolve();
+      };
+      void finishClears().then(done, done);
+    });
+  }
+
+  function save(id: string, scope: string, until: number) {
+    const store = ports.coolingStore;
+    if (!store) return;
+    const key = JSON.stringify([id, scope]);
+    const entry = { id, scope, until, cleared: clears(id), epoch: store.epoch() };
+    const previous = saves.get(key);
+    saves.set(key, previous && previous.cleared === entry.cleared && previous.epoch === entry.epoch
+      ? { ...entry, until: Math.max(previous.until, until) } : entry);
+    flush();
+  }
+
+  function syncEpoch() {
+    const store = ports.coolingStore;
+    if (!store || store.epoch() === epoch || !writable()) return;
+    epoch = store.epoch();
+    removals.clear();
+    hidden.clear();
+    const at = now();
+    const persisted = persistedCooling();
+    for (const [id, scopes] of [...cooling]) {
+      const disk = storedCooling(id, persisted[id], at);
+      const kept = Object.entries(currentCooling(scopes, at)).filter(([scope, until]) => (disk[scope] ?? 0) >= until);
+      if (kept.length) cooling.set(id, Object.fromEntries(kept));
+      else cooling.delete(id);
+    }
+    for (const id of [...authCooling.keys()]) if (!((cooling.get(id)?.[''] ?? 0) > at)) authCooling.delete(id);
+  }
+
   function storedCooling(id: string, value: ProviderGroupCooling | undefined, at: number) {
     if (typeof value !== 'number') {
       legacyCooling.delete(id);
-      return currentCooling(value, at);
+      const mask = hidden.get(id)?.filter(raw => Object.keys(currentCooling(raw, at)).length > 0);
+      if (mask?.length) hidden.set(id, mask);
+      else hidden.delete(id);
+      return currentCooling(mask?.length ? unseen(value, mask) : value, at);
     }
     const scope = activeOwnerScopeKey();
     let entry = legacyCooling.get(id);
@@ -215,6 +386,38 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return peers(id).some(peer => (authCooling.get(peer) ?? 0) > at);
   }
 
+  function memoryCooled(id: string, at: number) {
+    return Object.keys(localCooling(id, at)).length > 0 || (authCooling.get(id) ?? 0) > at;
+  }
+
+  function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
+    if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return;
+    syncEpoch();
+    if (accountId === null) clearedAll++;
+    const at = now();
+    const persisted = persistedCooling();
+    const ids = accountId !== null ? [accountId]
+      : [...new Set([...cooling.keys(), ...authCooling.keys(), ...legacyCooling.keys(), ...Object.keys(persisted)])];
+    const providers = new Set<string>();
+    for (const id of ids) {
+      const raw = persisted[id];
+      const active = memoryCooled(id, at)
+        || ((ports.coolingStore || typeof raw === 'number') && Object.keys(storedCooling(id, raw, at)).length > 0);
+      cooling.delete(id);
+      authCooling.delete(id);
+      if (typeof raw === 'number') legacyCooling.set(id, { owner: activeOwnerScopeKey(), raw, scopes: {} });
+      else legacyCooling.delete(id);
+      cleared.set(id, (cleared.get(id) ?? 0) + 1);
+      if (raw !== undefined && ports.coolingStore) {
+        hidden.set(id, [...hidden.get(id) ?? [], raw]);
+        removals.set(id, [...removals.get(id) ?? [], raw]);
+      }
+      if (active) providers.add(accountProviderId('openai', id));
+    }
+    flush();
+    for (const providerId of providers) changed(providerId);
+  }
+
   function blockReason(request: Request, account: SubscriptionAccountConfig, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
     const api = apiKeyPoolMember(account.id);
     if (api) return ports.apiKeys.unavailable(api.connectionId, request.agent) ? 'unusable' : null;
@@ -239,6 +442,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
 
   function prepare(providerId: string, model: string, keys: readonly string[], options: AcquireOptions): Request {
     live();
+    syncEpoch();
+    if (saves.size || removals.size) flush();
     const ref = resolveSubscriptionPoolProvider(providerId);
     if (!ref || ref.kind !== 'openai' || !model || options.includeApiKeys !== true) refused();
     const pool = readPool('openai') ?? refused();
@@ -269,23 +474,45 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   async function readFacts(request: Request, check: Check) {
     const pool = readPool('openai') ?? refused();
     const target = request.accountId ?? request.binding?.accountId;
-    const ids = scopedAccounts(pool.accounts, request.selectionProvider, request.ref)
-      .filter(account => !apiKeyPoolMember(account.id) && (!account.paused || account.id === target))
-      .map(account => account.id);
+    const scoped = scopedAccounts(pool.accounts, request.selectionProvider, request.ref).filter(account => !apiKeyPoolMember(account.id));
+    const ids = scoped.filter(account => !account.paused || account.id === target).map(account => account.id);
+    const paused = scoped.filter(account => account.paused && account.id !== target).map(account => account.id);
     const facts = new Map<string, MixedSubscriptionFacts>();
     const read = ports.subscription;
+    const cached = ports.knownSubscription;
     if (read) {
-      const settled = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
+      if (cached && paused.length) {
+        const at = now();
+        const persisted = persistedCooling();
+        for (const id of paused) {
+          if (!cached(id) && (memoryCooled(id, at) || Object.keys(storedCooling(id, persisted[id], at)).length > 0)) pausedRead(id, read, check);
+        }
+      }
+      const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(pool)
         ? { authenticated: false } : await read(id, check)));
       check();
       live();
       const latest = readPool('openai');
-      settled.forEach((entry, index) => {
+      results.forEach((entry, index) => {
         const value = remember(ids[index]!, entry.status === 'fulfilled' ? entry.value : null, latest);
         if (value) facts.set(ids[index]!, value);
       });
+      if (cached) {
+        for (const id of paused) {
+          const info = cached(id);
+          if (info) remember(id, info, latest);
+        }
+      }
     }
     return facts;
+  }
+
+  function pausedRead(id: string, read: NonNullable<MixedAccountPorts['subscription']>, check: Check) {
+    if (pausedReads.has(id)) return;
+    pausedReads.add(id);
+    void (async () => {
+      try { await read(id, check); } catch { } finally { pausedReads.delete(id); }
+    })();
   }
 
   function plan(request: Request, facts: ReadonlyMap<string, MixedSubscriptionFacts>) {
@@ -415,6 +642,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const api = apiKeyPoolMember(selected);
     const revision = api ? ports.apiKeys.revision(api.connectionId) : undefined;
     const token = Symbol(selected);
+    const generation = clears(selected);
     const active = running.get(selected) ?? new Set<symbol>();
     let released = false;
     const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
@@ -499,6 +727,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         if (decision.action !== 'switch') return false;
         if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
         if (!decision.cool) return true;
+        if (ports.coolingStore && clears(selected) !== generation) return true;
+        syncEpoch();
         const at = now();
         const usageLimit = decision.cause === 'usage-limit';
         const resetAt = usageLimit ? readTurnUsageResetAt(signals, at) : null;
@@ -511,6 +741,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         scopes[scope] = Math.max(previous, until);
         cooling.set(selected, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
         if (decision.cause === 'auth') authCooling.set(selected, Math.max(authCooling.get(selected) ?? 0, until));
+        save(selected, scope, scopes[scope]!);
         changed(request.ref.providerId);
         return true;
       },
@@ -552,17 +783,19 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       const facts = await readFacts(request, live);
       return plan(request, facts).schedule();
     }) satisfies ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'],
+    clearCooling,
     memoryCooling(provider: SubscriptionProvider, accountId: string): ProviderGroupCooling | undefined {
       if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return undefined;
+      syncEpoch();
       const scopes = currentCooling(cooling.get(accountId), now());
       return Object.keys(scopes).length ? scopes : undefined;
     },
     load(accountId: string): number {
       return runningOf(accountId);
     },
-    close() {
-      closed = true;
-      running.clear();
+    close(): Promise<void> {
+      closing ??= shut();
+      return closing;
     },
   };
 }

@@ -39,6 +39,7 @@ import {
   PROTOCOL_VERSION,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_WORKER_PERMISSION_PREFERENCE,
+  PEER_APP_UPDATE_CHANNEL,
   REMOTE_AGENT_CHANNEL,
   REMOTE_DESKTOP_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
@@ -121,6 +122,7 @@ import {
   flushRemoteInvokeResultOutboxOnReconnect,
   handleControllerOffline,
   setControllersChangedListener,
+  setPeerAppUpdateRemoteHandler,
   setRemoteInvokeBusyChangedListener,
   setOrdinaryPeerLinkAcceptedListener,
   setDispatchPresenceOfflineCheck,
@@ -1107,6 +1109,24 @@ describe('daemon business dispatch', () => {
       expect(busy.mock.calls).toEqual([[true], [false]]);
     } finally {
       invokeRegistry.reset();
+      setRemoteInvokeBusyChangedListener(null);
+    }
+  });
+
+  it('does not count update progress checks as using this computer', async () => {
+    const busy = vi.fn();
+    setRemoteInvokeBusyChangedListener(busy);
+    setPeerAppUpdateRemoteHandler({ handle: async () => ({ version: 1, state: 'up-to-date', currentVersion: '0.1.145' }) });
+    const client = mkClient();
+    try {
+      await __testing.handleInvoke(client as never, 'ctrl-a', 'abcdef12-0000-0000-0000-000000000001', {
+        channel: PEER_APP_UPDATE_CHANNEL,
+        args: [{ action: 'status' }],
+      });
+      expect(client.sendInvokeResult.mock.calls[0]?.[2]).toMatchObject({ ok: true });
+      expect(busy).not.toHaveBeenCalled();
+    } finally {
+      setPeerAppUpdateRemoteHandler(null);
       setRemoteInvokeBusyChangedListener(null);
     }
   });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
+import { CalibratedTokenSpeedMeter } from '../../../../../packages/maker-core/src/agents/shared/calibrated-token-speed';
 import {
   clearRateHistoryCache,
   emptyRateHistory,
@@ -556,6 +557,54 @@ it('restores missed requests and the whole-turn reasoning share from a host trac
   const repeated = recordTokenSpeed(restored, { startedAt: 1, speed });
   expect(repeated.marks).toEqual(restored.marks);
   expect(readTokenSpeedSnapshot(speed)?.trace).toEqual(trace);
+});
+
+it('replays a zero-time complete trace without accumulating its thinking mark', () => {
+  const meter = new CalibratedTokenSpeedMeter();
+  meter.settle(20, 1234, 8, 0);
+  const speed = readTokenSpeedSnapshot(meter.snapshot(1234))!;
+  let history = emptyRateHistory(1);
+  const binnedThinking: number[] = [];
+  for (let replay = 0; replay < 4; replay++) {
+    history = recordTokenSpeed(history, { startedAt: 1, speed });
+    binnedThinking.push(binThinkingMarks(history.marks ?? [], 0, 1, 1)[0]?.thinkingTokens ?? 0);
+  }
+  expect(speed.trace?.marks).toEqual([[0, 8, 1]]);
+  expect(binnedThinking).toEqual([8, 8, 8, 8]);
+});
+
+it('replaces a corrected complete trace while retaining distinct requests at the same time', () => {
+  const snapshot = (marks: Array<[number, number, number]>) => readTokenSpeedSnapshot({
+    rate: 20, average: 20, tokens: 20, elapsedMs: 0, streaming: false,
+    trace: { durationMs: 0, requests: marks.reduce((sum, mark) => sum + mark[2], 0), speed: [], marks,
+      reportedOutputTokens: 20 },
+  })!;
+  let history = recordTokenSpeed(emptyRateHistory(1), {
+    startedAt: 1, speed: snapshot([[0, 8, 1], [0, 4, 1]]),
+  });
+  expect(binThinkingMarks(history.marks ?? [], 0, 1, 1)[0]?.thinkingTokens).toBe(12);
+  history = recordTokenSpeed(history, {
+    startedAt: 1, speed: snapshot([[0, 5, 1], [0, 4, 1]]),
+  });
+  expect(history.marks).toEqual([
+    { durationMs: 0, thinkingTokens: 5, requests: 1 },
+    { durationMs: 0, thinkingTokens: 4, requests: 1 },
+  ]);
+  expect(binThinkingMarks(history.marks ?? [], 0, 1, 1)[0]?.thinkingTokens).toBe(9);
+});
+
+it('replaces a repeated zero-time trace speed sample instead of appending it', () => {
+  const speed = readTokenSpeedSnapshot({
+    rate: 42, average: 42, tokens: 20, elapsedMs: 0, streaming: false,
+    measurement: { average: 42, latest: { kind: 'request', rate: 42, atMs: 0, measuredAt: 1234 } },
+    trace: { durationMs: 0, requests: 1, speed: [[0, 42]], requestRateTimes: [0],
+      marks: [[0, 8, 1]], reportedOutputTokens: 20 },
+  })!;
+  let history = emptyRateHistory(1);
+  for (let replay = 0; replay < 4; replay++) {
+    history = recordTokenSpeed(history, { startedAt: 1, speed });
+  }
+  expect(history.samples).toEqual([{ durationMs: 0, rate: 42, kind: 'request' }]);
 });
 
 it('restores measured rates from a paused host without renewing their freshness', () => {

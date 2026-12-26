@@ -1,6 +1,7 @@
 import { getHeapStatistics } from 'node:v8';
 import { readV8CodeSpace, readV8HeapCodeStatistics } from './v8-code-space.js';
 import { sampleWorkerMemory } from './worker-memory.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
 export interface MemoryLogMetric {
   type: string;
@@ -87,6 +88,7 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
   let busy = false;
   const timer = setInterval(async () => {
     if (stopped || busy) return;
+    markMainLoopOperation('timer:memory-log');
     busy = true;
     try {
       const main = deps.memoryUsage();
