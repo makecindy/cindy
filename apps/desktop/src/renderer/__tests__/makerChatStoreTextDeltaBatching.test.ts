@@ -7071,6 +7071,7 @@ describe('makerChatStore text delta batching', () => {
     ).resolves.toBe(true);
 
     await flushPromises();
+    await flushPromises();
 
     expect(steerCalls).toBe(1);
     expect(enqueueCalls).toBe(1);
@@ -7081,6 +7082,83 @@ describe('makerChatStore text delta batching', () => {
       .map(([record]) => record as DesktopRemoteOutboxMessageRecord)
       .filter((record) => record.kind === 'message' && record.clientId === queued?.clientId);
     expect(saved.at(-1)?.deliveryMode).toBe('queue');
+  });
+
+  it('waits for the outbox queue-mode write before retrying an ambiguous steer', async () => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    makerChatStore.__applyStatusUpdateForTest(SESSION_ID, {
+      sessionId: SESSION_ID,
+      status: 'running',
+      tokenUsage: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      isRunning: true,
+    });
+    let queued: AgentInputQueuedMessage | undefined;
+    let enqueueCalls = 0;
+    deviceLinkInvoke.mockImplementation(async (_deviceId, channel, args) => {
+      if (channel === 'maker:input:steer') {
+        queued = args[1] as AgentInputQueuedMessage;
+        throw new Error('[DEVICE_LINK_TIMEOUT] no result within 30000ms');
+      }
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'local-db:messages:around-client-id') throw new Error('[NOT_FOUND] Message 不存在');
+      if (channel === 'maker:input:enqueue') {
+        enqueueCalls += 1;
+        const fallback = args[1] as AgentInputQueuedMessage;
+        return projection(SESSION_ID, { pendingQueue: [fallback] });
+      }
+      throw new Error(`unexpected remote channel: ${channel}`);
+    });
+    let releaseConversion!: () => void;
+    let releaseConfirming!: () => void;
+    let conversionInFlight = false;
+    let confirmingEntered = false;
+    let confirmingWhileConversionInFlight = false;
+    const conversionGate = new Promise<void>((resolve) => { releaseConversion = resolve; });
+    const confirmingGate = new Promise<void>((resolve) => { releaseConfirming = resolve; });
+    vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mockImplementation(async (record) => {
+      const saved = record as DesktopRemoteOutboxMessageRecord;
+      if (saved.kind === 'message' && saved.deliveryMode === 'queue') {
+        if (saved.state === 'queued') {
+          conversionInFlight = true;
+          await conversionGate;
+          conversionInFlight = false;
+        } else if (saved.state === 'confirming') {
+          confirmingEntered = true;
+          if (conversionInFlight) confirmingWhileConversionInFlight = true;
+          await confirmingGate;
+        }
+      }
+      return record;
+    });
+    const settle = async () => {
+      for (let i = 0; i < 24; i += 1) await Promise.resolve();
+    };
+
+    await expect(
+      makerChatStore.steerMessage(
+        SESSION_ID,
+        'ambiguous steer retry',
+        MODEL,
+        EFFORT,
+        PERMISSION_MODE,
+        WORKING_DIR,
+      ),
+    ).resolves.toBe(true);
+    await settle();
+    expect(conversionInFlight).toBe(true);
+    releaseConversion();
+    await settle();
+    expect(confirmingEntered).toBe(true);
+    releaseConfirming();
+    await settle();
+
+    expect(confirmingWhileConversionInFlight).toBe(false);
+    expect(enqueueCalls).toBe(1);
+    expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: queued?.clientId, text: 'ambiguous steer retry' }),
+    ]);
   });
 
   it('reconciles an ambiguous steer after reconnect without invoking steer twice', async () => {
@@ -7142,6 +7220,7 @@ describe('makerChatStore text delta batching', () => {
 
     online = true;
     onDeviceLinkStatusChanged?.({ status: 'online' });
+    await flushPromises();
     await flushPromises();
     await flushPromises();
     await flushPromises();

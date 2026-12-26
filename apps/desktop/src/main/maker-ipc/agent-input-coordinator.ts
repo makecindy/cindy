@@ -823,7 +823,8 @@ interface SessionInputState {
   retractedSteerUuids: Set<string>;
   lastStopPreservedQueue: boolean;
   lastStopPauseQueue: boolean;
-  lastStopBoundary: { preservedQueue: boolean; pauseQueue: boolean } | null;
+  lastStopBoundary: { token: symbol; preservedQueue: boolean; pauseQueue: boolean } | null;
+  lastStopEvent: { token: symbol; preservedQueue: boolean } | null;
   queuePaused: boolean;
   orcaReportsStopped?: boolean;
   queuePausedByRestore: boolean;
@@ -955,6 +956,7 @@ function createInitialInputState(
     lastStopPreservedQueue: false,
     lastStopPauseQueue: false,
     lastStopBoundary: null,
+    lastStopEvent: null,
     queuePaused: false,
     queuePausedByRestore: false,
     uncertainDeliveryClientId: null,
@@ -1124,6 +1126,7 @@ export type ControlSteerOutcome = 'steered' | 'queued' | 'not-attempted' | 'reje
 interface SteerObservation {
   providerAccepted: AgentInputQueuedMessage | null;
   policyBlocked: boolean;
+  preparedItem?: AgentInputQueuedMessage;
 }
 
 interface SteerOptions {
@@ -2537,15 +2540,22 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     const generationBefore = state.generation;
     const clearBoundaryBefore = state.clearBoundaryMs;
-    const stopBoundaryBefore = state.lastStopBoundary;
+    const stopEventBefore = state.lastStopEvent?.token ?? null;
     const isSameInputBoundary = () => {
       const currentState = this.states.get(sessionId);
       return currentState === state
         && currentState.generation === generationBefore
         && currentState.clearBoundaryMs === clearBoundaryBefore;
     };
-    const stopBoundarySinceStart = () =>
-      state.lastStopBoundary !== stopBoundaryBefore ? state.lastStopBoundary : null;
+    const stopBoundarySinceStart = () => {
+      const event = state.lastStopEvent;
+      if (!event || event.token === stopEventBefore) return null;
+      const boundary = state.lastStopBoundary;
+      return {
+        preservedQueue: event.preservedQueue,
+        pauseQueue: boundary?.token === event.token ? boundary.pauseQueue : false,
+      };
+    };
     const applyStopBoundaryPause = () => {
       const stopBoundary = stopBoundarySinceStart();
       if (stopBoundary?.preservedQueue && stopBoundary.pauseQueue) {
@@ -2603,6 +2613,7 @@ export class AgentInputCoordinator {
       }
       return { projection: this.getProjection(sessionId), delivery: 'queued' };
     }
+    let preparedItem = item;
     if (!hasStoppedQueue()) {
       if (this.isDuplicateEnqueueClientId(state, item.clientId)) {
         log.info('auto-steer ignored: duplicate clientId (control-side resend)', {
@@ -2619,6 +2630,7 @@ export class AgentInputCoordinator {
         queueStopped: hasStoppedQueue,
         ...(opts?.allowInputWritePause === true ? { allowInputWritePause: true } : {}),
       });
+      if (observed.preparedItem) preparedItem = observed.preparedItem;
       if (observed.accepted) {
         const projection = this.getProjection(sessionId);
         const delivery = projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
@@ -2637,7 +2649,7 @@ export class AgentInputCoordinator {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
     }
-    const projection = this.enqueue(sessionId, item, { ...opts, onDuplicate });
+    const projection = this.enqueue(sessionId, preparedItem, { ...opts, onDuplicate });
     return {
       projection,
       delivery: duplicate || !projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
@@ -3254,6 +3266,7 @@ export class AgentInputCoordinator {
       return true;
     }
     if (!itemAlreadyOwnedByHost) item = stampHostAcceptedAt(item, steerClearBoundaryMs);
+    observation.preparedItem = item;
     if (
       state.steeringQueueClientIds.length > 0 ||
       state.queueAbortPending ||
@@ -3969,11 +3982,17 @@ export class AgentInputCoordinator {
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
+    const stopEventToken = Symbol('agent-input-stop-event');
     state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
     state.lastStopPauseQueue = Boolean(preserveQueue && opts?.pauseQueue);
     state.lastStopBoundary = {
+      token: stopEventToken,
       preservedQueue: state.lastStopPreservedQueue,
       pauseQueue: state.lastStopPauseQueue,
+    };
+    state.lastStopEvent = {
+      token: stopEventToken,
+      preservedQueue: state.lastStopPreservedQueue,
     };
     const startupAdmissionInput = this.pendingStartupAdmissionInput(state);
     if (lifecycle !== 'service-shutdown') {

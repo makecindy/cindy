@@ -12248,7 +12248,7 @@ async function reconcileUncertainRemoteSteer(
     record.steerDispatchUncertain = false;
     record.deliveryMode = 'queue';
     record.phase = 'preflight';
-    void persistRemoteDispatchState(
+    await persistRemoteDispatchState(
       sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs,
       'queued', record.deliveryMode,
     );

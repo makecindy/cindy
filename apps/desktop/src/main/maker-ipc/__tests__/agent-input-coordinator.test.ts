@@ -14877,6 +14877,105 @@ describe('AgentInputCoordinator steer transaction', () => {
     },
   );
 
+  it('auto-steer keeps the rewritten payload when an earlier row is held during screening', async () => {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(async () => {
+      entered.resolve();
+      await gate.promise;
+      return { action: 'rewrite' as const, ghostId: 'g', ghostName: 'guard', text: 'rewritten by hook' };
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(24);
+    const sid = 'auto-steer-rewrite-held-screen';
+    await h.coordinator.ensureQueueRestored(sid);
+    const earlier = makeItem('q-earlier-rewrite-held', 'earlier queued row');
+    h.coordinator.enqueue(sid, earlier);
+    const item = makeItem('q-auto-rewrite-held', 'auto during hold', {
+      sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+    });
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.hold(sid, earlier.clientId);
+    gate.resolve();
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId))
+      .toEqual([earlier.clientId, item.clientId]);
+    const queued = result.projection.pendingQueue[1];
+    expect(queued?.text).toBe('rewritten by hook');
+    expect(queued?.chatMessage.content).toBe('rewritten by hook');
+    expect(queued?.sessionRefs).toBeUndefined();
+    expect(h.onUserMessageRewritten).toHaveBeenCalledWith(
+      sid,
+      expect.objectContaining({ clientId: item.clientId }),
+      { ghostId: 'g', ghostName: 'guard', text: 'rewritten by hook', originalText: 'auto during hold' },
+    );
+  });
+
+  it.each(['screening', 'references'] as const)(
+    'auto-steer drops the canceled input when Stop precedes a replacement turn during %s',
+    async (stage) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const entered = deferred<void>();
+      const h = createHarness();
+      const sid = `auto-steer-stop-replacement-${stage}`;
+      const item = makeItem(
+        `q-auto-stop-replacement-${stage}`,
+        'stopped during preparation',
+        stage === 'references'
+          ? { sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }] }
+          : {},
+      );
+      if (stage === 'screening') {
+        h.setScreenUserMessage(async (_sessionId, _text, queued) => {
+          if (queued?.clientId !== item.clientId) return { action: 'allow' as const };
+          entered.resolve();
+          await gate;
+          return { action: 'allow' as const };
+        });
+      } else {
+        h.resolveSessionReferences.mockImplementationOnce(async () => {
+          entered.resolve();
+          await gate;
+          return [];
+        });
+      }
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      h.setLiveRunning(true);
+      h.setTurnGeneration(27);
+      await h.coordinator.ensureQueueRestored(sid);
+
+      const pending = h.coordinator.enqueueAutoSteer(sid, item);
+      await entered.promise;
+      h.coordinator.stop(sid);
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      await flush();
+      h.coordinator.enqueue(sid, makeItem(`q-replacement-${stage}`, 'replacement turn'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'replacement turn' });
+      release();
+      const result = await pending;
+      await flush();
+
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(result.delivery).toBe('queued');
+      expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([]);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map((row) => row.clientId)).toEqual([]);
+    },
+  );
+
   it('auto-steer does not reapply the Stop pause after Resume during message screening', async () => {
     const gate = deferred<{ action: 'allow' }>();
     const entered = deferred<void>();
