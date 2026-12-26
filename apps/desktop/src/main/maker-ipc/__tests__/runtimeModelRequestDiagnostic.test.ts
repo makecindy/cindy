@@ -234,6 +234,32 @@ describe('model request plugin diagnostics', () => {
     expect(serialized).not.toContain('Invalid request');
   });
 
+  it('throttles Pi diagnostics across turns independently per session for 60 seconds', async () => {
+    vi.useFakeTimers();
+    const screen = vi.fn(async () => ({ action: 'allow' as const }));
+    const { prepare, log } = preparePiTurn({
+      settings: { 'will-model-request': [{ pluginId: 'fold-plugin', onFailure: 'skip-optimization' }] },
+      screen, now: () => 0,
+    });
+    const runTurn = async (sessionId: string) => {
+      const prepared = await prepare(sessionId, 'start');
+      const control = (prepared as { options: Record<symbol, unknown> }).options[MODEL_REQUEST_CONTROL] as
+        (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      await control({ phase: 'payload', providerId: 'p', model: 'm', request: syntheticHistory('private') });
+    };
+
+    await runTurn('s1');
+    vi.advanceTimersByTime(59_999);
+    await runTurn('s1');
+    expect(diagnosticCalls(log)).toHaveLength(1);
+    await runTurn('s2');
+    expect(diagnosticCalls(log)).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    await runTurn('s1');
+    expect(diagnosticCalls(log)).toHaveLength(3);
+    expect(screen).toHaveBeenCalledTimes(4);
+  });
+
   it('keeps existing timeout and fused warnings without duplicating plugin diagnostics', async () => {
     vi.useFakeTimers();
     const provider = {

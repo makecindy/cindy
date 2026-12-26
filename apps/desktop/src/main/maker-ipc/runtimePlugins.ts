@@ -31,6 +31,7 @@ export function createTaskRuntimePlugins(deps: {
   skipped?(sessionId: string, pluginId: string, reason: 'unsupported-engine'): void;
   diagnose?(stage: 'payload', reason: ModelRequestDiagnosticReason): void;
 }) {
+  let piPayloadRunner: ReturnType<typeof createModelRequestPayloadRunner> | undefined;
   return {
     prepare(sessionId: string, message: unknown, signal?: AbortSignal,
       onPreparation?: () => void): Promise<Partial<SendOptions>> | undefined {
@@ -113,7 +114,7 @@ export function createTaskRuntimePlugins(deps: {
           return {};
         }
         if (selected.agentKind !== 'pi') return {};
-        const payloadRunner = createModelRequestPayloadRunner({
+        const payloadRunner = piPayloadRunner ??= createModelRequestPayloadRunner({
           control: () => deps.control,
           readSettings: deps.readSettings,
           changed: deps.changed,
