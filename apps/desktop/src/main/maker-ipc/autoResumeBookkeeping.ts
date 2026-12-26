@@ -1,3 +1,4 @@
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from '../turnStallDiagnostics.js';
 import type { ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
@@ -12,7 +13,13 @@ export interface SuppressedTurnError extends TurnStallDiagnostics {
   sdkError?: string;
   providerId?: string;
   usageResetAt?: number;
+  modelFallbackDetails?: string;
   reconnectHandoff?: ReconnectHandoff;
+}
+
+interface ModelFallbackHistory {
+  priorFailures: readonly string[];
+  activeModel: string;
 }
 
 export interface SuppressedTurnErrorOwner {
@@ -36,6 +43,7 @@ interface SuppressedTurnErrorEntry {
   retryOwnerClientId: string | null;
   islandReplacementPreviewed: boolean;
   replacementDispatching: boolean;
+  modelGroupSwitch?: ModelFallbackHistory;
 }
 
 export interface AutoResumeScheduleAttempt {
@@ -53,7 +61,7 @@ export interface AutoResumeBookkeepingDeps {
   finalizeBotGroupSuppressedTerminal?: (terminal: BotGroupLaneTerminal) => void;
   markOutcome: (sessionId: string, clientId: string, outcome: AutoResumeOutcome) => void;
   rollbackGuardPendingResume: (sessionId: string, attemptToken?: number) => void;
-  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string) => void;
+  abandonTakeover: (sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string, modelFallbackDetails?: string) => void;
   onAutoResumeFailed?: (sessionId: string, attemptToken?: number) => void;
   log?: (message: string, fields?: Record<string, unknown>) => void;
 }
@@ -65,6 +73,9 @@ export class AutoResumeBookkeeping {
     string,
     { clientId: string; attemptToken: number | null }
   >();
+
+  private readonly switchedModelInputs = new Map<string, { clientId: string; token: number | null; history: ModelFallbackHistory }>();
+  private readonly modelFallbackAttempts = new Map<string, { token: number; history: ModelFallbackHistory }>();
 
   private readonly currentAttempts = new Map<string, number>();
 
@@ -87,10 +98,67 @@ export class AutoResumeBookkeeping {
 
   constructor(private readonly deps: AutoResumeBookkeepingDeps) {}
 
-  beginAttempt(sessionId: string, attemptToken: number): void {
+  beginAttempt(sessionId: string, attemptToken: number, failedClientId?: string): void {
+    const switchedInput = this.switchedModelInputs.get(sessionId);
+    const previous = this.suppressedErrors.get(sessionId);
+    const history = failedClientId && switchedInput?.clientId === failedClientId
+      ? switchedInput.history
+      : failedClientId && previous?.replacementDispatching && previous.retryOwnerClientId === failedClientId
+        ? this.modelFallbackHistoryForEntry(sessionId, previous)
+        : undefined;
+    this.switchedModelInputs.delete(sessionId);
+    this.modelFallbackAttempts.delete(sessionId);
+    if (history) this.modelFallbackAttempts.set(sessionId, { token: attemptToken, history });
     this.currentAttempts.set(sessionId, attemptToken);
     const suppressed = this.suppressedErrors.get(sessionId);
     if (suppressed?.attemptToken === null) suppressed.attemptToken = attemptToken;
+  }
+
+  noteModelGroupSwitch(
+    sessionId: string,
+    attemptToken: number,
+    transition: { fromModel: string; toModel: string },
+  ): void {
+    const entry = this.suppressedErrors.get(sessionId);
+    if (entry?.attemptToken !== attemptToken) return;
+    const history = this.modelFallbackAttempts.get(sessionId)?.history;
+    const previousFailure = modelFailureDetail(transition.fromModel, entry.detail.message);
+    if (!previousFailure) return;
+    entry.modelGroupSwitch = {
+      priorFailures: [...(history?.priorFailures ?? []), previousFailure],
+      activeModel: transition.toModel,
+    };
+  }
+
+  private modelFallbackHistoryForEntry(sessionId: string, entry: SuppressedTurnErrorEntry): ModelFallbackHistory | undefined {
+    if (entry.modelGroupSwitch) return entry.modelGroupSwitch;
+    const attempt = this.modelFallbackAttempts.get(sessionId);
+    if (attempt && attempt.token === entry.attemptToken) return attempt.history;
+    return undefined;
+  }
+
+  private rememberSwitchedInput(sessionId: string, entry: SuppressedTurnErrorEntry): void {
+    const history = this.modelFallbackHistoryForEntry(sessionId, entry);
+    if (history && entry.retryOwnerClientId) {
+      this.switchedModelInputs.set(sessionId, { clientId: entry.retryOwnerClientId, token: entry.attemptToken, history });
+    }
+  }
+
+  takeModelFallbackDetails(
+    sessionId: string,
+    clientId: string,
+    message: string,
+    attemptToken?: number,
+  ): string | undefined {
+    const entry = this.suppressedErrors.get(sessionId);
+    if (entry?.replacementDispatching && entry.retryOwnerClientId === clientId &&
+        (attemptToken === undefined || entry.attemptToken === attemptToken)) {
+      this.discardReplacementProvenByProviderEvent(sessionId);
+    }
+    const input = this.switchedModelInputs.get(sessionId);
+    if (!input || input.clientId !== clientId || (attemptToken !== undefined && input.token !== attemptToken)) return;
+    this.switchedModelInputs.delete(sessionId);
+    return formatModelFailures(input.history, message);
   }
 
   isCurrentAttempt(sessionId: string, attemptToken: number): boolean {
@@ -324,6 +392,7 @@ export class AutoResumeBookkeeping {
     if (entry?.retryOwnerClientId !== clientId) return false;
     if (disposition === 'discard') {
       const attemptToken = entry.attemptToken;
+      this.rememberSwitchedInput(sessionId, entry);
       this.suppressedErrors.delete(sessionId);
       this.suppressedErrorClients.delete(sessionId);
       if (attemptToken !== null) this.releaseAttemptIfUnowned(sessionId, attemptToken);
@@ -349,6 +418,7 @@ export class AutoResumeBookkeeping {
     const entry = this.suppressedErrors.get(sessionId);
     if (entry?.replacementDispatching !== true) return false;
     const attemptToken = entry.attemptToken;
+    this.rememberSwitchedInput(sessionId, entry);
     this.suppressedErrors.delete(sessionId);
     this.suppressedErrorClients.delete(sessionId);
     if (attemptToken !== null) this.releaseAttemptIfUnowned(sessionId, attemptToken);
@@ -418,6 +488,8 @@ export class AutoResumeBookkeeping {
   }
 
   supersedeUnclaimedErrorForUserIntervention(sessionId: string): boolean {
+    this.switchedModelInputs.delete(sessionId);
+    this.modelFallbackAttempts.delete(sessionId);
     const cancelled = this.cancelSchedule(sessionId);
     if (!cancelled) {
       const attemptToken = this.currentAttempts.get(sessionId);
@@ -453,7 +525,13 @@ export class AutoResumeBookkeeping {
 
     const entry = this.suppressedErrors.get(sessionId);
     const ownsEntry = token === undefined || entry?.attemptToken === token;
-    const detail = ownsEntry ? entry?.detail : undefined;
+    let detail = ownsEntry ? entry?.detail : undefined;
+    const fallback = this.modelFallbackAttempts.get(sessionId);
+    if (surfaceError && fallback && fallback.token === entry?.attemptToken && detail) {
+      const modelFallbackDetails = formatModelFailures(fallback.history, detail.message);
+      if (modelFallbackDetails) detail = { ...detail, modelFallbackDetails };
+    }
+    if (fallback?.token === token) this.modelFallbackAttempts.delete(sessionId);
     const orcaTerminal = ownsEntry ? (entry?.orcaTerminal ?? null) : null;
     const entryAttemptToken = ownsEntry ? (entry?.attemptToken ?? null) : null;
     let persistedErrorId: string | undefined;
@@ -473,7 +551,9 @@ export class AutoResumeBookkeeping {
       surfaceError ? detail?.message : undefined,
       token,
       surfaceError ? persistedErrorId : undefined,
-      ...(surfaceError && detail?.errorInstanceId ? [detail.errorInstanceId] as const : []),
+      ...(surfaceError && detail?.modelFallbackDetails && persistedErrorId
+        ? [detail.errorInstanceId, detail.modelFallbackDetails] as const
+        : surfaceError && detail?.errorInstanceId ? [detail.errorInstanceId] as const : []),
     );
     this.deps.log?.('auto-resume bookkeeping failed', {
       sessionId,
@@ -756,6 +836,8 @@ export class AutoResumeBookkeeping {
   }
 
   teardown(sessionId: string): void {
+    this.switchedModelInputs.delete(sessionId);
+    this.modelFallbackAttempts.delete(sessionId);
     const attemptToken =
       this.currentAttempts.get(sessionId) ??
       this.pendingOutcomes.get(sessionId)?.attemptToken ??
@@ -817,4 +899,14 @@ export function shouldSkipOrcaWorkerTerminal(input: OrcaWorkerTerminalSkipInput)
     input.isAutoResumePending ||
     input.isAutoResumeDeferred
   );
+}
+
+function formatModelFailures(history: ModelFallbackHistory, message?: string): string | undefined {
+  const failure = modelFailureDetail(history.activeModel, message);
+  return failure ? [...history.priorFailures, failure].join('\n\n') : undefined;
+}
+
+function modelFailureDetail(model: string, message: string | undefined): string | undefined {
+  if (!model || !message) return undefined;
+  return `${redactSensitiveText(model).replace(/[\r\n]/g, ' ').slice(0, 256)}: ${redactSensitiveText(message).slice(0, 4_000)}`;
 }

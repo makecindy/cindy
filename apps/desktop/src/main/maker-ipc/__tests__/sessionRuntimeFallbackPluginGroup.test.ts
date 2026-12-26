@@ -1026,7 +1026,12 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       hasImages: false,
     }, 'fallback');
 
-    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'Mac mini', to: 'Mac Studio' } });
+    expect(result).toEqual({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'Mac mini', to: 'Mac Studio' },
+      modelGroupTransition: { fromModel: 'claude-opus-5-5', toModel: 'claude-opus-5-5' },
+    });
     expect(bindCommittedRoute).toHaveBeenCalledWith(expect.objectContaining({
       agentDeviceId: 'studio',
       providerId: 'anthropic',
@@ -1079,7 +1084,12 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       hasImages: false,
     }, 'provider_safety_refusal');
 
-    expect(result).toEqual({ session: null, outcome: 'switched', sourceSwitch: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' } });
+    expect(result).toEqual({
+      session: null,
+      outcome: 'switched',
+      sourceSwitch: { from: 'GPT-5.4 · XD', to: 'Claude Opus 4.6 · XD' },
+      modelGroupTransition: { fromModel: 'openai/gpt-5.4', toModel: 'claude-opus-4-6' },
+    });
     expect(apply).not.toHaveBeenCalled();
     expect(performSwitch).toHaveBeenCalledWith(
       expect.anything(),
@@ -1343,6 +1353,7 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       session: null,
       outcome: 'switched',
       sourceSwitch: { from: 'Claude Opus 4.6 · Anthropic', to: 'Claude Sonnet 4.6 · Anthropic' },
+      modelGroupTransition: { fromModel: 'claude-opus-4-6', toModel: 'claude-sonnet-4-6' },
     });
     expect(assertModelRouteUsable).toHaveBeenCalledWith('claude-code', 'claude-sonnet-4-6', 'anthropic', id, null, 'ssh-host-1');
     expect(closeSession).toHaveBeenCalledWith(id);

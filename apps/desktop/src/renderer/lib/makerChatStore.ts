@@ -667,6 +667,7 @@ export interface ChatMessage {
   planReviewFilePath?: string;
   planReviewFeedback?: string;
   errorReason?: string;
+  modelFallbackDetails?: string;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
@@ -2450,6 +2451,7 @@ export interface SessionChatState {
   hostErrorTailRecoveryId?: string;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveModelFallbackDetails?: { message: string; persistId: string; text: string };
   liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -2526,7 +2528,7 @@ export interface SessionChatState {
   hiddenFailure?: HiddenFailure;
 }
 
-export type SessionChatLightState = Pick<
+export type SessionChatLightState = { modelFallbackDetails?: string } & Pick<
   SessionChatState,
   | 'agentStatus'
   | 'isStreaming'
@@ -5491,6 +5493,11 @@ function applyInputProjection(
       reconnectHandoff: parseReconnectHandoff(projectionErrorReason, projection.reconnectHandoff),
       toolLoop: projectionToolLoop,
       outputLimit: projectionOutputLimit,
+      liveModelFallbackDetails:
+        projection.error && typeof projection.errorPersistId === 'string' && projection.errorPersistId
+          && typeof projection.modelFallbackDetails === 'string' && projection.modelFallbackDetails
+          ? { message: projection.error, persistId: projection.errorPersistId, text: projection.modelFallbackDetails }
+          : undefined,
       recoverableError,
       projectedFailureId,
       hiddenFailure,
@@ -10867,6 +10874,7 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 }
 
 function selectLightState(state: SessionChatState): SessionChatLightState {
+  const fallback = state.liveModelFallbackDetails;
   const queueHead = state.inputRecovery?.kind === 'queue-head'
     ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return {
@@ -10900,6 +10908,8 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorCanContinue: state.errorCanContinue,
     errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
+    modelFallbackDetails: fallback && fallback.message === state.error && fallback.persistId === state.errorPersistId
+      ? fallback.text : undefined,
     liveErrorPersistedRow: state.liveErrorPersistedRow,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
@@ -10974,6 +10984,7 @@ function lightStateEqualsExceptAgentStatus(
     a.errorCanContinue === b.errorCanContinue &&
     a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
+    a.modelFallbackDetails === b.modelFallbackDetails &&
     a.liveErrorPersistedRow === b.liveErrorPersistedRow &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
@@ -20478,6 +20489,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(reconnectHandoff ? { reconnectHandoff } : {}),
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
+        ...(typeof c.modelFallbackDetails === 'string' ? { modelFallbackDetails: c.modelFallbackDetails } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
         ...(acpQuota.usageResetAt !== undefined ? { errorUsageResetAt: acpQuota.usageResetAt } : {}),
         ...(reason === ACP_ACTION_REQUIRED_REASON ? { actionRequired: readAcpActionRequiredDetails(c.actionRequired) } : {}),

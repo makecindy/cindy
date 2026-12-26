@@ -60,14 +60,15 @@ export function redactMessageRowForSharedGuest<T>(message: T): T {
   let content = projectMcpAppHistory(record.content,
     !!record.agentMeta && typeof record.agentMeta === 'object' &&
     (record.agentMeta as Record<string, unknown>).mcpApp === true);
-  if (record.role === 'agent_switch') {
+  if (record.role === 'agent_switch' || record.role === 'error') {
+    const privateKey = record.role === 'error' ? 'modelFallbackDetails' : 'attribution';
     const serialized = typeof content === 'string';
     let parsed: unknown = content;
     if (serialized) {
       try { parsed = JSON.parse(content as string); } catch { parsed = null; }
     }
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'attribution' in parsed) {
-      const { attribution: _privateAttribution, ...visible } = parsed as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && privateKey in parsed) {
+      const { [privateKey]: _private, ...visible } = parsed as Record<string, unknown>;
       content = serialized ? JSON.stringify(visible) : visible;
     }
   }
@@ -181,12 +182,20 @@ export function redactQueueItemForSharedGuest<T>(item: T): T {
   return (entry === original ? item : entry) as T;
 }
 
+/** Every input action answers with a live projection, not only the projection read. */
+export function omitModelFallbackDetailsForSharedGuest<T>(projection: T): T {
+  if (!projection || typeof projection !== 'object' || !('modelFallbackDetails' in projection)) return projection;
+  const { modelFallbackDetails: _private, ...visible } = projection as Record<string, unknown>;
+  return visible as T;
+}
+
 export function redactInputProjectionForSharedGuest<T>(projection: T): T {
   if (!projection || typeof projection !== 'object' || Array.isArray(projection)) return projection;
   const record = projection as Record<string, unknown>;
-  let changed = 'unsentInputs' in record;
+  let changed = 'unsentInputs' in record || 'modelFallbackDetails' in record;
   const next: Record<string, unknown> = { ...record };
   delete next.unsentInputs;
+  delete next.modelFallbackDetails;
   if (Array.isArray(record.pendingQueue)) {
     const pendingQueue = record.pendingQueue.map((item: unknown) =>
       redactQueueItemForSharedGuest(item),

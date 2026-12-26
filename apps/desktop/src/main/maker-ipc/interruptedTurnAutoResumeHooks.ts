@@ -49,7 +49,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
     | 'takeDeferredError' | 'surfaceSuppressedError' | 'flushSuppressedError' | 'beginAttempt' | 'schedule'
-    | 'finalizeSuppressedError' | 'abandonUnconfirmedPersistedResume' | 'surfaceSuppressedErrorForRetry'
+    | 'noteModelGroupSwitch' | 'finalizeSuppressedError' | 'abandonUnconfirmedPersistedResume' | 'surfaceSuppressedErrorForRetry'
   > & {
     rescheduleWaitingDelay?: AutoResumeBookkeeping['rescheduleWaitingDelay'];
   };
@@ -259,7 +259,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         attemptToken: decision.attemptToken,
         delayMs: scheduledDelayMs,
       });
-      autoResumeBookkeeping.beginAttempt(sessionId, decision.attemptToken);
+      if (modelGroupPolicy === 'enabled') autoResumeBookkeeping.beginAttempt(sessionId, decision.attemptToken, item.clientId);
+      else autoResumeBookkeeping.beginAttempt(sessionId, decision.attemptToken);
       const schedulerRunId =
         item.origin?.kind === 'scheduler' && typeof item.origin.runId === 'string'
           ? item.origin.runId
@@ -356,6 +357,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               }
               if (groupSwitch && fallback.outcome === 'switched') {
                 interruptedTurnAutoResumeGuard.noteSourceSwitched(sessionId, decision.attemptToken);
+              }
+              if (fallback.modelGroupTransition) {
+                autoResumeBookkeeping.noteModelGroupSwitch(sessionId, decision.attemptToken, fallback.modelGroupTransition);
               }
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               const sourceSwitch = fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;

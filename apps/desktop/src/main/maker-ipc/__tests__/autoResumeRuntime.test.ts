@@ -4,7 +4,7 @@ import {
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
   type AgentInputQueuedMessage,
 } from '../../../shared/agentInputQueue.js';
-import { createAutoResumeRuntime, type AutoResumeRuntimePorts } from '../autoResumeRuntime.js';
+import { createAutoResumeRuntime, forwardAutoResumeAbandon, type AutoResumeRuntimePorts } from '../autoResumeRuntime.js';
 
 const SID = 'task';
 
@@ -27,6 +27,18 @@ function runtime(restored = true) {
   } satisfies AutoResumeRuntimePorts;
   return { ports, ...createAutoResumeRuntime(ports) };
 }
+
+it.each([
+  ['instance', 'details'],
+  ['instance', undefined],
+  [undefined, 'details'],
+  [undefined, undefined],
+] as const)('forwards the error instance %s separately from fallback details %s', (instance, details) => {
+  const abandonAutoResume = vi.fn();
+  const forward = forwardAutoResumeAbandon(() => ({ abandonAutoResume }));
+  forward(SID, 'last error', 2, 'row', instance, details);
+  expect(abandonAutoResume).toHaveBeenCalledExactlyOnceWith(SID, 'last error', 2, 'row', instance, details);
+});
 
 function queued(clientId: string, autoResumeInfo: Partial<AgentInputQueuedMessage['autoResumeInfo']>) {
   return {

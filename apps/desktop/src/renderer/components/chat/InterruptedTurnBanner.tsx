@@ -102,6 +102,7 @@ export function ErrorTailErrorBanner({
   reconnectHandoff,
   toolLoop,
   outputLimit,
+  modelFallbackDetails,
   actionRequired,
   onSilentStopContinue,
   sessionSource,
@@ -141,6 +142,7 @@ export function ErrorTailErrorBanner({
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
+  modelFallbackDetails?: string;
   actionRequired?: AcpActionRequiredDetails;
   onSilentStopContinue?: () => void;
   sessionSource?: string | null;
@@ -181,6 +183,7 @@ export function ErrorTailErrorBanner({
       reconnectHandoff={reconnectHandoff}
       toolLoop={toolLoop}
       outputLimit={outputLimit}
+      modelFallbackDetails={modelFallbackDetails}
       actionRequired={actionRequired}
       retryText={isInputLimitGuidance(errorKey) ? undefined : ERROR_TAIL_RETRY_TOKEN}
       onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' ? async () => onContinue() : undefined}

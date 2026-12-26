@@ -404,6 +404,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   error: string | null;
   errorInstanceId?: string;
   errorPersistId?: string | null;
+  modelFallbackDetails?: string;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: AgentInputToolLoopDetails | null;

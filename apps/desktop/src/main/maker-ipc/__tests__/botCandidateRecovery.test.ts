@@ -61,7 +61,7 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
     interruptedTurnAutoResumeGuard: { onInterruptedTurn: guard, noteResumeSendFailed: vi.fn() },
     maybeApplySessionRuntimeFallback: fallback,
     autoResumeBookkeeping: {
-      beginAttempt: vi.fn(), finalizeSuppressedError: finalize,
+      beginAttempt: vi.fn(), noteModelGroupSwitch: vi.fn(), finalizeSuppressedError: finalize,
       schedule: (_id: string, _token: number, _delay: number, run: (attempt: { isCurrent(): boolean }) => Promise<void>) => {
         scheduled = () => run({ isCurrent: () => current });
       },
@@ -813,7 +813,7 @@ describe('model group failure handling', () => {
       interruptedTurnAutoResumeGuard: guard,
       maybeApplySessionRuntimeFallback: fallback,
       autoResumeBookkeeping: {
-        beginAttempt: vi.fn(), finalizeSuppressedError: finalize,
+        beginAttempt: vi.fn(), noteModelGroupSwitch: vi.fn(), finalizeSuppressedError: finalize,
         schedule: (_id: string, _token: number, delay: number, run: (attempt: { isCurrent(): boolean }) => Promise<void>) => {
           delays.push(delay);
           scheduled.push(() => run({ isCurrent: () => true }));
@@ -1371,6 +1371,7 @@ describe('model group failure handling', () => {
         surfaceSuppressedError: vi.fn(() => false),
         flushSuppressedError: vi.fn(() => false),
         beginAttempt: vi.fn(),
+        noteModelGroupSwitch: vi.fn(),
         schedule: vi.fn(),
         rescheduleWaitingDelay,
         finalizeSuppressedError: vi.fn(() => true),
@@ -1543,6 +1544,7 @@ describe('model group failure handling', () => {
         surfaceSuppressedError: vi.fn(),
         flushSuppressedError: vi.fn(),
         beginAttempt: (_id, token) => { currentToken = token; },
+        noteModelGroupSwitch: vi.fn(),
         schedule: (_id, token, _delay, run) => {
           liveScheduleToken = token;
           scheduledRuns.push({
