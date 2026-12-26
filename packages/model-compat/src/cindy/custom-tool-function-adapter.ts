@@ -3,6 +3,7 @@ import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
 import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
+import { routedCustomToolWireName } from '../upstream/responses/custom-tool-compat.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
 import { ChatBridgeToolContext, type ChatBridgeToolSpec } from './tool-context.js';
 import type { ChatBridgeLogger, ResponsesRequest } from './types.js';
@@ -415,6 +416,38 @@ class CustomToolResponseTransform extends Transform {
   }
 }
 
+function adaptHistoryItem(item: unknown, calls: ReadonlyMap<string, string>, lowerNamespaces: boolean) {
+  if (!isObject(item) || typeof item.call_id !== 'string') return item;
+  const functionName = calls.get(item.call_id);
+  if (!functionName) return item;
+  if (item.type === 'custom_tool_call') {
+    const next: Record<string, unknown> = {
+      ...adaptItemId(item), type: 'function_call', name: functionName,
+      arguments: JSON.stringify({ input: stringifyInput(item.input) }),
+    };
+    delete next.input;
+    if (lowerNamespaces) delete next.namespace;
+    return next;
+  }
+  return item.type === 'custom_tool_call_output'
+    ? { ...adaptItemId(item), type: 'function_call_output' }
+    : item;
+}
+
+export function adaptUndeclaredCustomToolHistory(body: unknown, lowerNamespaces: boolean): unknown {
+  if (!isObject(body) || !Array.isArray(body.input)
+    || (body.tools != null && (!Array.isArray(body.tools) || body.tools.length))) return body;
+  const calls = new Map<string, string>();
+  for (const item of body.input) {
+    if (!isObject(item)) continue;
+    if (item.type === 'additional_tools' && Array.isArray(item.tools) && item.tools.length) return body;
+    if (item.type !== 'custom_tool_call' || typeof item.call_id !== 'string' || !item.call_id
+      || typeof item.name !== 'string' || !item.name) continue;
+    calls.set(item.call_id, lowerNamespaces ? routedCustomToolWireName(item)! : item.name);
+  }
+  return calls.size ? { ...body, input: body.input.map(item => adaptHistoryItem(item, calls, lowerNamespaces)) } : body;
+}
+
 export interface ResponsesCustomToolFunctionAdapter {
   adaptRequest(body: unknown, requestId: number): unknown | null;
   adaptedFunctionNames(requestId: number): ReadonlySet<string> | undefined;
@@ -475,23 +508,7 @@ export function createResponsesCustomToolFunctionAdapter(
           }
         }
       }
-      const input = Array.isArray(body.input) ? body.input.map((item) => {
-        if (!isObject(item) || typeof item.call_id !== 'string') return item;
-        const functionName = calls.get(item.call_id);
-        if (!functionName) return item;
-        if (item.type === 'custom_tool_call') {
-          const next: Record<string, unknown> = {
-            ...adaptItemId(item), type: 'function_call', name: functionName,
-            arguments: JSON.stringify({ input: stringifyInput(item.input) }),
-          };
-          delete next.input;
-          delete next.namespace;
-          return next;
-        }
-        return item.type === 'custom_tool_call_output'
-          ? { ...adaptItemId(item), type: 'function_call_output' }
-          : item;
-      }) : body.input;
+      const input = Array.isArray(body.input) ? body.input.map(item => adaptHistoryItem(item, calls, true)) : body.input;
       let toolChoice = body.tool_choice;
       if (isObject(toolChoice) && toolChoice.type === 'custom' && typeof toolChoice.name === 'string') {
         const name = functionNames.get(toolChoice.name);
