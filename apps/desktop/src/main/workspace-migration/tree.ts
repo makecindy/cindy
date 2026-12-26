@@ -54,12 +54,15 @@ async function internalAbsoluteLink(
   if (inside(root, raw)) return path.relative(root, raw);
   if (inside(realRoot, raw)) return path.relative(realRoot, raw);
   if (inside(logicalRoot, raw)) return undefined;
-  const name = path.basename(logicalRoot);
-  for (let dir = path.resolve(raw); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    if (path.relative(dir, path.join(path.dirname(dir), name)) !== '') continue;
-    const home = resolveApprovedUserDataRoot(path.dirname(dir));
-    if (home.status === 'approved' && path.relative(home.physicalPath, path.dirname(logicalRoot)) === '') {
-      return path.relative(dir, raw);
+  // A symlink before ".." can change which parent the filesystem follows.
+  if (!raw.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..')) {
+    const name = path.basename(logicalRoot);
+    for (let dir = path.resolve(raw); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+      if (path.relative(dir, path.join(path.dirname(dir), name)) !== '') continue;
+      const home = resolveApprovedUserDataRoot(path.dirname(dir));
+      if (home.status === 'approved' && path.relative(home.physicalPath, path.dirname(logicalRoot)) === '') {
+        return path.relative(dir, raw);
+      }
     }
   }
   const parent = await fs.realpath(path.dirname(raw)).catch(() => null);

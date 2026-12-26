@@ -345,6 +345,17 @@ describe('offline workspace relocation', () => {
       expect(await fs.readFile(path.join(source, 'skills', 'fts.db'), 'utf8')).toBe('database-and-wal-sample');
     }
 
+    it.runIf(process.platform !== 'win32')('preserves parent traversal through an external symlink', async () => {
+      const external = path.join(temporary, 'external');
+      const subdir = path.join(external, 'subdir');
+      await fs.mkdir(subdir, { recursive: true });
+      await fs.writeFile(path.join(external, 'script.js'), 'external-script');
+      await fs.symlink(subdir, path.join(source, 'bridge'));
+      await fs.symlink(`${source}/bridge/../script.js`, path.join(source, 'linked-script'));
+      await moveTo(target);
+      expect(await fs.readFile(path.join(target, 'linked-script'), 'utf8')).toBe('external-script');
+    });
+
     it('moves an internal absolute junction out and back through the profile alias', async () => {
       await linkSkills();
       await moveTo(target);
