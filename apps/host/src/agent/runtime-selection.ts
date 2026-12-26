@@ -1728,7 +1728,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       appliedContextWindowBudgets.delete(sessionId);
       broadcastSessionPatched(sessionId, { agentSwitchIntent: null, agentSwitchIntentCanceled: true });
       if (peekModelGroupSessionBinding(sessionId)) {
-        void broadcastSessionRuntimeProjection(sessionId).catch(() => {});
+        void broadcastSessionRuntimeProjection(sessionId).catch(error => {
+          if (error instanceof Error && error.name === 'AbortError') return;
+          deps.log.warn('IM lane reset runtime projection failed', { code: 'RUNTIME_PROJECTION_FAILED' });
+        });
       }
     },
     onSessionClosed,
