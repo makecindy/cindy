@@ -1087,6 +1087,8 @@ describe('translateErrorNotification', () => {
     { message: 'HTTP 401: user not allowed to access model' },
     { message: 'HTTP 429: user not allowed to access model' },
     { message: 'HTTP 503: user not allowed to access model' },
+    { message: 'HTTP 503: Access to Anthropic models is not allowed for this account.' },
+    { message: 'HTTP 400: {"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}' },
     { message: 'HTTP 403: authentication_failed user not allowed to access model' },
     { message: 'Reconnecting... 1/5', additionalDetails: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: 'unauthorized' },
     { message: 'Reconnecting... 1/5', additionalDetails: 'HTTP 403: user not allowed to access model',
@@ -1142,6 +1144,7 @@ describe('translateErrorNotification', () => {
     { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
     { message: '{"code":"user_model_access_denied"}' },
     { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+    { message: 'unexpected status 400 Bad Request: {"type":"error","error":{"type":"invalid_request_error","message":"Access to Anthropic models is not allowed for this account."}}' },
   ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
     const q = createAsyncQueue<AgentEvent>();
     translateErrorNotification(

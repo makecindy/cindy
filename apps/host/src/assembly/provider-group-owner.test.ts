@@ -19,7 +19,7 @@ import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.ts';
 import {
-  createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner, type HostProviderGroupOwner,
+  createHostProviderGroupRemoteLinks, createHostProviderGroupStore, hostProviderGroupOwnerAccountSources, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner, type HostProviderGroupOwner,
   type HostProviderGroupOwnerServices, type HostProviderGroupOwnerSources, type HostProviderGroupStore,
 } from './provider-group-owner.ts';
 import { createHostProviderGroupContinuityHoldHooks } from './provider-group-continuity-ports.ts';
@@ -131,6 +131,29 @@ test('retiring and closing the owner surface a relocation that never returned in
   assert.equal(f.owner.close(), f.owner.close(), 'close runs once');
   await assert.rejects(f.owner.close(), unsettled);
   assert.equal(clock.pending(), 0);
+});
+
+const REMOTE = 'provider-group:remote';
+const SHARE_LINK = [{ action: 'manage-share', command: { action: 'create-link', providerId: 'anthropic' } }];
+function remoteDevice(onRequest: (args: unknown[], check: () => void) => void) {
+  return {
+    getRemoteLinkCloseEpoch: () => 3,
+    async invokeRemoteWorker(_peer: string, _channel: string, args: unknown[], check: () => void) { onRequest(args, check); return { ok: true, result: null }; },
+  } as unknown as Parameters<ReturnType<typeof createHostProviderGroupRemoteLinks>>[0];
+}
+
+test('a device link keeps one remote port, so managing another computer works, and a share link is never asked for there', async () => {
+  const sent: unknown[] = [];
+  let checked = 0;
+  const device = () => remoteDevice((args, check) => { check(); sent.push(args); });
+  const links = createHostProviderGroupRemoteLinks(), link = device(), preSend = () => { checked++; };
+  const port = links(link);
+  assert.equal(links(link), port);
+  assert.notEqual(links(device()), port);
+  assert.equal(port.getRemoteLinkCloseEpoch('desk'), 3);
+  await port.invokeRemote('desk', REMOTE, [{ action: 'view' }], { preSend });
+  await assert.rejects(port.invokeRemote('desk', REMOTE, SHARE_LINK, { preSend }), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.deepEqual([sent, checked], [[[{ action: 'view' }]], 1]);
 });
 
 function accountAllocation(calls: string[]) {
