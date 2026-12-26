@@ -722,6 +722,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       return {
         deviceName: nameOf(deviceId),
         reachable: runtime.isReachable(proxySessionId),
+        isTurnRunning: runtime.get(proxySessionId)?.deviceId === deviceId && runtime.isTurnRunning(proxySessionId, 'confirmed'),
         ...(workingDir ? { workingDir } : {}),
         ...(modelIdentity ? { modelIdentity } : {}),
         ...(companion
@@ -1381,6 +1382,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     const wrapped: OrcaTeamServiceDeps = {
       ...base,
       isRemoteWorkerSession: isRemoteWorker,
+      isRemoteTurnRunning: id => runtime.isTurnRunning(id, 'confirmed'),
       sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {

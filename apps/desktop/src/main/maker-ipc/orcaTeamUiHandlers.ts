@@ -9,7 +9,7 @@ import { throwOrcaServiceFailure } from './orcaServiceFailure.js';
 import { createOrcaMemberCommands, type OrcaMemberCommandPorts } from './orcaMemberCommandsCore.js';
 
 interface OrcaTeamUiDeps extends OrcaMemberCommandPorts {
-  listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecord[]>;
+  listWorkersByLead(leadSessionId: string, view?: 'display'): Promise<OrcaWorkerRecord[]>;
   switchFocus?(leadId: string, workerIdOrLabel: string): Promise<{ ok: true; workerId: string } | { ok: false; errorCode: string; message: string }>;
   setWorkerFocus(teamId: string, workerId: string, leadId?: string, check?: () => void): Promise<void>;
   resumeFocusedWorker(worker: OrcaWorkerRecord, assertAccess?: () => void): void;
@@ -27,7 +27,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
   registry.handle(MAKER_INVOKE.WORKER_LIST, async (_e, leadSessionId: unknown) => {
     if (typeof leadSessionId !== 'string')
       throwIpcError('INVALID_PARAMS', 'leadSessionId required');
-    return deps.listWorkersByLead(leadSessionId);
+    return deps.listWorkersByLead(leadSessionId, 'display');
   });
 
   registry.handle(MAKER_INVOKE.WORKER_SWITCH_FOCUS, async (_e, body: unknown) => {

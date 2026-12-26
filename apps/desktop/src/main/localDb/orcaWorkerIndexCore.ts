@@ -2,6 +2,7 @@ import type { OrcaWorkerRecord } from './orcaTeamStore.js';
 
 export function createOrcaWorkerIndex(listWorkersByLeads: (
   ids: readonly string[],
+  view: 'display',
 ) => Promise<Record<string, OrcaWorkerRecord[]>>) {
   const listWorkersByLeadInflight = new Map<string, Promise<OrcaWorkerRecord[]>>();
 
@@ -11,7 +12,7 @@ export function createOrcaWorkerIndex(listWorkersByLeads: (
     );
     if (missingLeadSessionIds.length === 0) return;
 
-    const batchRequest = listWorkersByLeads(missingLeadSessionIds);
+    const batchRequest = listWorkersByLeads(missingLeadSessionIds, 'display');
     for (const leadSessionId of missingLeadSessionIds) {
       const promise = batchRequest.then((grouped) => grouped[leadSessionId] ?? []);
       listWorkersByLeadInflight.set(leadSessionId, promise);

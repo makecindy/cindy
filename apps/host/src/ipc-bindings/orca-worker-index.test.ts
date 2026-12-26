@@ -15,7 +15,10 @@ import { deliverOrcaMemberRead, createOrcaMemberRefresh } from '../../../desktop
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { getTeamByLeadSession, getTeamByWorkerSession, listWorkersByLeads } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import {
+  getTeamByLeadSession, getTeamByWorkerSession, listWorkersByLeads, setRemoteWorkerStatusProvider, type OrcaWorkerRecord,
+} from '../../../desktop/src/main/localDb/orcaTeamStore.js';
+import { createOrcaRemoteWorkers } from '../../../desktop/src/main/maker-ipc/orcaRemoteWorkers.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -122,6 +125,56 @@ test('native member reads match the Desktop store for batches, missing and archi
   db.update(orcaTeams).set({ status: 'completed' }).where(eq(orcaTeams.id, 'team')).run();
   assert.deepEqual(await read(team, 'worker'), await getTeamByWorkerSession('worker'));
   assert.deepEqual(await read(single, 'lead'), []);
+});
+
+test('direct remote turns appear in single and batch member reads without taking over the stored lifecycle', async t => {
+  const { db, windowRead, change } = await fixture(t);
+  db.update(orcaWorkers).set({ executionDeviceId: 'other-device', remoteSessionId: 'remote-worker' })
+    .where(eq(orcaWorkers.id, 'second')).run();
+  let turn: 'running' | 'offline' | 'idle' = 'running';
+  const remote = createOrcaRemoteWorkers({
+    async remoteInvoke(_device, channel) {
+      assert.equal(channel, 'maker:list-active');
+      if (turn === 'offline') return { ok: false, error: { code: 'DEVICE_OFFLINE', message: 'offline' } };
+      return { ok: true, result: { sessions: [{ sessionId: 'remote-worker', isTurnRunning: turn === 'running' }] } };
+    },
+    listDevices: async () => ({ devices: [] }), getTeamService: () => null,
+    notifyBlockedInput: async () => false, broadcastOrcaWorkerChanged: change, readLeadTitle: async () => 'lead',
+    log: { info() {}, warn() {} },
+  });
+  t.after(() => { setRemoteWorkerStatusProvider(null); remote.stop(); });
+  setRemoteWorkerStatusProvider(remote.workerStatusProjection);
+  remote.runtime.track({ workerId: 'second', teamId: 'team', leadSessionId: 'lead', proxySessionId: 'second',
+    deviceId: 'other-device', remoteSessionId: 'remote-worker', lastBridgedMessageId: null }, { workingDir: '/remote' });
+  const read = windowRead();
+  const members = () => read(single, 'lead') as Promise<OrcaWorkerRecord[]>;
+  for (const status of ['idle', 'done', 'error'] as const) {
+    const idleSince = status === 'idle' ? 1000 : null;
+    db.update(orcaWorkers).set({ status, idleSince }).where(eq(orcaWorkers.id, 'second')).run();
+    turn = 'running';
+    await remote.runtime.pollNow();
+    const rows = await members();
+    assert.deepEqual(rows.map(row => row.status), ['running', 'idle']);
+    assert.equal(rows[0].idleSince, null);
+    assert.equal(Object.hasOwn(rows[0].executionDevice!, 'isTurnRunning'), false);
+    assert.deepEqual(await read(batch, ['lead']), { lead: rows });
+    const stored = (await listWorkersByLeads(['lead'])).lead[0];
+    assert.equal(stored.status, status);
+    assert.equal(stored.idleSince, idleSince === null ? null : new Date(idleSince).toISOString());
+    assert.equal(remote.runtime.hasPendingReport('second'), false);
+    if (status === 'idle') {
+      turn = 'offline';
+      await remote.runtime.pollNow();
+      const [offline] = await members();
+      assert.equal(offline.executionDevice?.reachable, false);
+      assert.equal(offline.status, status);
+    }
+    turn = 'idle';
+    await remote.runtime.pollNow();
+    assert.deepEqual((await members())[0], JSON.parse(JSON.stringify(stored)));
+  }
+  db.update(orcaWorkers).set({ status: 'running' }).where(eq(orcaWorkers.id, 'second')).run();
+  assert.equal((await members())[0].status, 'running');
 });
 
 test('reads the current team for a Lead with an empty roster and a newer historical team', async t => {
