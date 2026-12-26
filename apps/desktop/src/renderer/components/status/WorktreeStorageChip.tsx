@@ -312,7 +312,7 @@ function formatShortProtectionReason(
 }
 
 interface DefaultArchiveHandlers {
-  archiveWorktree: (session: Session, worktreeSizeBytes?: number) => Promise<boolean>;
+  archiveWorktree: (session: Session, item: WorktreeStorageInUseItem) => Promise<boolean>;
   archiveDirect: (
     session: Session,
     deleteSchedules?: readonly ActiveBoundSchedule[],
@@ -325,7 +325,7 @@ function useDefaultArchiveHandlers(currentSessionId: string | null): DefaultArch
   const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'active' });
 
   const archiveWorktree = useCallback(
-    async (target: Session, worktreeSizeBytes?: number): Promise<boolean> => {
+    async (target: Session, item: WorktreeStorageInUseItem): Promise<boolean> => {
       const archived = await runSessionAction(target.id, 'archive', {
         activeSessionId: currentSessionId,
         prepareArchive: async (isCurrent) => {
@@ -341,9 +341,9 @@ function useDefaultArchiveHandlers(currentSessionId: string | null): DefaultArch
           ]);
           if (!isCurrent()) return false;
           const description =
-            typeof worktreeSizeBytes === 'number' && worktreeSizeBytes > 0
+            item.sizeBytes > 0
               ? t('ccAgent.worktreeStorage.archiveReleaseConfirmDesc', {
-                  size: formatWorktreeStorageBytes(worktreeSizeBytes),
+                  size: formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate),
                 })
               : t('ccAgent.worktreeStorage.archiveReleaseConfirmDescPlain');
           return confirmTaskArchive(preflight, boundSchedules, {
@@ -659,7 +659,7 @@ function WorktreeStoragePopoverBody({
       if (archived && !item.isCurrent && mountedRef.current) {
         setDoneNotice(
           t('ccAgent.worktreeStorage.archivedDone', {
-            size: formatWorktreeStorageBytes(item.sizeBytes),
+            size: formatMeasuredWorktreeBytes(item.sizeBytes, item.approximate),
           }),
         );
       }
@@ -1640,7 +1640,7 @@ export function WorktreeStorageChip({
         const archived = onArchiveSession
           ? await onArchiveSession(item.session)
           : defaultArchiveRef.current
-            ? await defaultArchiveRef.current.archiveWorktree(item.session, item.candidate.sizeBytes)
+            ? await defaultArchiveRef.current.archiveWorktree(item.session, item)
             : false;
         if (archived) {
           if (item.isCurrent) {
