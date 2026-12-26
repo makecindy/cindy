@@ -6566,6 +6566,7 @@ function startDeviceLink(): void {
   });
   deviceLink = hostSettingsObservation.start(hook => createHostDeviceLink({
     ...hook,
+    unattended: !!unattended,
     maintenance,
     remotePluginCalls: () => pluginGateway,
     providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
