@@ -1772,7 +1772,6 @@ import {
   isMaintenanceDirectoryPickerChannel,
   maintenanceDirectoryPickerPurpose,
 } from './localDb/maintenanceWindowPickerAdapterCore.js';
-import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.js';
 
 let makerProviderRefreshConfigured = false;
 
@@ -6633,7 +6632,6 @@ const createWindow = (initialRoute?: '/cc-agent') => {
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
       windowsQuotaPanel?.start();
-      if (hostDelegation()?.instanceId) prewarmSshPassphraseWindow(mainWindow);
       linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
