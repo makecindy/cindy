@@ -43,6 +43,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     searching: boolean;
   }>({ query: '', matches: [], truncated: false, searching: false });
   const [matchIndex, setMatchIndex] = useState(0);
+  const [matchShown, setMatchShown] = useState(false);
   const lineStarts = useMemo(() => createTextPageLineStarts(pages), [pages]);
   const text = index === 0 ? pages.first : loaded?.index === index ? loaded.text : null;
   const rows = useMemo(() => (text === null || rendered ? undefined : textPageRows(text)), [text, rendered]);
@@ -79,6 +80,7 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     if (!query) {
       setSearchState({ query: '', matches: [], truncated: false, searching: false });
       setMatchIndex(0);
+      setMatchShown(false);
       return;
     }
     const abort = new AbortController();
@@ -89,11 +91,13 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
           if (abort.signal.aborted) return;
           setSearchState({ query, matches: result.matches, truncated: result.truncated, searching: false });
           setMatchIndex(0);
+          setMatchShown(false);
         },
         () => {
           if (abort.signal.aborted) return;
           setSearchState({ query, matches: [], truncated: false, searching: false });
           setMatchIndex(0);
+          setMatchShown(false);
         },
       );
     }, SEARCH_DEBOUNCE_MS);
@@ -121,10 +125,19 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
   const activeMatchIndex = matches.length ? Math.min(matchIndex, matches.length - 1) : -1;
   const activeMatch = activeMatchIndex >= 0 ? matches[activeMatchIndex]! : null;
   const activeRow = activeMatch && activeMatch.page === index ? activeMatch.row : null;
+  useEffect(() => {
+    if (activeRow !== null && !matchShown) setMatchShown(true);
+  }, [activeRow, matchShown]);
   const goToMatch = (step: number) => {
     if (!matches.length) return;
+    if (step > 0 && !matchShown && activeMatch && activeMatch.page !== index) {
+      setMatchShown(true);
+      setIndex(activeMatch.page);
+      return;
+    }
     const next = (activeMatchIndex + step + matches.length) % matches.length;
     setMatchIndex(next);
+    setMatchShown(true);
     const match = matches[next]!;
     if (match.page !== index) setIndex(match.page);
   };
@@ -137,10 +150,10 @@ export function PagedTextDocument({ pages, name, rendered, onFailure, showSource
     searching: searchState.searching,
     activeRow,
     onToggle: () => setFindOpen(open => !open),
-    onQueryChange: value => { setQuery(value); setMatchIndex(0); },
+    onQueryChange: value => { setQuery(value); setMatchIndex(0); setMatchShown(false); },
     onPrevious: () => goToMatch(-1),
     onNext: () => goToMatch(1),
-    onClose: () => { setFindOpen(false); setQuery(''); },
+    onClose: () => { setFindOpen(false); setQuery(''); setMatchShown(false); },
   };
   const loading = <View style={{ flex: 1, justifyContent: 'center' }}>
     <ActivityIndicator color={colors.textSecondary} />
