@@ -151,7 +151,6 @@ function applyChange(payload: BotGroupChangedPayload) {
         entry.group = { ...group, messages: page, hasMoreBefore: group.hasMoreBefore || messages.length > page.length,
           pageOldestSequence: messages.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
           pageNewestSequence: added.at(-1)?.sequence ?? group.pageNewestSequence };
-        // An inline message cannot refresh stale group metadata.
         notifyDetail(key, entry.group);
       }
     } else if (group && (payload.change === 'messages' || payload.change === 'updated' || payload.change === 'round' || payload.change === 'plan')) {
@@ -166,7 +165,6 @@ function listenForChanges() {
   stopOwner ??= subscribeDataOwnerGeneration(clearBotGroupDetails);
   stopListening ??= window.electronAPI?.maker?.onBotGroupChanged?.((payload, stamp) => {
     if (!isDataOwnerPushCurrent(stamp)) return;
-    // Readers must see the result of applying this push, including evictions.
     applyChange(payload);
     for (const listener of [...changeListeners]) listener(payload);
   });
