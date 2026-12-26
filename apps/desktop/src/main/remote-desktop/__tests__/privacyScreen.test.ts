@@ -2017,6 +2017,81 @@ it('falls back to the default screen when the chosen custom image is missing or 
   }
 });
 
+it('keeps the current appearance without persisting custom when the custom image is absent or damaged', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
+  const source = path.join(userDataDir, 'source.png');
+  await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 20, g: 80, b: 160 } } })
+    .png()
+    .toFile(source);
+  state.userDataDir = userDataDir;
+  state.pickImage.mockResolvedValue({ canceled: false, filePaths: [source] });
+  away.permission.mockResolvedValue('granted');
+  const settings: {
+    enabled: boolean;
+    delaySeconds: 30;
+    appearance: AwayGuardAppearance;
+    customImage: string | null;
+  } = { enabled: true, delaySeconds: 30, appearance: 'black', customImage: null };
+  try {
+    vi.mocked(ipcMain.handle).mockClear();
+    registerAwayGuardIpc({
+      read: () => settings,
+      writeEnabled: (next) => { settings.enabled = next; },
+      writeDelay: vi.fn(),
+      writeAppearance: (next) => { settings.appearance = next; },
+      writeCustomImage: (next, appearance) => {
+        settings.customImage = next;
+        settings.appearance = appearance;
+      },
+    });
+    const handler = (channel: string) =>
+      vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === channel)![1];
+    const event = {} as Electron.IpcMainInvokeEvent;
+    const setAppearance = handler(AWAY_GUARD_SET_APPEARANCE_CHANNEL);
+    const choose = handler(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL);
+
+    const noImage = await setAppearance(event, 'custom');
+    expect(noImage).toMatchObject({ appearance: 'black' });
+    expect(noImage.customImageDataUrl).toBeUndefined();
+    expect(settings.appearance).toBe('black');
+
+    const picked = await choose(event);
+    expect(picked.appearance).toBe('custom');
+    expect(await setAppearance(event, 'black')).toMatchObject({ appearance: 'black' });
+    const stored = path.join(userDataDir, 'away-guard', AWAY_GUARD_CUSTOM_IMAGE_FILE);
+
+    fs.rmSync(stored);
+    const missing = await setAppearance(event, 'custom');
+    expect(missing).toMatchObject({ appearance: 'black' });
+    expect(missing.customImageDataUrl).toBeUndefined();
+    expect(settings.appearance).toBe('black');
+
+    fs.writeFileSync(stored, 'broken');
+    const damaged = await setAppearance(event, 'custom');
+    expect(damaged).toMatchObject({ appearance: 'black' });
+    expect(damaged.customImageDataUrl).toBeUndefined();
+    expect(settings.appearance).toBe('black');
+
+    await choose(event);
+    await setAppearance(event, 'black');
+    const reused = await setAppearance(event, 'custom');
+    expect(reused.appearance).toBe('custom');
+    expect(reused.customImageDataUrl).toMatch(/^data:image\/webp;base64,/);
+    expect(settings.appearance).toBe('custom');
+  } finally {
+    setSharpForTest(null);
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    state.userDataDir = '';
+    vi.unstubAllGlobals();
+  }
+});
+
 it('steps privacy mask drift from main process every interval, removes previous CSS keys, syncs new displays, and resets on replacePage and stop', async () => {
   usePlatform('darwin');
   vi.useFakeTimers();

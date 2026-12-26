@@ -26,6 +26,7 @@ import { holdSystemLockShortcut } from './systemLockShortcut';
 import { privacyScreenHtml } from './privacyScreenHtml';
 import {
   importAwayGuardCustomImage,
+  readAwayGuardCustomImageDataUrl,
   removeAwayGuardCustomImage,
   resolveAwayGuardCover,
 } from '../awayGuardImage';
@@ -735,6 +736,12 @@ export function registerAwayGuardIpc(settings: {
     assertTrustedAppRendererEvent(event);
     if (!isAwayGuardAppearance(appearance))
       throwIpcError('INVALID_PARAMS', 'appearance must be one of the offered choices');
+    if (appearance === 'custom') {
+      const current = settings.read();
+      if (!(await readAwayGuardCustomImageDataUrl(current.customImage ?? null))) {
+        return readAwayGuardState(current);
+      }
+    }
     settings.writeAppearance(appearance);
     return readAwayGuardState(settings.read());
   });
