@@ -2745,6 +2745,8 @@ describe('credits left on spent OpenAI subscriptions', () => {
     expect(edge(shared, routeBalanceKey('r-on'), sharedSource.id)?.unavailable).toBeUndefined();
     expect(edge(shared, sharedSource.id, sharedAccount.id)?.unavailable).toBeUndefined();
     expect(edge(shared, routeBalanceKey('r-off'), sharedSource.id)?.unavailable).toMatch(/^modelGroups\.settings\.quotaReset/);
+    const weeklyReset = remotePoolWithBalance.accounts[0]!.usage!.codex!.buckets.codex!.secondary!.resetsAt!;
+    expect(shared.nextQuotaResetAtMs).toBe(weeklyReset * 1000);
 
     const sourceRoute: ModelGroupSourceRoute = {
       id: 'auto:openai-remote', name: 'OpenAI Remote', strategy: 'expiring', auto: true,

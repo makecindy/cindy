@@ -764,8 +764,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         models,
         fallbackModels,
         matchOptions,
-        allowLocalCredits: !agentDeviceId || allowRemoteCredits,
+        allowLocalCredits: !agentDeviceId,
       });
+      if (allowRemoteCredits) return { resetAtMs };
       return resetAtMs === null
         ? { resetAtMs: null }
         : { reason: quotaResetText(resetAtMs, t, now, locale), resetAtMs };
