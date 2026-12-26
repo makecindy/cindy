@@ -222,6 +222,8 @@ import {
 const log = createLogger('maker-input-coordinator');
 export const SESSION_REWIND_INPUT_LOCK_ID = 'session-rewind';
 const SESSION_RUNNING_RETRY_DELAY_MS = 250;
+/** The engine can go idle a few hundred ms before its terminal event is delivered; reclaiming sooner discards it. */
+const UNOBSERVED_TERMINAL_GRACE_MS = 3_000;
 const QUEUED_TURN_CHECK_DELAY_MS = 2_000;
 const AUTO_RESUME_SESSION_RUNNING_RETRY_DELAY_MS = 10_000;
 const MAX_AUTO_RESUME_DISPATCH_ATTEMPTS = 3;
@@ -886,6 +888,7 @@ interface SessionInputState {
   sessionRunningRetryDelayMs: number | null;
   sessionRunningRetryToken: symbol | null;
   staleLiveIdleSinceMs: number | null;
+  staleLiveIdleDelayMs: number;
   fencedStaleTerminal: { instanceId: string; generation: number } | null;
   suppressedTerminalError: {
     instanceId: string;
@@ -981,6 +984,7 @@ function createInitialInputState(
     sessionRunningRetryDelayMs: null,
     sessionRunningRetryToken: null,
     staleLiveIdleSinceMs: null,
+    staleLiveIdleDelayMs: SESSION_RUNNING_RETRY_DELAY_MS,
     fencedStaleTerminal,
     suppressedTerminalError: null,
     credentialSwitchWait: null,
@@ -6675,6 +6679,13 @@ export class AgentInputCoordinator {
     return this.deps.isTurnRunning(sessionId) === true;
   }
 
+  private staleLiveIdleDelayMs(sessionId: string): number {
+    return this.deps.isLiveSessionPresent?.(sessionId) === true &&
+      this.readObservedCurrentTurnTerminal(sessionId)?.kind === 'none'
+      ? UNOBSERVED_TERMINAL_GRACE_MS
+      : SESSION_RUNNING_RETRY_DELAY_MS;
+  }
+
   private canRecoverLeftoverActiveTurnError(
     sessionId: string,
     state: SessionInputState,
@@ -6724,10 +6735,12 @@ export class AgentInputCoordinator {
       return false;
     }
 
-    if (state.staleLiveIdleSinceMs == null) {
+    const delayMs = this.staleLiveIdleDelayMs(sessionId);
+    if (state.staleLiveIdleSinceMs == null || state.staleLiveIdleDelayMs !== delayMs) {
       state.staleLiveIdleSinceMs = Date.now();
+      state.staleLiveIdleDelayMs = delayMs;
     }
-    if (Date.now() - state.staleLiveIdleSinceMs < SESSION_RUNNING_RETRY_DELAY_MS) {
+    if (Date.now() - state.staleLiveIdleSinceMs < delayMs) {
       return false;
     }
 
