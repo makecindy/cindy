@@ -7,6 +7,7 @@ import {
   ComposerAttachmentTray,
 } from "@/session/ComposerAttachmentTray";
 import { i18n } from "@/i18n";
+import { iconSize, radius, spacing } from "@/theme/tokens";
 import { useComposerImageExpansion } from "@/session/useComposerImageExpansion";
 import { useComposerPendingImagePreview } from "@/session/useComposerPendingImagePreview";
 import type { RemoteSerializedAttachment } from "@/session/types";
@@ -34,6 +35,7 @@ vi.mock("react-native", async () => {
       onPress,
       disabled,
       accessibilityLabel,
+      hitSlop,
     }: {
       children?: ReactNode;
       style?: unknown;
@@ -41,6 +43,7 @@ vi.mock("react-native", async () => {
       onPress?: () => void;
       disabled?: boolean;
       accessibilityLabel?: string;
+      hitSlop?: unknown;
     }) =>
       createElement(
         tag,
@@ -49,6 +52,7 @@ vi.mock("react-native", async () => {
           onClick: onPress,
           disabled,
           "aria-label": accessibilityLabel,
+          "data-hit-slop": hitSlop === undefined ? undefined : JSON.stringify(hitSlop),
           "data-layout": JSON.stringify(flatten(
             typeof style === "function" ? style({ pressed: false }) : style,
           )),
@@ -567,4 +571,83 @@ describe("composer attachment tray overlay foreground", () => {
       expect(remove).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+describe("composer attachment tray touch targets", () => {
+  const layoutOf = (element: Element) =>
+    JSON.parse(element.getAttribute("data-layout")!);
+  const frameSize = (layout: Record<string, number>) => ({
+    width: layout.width ?? layout.minWidth ?? 0,
+    height: layout.height ?? layout.minHeight ?? 0,
+  });
+
+  it.each([
+    ["t.attachmentChip", "t.attachmentRemoveButton"],
+    ["t.attachmentPendingChip", "t.attachmentPendingRemoveButton"],
+  ] as const)(
+    "gives the %s remove button a 44pt frame that keeps the chip and the X in place",
+    (chipId, removeId) => {
+      const uploaded = chipId === "t.attachmentChip";
+      act(() => root.render(
+        <ComposerAttachmentTray
+          attachments={uploaded
+            ? [{ ...attachment("report"), name: "report.pdf", category: "file", mimeType: "application/pdf" }]
+            : []}
+          previews={{}}
+          pendingUploads={uploaded ? [] : [{ ...pending("report"), kind: "file" }]}
+          onRemove={() => {}}
+          onPreview={() => {}}
+          onPreviewPending={() => {}}
+          onRemovePending={() => {}}
+          testIDPrefix="t"
+        />,
+      ));
+      const chip = host.querySelector(`[data-testid="${chipId}"]`)!;
+      const chipLayout = layoutOf(chip);
+      const button = chip.querySelector<HTMLButtonElement>(
+        `[data-testid="${removeId}"]`,
+      )!;
+      const layout = layoutOf(button);
+      expect(frameSize(layout).width).toBeGreaterThanOrEqual(44);
+      expect(frameSize(layout).height).toBeGreaterThanOrEqual(44);
+      expect(button.getAttribute("data-hit-slop")).toBeNull();
+      expect(layout.justifyContent).toBe("flex-end");
+      expect(layout.flexDirection).toBe("row");
+      expect(layout.alignItems).toBe("center");
+      expect(layout.paddingRight).toBe(spacing.md);
+      expect(layout.marginRight).toBe(-spacing.md);
+      expect(layout.marginLeft + layout.minWidth + layout.marginRight).toBe(iconSize.sm);
+      expect(chipLayout.paddingRight).toBe(spacing.md);
+      expect(chipLayout.minHeight).toBe(44);
+    },
+  );
+
+  it("wraps the 30pt collapsed badge thumbnail in a 44pt pressable that keeps its toolbar footprint", () => {
+    act(() => root.render(
+      <ComposerAttachmentCollapsedBadge
+        attachments={[attachment("a"), attachment("b")]}
+        previews={{ a: "file:///a.jpg" }}
+        onPress={() => {}}
+        testID="t.attachmentCollapsedBadge"
+      />,
+    ));
+    const badge = host.querySelector<HTMLButtonElement>(
+      '[data-testid="t.attachmentCollapsedBadge"]',
+    )!;
+    const frame = layoutOf(badge);
+    expect(frameSize(frame).width).toBeGreaterThanOrEqual(44);
+    expect(frameSize(frame).height).toBeGreaterThanOrEqual(44);
+    expect(frame.alignItems).toBe("center");
+    expect(frame.justifyContent).toBe("center");
+    expect(frame.width + frame.marginLeft + frame.marginRight).toBe(30 + spacing.sm);
+    expect(frame.overflow).toBeUndefined();
+    expect(frame.borderRadius).toBeUndefined();
+    const thumb = badge.firstElementChild!;
+    const box = layoutOf(thumb);
+    expect(box.width).toBe(30);
+    expect(box.height).toBe(30);
+    expect(box.borderRadius).toBe(radius.container);
+    expect(box.overflow).toBe("hidden");
+    expect(thumb.querySelector("span")?.textContent).toBe("+1");
+  });
 });
