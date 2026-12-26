@@ -42,7 +42,7 @@ import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, r
 import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
 import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
-import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createDirectSteerHarness, createInputEnqueueHarness, createInputSteerHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import { beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction } from '../interactionRouter.js';
@@ -1420,6 +1420,93 @@ describe('new images for a text-only local Codex task', () => {
   });
 
   it.each<[string, CodexImageRoute]>([
+    ['catalog says text only', { model: textOnly }],
+    ['pinned interface is text only', { model: alternate, pinnedImageInput: false }],
+  ])('stops a running-task image before steer when the %s', async (_name, codexImageRoute) => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh'))).rejects.toMatchObject(unsupported);
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [], steeringQueueClientIds: [], error: null, recovery: null,
+    });
+    const steerDirect = vi.fn(async () => { throw createModelImageInputUnsupportedError(); });
+    await expect(createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage))
+      .rejects.toMatchObject(unsupported);
+    expect(steerDirect).not.toHaveBeenCalled();
+  });
+
+  it('lets the coordinator handle an image that was already queued before the route became text only', async () => {
+    const route: CodexImageRoute = { model: { id: 'fixture-model', supportsImageInput: true } };
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, imageItem('queued-image', '.png', route.model.id));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(({ clientId }) => clientId)).toContain('queued-image');
+
+    route.model.supportsImageInput = false;
+    h.steerToAgent.mockRejectedValueOnce(createModelImageInputUnsupportedError());
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute: route });
+    await expect(steer({}, sid, imageItem('queued-image', '.png', route.model.id), { removeFromQueue: true }))
+      .resolves.toBe(false);
+    await flush();
+
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      pendingQueue: [{ clientId: 'queued-image' }],
+      error: expect.stringContaining('[MODEL_IMAGE_INPUT_UNSUPPORTED]'),
+      recovery: { kind: 'queue-head', clientId: 'queued-image' },
+    });
+  });
+
+  it('does not cancel startup auto-resume when rejecting a text-only image enqueue or steer', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const noteStartupUserInput = vi.fn();
+    const codexImageRoute = { model: textOnly };
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(enqueue({}, sid, imageItem('fresh-enqueue'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, {
+      remote: false, codexImageRoute, noteStartupUserInput,
+    });
+    await expect(steer({}, sid, imageItem('fresh-steer'))).rejects.toMatchObject(unsupported);
+    expect(noteStartupUserInput).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct image steer when the account changes during the route check', async () => {
+    let owner: object | null = {};
+    const route: CodexImageRoute = {
+      model: { id: 'fixture-model', supportsImageInput: true },
+      beforeRead: async () => { owner = {}; },
+    };
+    const steer = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness(route, {
+      steer, getCurrentDbClientSnapshot: () => owner,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steer).not.toHaveBeenCalled();
+
+    const steerWithoutOwner = vi.fn(async () => 'steered');
+    await expect(createDirectSteerHarness({ model: textOnly }, {
+      steer: steerWithoutOwner, getCurrentDbClientSnapshot: () => null,
+    })(sid, imageMessage)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED', message: 'Account changed before input',
+    });
+    expect(steerWithoutOwner).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CodexImageRoute]>([
     ['the model supports images', { model: { id: 'fixture-model', supportsImageInput: true } }],
     ['the capability is unknown', { model: { id: 'fixture-model' } }],
     ['only the model name suggests text only', { model: { id: 'deepseek/deepseek-v4-pro' } }],
@@ -1450,6 +1537,15 @@ describe('new images for a text-only local Codex task', () => {
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, imageMessage);
     expect(send).toHaveBeenCalledOnce();
+
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    const { steer } = createInputSteerHarness(h.coordinator, { remote: false, codexImageRoute });
+    await expect(steer({}, sid, imageItem('steer-fresh', '.png', codexImageRoute.model.id))).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const steerDirect = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: steerDirect })(sid, imageMessage);
+    expect(steerDirect).toHaveBeenCalledOnce();
   });
 
   it('does not stop GIF files, text, a requested route change or input from another device', async () => {
@@ -1465,11 +1561,20 @@ describe('new images for a text-only local Codex task', () => {
       await enqueue({}, sid, item);
       await flush();
       expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setAgentKind('codex');
+      h.setRunning(true);
+      await expect(createInputSteerHarness(h.coordinator, { remote, codexImageRoute })
+        .steer({}, sid, { ...item, clientId: item.clientId + '-steer' })).resolves.toBe(true);
+      expect(h.steerToAgent).toHaveBeenCalledOnce();
     }
     const send = vi.fn(async () => 'sent');
     await createDirectSendHarness(codexImageRoute, { send })(sid, { type: 'user', content: 'text' });
     await createDirectSendHarness(codexImageRoute, { send, remote: true })(sid, imageMessage);
     expect(send).toHaveBeenCalledTimes(2);
+    const directSteer = vi.fn(async () => 'steered');
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer })(sid, { type: 'user', content: 'text' });
+    await createDirectSteerHarness(codexImageRoute, { steer: directSteer, remote: true })(sid, imageMessage);
+    expect(directSteer).toHaveBeenCalledTimes(2);
   });
 
   it('keeps one recoverable message when dispatch rejects an image the early check allowed', async () => {

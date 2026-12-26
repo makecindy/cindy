@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
+  steer: vi.fn(),
+  getProjection: vi.fn(),
   autoTitle: vi.fn(async () => ({ applied: true, done: true })),
   toastError: vi.fn(),
 }));
@@ -33,14 +35,23 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { getStartingInputClientId, resetSessionStartingStoreForTests } from '@/lib/sessionStartingStore';
 
-const projection = (sessionId: string, item: AgentInputQueuedMessage) => ({
+const projection = (sessionId: string, item: AgentInputQueuedMessage, patch: Partial<AgentInputProjection> = {}) => ({
   sessionId, pendingQueue: [item], steeringQueueClientIds: [], queuePaused: false, queueExpanded: false,
   queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null,
-  errorRetryText: null, credentialSwitchWait: null,
+  errorRetryText: null, credentialSwitchWait: null, ...patch,
 }) as AgentInputProjection;
 const image = (ext = '.png') => ({
   id: 'image', name: `screen${ext}`, path: `screen${ext}`, ext, size: 1, category: 'image', mimeType: 'image/png',
 }) as AttachedFile;
+const queuedImageItem = (clientId: string): AgentInputQueuedMessage => ({
+  clientId, text: 'Look at this', persistedContent: JSON.stringify({ text: 'Look at this', images: [], files: [] }),
+  model: 'text-model', effort: 'medium', permissionMode: 'default', workingDir: '/work', files: [image()],
+  chatMessage: { clientId, role: 'user', content: 'Look at this', isStreaming: false, createdAt: '2026-12-25T00:00:00.000Z' },
+  createOpts: {
+    agentKind: 'codex', workingDir: '/work', model: 'text-model', effort: 'medium', permissionMode: 'default',
+    userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized',
+  },
+}) as unknown as AgentInputQueuedMessage;
 const flush = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
 
 function send(sessionId: string, files: AttachedFile[], onLocalInputRejected?: () => void) {
@@ -56,7 +67,10 @@ describe('sending an image to a text-only local Codex task', () => {
     resetSessionStartingStoreForTests();
     makerChatStore.__resetAutoNameStateForTest();
     vi.stubGlobal('window', {
-      electronAPI: { maker: { autoTitle: mocks.autoTitle, input: { enqueue: mocks.enqueue } } },
+      electronAPI: { maker: {
+        autoTitle: mocks.autoTitle,
+        input: { enqueue: mocks.enqueue, steer: mocks.steer, getProjection: mocks.getProjection },
+      } },
     });
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -75,6 +89,52 @@ describe('sending an image to a text-only local Codex task', () => {
     expect(getStartingInputClientId('rejected')).toBeUndefined();
     expect(mocks.autoTitle).not.toHaveBeenCalled();
     expect(onRejected).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a running-task image steer without an error banner, a leftover message or a title', async () => {
+    const reason = createModelImageInputUnsupportedError().message;
+    mocks.steer.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:steer': Error: [PRECONDITION_FAILED] ${reason}`),
+    );
+    makerChatStore.mirrorSessionFields('steer-rejected', { agentKind: 'codex' });
+    let clientId: string | undefined;
+    await expect(makerChatStore.steerMessage(
+      'steer-rejected', 'Look at this', 'text-model', 'medium', 'default', '/work', [image()], undefined,
+      { onInputCreated: id => { clientId = id; } },
+    )).resolves.toBe(false);
+    await flush();
+
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+    expect(makerChatStore.getSnapshot('steer-rejected')).toMatchObject({ error: null, messages: [], pendingQueue: [] });
+    expect(getStartingInputClientId('steer-rejected')).toBeUndefined();
+    expect(makerChatStore.isLocalSentUserMessage('steer-rejected', clientId!)).toBe(false);
+    expect(mocks.autoTitle).not.toHaveBeenCalled();
+  });
+
+  it('rejects steering an already queued image without replacing recovery state with the raw IPC error', async () => {
+    const sid = 'queued-steer-rejected';
+    const item = queuedImageItem('queued-image');
+    makerChatStore.mirrorSessionFields(sid, { agentKind: 'codex' });
+    makerChatStore.__applyInputProjectionForTest(projection(sid, item, {
+      error: 'existing failure',
+      errorRetryText: 'retry text',
+      recovery: { kind: 'queue-head', clientId: item.clientId },
+    }));
+    const reason = createModelImageInputUnsupportedError().message;
+    mocks.steer.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:steer': Error: [PRECONDITION_FAILED] ${reason}`),
+    );
+
+    await expect(makerChatStore.steerQueuedMessage(sid, item.clientId)).resolves.toBe(false);
+    await flush();
+
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+    expect(makerChatStore.getSnapshot(sid)).toMatchObject({
+      error: 'existing failure',
+      errorRetryText: 'retry text',
+      inputRecovery: { kind: 'queue-head', clientId: item.clientId },
+    });
+    expect(makerChatStore.isLocalSentUserMessage(sid, item.clientId)).toBe(false);
   });
 
   it('keeps the error banner for other failures', async () => {
