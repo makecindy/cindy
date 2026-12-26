@@ -123,15 +123,17 @@ export async function pinLfsRecovery(
 
 export async function restoreLfsFiles(
   directory: string, tree: string, objects: Record<string, string>, posixUmask: number | undefined, guardHeld: () => boolean,
+  shouldRestore?: (relPath: string) => boolean,
 ): Promise<void> {
   await withRawIndex(directory, tree, objects, async (indexEnv) => {
     const extraEnv = { ...indexEnv, GIT_WORK_TREE: directory };
     const { stdout: missing } = await gitExec(['ls-files', '--deleted', '-z'], directory, {
       extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER,
     });
-    if (!missing) return;
+    const paths = shouldRestore ? missing.split('\0').filter(relPath => relPath && shouldRestore(relPath)) : undefined;
+    if (!missing || paths?.length === 0) return;
     await gitExec([...noFilters, 'checkout-index', '--stdin', '-z'], directory, {
-      extraEnv, posixUmask, input: missing,
+      extraEnv, posixUmask, input: paths ? paths.join('\0') + '\0' : missing,
       assertBeforeSpawn: () => {
         if (!guardHeld()) throw new Error('Worktree recovery lost write admission');
       },
