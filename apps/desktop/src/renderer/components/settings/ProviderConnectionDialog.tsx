@@ -1751,8 +1751,7 @@ export function ProviderConnectionDialog({
         const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
           baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
         );
-        const sameCatalog = reuseSaved && openRouterCatalog &&
-          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
+        const sameCatalog = reuseSaved && openRouterCatalog;
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))

@@ -1,4 +1,4 @@
-import type { HostIpcEntry } from '../hostIpcRegistry.js';
+import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const read = {
   contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', access: 'read',
@@ -10,6 +10,62 @@ const string = { type: 'string' } as const;
 const boolean = { type: 'boolean' } as const;
 const optionalNumber = { ...number, optional: true } as const;
 const categories = ['user', 'assistant', 'tools', 'media'] as const;
+const attachmentKind = { type: 'string', enum: ['image', 'file'], optional: true } as const;
+const navIndexParams: readonly HostIpcSchema[] = [
+  { type: 'string', nonBlank: true },
+  {
+    type: 'object',
+    nullable: true,
+    optional: true,
+    properties: {
+      limit: { type: 'number', integer: true, optional: true },
+      before: {
+        type: 'object',
+        nullable: true,
+        optional: true,
+        properties: {
+          createdAt: number,
+          rowid: { type: 'number', integer: true },
+        },
+      },
+      clearedAtMs: { type: 'number', nullable: true, optional: true },
+    },
+  },
+];
+const navIndexResult = (extended: boolean): HostIpcSchema => ({
+  type: 'object',
+  properties: {
+    entries: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: string,
+          sender: { type: 'json' },
+          orcaSource: { type: 'string', enum: ['lead', 'worker'], optional: true },
+          isOwn: boolean,
+          isAnswer: { ...boolean, optional: true },
+          answerRequestId: { ...string, optional: true },
+          responderName: { ...string, optional: true },
+          preview: string,
+          attachmentsOnly: optionalNumber,
+          ...(extended ? { attachmentKind } : {}),
+          answerExcerpt: { ...string, optional: true },
+        },
+      },
+    },
+    hasMore: boolean,
+    nextCursor: {
+      type: 'object',
+      nullable: true,
+      properties: {
+        createdAt: number,
+        rowid: { type: 'number', integer: true },
+      },
+    },
+    clearedAtMs: { type: 'number', nullable: true },
+  },
+});
 
 export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'local-db:messages:around', params: [{ type: 'string', nonBlank: true }, { type: 'string', nonBlank: true },
@@ -19,64 +75,8 @@ export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
     toolUseId: { ...string, nullable: true }, agentMeta: { type: 'json' }, agentKind: { ...string, nullable: true },
     createdAt: string, rowid: { ...number, integer: true },
   } } } },
-  {
-    ...read,
-    channel: 'local-db:messages:nav-index',
-    params: [
-      { type: 'string', nonBlank: true },
-      {
-        type: 'object',
-        nullable: true,
-        optional: true,
-        properties: {
-          limit: { type: 'number', integer: true, optional: true },
-          before: {
-            type: 'object',
-            nullable: true,
-            optional: true,
-            properties: {
-              createdAt: number,
-              rowid: { type: 'number', integer: true },
-            },
-          },
-          clearedAtMs: { type: 'number', nullable: true, optional: true },
-        },
-      },
-    ],
-    result: {
-      type: 'object',
-      properties: {
-        entries: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: string,
-              sender: { type: 'json' },
-              orcaSource: { type: 'string', enum: ['lead', 'worker'], optional: true },
-              isOwn: boolean,
-              isAnswer: { ...boolean, optional: true },
-              answerRequestId: { ...string, optional: true },
-              responderName: { ...string, optional: true },
-              preview: string,
-              attachmentsOnly: optionalNumber,
-              answerExcerpt: { ...string, optional: true },
-            },
-          },
-        },
-        hasMore: boolean,
-        nextCursor: {
-          type: 'object',
-          nullable: true,
-          properties: {
-            createdAt: number,
-            rowid: { type: 'number', integer: true },
-          },
-        },
-        clearedAtMs: { type: 'number', nullable: true },
-      },
-    },
-  },
+  { ...read, channel: 'local-db:messages:nav-index', params: navIndexParams, result: navIndexResult(false) },
+  { ...read, channel: 'local-db:messages:nav-index:v2', params: navIndexParams, result: navIndexResult(true) },
   { ...read, channel: 'local-db:sessions:get-many', params: ids(32), result: { type: 'array', items: { type: 'json' } } },
   { ...read, channel: 'local-db:sessions:interrupted-awaiting-answer', params: [],
     result: { type: 'array', items: { type: 'object', properties: {

@@ -1197,4 +1197,148 @@ describe('useWorkers / worker projection store', () => {
     resolveRead({ workerHardLimit: 7 });
     expect(await pending).toEqual({ workerHardLimit: 7 });
   });
+
+  describe('remote member reads rejected before this instance owns the device link', () => {
+    type LinkStatus = { status: 'stopped' | 'connecting' | 'online'; directDataDeviceIds?: string[] };
+    const leadsByDevice = { 'dev-one': ['standby-lead-1', 'standby-lead-2'], 'dev-two': ['standby-lead-3'] };
+    const allLeads = Object.values(leadsByDevice).flat();
+    const standbyError = () => new Error(
+      "Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_STANDBY] device-link is owned by another instance on this machine",
+    );
+    let statusListeners: Set<(payload: LinkStatus) => void>;
+    let ownershipListeners: Set<(payload: { standby: boolean }) => void>;
+    let releases: Array<() => void>;
+    let store: typeof import('@/features/device-link/remoteProjectsStore').remoteProjectsStore;
+
+    const settle = () => vi.advanceTimersByTimeAsync(1_000);
+    const pushStatus = async (payload: LinkStatus) => {
+      for (const listener of statusListeners) listener(payload);
+      await settle();
+    };
+    const requestedLeads = () => mocks.listWorkersByLead.mock.calls.map(([, leadSessionId]) => leadSessionId);
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      ({ remoteProjectsStore: store } = await import('@/features/device-link/remoteProjectsStore'));
+      statusListeners = new Set();
+      ownershipListeners = new Set();
+      releases = [];
+      Object.assign((window as unknown as { electronAPI: Record<string, unknown> }).electronAPI, {
+        deviceLink: {
+          onStatusChanged: (cb: (payload: LinkStatus) => void) => {
+            statusListeners.add(cb);
+            return () => statusListeners.delete(cb);
+          },
+          onOwnershipChanged: (cb: (payload: { standby: boolean }) => void) => {
+            ownershipListeners.add(cb);
+            return () => ownershipListeners.delete(cb);
+          },
+        },
+      });
+      for (const [deviceId, leads] of Object.entries(leadsByDevice)) {
+        store.setDeviceSessions(deviceId, deviceId, leads.map(leadSession));
+      }
+      mocks.isRemoteSessionSticky.mockReturnValue(true);
+      mocks.listWorkersByLead.mockReset();
+      mocks.listWorkersByLead.mockRejectedValue(standbyError());
+    });
+
+    afterEach(() => {
+      for (const release of releases) release();
+      for (const deviceId of Object.keys(leadsByDevice)) store.setDeviceSessions(deviceId, deviceId, []);
+      __resetStickySessionOriginForTest();
+      mocks.listWorkersByLead.mockReset();
+    });
+
+    it('rereads each rejected lead exactly once when the link comes online, without an ownership push', async () => {
+      releases = allLeads.map((lead) => retainWorkerProjection(lead));
+      await settle();
+      expect(requestedLeads()).toEqual(allLeads);
+      expect(allLeads.map((lead) => getWorkerProjectionSnapshot(lead).workerStatus)).toEqual(['failed', 'failed', 'failed']);
+
+      mocks.listWorkersByLead.mockClear();
+      mocks.listWorkersByLead.mockResolvedValue([workerRecord('worker-a', 'session-a', true)]);
+      await pushStatus({ status: 'connecting' });
+      expect(requestedLeads()).toEqual([]);
+
+      await pushStatus({ status: 'online' });
+      expect(requestedLeads().sort()).toEqual(allLeads);
+      for (const lead of allLeads) {
+        expect(getWorkerProjectionSnapshot(lead)).toMatchObject({
+          workerStatus: 'applied',
+          workers: [{ sessionId: 'session-a' }],
+        });
+      }
+
+      await pushStatus({ status: 'online' });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(mocks.listWorkersByLead).toHaveBeenCalledTimes(allLeads.length);
+    });
+
+    it('rereads once when an ownership push precedes the online status', async () => {
+      releases = [retainWorkerProjection('standby-lead-1')];
+      await settle();
+      mocks.listWorkersByLead.mockClear();
+      mocks.listWorkersByLead.mockResolvedValue([workerRecord('worker-a', 'session-a', true)]);
+
+      for (const listener of ownershipListeners) listener({ standby: false });
+      await pushStatus({ status: 'connecting' });
+      expect(requestedLeads()).toEqual([]);
+      await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual(['standby-lead-1']);
+    });
+
+    it('does not repeat an automatic reread that is rejected again until an ordinary read is rejected', async () => {
+      releases = [retainWorkerProjection('standby-lead-1')];
+      await settle();
+      mocks.listWorkersByLead.mockClear();
+
+      for (let push = 0; push < 5; push += 1) await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual(['standby-lead-1']);
+      expect(getWorkerProjectionSnapshot('standby-lead-1').workerStatus).toBe('failed');
+
+      await revalidateActiveWorkersProjection('standby-lead-1');
+      mocks.listWorkersByLead.mockClear();
+      mocks.listWorkersByLead.mockResolvedValue([workerRecord('worker-a', 'session-a', true)]);
+      for (let push = 0; push < 3; push += 1) await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual(['standby-lead-1']);
+      expect(getWorkerProjectionSnapshot('standby-lead-1').workerStatus).toBe('applied');
+    });
+
+    it('rereads only the leads whose device is reachable directly while the relay is still connecting', async () => {
+      releases = allLeads.map((lead) => retainWorkerProjection(lead));
+      await settle();
+      mocks.listWorkersByLead.mockClear();
+      mocks.listWorkersByLead.mockResolvedValue([]);
+
+      await pushStatus({ status: 'connecting', directDataDeviceIds: ['dev-two'] });
+      expect(requestedLeads()).toEqual(['standby-lead-3']);
+      await pushStatus({ status: 'online', directDataDeviceIds: ['dev-two'] });
+      expect(requestedLeads()).toEqual(['standby-lead-3', 'standby-lead-1', 'standby-lead-2']);
+    });
+
+    it('leaves successful, otherwise failed, already refreshed and released leads alone', async () => {
+      mocks.listWorkersByLead.mockImplementation(async (_deviceId: string, lead: string) => {
+        if (lead === 'standby-lead-2') throw new Error('[PERMISSION_DENIED] denied');
+        if (lead === 'standby-lead-3') return [];
+        throw standbyError();
+      });
+      releases = allLeads.map((lead) => retainWorkerProjection(lead));
+      const releaseGone = retainWorkerProjection('standby-lead-1');
+      await settle();
+      releases[0]!();
+      releaseGone();
+      mocks.listWorkersByLead.mockClear();
+      await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual([]);
+
+      releases[0] = retainWorkerProjection('standby-lead-1');
+      await settle();
+      mocks.listWorkersByLead.mockImplementation(async () => []);
+      await revalidateActiveWorkersProjection('standby-lead-1');
+      mocks.listWorkersByLead.mockClear();
+      await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual([]);
+    });
+  });
 });

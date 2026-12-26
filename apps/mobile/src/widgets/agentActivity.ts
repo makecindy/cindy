@@ -52,6 +52,7 @@ export interface ProjectAgentActivityOptions {
   nowMs?: number;
   ongoingOnly?: boolean;
   isRunning?: (session: RemoteSession) => boolean;
+  hasRunningWorker?: (session: RemoteSession) => boolean;
   pendingInteractionCount?: (session: RemoteSession) => number;
   visibleWorkerIds?: ReadonlySet<string>;
   projectAliases?: ProjectAliasesByDevice;
@@ -189,6 +190,7 @@ function collectFilteredActivityCandidates(
 
     const activity = read(session);
     const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';
+    const workerRunning = !running && Boolean(options?.hasRunningWorker?.(session));
     const pendingCount = options?.pendingInteractionCount?.(session) ?? 0;
     const isAwaiting = pendingCount > 0 || activity?.phase === 'needs-interaction';
     const isError = activity?.phase === 'error' && activity.attention === true;
@@ -203,14 +205,14 @@ function collectFilteredActivityCandidates(
     if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
       const section = taskInboxSection(session, {
         waiting: isAwaiting || isError,
-        running,
+        running: running || workerRunning,
         unread: isUnread,
         teammate: isTeammateOwnInboxTask(session),
         turnInboxPolicy,
         projectMuted,
         autoRuns: options?.homeMetadata?.autoRuns?.(session),
       }, nowMs);
-      if (section !== 'inbox' && (section !== 'working' || !running)) return [];
+      if (section !== 'inbox' && (section !== 'working' || !(running || workerRunning))) return [];
       if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
     }
 
@@ -219,6 +221,7 @@ function collectFilteredActivityCandidates(
     else if (!options?.ongoingOnly && isError) status = 'error';
     else if (running) status = 'running';
     else if (!options?.ongoingOnly && isUnread) status = 'completed';
+    else if (workerRunning) status = 'running';
     else return [];
 
     return [{ session, status }];

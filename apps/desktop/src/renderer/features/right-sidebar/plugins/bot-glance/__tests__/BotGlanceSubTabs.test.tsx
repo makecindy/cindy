@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
-import type { BotImPluginConnectionView } from '../../../../../../shared/botImConnection';
+import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
+import type { BotImConnectionView, BotImPluginConnectionView } from '../../../../../../shared/botImConnection';
 import { BotPanelChannelsTab } from '../BotGlanceSubTabs';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -77,4 +78,34 @@ it('keeps plugin connections out of the remote companion view', async () => {
   render(<BotPanelChannelsTab botId="bot-1" botName="Mia" onOpenSettings={vi.fn()} target={target} />);
   expect(await screen.findByText('bots.workspace.channelsEmptyTitle')).toBeTruthy();
   expect(screen.queryByText('Installed platform name')).toBeNull();
+});
+
+it('reports a failed read of the other computer’s channels instead of saying none are connected, and retries', async () => {
+  installConnections();
+  const remoteConnection: BotImConnectionView = {
+    id: 'remote-tg',
+    botId: 'bot-1',
+    channel: 'telegram',
+    createdAt: 1,
+    botContextId: null,
+    status: { kind: 'connected', appId: '111' },
+    identity: { username: 'mia_bot', ownerUserId: '42' },
+  };
+  const list = vi.fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ connections: [remoteConnection] });
+  const target = {
+    ...localBotSettingsTarget,
+    kind: 'remote' as const,
+    deviceId: 'mac',
+    deviceName: 'Studio',
+    channels: { im: { list, onChanged: () => () => undefined }, canEnterCredentials: false, wechat: null, x: null },
+  } as unknown as BotSettingsTarget;
+  render(<BotPanelChannelsTab botId="bot-1" botName="Mia" onOpenSettings={vi.fn()} target={target} />);
+  expect(await screen.findByText('bots.remoteSettings.loadFailed')).toBeTruthy();
+  expect(screen.queryByText('bots.workspace.channelsEmptyTitle')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+  expect(await screen.findByText('bots.channels.platform.telegram')).toBeTruthy();
+  expect(screen.queryByText('bots.remoteSettings.loadFailed')).toBeNull();
+  expect(list).toHaveBeenCalledTimes(2);
 });

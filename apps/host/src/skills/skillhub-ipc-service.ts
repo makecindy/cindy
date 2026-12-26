@@ -33,6 +33,7 @@ import { listUninstallCleanups } from '../../../desktop/src/main/skillhub/uninst
 import { reconcileMineRegistry, type ReconcileMineRegistryItem } from '../../../desktop/src/main/skillhub/reconcileMineRegistry.js';
 import { skillhubCatalogKey } from '../../../desktop/src/shared/skillhubCatalog.js';
 import { getLocalSkillUsageDiagnosisContext, getLocalSkillUsageSummary, refreshLocalSkillUsageAnalytics, requestLocalSkillUsageAnalyticsRefresh, type SkillUsageRefreshOptions } from '../../../desktop/src/main/skillhub/usageIndexer.js';
+import { joinSharedSkillPreparation } from '../../../desktop/src/main/skillhub/sharedSkillPreparation.js';
 
 import type { NativeTrashRequest } from '../../../desktop/src/main/skillhub/nativeTrash.js';
 export type NativeUninstallInput = NativeTrashRequest;
@@ -59,6 +60,7 @@ interface SkillhubPorts {
   onUsageRefreshed(owner: HostIpcHandlerContext['owner']): void;
   onLocalStateChanged(owner: HostIpcHandlerContext['owner']): void;
   getBuiltInSkills?: () => ReturnType<typeof builtInSkillDescriptors>;
+  prepareSharedSkills?(): Promise<void>;
   getProjectRoots?: typeof listAllowedSkillhubProjectRoots;
   getProjectRootsSync?: typeof listAllowedSkillhubProjectRootsSync;
   usageDiscovery?: SkillUsageRefreshOptions;
@@ -443,10 +445,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   }
 
   async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
-    const builtInSkills = getBuiltInSkills();
     const managedSkillRoots = ports.getManagedSkillRoots();
     const { projects, sources } = await validateRequestedProjects(params?.projects, getProjectRoots);
     assertLatest(ctx, revision);
+    await joinSharedSkillPreparation(ports.prepareSharedSkills, 'scan');
+    assertLatest(ctx, revision);
+    const builtInSkills = getBuiltInSkills();
     const approvedPluginSnapshots: NonNullable<SkillScanGrantInput['approvedPluginSnapshots']>[number][] = [];
     const scanned = await runWithManagedSkillsRequestScope(() =>
       scanAllSkills({ projects }, ports.getMaker(), managedSkillRoots, builtInSkills),

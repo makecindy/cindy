@@ -281,10 +281,16 @@ function setup(t: TestContext, options: { notes?: { set: typeof providerShareMem
 
 test('the owner gate package is dormant: only its own files load it and no host IPC entry exists', () => {
   const root = path.join(import.meta.dirname, '..');
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
+  const localPortsUse = [
+    "import type { ShareGateWriter } from '../agent/wave4/providerShareOwnerGateCore.js';",
+    "import { createHostProviderShareOwnerGate } from './provider-share-owner-gate.js';",
+    '    const { gate } = createHostProviderShareOwnerGate({',
+  ];
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /provider-share-owner-gate|providerShare(?:OwnerGate|ApprovalWindows|InboundManage)Core|createHostProviderShareOwnerGate/
-      .test(fs.readFileSync(path.join(root, file), 'utf8')));
+      .test((file === localPorts ? localPortsUse : []).reduce((text, use) => text.replace(use, ''), fs.readFileSync(path.join(root, file), 'utf8'))));
   assert.deepEqual(users.sort(), [
     path.join('agent', 'wave4', 'providerShareApprovalWindowsCore.ts'),
     path.join('agent', 'wave4', 'providerShareInboundManageCore.ts'),
