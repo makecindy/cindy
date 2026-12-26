@@ -460,3 +460,61 @@ it('recovers when a queued refresh fails before the first successful state commi
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
   expect(result.state).toMatchObject({ kind: 'ready', group: { name: '最终结果' } });
 });
+
+function delayedGroupCache() {
+  let finish!: (snapshot: ReturnType<typeof resource>) => void;
+  vi.mocked(readConversationDisk).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  return () => act(async () => { finish(resource('Saved')); });
+}
+
+it.each(['[REQUEST_TIMEOUT] timeout', '[HOST_NOT_READY] starting'])(
+  'retries a transient host failure when the saved group appears after %s', async error => {
+    vi.useFakeTimers();
+    const showCache = delayedGroupCache();
+    const updated = resource('Updated');
+    Object.assign(updated.blocks[0]!.data, { messages: [
+      { id: 'recent', sequence: 2, kind: 'message', authorKind: 'user', content: 'Done', createdAt: 2 },
+    ] });
+    h.link.invoke.mockRejectedValueOnce(new Error(error)).mockResolvedValue(updated);
+    await render();
+    expect(result.state.kind).toBe('error');
+    await act(async () => { await vi.advanceTimersByTimeAsync(error.includes('HOST_NOT_READY') ? 35_000 : 50); });
+    expect(reads()).toHaveLength(1);
+    await showCache();
+    expect(result.state).toMatchObject({ kind: 'ready', group: { name: 'Saved' } });
+    expect(result.verified).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(reads()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.state).toMatchObject({ kind: 'ready', group: { messages: [{ id: 'recent' }] } });
+    expect(result.verified).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(reads()).toHaveLength(2);
+    expect(readWrites()).toHaveLength(0);
+  },
+);
+
+it.each(['permanent', 'missing', 'account', 'switching', 'background', 'blur', 'refreshed'] as const)(
+  'does not schedule a late cached group recovery after %s', async mode => {
+    vi.useFakeTimers();
+    const showCache = delayedGroupCache();
+    const error = mode === 'permanent' ? '[INVALID_PARAMS] invalid'
+      : mode === 'missing' ? '[NOT_FOUND] gone' : '[SERVICE_ERROR] unavailable';
+    h.link.invoke.mockRejectedValueOnce(new Error(error));
+    await render();
+    if (mode === 'account') { h.accountGeneration++; await render(); }
+    if (mode === 'background') act(() => {
+      h.appState.currentState = 'background';
+      h.appState.listeners.forEach(fn => fn('background'));
+    });
+    if (mode === 'blur') { h.focused = false; await render(); }
+    if (mode === 'refreshed') await act(async () => { result.reload(); });
+    const before = reads().length;
+    await showCache();
+    if (mode === 'switching') h.accountGeneration++;
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(reads()).toHaveLength(before);
+    if (mode === 'missing') expect(result.state.kind).toBe('missing');
+    if (mode === 'account' || mode === 'refreshed') expect(result.verified).toBe(true);
+  },
+);
