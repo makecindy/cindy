@@ -328,11 +328,16 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     devices: readonly unknown[],
     guard: WriteGuard,
     fileOverride?: string,
+    preNormalizedFirstStep?: readonly CachedDeviceSessions[],
   ): Promise<SessionListWriteResult> {
     const file = fileOverride ?? sessionListPath();
     if (isStale(guard)) return { outcome: 'stale' };
-    for (const perDeviceLimit of SESSION_LIST_SHRINK_STEPS) {
-      const normalized = normalizeDeviceSessions(devices, perDeviceLimit);
+    for (let stepIdx = 0; stepIdx < SESSION_LIST_SHRINK_STEPS.length; stepIdx += 1) {
+      const perDeviceLimit = SESSION_LIST_SHRINK_STEPS[stepIdx];
+      const normalized =
+        stepIdx === 0 && preNormalizedFirstStep !== undefined
+          ? preNormalizedFirstStep
+          : normalizeDeviceSessions(devices, perDeviceLimit);
       if (normalized.length === 0) {
         lastWritten.delete(file);
         try {
@@ -342,10 +347,9 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           return { outcome: 'purge-failed', stuck: file };
         }
       }
-      const payload: StoredSessionList = { version: 1, updatedAt: Date.now(), devices: normalized };
-      const serialized = JSON.stringify(payload);
-      if (Buffer.byteLength(serialized, 'utf8') > MAX_SESSION_LIST_BYTES) continue;
       const body = JSON.stringify(normalized);
+      const serialized = `{"version":1,"updatedAt":${Date.now()},"devices":${body}}`;
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_SESSION_LIST_BYTES) continue;
       if (unchanged(file, body)) return { outcome: 'skipped' };
       await ensureDir(path.dirname(file));
       if (isStale(guard)) return { outcome: 'stale' };
@@ -813,7 +817,8 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
     async writeSessionList(devices, expectedOwnerRoot, expectedAccountCounter) {
       const epoch = generation;
       const rootAtStart = resolveRoot();
-      const hasContent = normalizeDeviceSessions(devices).length > 0;
+      const firstNormalized = normalizeDeviceSessions(devices, SESSION_LIST_SHRINK_STEPS[0]);
+      const hasContent = firstNormalized.length > 0;
       return withRootMutex(rootAtStart, async () => {
         const clearCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ANY);
         const accountCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ACCOUNT);
@@ -834,7 +839,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             (held &&
               !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart)) &&
               !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart)))
-              ? writeSessionListLocked(devices, { kind: 'write', epoch }, listFile)
+              ? writeSessionListLocked(devices, { kind: 'write', epoch }, listFile, firstNormalized)
               :
                 invalidateSessionList(listFile),
           );

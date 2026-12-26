@@ -3,7 +3,7 @@ import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 import type { BotGroupTrackedMention } from '@cindy/maker-shared/botGroupMentions';
-import type { BotGroupQuoteView } from '../../shared/botGroupChat';
+import type { BotGroupQuoteView, BotGroupSelectionQuote } from '../../shared/botGroupChat';
 import {
   appendQuoteToComposerDocument,
   prependLegacyQuotesToComposerDocument,
@@ -36,7 +36,7 @@ import {
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
-import type { ComposerDraftClearReason } from '@cindy/device-link';
+import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
 
@@ -60,6 +60,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
+  botGroupSelectionQuotes?: readonly BotGroupSelectionQuote[];
   botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
@@ -118,6 +119,8 @@ const SYNCED_ATTACHED_FILE_REMOTE_KEYS = [
 export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: AttachedFile): boolean {
   return (
     ATTACHED_FILE_SNAPSHOT_KEYS.every((key) => left[key] === right[key]) &&
+    left.annotationImageSize?.width === right.annotationImageSize?.width &&
+    left.annotationImageSize?.height === right.annotationImageSize?.height &&
     JSON.stringify(left.annotationStrokes ?? null) ===
       JSON.stringify(right.annotationStrokes ?? null)
   );
@@ -127,8 +130,8 @@ function areSyncedAttachedFilesEqual(left: AttachedFile, right: AttachedFile): b
   return (
     areAttachedFileSnapshotsEqual(left, right) &&
     SYNCED_ATTACHED_FILE_REMOTE_KEYS.every((key) => left[key] === right[key]) &&
-    JSON.stringify(left.annotationRegions ?? null) ===
-      JSON.stringify(right.annotationRegions ?? null)
+    JSON.stringify([left.annotationRegions ?? null, left.annotationCrop ?? null]) ===
+      JSON.stringify([right.annotationRegions ?? null, right.annotationCrop ?? null])
   );
 }
 
@@ -358,18 +361,31 @@ export function mergeIncomingAttachments(
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
     const prev = existingById.get(item.id);
-    if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
+    if (!prev) return item;
+    const preserveStagedShared =
+      prev.stagedPathShared === true && !item.stagedPathShared && prev.path === item.path;
+    const baseItem = preserveStagedShared ? { ...item, stagedPathShared: true } : item;
+    if (prev.category !== 'image' || item.category !== 'image') return baseItem;
     const spill = spills?.get(prev.id);
     if (spill?.url && prev.url === spill.url) {
       if (item.url !== spill.url) return prev;
       spill.confirm();
     }
     const keepLocalInlineImage = !targetDeviceId && prev.base64 && !prev.url && !item.base64 && !item.url && sameStagedImage(prev, item);
-    const merged = keepLocalInlineImage ? { ...item, base64: prev.base64 } : item;
+    const keepClipboardPath = !targetDeviceId && prev.path.startsWith('clipboard://') &&
+      isValidComposerDraftBlobUrl(prev.url) && prev.url === item.url && item.path === item.url;
     const sameUnderlying =
       (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
       (Boolean(prev.url) && prev.url === item.url) ||
       (Boolean(prev.annotationSourceUrl) && prev.annotationSourceUrl === item.url);
+    const preserveCacheShared =
+      prev.cacheUrlShared === true && !baseItem.cacheUrlShared && sameUnderlying;
+    const merged = {
+      ...baseItem,
+      ...(keepLocalInlineImage ? { base64: prev.base64 } : {}),
+      ...(keepClipboardPath ? { path: prev.path } : {}),
+      ...(preserveCacheShared ? { cacheUrlShared: true } : {}),
+    };
     if (
       prev.annotated &&
       prev.url &&
@@ -386,8 +402,10 @@ export function mergeIncomingAttachments(
       return {
         ...merged,
         annotationStrokes: prev.annotationStrokes,
+        ...(prev.annotationImageSize ? { annotationImageSize: prev.annotationImageSize } : {}),
         ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+        ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),
         ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
       };
     }
@@ -823,7 +841,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote || draft.botGroupTopicTitle?.trim()) return true;
+  if (draft.botGroupQuote || draft.botGroupSelectionQuotes?.length || draft.botGroupTopicTitle?.trim()) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }
@@ -842,6 +860,35 @@ export function registerDraftFlush(sessionId: string, flush: DraftListener): () 
 
 export function flushDraft(sessionId: string): void {
   draftFlushers.get(draftKey(sessionId))?.();
+}
+
+interface DraftEditor {
+  flush(): void;
+  hasText(): boolean;
+}
+const draftEditors = new Map<string, Set<DraftEditor>>();
+
+export function registerDraftEditor(sessionId: string, editor: DraftEditor): () => void {
+  const key = draftKey(sessionId);
+  const editors = draftEditors.get(key) ?? new Set<DraftEditor>();
+  editors.add(editor);
+  draftEditors.set(key, editors);
+  return () => {
+    editors.delete(editor);
+    if (editors.size === 0 && draftEditors.get(key) === editors) draftEditors.delete(key);
+  };
+}
+
+export function hasDraftAfterPendingSaves(sessionId: string): boolean {
+  const key = draftKey(sessionId);
+  const editors = [...(draftEditors.get(key) ?? [])];
+  const textShown = editors.some((editor) => editor.hasText());
+  if (textShown && draftHasContent(drafts.get(key))) return true;
+  for (const editor of editors) {
+    editor.flush();
+    if (textShown && draftHasContent(drafts.get(key))) return true;
+  }
+  return draftHasContent(drafts.get(key));
 }
 
 export function subscribeDraftContent(sessionId: string, handler: DraftListener): () => void {
@@ -1305,7 +1352,7 @@ export function restoreRemoteOptimisticDraft(
   sessionId: string,
   fragment: RemoteOptimisticDraftFragment,
   currentOverride?: RemoteOptimisticDraftSnapshot,
-  opts?: { recoveryBatch?: object },
+  opts?: { recoveryBatch?: object; textAfterCurrent?: boolean },
 ): ComposerDraft {
   const key = draftKey(sessionId);
   const existing = drafts.get(key);
@@ -1370,7 +1417,9 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
-  if (tiptapDocHasContent(fragment.text)) {
+  if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
+    restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
+  } else if (tiptapDocHasContent(fragment.text)) {
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,

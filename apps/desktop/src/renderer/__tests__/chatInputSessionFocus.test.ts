@@ -112,7 +112,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
-      'ownsHardwareScrollActions={ownsHardwareTaskActions}',
+      'ownsHardwareScrollActions: ownsHardwareTaskActions,',
     );
     expect(sessionViewSource).toContain("navigationMode !== 'split-pane'");
     expect(sessionViewSource).toContain("action.commandId === 'toggleTaskPin'");

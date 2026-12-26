@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
-import { ArrowLeft, ArrowUpRight, ChevronRight, MonitorSmartphone, RefreshCw, Settings } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronRight, MonitorSmartphone, Pin, PinOff, RefreshCw, Settings } from 'lucide-react';
 import wordmarkLight from '../../native/menubar/wordmark-light.png';
 import wordmarkDark from '../../native/menubar/wordmark-dark.png';
 import type { MenubarRouteNode, MenubarRouting, MenubarRoutingScopeId, MenubarView } from '../shared/menubarQuota';
@@ -24,7 +24,7 @@ const PREWARM_WAIT_MS = 1000;
 const PAGE_SLIDE_MS = 500;
 let lastTab: Exclude<Tab, 'tabUnread'> | undefined;
 
-function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: boolean }) {
+function Card({ view, now, hidden, pinned }: { pinned?: boolean; view: MenubarView; now: number; hidden: boolean }) {
   const s = view.strings;
   const design = view.presentation ?? QUOTA_PANEL_DESIGN;
   const short = screen.availHeight < design.metrics.shortScreenHeight;
@@ -239,7 +239,7 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
     othersOnline ? text(view, 'devicesOtherOnline', { n: othersOnline }) : s.devicesNoneOnline,
   ].join('\n');
   return <div className="panel" data-visible={!hidden} style={style}>
-    <header ref={header}>
+    <header ref={header} data-pinned={pinned}>
       {currentPage === 'main' ? <><picture><source media="(prefers-color-scheme: dark)" srcSet={wordmarkDark}/><img className="wordmark" src={wordmarkLight} alt="Cindy"/></picture>
         <small>{relative(view, view.updatedAtMs, now, true)}</small>
         {devices.length > 0 && <button className="devices-button" aria-label={s.devicesTitle} aria-description={devicesSummary} title={devicesSummary}
@@ -259,6 +259,10 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
         <svg viewBox="0 0 1 1" aria-hidden="true"><polygon points="0,0 1,.4354 1,.5636 0,1 0,.6551 .352,.4995 0,.3442"/></svg>
         {s.openApp}<kbd>Ctrl O</kbd>
       </button>
+      {pinned !== undefined && <button className="icon-button pin-panel" aria-label={pinned ? s.unpinPanel : s.pinPanel}
+        title={pinned ? s.unpinPanel : s.pinPanel} onClick={() => window.quotaTray.setPinned(!pinned)}>
+        {pinned ? <PinOff size={16}/> : <Pin size={16}/>}
+      </button>}
       {!view.gate && <button className="icon-button" aria-label={s.settings} onClick={() => go('manage')}><Settings size={17}/></button>}
     </footer>
   </div>;
@@ -266,11 +270,15 @@ function Card({ view, now, hidden }: { view: MenubarView; now: number; hidden: b
 
 export function QuotaTray() {
   const [view, setView] = useState<MenubarView | null>(null);
+  const [pinned, setPinned] = useState<boolean>();
   const [generation, setGeneration] = useState(0);
   const [hidden, setHidden] = useState(true);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const unsubscribe = window.quotaTray.subscribe(setView);
+    const unsubscribe = window.quotaTray.subscribe((view, pinned) => {
+      setView(view);
+      setPinned(pinned);
+    });
     const offHidden = window.quotaTray.onWindowHiddenChange(hidden => {
       setHidden(hidden);
       if (hidden) setGeneration(value => value + 1);
@@ -284,5 +292,5 @@ export function QuotaTray() {
     const timer = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, [!!view]);
-  return view ? <Card key={generation} view={view} now={now} hidden={hidden}/> : <header aria-busy="true"><strong>CINDY.</strong><progress/></header>;
+  return view ? <Card key={generation} view={view} now={now} hidden={hidden} pinned={pinned}/> : <header aria-busy="true"><strong>CINDY.</strong><progress/></header>;
 }

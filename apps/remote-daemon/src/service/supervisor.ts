@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
-import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
+import { createWindowsDiagnosticLog, createWindowsStartupLog } from '../platform/windowsDiagnostics.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 import { prepareWindowsNodeRuntime } from './windowsNodeRuntime.js';
 
@@ -22,6 +22,7 @@ export async function superviseDaemon(options: {
   }
 
   const reportNodeRuntime = createWindowsDiagnosticLog(store.paths.logsDir, 'nodeRuntime');
+  const reportStartup = createWindowsStartupLog(store.paths.logsDir);
   let stopping = false;
   let child: ChildProcess | undefined;
   const stop = () => {
@@ -38,6 +39,7 @@ export async function superviseDaemon(options: {
         throw new Error('REMOTE_DAEMON_STARTUP_ROLLBACK_UNAVAILABLE');
       }
       if (rollback.rolledBack) {
+        if (reportStartup) await reportStartup({ event: 'rolled_back' });
         process.stderr.write('[cindy-remote-daemon] rolled back failed activation to version ' + rollback.restoredVersion + '\n');
       }
 
@@ -51,6 +53,7 @@ export async function superviseDaemon(options: {
           node = (await prepareWindowsNodeRuntime(store, version, { onFailure: reportNodeRuntime })) ?? process.execPath;
         } catch (error) {
           if (stopping) break;
+          if (reportStartup) await reportStartup({ event: 'startup_failed', code: 'NODE_RUNTIME_FAILED' });
           const after = await store.readUpgradeRecord();
           if (after.pendingCommitVersion === version) continue;
           throw error;
@@ -67,19 +70,26 @@ export async function superviseDaemon(options: {
       args.push('start', '--managed', '--root', store.paths.root, '--version', version);
       if (options.synthetic) args.push('--synthetic');
       if (options.port !== undefined) args.push('--port', options.port);
+      let spawnFailed = false;
       const code = await new Promise<number>((resolve) => {
         child = spawn(executable, args, {
-          stdio: 'inherit',
+          stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe'] : 'inherit',
           windowsHide: true,
           env: { ...process.env, CINDY_REMOTE_DAEMON_NODE: node },
         });
+        if (process.platform === 'win32') {
+          child.stdout?.pipe(process.stdout);
+          child.stderr?.pipe(process.stderr);
+        }
         child.once('error', (error) => {
+          spawnFailed = true;
           process.stderr.write('[cindy-remote-daemon] startup failed: ' + error.message + '\n');
           resolve(1);
         });
         child.once('exit', (exitCode) => resolve(exitCode ?? 1));
       });
       child = undefined;
+      if (spawnFailed && reportStartup) await reportStartup({ event: 'startup_failed', code: 'SPAWN_FAILED' });
       if (stopping) break;
       const after = await store.readUpgradeRecord();
       if (after.pendingCommitVersion === version) continue;

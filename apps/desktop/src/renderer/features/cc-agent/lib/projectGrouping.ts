@@ -343,7 +343,7 @@ function getRequiredMapValue<K, V>(map: ReadonlyMap<K, V>, key: K, label: string
 
 const toMs = (iso: string | null | undefined): number => {
   if (!iso) return 0;
-  const t = new Date(iso).getTime();
+  const t = Date.parse(iso);
   return Number.isFinite(t) ? t : 0;
 };
 

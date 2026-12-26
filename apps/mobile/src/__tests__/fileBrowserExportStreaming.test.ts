@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { exportRemoteFile, exportRemoteFileToUrl } from '@/session/fileBrowserExport';
 import { __testing as fileBrowserCacheTesting } from '@/session/fileBrowserCache';
+import { localAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
 import {
   clearPeerMedia,
   installPeerFileDownload,
@@ -256,5 +257,60 @@ describe('file browser playback and download', () => {
     expect(forced.url).toBe('https://cdn.example/v3.mp4');
     expect(readBytes).toHaveBeenCalledTimes(2);
     expect(readBytes.mock.calls[1]?.[4]).toMatchObject({ skipCache: true });
+  });
+
+  it('streams cached local Agent-Net audio over loopback HTTP for stream previews while keeping downloads as file URIs', async () => {
+    fileBrowserCacheTesting.exportUploadMemory.clear();
+    fileBrowserCacheTesting.exportUrlMemory.clear();
+    const maker = createMobileMakerTransport({ deviceId: 'audio-local-receipt', invoke: vi.fn() });
+    vi.spyOn(maker.fileBrowser, 'readBytes').mockResolvedValue({
+      ossKey: 'agent-net/audio',
+      size: 8192,
+      mimeType: 'application/octet-stream',
+    });
+    const releaseCache = vi.fn();
+    const presignGet = vi.fn(async () => localAgentNetMediaReceipt({
+      getUrl: 'file:///cache/agent-net/voice.flac',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      protectLocalFile: () => releaseCache,
+    }));
+    const loopbackUrl = `http://127.0.0.1:41237/${'d'.repeat(43)}`;
+    let open = true;
+    let releaseProtected: (() => void) | null | undefined;
+    const close = vi.fn(async () => {
+      open = false;
+      releaseProtected?.();
+    });
+    const openLocalAudioStream = vi.fn(async (options) => {
+      releaseProtected = options.protectLocalFile?.();
+      return { url: loopbackUrl, size: 8192, isOpen: () => open, close };
+    });
+
+    const preview = await exportRemoteFile({
+      maker,
+      deviceId: 'audio-local-receipt',
+      stream: true,
+      openLink: vi.fn(async () => undefined),
+      presignGet,
+      openLocalAudioStream,
+    }, '/repo', 'voice.flac', 42);
+    expect(preview.url).toBe(loopbackUrl);
+    expect(preview.mimeType).toBe('audio/flac');
+    expect(preview.isAvailable?.()).toBe(true);
+    const release = preview.protectLocalFile?.();
+    release?.();
+    expect(close).toHaveBeenCalledOnce();
+    expect(releaseCache).toHaveBeenCalledOnce();
+
+    const download = await exportRemoteFile({
+      maker,
+      deviceId: 'audio-local-receipt',
+      stream: false,
+      openLink: vi.fn(async () => undefined),
+      presignGet,
+      openLocalAudioStream,
+    }, '/repo', 'voice.flac', 42);
+    expect(download.url).toBe('file:///cache/agent-net/voice.flac');
+    expect(openLocalAudioStream).toHaveBeenCalledTimes(1);
   });
 });

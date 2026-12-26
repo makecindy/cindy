@@ -311,7 +311,7 @@ async function runScan(scopeKey: string, force: boolean): Promise<ScanSnapshot> 
   const env = defaultClassifyEnv({ appDataDir: paths.appData, dialogueRoots: paths.dialogues, peerEditionDirs: peerDirs, ownEditionDir: paths.userData });
   const ctx = { homeDir: paths.homeDir ?? os.homedir(), cindyUserDataDir: paths.userData, peerEditionUserDataDirs: peerDirs };
   const [settled, existing] = await Promise.all([
-    Promise.all((importExecution.getStore()?.sources ?? SOURCE_ADAPTERS).map(async (adapter) => {
+    Promise.all((importExecution.getStore()?.sources ?? (paths.readsHostHistory === false ? [] : SOURCE_ADAPTERS)).map(async (adapter) => {
       try {
         return { adapter, result: await adapter.list(ctx), error: null as string | null };
       } catch (err) {

@@ -1,8 +1,12 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { playMobileVoiceInputEndCue } from '@/session/mobileVoiceCue';
+import {
+  __resetMobileVoiceInteractionSoundCacheForTests,
+  setMobileVoiceInteractionSound,
+} from '@/session/mobileVoiceInteractionSoundStore';
 
 vi.mock('react-native', () => ({ AppState: { currentState: 'active' } }));
 vi.mock('expo-audio', () => ({ getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn() }));
@@ -32,6 +36,13 @@ vi.mock('@/session/mobileOnDeviceAsrProvider', () => ({
   createMobileOnDeviceAsrProvider: vi.fn(),
   warmOnDeviceSpeechAssets: vi.fn(),
 }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+}));
+
+beforeEach(() => {
+  __resetMobileVoiceInteractionSoundCacheForTests();
+});
 
 function createDriver(getDeviceId = () => 'host') {
   return createMobileHybridHoldToTalkDriver({
@@ -68,15 +79,16 @@ async function stopSilentInput(
 
 async function recording(currentDraft = 'draft', pending = 'preview') {
   const stop = vi.fn<() => Promise<string>>();
+  const cancel = vi.fn(async () => undefined);
   vi.mocked(createMobileVoiceControllerSession).mockImplementationOnce((options) => ({
     start: async () => options.onLiveTranscript?.({ settled: '', pending, source: 'local' }),
     currentDraft: () => currentDraft,
     stop,
-    cancel: async () => undefined,
+    cancel,
   }));
   const driver = createDriver();
   expect(await driver.start({ update: vi.fn(), dismiss: vi.fn() })).toBeNull();
-  return { driver, stop };
+  return { driver, stop, cancel };
 }
 
 describe('mobile hybrid hold to talk', () => {
@@ -120,14 +132,35 @@ describe('mobile hybrid hold to talk', () => {
     ]);
   });
 
-  it('does not block capture or play a delayed cue when the read outlives the tap', async () => {
+  it('does not block capture or double-play when the read outlives the tap', async () => {
     const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
     const driver = createDriver();
     let reply!: (enabled: boolean) => void;
     const pending = new Promise<boolean>((resolve) => { reply = resolve; });
     await stopSilentInput(driver, () => pending);
+    expect(play).toHaveBeenCalledTimes(1);
     reply(true);
     await stopSilentInput(driver, async () => false);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps start and end cues muted from cached false even when get-settings fails or finishes late', async () => {
+    const play = vi.mocked(playMobileVoiceInputEndCue).mockClear();
+    await setMobileVoiceInteractionSound('quiet', false);
+    const driver = createDriver(() => 'quiet');
+    await stopSilentInput(driver, async () => {
+      throw Object.assign(new Error('offline'), { code: 'DEVICE_OFFLINE' });
+    });
+    const lastOptions = vi.mocked(createMobileVoiceControllerSession).mock.calls.at(-1)?.[0];
+    expect(lastOptions?.credential.settings?.playInteractionSound).toBe(false);
+    expect(play).not.toHaveBeenCalled();
+
+    let reply!: (enabled: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { reply = resolve; });
+    await stopSilentInput(driver, () => pending);
+    expect(play).not.toHaveBeenCalled();
+    reply(true);
+    await Promise.resolve();
     expect(play).not.toHaveBeenCalled();
   });
 
@@ -140,48 +173,63 @@ describe('mobile hybrid hold to talk', () => {
     expect(createMobileVoiceControllerSession).toHaveBeenCalledTimes(before);
   });
 
-  describe.each([false, true])('paused at limit: %s', (atLimit) => {
-    it('distinguishes a silent release from a failed recording with no text', async () => {
-      const silent = await recording('', '');
-      silent.stop.mockResolvedValueOnce('');
-      if (atLimit) await silent.driver.pauseForLimit?.();
-      expect(await silent.driver.finish('send')).toEqual({ kind: 'empty' });
+  it('distinguishes a silent release from a failed recording with no text', async () => {
+    const silent = await recording('', '');
+    silent.stop.mockResolvedValueOnce('');
+    expect(await silent.driver.finish('send')).toEqual({ kind: 'empty' });
 
-      const failed = await recording('', '');
-      failed.stop.mockRejectedValueOnce(new Error('failed'));
-      if (atLimit) await failed.driver.pauseForLimit?.();
-      expect(await failed.driver.finish('send')).toEqual({ kind: 'failed', reason: 'recognition' });
-    });
+    const failed = await recording('', '');
+    failed.stop.mockRejectedValueOnce(new Error('failed'));
+    expect(await failed.driver.finish('send')).toEqual({ kind: 'failed', reason: 'recognition' });
+  });
 
-    it('keeps recoverable text editable when stopping fails', async () => {
-      const { driver, stop } = await recording();
-      stop.mockRejectedValueOnce(new Error('capture failed'));
-      if (atLimit) await driver.pauseForLimit?.();
-      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'draft' });
-      expect(stop).toHaveBeenCalledTimes(1);
-    });
+  it('keeps recoverable text editable when stopping fails', async () => {
+    const { driver, stop } = await recording();
+    stop.mockRejectedValueOnce(new Error('capture failed'));
+    expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'draft' });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
 
-    it('never sends a live preview if the final transcript is empty', async () => {
-      const { driver, stop } = await recording('');
-      stop.mockResolvedValueOnce(' ');
-      if (atLimit) await driver.pauseForLimit?.();
-      expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
-    });
+  it('never sends a live preview if the final transcript is empty', async () => {
+    const { driver, stop } = await recording('');
+    stop.mockResolvedValueOnce(' ');
+    expect(await driver.finish('send')).toEqual({ kind: 'edit', text: 'preview' });
+  });
 
-    it('sends a successful final transcript even when release races the limit', async () => {
-      const { driver, stop } = await recording();
-      stop.mockResolvedValueOnce('final');
-      const pause = atLimit ? driver.pauseForLimit?.() : undefined;
-      expect(await driver.finish('send')).toEqual({ kind: 'send', text: 'final' });
-      await pause;
-      expect(stop).toHaveBeenCalledTimes(1);
-    });
+  it('sends a successful final transcript', async () => {
+    const { driver, stop } = await recording();
+    stop.mockResolvedValueOnce('final');
+    expect(await driver.finish('send')).toEqual({ kind: 'send', text: 'final' });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['send', 'edit'] as const)('cancels a pending %s stop on unmount', async kind => {
+    const { driver, stop, cancel } = await recording('', '');
+    stop.mockReturnValueOnce(new Promise<string>(() => undefined));
+    void driver.finish(kind);
+    expect(stop).toHaveBeenCalledOnce();
+    driver.cancel();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('interrupts a pending normal stop without waiting for the final', async () => {
+    const { driver, stop, cancel } = await recording();
+    let release!: (text: string) => void;
+    stop.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const sending = driver.finish('send');
+    const finish = driver.finish('interrupted');
+    const cancelled = cancel.mock.calls.length;
+    release('late');
+    await sending;
+    expect(cancelled).toBe(1);
+    expect(await finish).toEqual({ kind: 'interrupted', text: 'draft' });
   });
 
   it('preserves restoration on interruption', async () => {
     const interrupted = await recording();
     interrupted.stop.mockRejectedValueOnce(new Error('interrupted'));
     expect(await interrupted.driver.finish('interrupted')).toEqual({ kind: 'interrupted', text: 'draft' });
+    expect(interrupted.stop).toHaveBeenCalledWith(expect.objectContaining({ interrupted: true, cloudFlushBudgetMs: 250 }));
   });
 
   it('does not send a remaining preview when a second release has no session', async () => {

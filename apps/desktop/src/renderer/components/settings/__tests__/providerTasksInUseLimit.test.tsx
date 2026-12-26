@@ -13,7 +13,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { addSessionAttention, applyMainSessionAttentionCleared } from '@/lib/sessionAttentionStore';
 import { useProviderTasksInUse } from '../useProviderTasksInUse';
-import { ProviderTaskPill, ProviderTasksDialog } from '../ProviderTasksInUse';
+import { ProviderTaskListRow, ProviderTaskPill, ProviderTasksDialog } from '../ProviderTasksInUse';
 
 const providers = [{
   id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'],
@@ -244,5 +244,30 @@ it.each(['provider', 'route'] as const)('reads a cold switch intent when opening
     cleanup();
     makerChatStore.mirrorAgentSwitchIntent(session.id, null);
     sessionsStore.reset();
+  }
+});
+
+
+it('renders disabled warnings in the next-turn slot and keeps planned targets neutral', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const warning = (reason: 'source' | 'model', title: string, planned = false) => <ProviderTaskListRow
+    row={{ status: 'idle', activityAt: '2026-12-04T00:00:00Z', agentKind: 'cc',
+      nextTurn: { kind: 'disabledSource', disabledReason: reason, ...(planned ? { modelName: 'Demo target' } : {}) } }}
+    fallback={{ sessionId: title, title, model: 'Demo model' }} onClose={() => {}} planned={planned} />;
+  const { container, unmount } = render(<MemoryRouter><I18nextProvider i18n={i18n}>
+    {warning('source', 'Route task')}{warning('model', 'Model task')}{warning('source', 'Planned task', true)}
+  </I18nextProvider></MemoryRouter>);
+  try {
+    const slots = Array.from(container.querySelectorAll('[data-provider-task-next-turn="disabledSource"]'));
+    expect(slots.map(slot => slot.textContent)).toEqual([
+      'Source disabled · Switches automatically on next turn', 'Model disabled · Switches automatically on next turn',
+    ]);
+    expect(slots.every(slot => slot.classList.contains('text-[var(--warning-fg)]'))).toBe(true);
+    const planned = container.querySelector('[data-provider-task-planned-target]');
+    expect(planned?.textContent).toContain('Demo target');
+    expect(planned?.classList.contains('text-[var(--text-secondary)]')).toBe(true);
+  } finally {
+    unmount();
   }
 });

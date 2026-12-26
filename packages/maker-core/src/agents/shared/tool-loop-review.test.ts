@@ -94,6 +94,113 @@ describe('ToolLoopMonitor', () => {
     expect(t.stops).toHaveLength(0);
   });
 
+  it.each([
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'continue', 'reviewer', 'continue'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'stop', 'reviewer', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'no_candidate', 'no_candidate', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'request_failed', 'request_failed', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'unparseable', 'unparseable', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'pending', 'timeout', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'none', 'no_reviewer', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'spent', 'budget_exhausted', 'stop'],
+    ['mcp__other__call_tool', { id: 'x' }, '{"ok":false,"error":"permission denied"}', 'no_candidate', 'no_candidate', 'stop'],
+    ['mcp__other__call_tool', { id: 'x' }, '{"ok":false,"error":"permission denied"}', 'none', 'no_reviewer', 'stop'],
+  ] as const)('settles repeated identical errors for %s with %s', async (toolName, input, output, result, outcome, decision) => {
+    const info = vi.spyOn(logger, 'info');
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => {
+      if (result === 'pending') return new Promise(() => {});
+      if (result === 'request_failed') throw new Error('offline');
+      if (result === 'none' || result === 'spent') throw new Error('unexpected review');
+      return result;
+    });
+    try {
+      const t = setup(result === 'none' ? undefined : reviewer, { used: result === 'spent' ? 3 : 0 });
+      let last: ToolLoopGuardVerdict = { kind: 'ok' };
+      for (let i = 1; i <= 4; i++) {
+        t.monitor.onToolUse(String(i), toolName, input);
+        last = t.monitor.onToolResult(String(i), output, true);
+        if (i < 4) expect(last.kind).toBe('ok');
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      const event = result === 'none' || result === 'spent' ? 'tool loop review skipped' : 'tool loop review settled';
+      expect(info).toHaveBeenCalledWith(event, expect.objectContaining({
+        decision, outcome, reason: 'consecutive', count: 4, toolName,
+      }));
+      if (result === 'none' || result === 'spent') {
+        expect(last).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, toolName, final: false });
+        expect(t.stops).toHaveLength(0);
+      } else {
+        expect(last.kind).toBe('ok');
+        expect(t.stops.length).toBe(decision === 'stop' ? 1 : 0);
+      }
+      if (decision === 'continue') {
+        for (let i = 5; i <= 24; i++) {
+          t.monitor.onToolUse(String(i), toolName, input);
+          expect(t.monitor.onToolResult(String(i), output, true).kind).toBe('ok');
+        }
+        expect(reviewer).toHaveBeenCalledTimes(1);
+        t.monitor.onToolUse('25', toolName, input);
+        expect(t.monitor.onToolResult('25', output, true).kind).toBe('ok');
+        expect(reviewer).toHaveBeenCalledTimes(2);
+      } else if (result === 'no_candidate' || result === 'request_failed' || result === 'unparseable' || result === 'pending') {
+        t.monitor.onToolUse('5', toolName, input);
+        expect(t.monitor.onToolResult('5', output, true).kind).toBe('ok');
+        expect(reviewer).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('allows varying error outputs when no model is available', async () => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(reviewer);
+    for (let i = 0; i < 24; i++) {
+      t.monitor.onToolUse(String(i), 'mcp__other__call_tool', { id: 'x' });
+      expect(t.monitor.onToolResult(String(i), `error ${i}`, true).kind).toBe('ok');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('restarts an in-flight review when identical calls flip between ok and error streaks', async () => {
+    const { reviewer, pending } = deferredReviewer();
+    const t = setup(reviewer);
+    for (let i = 0; i < 4; i++) {
+      t.monitor.onToolUse(`ok-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t.monitor.onToolResult(`ok-${i}`, 'same output', false).kind).toBe('ok');
+    }
+    expect(reviewer).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) {
+      t.monitor.onToolUse(`err-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t.monitor.onToolResult(`err-${i}`, 'same output', true).kind).toBe('ok');
+      expect(pending[0]?.signal.aborted).toBe(false);
+    }
+    t.monitor.onToolUse('err-3', 'read', { path: 'flaky.ts' });
+    expect(t.monitor.onToolResult('err-3', 'same output', true).kind).toBe('ok');
+    expect(pending[0]?.signal.aborted).toBe(true);
+    expect(reviewer).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve('no_candidate' as ToolLoopReviewDecision);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.stops).toHaveLength(1);
+
+    const reverse = deferredReviewer();
+    const t2 = setup(reverse.reviewer);
+    for (let i = 0; i < 4; i++) {
+      t2.monitor.onToolUse(`err-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t2.monitor.onToolResult(`err-${i}`, 'same output', true).kind).toBe('ok');
+    }
+    expect(reverse.reviewer).toHaveBeenCalledTimes(1);
+    t2.monitor.onToolUse('ok-0', 'read', { path: 'flaky.ts' });
+    expect(t2.monitor.onToolResult('ok-0', 'same output', false).kind).toBe('ok');
+    expect(reverse.pending[0]?.signal.aborted).toBe(true);
+    expect(reverse.reviewer).toHaveBeenCalledTimes(2);
+    reverse.pending[1]?.resolve('no_candidate' as ToolLoopReviewDecision);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t2.stops).toHaveLength(0);
+  });
+
   it('allows suspicion without a reviewer but retains the final limit', () => {
     const t = setup();
     const verdicts = t.repeatTimes(30);

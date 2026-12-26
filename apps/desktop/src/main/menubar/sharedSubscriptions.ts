@@ -2,7 +2,7 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
-import { isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
+import { isClaudeQuotaShare, isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
@@ -48,18 +48,33 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     !best || candidate.remaining > best.remaining ? candidate : best, null);
   if (!best) return null;
   const { account } = best;
+  const nativePool = candidates.length > 1 && (isOpenAiQuotaShare(share.providerId) || isClaudeQuotaShare(share.providerId));
+  const nativeAccounts = nativePool ? candidates.map(({ account: entry }, index) => ({
+    id: `shared-${index}`, paused: false, status: 'ready' as const,
+    windows: sharedAccountWindows(entry, nowMs, false),
+    updatedAtMs: entry.updatedAt,
+    ...(entry.routing ? { coolingScopes: Object.fromEntries(Object.entries(entry.routing.coolingScopes).filter(([, until]) => until > nowMs)) } : {}),
+  })) : undefined;
   const source: MenubarSubscriptionInput = {
     kind: 'subscription', id: `share:${share.shareId}`, providerId: share.providerId,
     family: 'shared', brand: share.providerLabel, logoSvg: providerLogo(share.providerId, share.providerLabel),
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
+    ...(account.capacityTier ? { capacityPlan: account.capacityTier } : {}),
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
-    ...(isOpenAiQuotaShare(share.providerId) && candidates.length > 1 ? {
-      sharedAccountWindows: candidates.map(entry => sharedAccountWindows(entry.account, nowMs, false)),
+    ...(nativeAccounts ? {
+      sharedAccounts: nativeAccounts.map(({ windows }, index) => {
+        const { capacityTier } = candidates[index]!.account;
+        return { windows, ...(capacityTier ? { capacityPlan: capacityTier } : {}) };
+      }),
     } : {}),
     shared: { label: share.owner?.displayName?.trim() || share.providerLabel, note: '',
       ownerName: share.owner?.displayName?.trim() || undefined,
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
+  };
+  if (nativeAccounts) return {
+    source,
+    routingPool: { deviceId: source.id, providerId: share.providerId, accounts: nativeAccounts },
   };
   if (!isAntigravity || view.quota.accounts.length < 2) return { source };
   const readyAccounts = view.quota.accounts.filter(entry => entry.state === 'ready' && !entry.balance);
@@ -282,7 +297,7 @@ export class SharedQuotaReader {
     const routingPools = projections.flatMap(projection => projection.routingPool ? [projection.routingPool] : []);
     this.deps.publish(sources, routingPools);
     const windows = [
-      ...sources.flatMap(source => source.sharedAccountWindows?.flat() ?? source.windows),
+      ...sources.flatMap(source => source.sharedAccounts?.flatMap(account => account.windows) ?? source.windows),
       ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows)),
     ];
     const resets = [

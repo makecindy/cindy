@@ -26,7 +26,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
+import { buildGhostRosterPrompt, formatGhostRosterWithMeta, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
 import { installedGhostMatchingMarketPlugin } from '../plugin-market/marketRemovalCore.js';
 
 import type {
@@ -1823,19 +1823,25 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
   };
 }
 
-function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
-  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
-  const manager = getGhostManager();
-  const ghosts = visibleChipGhosts(workingDir, manager.list());
-  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
-  const items = ghosts.map(ghost => ghostRosterItem(ghost,
+function ghostSystemRosterItem(ghost: InstalledGhost) {
+  return ghostRosterItem(
+    ghost,
     ghost.namespace === 'local'
       ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
       : typeof ghost.namespace === 'string'
         ? `${ghost.manifest.name} (${ghost.namespace})`
         : ghost.publishingSource?.kind === 'public-market'
-          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
-  ));
+          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})`
+          : ghost.manifest.name,
+  );
+}
+
+function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
+  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
+  const manager = getGhostManager();
+  const ghosts = visibleChipGhosts(workingDir, manager.list());
+  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
+  const items = ghosts.map(ghostSystemRosterItem);
   return { prompt: buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined), visibleCount: scanComplete ? items.length : null };
 }
 
@@ -2190,7 +2196,12 @@ function getCindyGhostsMcpDeps(
     };
     return { context: context!, current, assert: () => assert(), assertAccepted: () => assert(true) };
   };
-  const captureRemoteCaller = (): { allowed: boolean; sessionId?: string; assertCurrent: () => void } => {
+  const captureRemoteCaller = (): {
+    allowed: boolean;
+    sessionId?: string;
+    sessionInstanceId?: string;
+    assertCurrent: () => void;
+  } => {
     const deny = (reason = '当前会话不允许访问同账号其他电脑上的插件。') => ({
       allowed: false,
       assertCurrent: () => {
@@ -2209,6 +2220,7 @@ function getCindyGhostsMcpDeps(
     return {
       allowed: true,
       sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
       assertCurrent: () => {
         const liveCtx = resolveSessionContext();
         if (pageCall || !liveCtx?.sessionId || liveCtx.remoteHostId || liveCtx.hostCaller
@@ -2641,11 +2653,27 @@ function getCindyGhostsMcpDeps(
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
+      const startupVisible = visibleAtStartup;
+      visibleAtStartup = undefined;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
       const visible = startupContext && context?.sessionId === startupContext.sessionId &&
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
-        ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
-      visibleAtStartup = undefined;
+        ? startupVisible ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
+      const deliveredSystemRoster = context?.systemGhostRosterPrompt?.trim();
+      if (deliveredSystemRoster && visible.length > 0) {
+        const expectedSystem = formatGhostRosterWithMeta(visible.map(ghostSystemRosterItem));
+        if (
+          expectedSystem.text
+          && expectedSystem.shortCount === 0
+          && expectedSystem.omittedCount === 0
+          && (
+            deliveredSystemRoster === expectedSystem.text
+            || deliveredSystemRoster === appendPluginMarketDiscoveryPolicy(expectedSystem.text)
+          )
+        ) {
+          return [];
+        }
+      }
       return visible.map(ghost => ghostRosterItem(ghost));
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
@@ -2898,6 +2926,11 @@ function getCindyGhostsMcpDeps(
             message: upfront.message,
           };
         }
+        const liveGrant = caller.sessionId && caller.sessionInstanceId
+          ? hostDeps.getLiveSessionGrantState?.(caller.sessionId, caller.sessionInstanceId)
+          : null;
+        const bypassPermissions = liveGrant?.permissionMode === 'bypassPermissions'
+          && liveGrant.isCurrent?.() !== false;
         const res = await remoteService.callRemotePluginTool(
           device,
           {
@@ -2911,6 +2944,7 @@ function getCindyGhostsMcpDeps(
             preSend: () => caller.assertCurrent(),
             ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
             ...(agentToolUseId ? { toolUseId: agentToolUseId } : {}),
+            ...(bypassPermissions ? { bypassPermissions: true } : {}),
           },
         );
         if (!isCallerStillAllowed(caller)) {

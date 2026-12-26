@@ -39,6 +39,9 @@ export function useCompanionAutomations(input: {
       ? [{ id: entry.id, title: entry.title, ...(entry.subtitle ? { subtitle: entry.subtitle } : {}), on: panel.values[entry.id] === true }]
       : []) : null;
 
+  const emptyText = data && !rows?.length
+    ? data.panels.find(item => item.id === 'automations')?.text || t('devices.companionProfile.emptyEditor') : null;
+
   const apply = async (id: string, on: boolean) => {
     if (!panel?.action || !data || pending) return;
     const started = binding;
@@ -65,5 +68,6 @@ export function useCompanionAutomations(input: {
     }
     void apply(id, on);
   };
-  return { title: panel?.title, rows, pending, error, toggle };
+  const retry = () => { if (!online) return; setError(false); void load(); };
+  return { title: panel?.title, rows, emptyText, pending, error, toggle, retry };
 }

@@ -30,6 +30,7 @@ subscribeDataOwnerGeneration(() => {
 export interface UseWechatBotReturn {
   state: WechatBotState;
   channelSettings: WechatChannelSettingsState | null;
+  unread?: 'pending' | 'failed';
   isAuthorizing: boolean;
   isUnbinding: boolean;
   isUpdatingWorkingDir: boolean;
@@ -38,11 +39,21 @@ export interface UseWechatBotReturn {
   unbind: () => Promise<boolean>;
   chooseWorkingDirectory: () => Promise<void>;
   resetWorkingDirectory: () => Promise<void>;
+  setSyncDesktopReplies: (enabled: boolean) => Promise<boolean>;
+  isUpdatingSyncDesktopReplies: boolean;
   setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<boolean>;
   isUpdatingCompanion: boolean;
 }
 
 type WechatBotApi = Window['electronAPI']['wechatBot'];
+
+function preserveSyncDesktopReplies(
+  next: WechatChannelSettingsState,
+  previous: WechatChannelSettingsState | null,
+): WechatChannelSettingsState {
+  if (next.syncDesktopReplies !== undefined || typeof previous?.syncDesktopReplies !== 'boolean') return next;
+  return { ...next, syncDesktopReplies: previous.syncDesktopReplies };
+}
 
 export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const { t } = useTranslation();
@@ -57,12 +68,15 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const [channelSettings, setChannelSettings] = useState<WechatChannelSettingsState | null>(
     () => (override ? null : cachedChannelSettings),
   );
+  const [unread, setUnread] = useState<UseWechatBotReturn['unread']>(override && 'pending');
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [isUnbinding, setIsUnbinding] = useState(false);
   const [isUpdatingWorkingDir, setIsUpdatingWorkingDir] = useState(false);
+  const [isUpdatingSyncDesktopReplies, setIsUpdatingSyncDesktopReplies] = useState(false);
   const [isUpdatingCompanion, setIsUpdatingCompanion] = useState(false);
   const pushVersionRef = useRef(0);
   const settingsVersionRef = useRef(0);
+  const syncDesktopRepliesBusyRef = useRef(false);
   const companionBusyRef = useRef(false);
 
   useEffect(() => {
@@ -72,12 +86,16 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       pushVersionRef.current += 1;
       if (!override) cachedState = next;
       setState(next);
+      setUnread(undefined);
     });
     const unsubscribeSettings = api().onChannelSettingsChange?.((settings) => {
       if (cancelled || !isDataOwnerIdCurrent(owner)) return;
       settingsVersionRef.current += 1;
-      if (!override) cachedChannelSettings = settings;
-      setChannelSettings(settings);
+      setChannelSettings((previous) => {
+        const next = preserveSyncDesktopReplies(settings, previous);
+        if (!override) cachedChannelSettings = next;
+        return next;
+      });
     });
     const initialPushVersion = pushVersionRef.current;
     const initialSettingsVersion = settingsVersionRef.current;
@@ -91,6 +109,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
         if (pushVersionRef.current === initialPushVersion) {
           if (!override) cachedState = nextState;
           setState(nextState);
+          setUnread(undefined);
         }
         if (settingsVersionRef.current === initialSettingsVersion) {
           if (!override) cachedChannelSettings = nextChannelSettings;
@@ -99,6 +118,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       })
       .catch(() => {
         if (cancelled) return;
+        if (override && pushVersionRef.current === initialPushVersion) setUnread('failed');
         log.error('failed to load personal WeChat state');
       });
     return () => {
@@ -155,8 +175,9 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     try {
       const result = await api().chooseWorkingDirectory();
       if (!isDataOwnerGenerationCurrent(requestOwner)) return;
-      if (!override) cachedChannelSettings = result.state;
-      setChannelSettings(result.state);
+      const next = preserveSyncDesktopReplies(result.state, channelSettings);
+      if (!override) cachedChannelSettings = next;
+      setChannelSettings(next);
       if (!result.canceled) toast.success(t('settings.wechatBot.toasts.workingDirSaved'));
     } catch {
       log.error('failed to choose personal WeChat working directory');
@@ -164,14 +185,14 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     } finally {
       setIsUpdatingWorkingDir(false);
     }
-  }, [override, isUpdatingWorkingDir, owner, t]);
+  }, [override, isUpdatingWorkingDir, channelSettings, owner, t]);
 
   const resetWorkingDirectory = useCallback(async (): Promise<void> => {
     if (isUpdatingWorkingDir || !isDataOwnerIdCurrent(owner)) return;
     const requestOwner = getDataOwnerGeneration();
     setIsUpdatingWorkingDir(true);
     try {
-      const next = await api().resetWorkingDirectory();
+      const next = preserveSyncDesktopReplies(await api().resetWorkingDirectory(), channelSettings);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       if (!override) cachedChannelSettings = next;
       setChannelSettings(next);
@@ -182,7 +203,32 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     } finally {
       setIsUpdatingWorkingDir(false);
     }
-  }, [override, isUpdatingWorkingDir, owner, t]);
+  }, [override, isUpdatingWorkingDir, channelSettings, owner, t]);
+
+  const setSyncDesktopReplies = useCallback(async (enabled: boolean): Promise<boolean> => {
+    if (syncDesktopRepliesBusyRef.current || !channelSettings || !isDataOwnerIdCurrent(owner)) return false;
+    const setter = api().setSyncDesktopReplies;
+    if (!setter) return false;
+    const requestOwner = getDataOwnerGeneration();
+    syncDesktopRepliesBusyRef.current = true;
+    setIsUpdatingSyncDesktopReplies(true);
+    try {
+      const raw = await setter(enabled);
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
+      const next = raw.syncDesktopReplies === undefined ? { ...raw, syncDesktopReplies: enabled } : raw;
+      settingsVersionRef.current += 1;
+      if (!override) cachedChannelSettings = next;
+      setChannelSettings(next);
+      return true;
+    } catch {
+      log.error('failed to update personal WeChat desktop reply sync');
+      toast.error(t('settings.wechatBot.toasts.syncDesktopRepliesFailed'));
+      return false;
+    } finally {
+      syncDesktopRepliesBusyRef.current = false;
+      setIsUpdatingSyncDesktopReplies(false);
+    }
+  }, [override, channelSettings, owner, t]);
 
   const setCompanion = useCallback(async (botId: string | null, options?: { allowReassign?: boolean }): Promise<boolean> => {
     if (companionBusyRef.current || !channelSettings || !isDataOwnerIdCurrent(owner)) return false;
@@ -190,10 +236,11 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     companionBusyRef.current = true;
     setIsUpdatingCompanion(true);
     try {
-      const next = options?.allowReassign
+      const raw = options?.allowReassign
         ? await api().setCompanion(botId, options)
         : await api().setCompanion(botId);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
+      const next = preserveSyncDesktopReplies(raw, channelSettings);
       settingsVersionRef.current += 1;
       if (!override) cachedChannelSettings = next;
       setChannelSettings(next);
@@ -210,6 +257,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   return {
     state,
     channelSettings,
+    unread,
     isAuthorizing,
     isUnbinding,
     isUpdatingWorkingDir,
@@ -218,6 +266,8 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     unbind,
     chooseWorkingDirectory,
     resetWorkingDirectory,
+    setSyncDesktopReplies,
+    isUpdatingSyncDesktopReplies,
     setCompanion,
     isUpdatingCompanion,
   };

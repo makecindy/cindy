@@ -1,5 +1,5 @@
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -692,7 +692,7 @@ export function AgentActionRow({
   const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
   const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
   const processMedia = useMemo(() => {
-    const media = readToolProcessMedia(toolResult);
+    const media = toolStepPreviewMedia(message.toolName, toolResult);
     if (!generatedImagesShownOutside) return media;
     const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
     return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;
@@ -844,7 +844,9 @@ export function AgentActionRow({
   const [expanded, setExpanded] = useState(false);
   const previewPath = readPreviewPath(descriptor, message);
   const hasResultToggle = message.acp?.kind === 'read' && !!previewPath && !!userFacingToolResult && !onActivateOverride;
-  const isInlineExpand = expanded || (!previewPath && !isFilePathTool && !isFileChange);
+  const showFileFailure = timelineState === 'error' && !message.acp &&
+    (toolName === 'Edit' || toolName === 'Write') && !!userFacingToolResult?.trim();
+  const isInlineExpand = expanded || showFileFailure || (!previewPath && !isFilePathTool && !isFileChange);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -889,7 +891,7 @@ export function AgentActionRow({
         }
       }
     }
-    if (showResult) {
+    if (showResult || showFileFailure) {
       setExpanded(true);
       return;
     }
@@ -950,12 +952,12 @@ export function AgentActionRow({
 
   const inlineInputText = useMemo(
     () =>
-      isInlineExpand
+      isInlineExpand && !showFileFailure
         ? descriptor.kind === 'collab'
           ? formatCollabInlineInput(descriptor, inp, t)
           : formatInlineInput(toolName, inp)
         : '',
-    [isInlineExpand, descriptor, toolName, inp, t],
+    [isInlineExpand, showFileFailure, descriptor, toolName, inp, t],
   );
 
   const chipAbsolutePath = resolveToolFilePath(chipFilePath, fileCtx.workingDir);

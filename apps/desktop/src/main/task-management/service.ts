@@ -261,6 +261,7 @@ export function refreshTaskArchiveReadiness(): void {
 }
 export function requestTaskArchiveCheck(force = true): void {
   refreshTaskArchiveReadiness();
+  if (!force && !taskArchiveEngine.isCheckDue()) return;
   scheduler.request(force);
 }
 

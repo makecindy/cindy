@@ -48,4 +48,18 @@ describe('resolveSelectedTaskItem', () => {
       taskUpdates: new Map([['agent_1', { provider: 'claude-code', taskId: 'agent_1', status: 'completed', taskType: 'local_agent' }]]),
     })).toBeNull();
   });
+
+  it('follows an opened launch to its task row only when exactly one background command owns the call', () => {
+    const update = executorUpdate('running');
+    const owner: SessionTaskItem = {
+      key: 'bash_1', taskId: 'bash_1', kind: 'bash', title: '运行单测', status: 'running',
+      provider: 'claude-code', toolUseId: 'tu_1', update, orderIndex: 0,
+    };
+    const base = { selectedKey: 'tu_1', completed: [], synthetic: null, taskUpdates: new Map([['bash_1', update]]) };
+    expect(resolveSelectedTaskItem({ ...base, running: [owner] })).toBe(owner);
+    expect(resolveSelectedTaskItem({ ...base, running: [owner, { ...owner, key: 'bash_2', taskId: 'bash_2' }] })).toBeNull();
+    expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, toolUseId: 'tu_2' }] })).toBeNull();
+    expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, toolUseId: undefined }] })).toBeNull();
+    expect(resolveSelectedTaskItem({ ...base, running: [{ ...owner, kind: 'agent' }] })).toBeNull();
+  });
 });

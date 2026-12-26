@@ -1493,6 +1493,7 @@ export function readLocalBuiltinFallbackRoute(draft: NewMakerDraft): ModelRoute 
 }
 
 export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | null {
+  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.pluginEngine) {
     return {
       harness: 'acp',
@@ -1501,9 +1502,9 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       effort: draft.pluginEngine.effort ?? '',
       fastMode: false,
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
+      ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
   }
-  const localModelGroup = draft.modelGroup?.type === 'route' && !draft.modelGroup.deviceId ? draft.modelGroup.id : undefined;
   if (draft.remoteModelChoice) {
     const choice = draft.remoteModelChoice;
     return {
@@ -1636,9 +1637,9 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
       localBuiltinVendor: preservedLocalVendor,
       pluginEngine,
-      pluginEngineSourcePinned: true,
+      pluginEngineSourcePinned: !nextModelGroup,
       pluginModel: null,
-      modelGroup: null,
+      modelGroup: nextModelGroup,
       remoteModelChoice: undefined,
       agentDeviceId: null,
       agentDeviceName: null,
@@ -1895,6 +1896,17 @@ export function applyRemoteDraftPluginEnginePreference(
   return true;
 }
 
+function localTaskTargetPatch(draft: NewMakerDraft): Partial<NewMakerDraft> {
+  if (!draft.deviceLinkDeviceId && !draft.remoteHostId) return {};
+  return {
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    remoteHostId: null,
+    workingDir: null,
+    explicitNoProject: false,
+  };
+}
+
 export function applyPluginEngineDraftRoute(route: {
   providerId: string;
   modelId: string;
@@ -1906,7 +1918,6 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
-  const leavesRemoteTask = !!current.deviceLinkDeviceId || !!current.remoteHostId;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1919,18 +1930,30 @@ export function applyPluginEngineDraftRoute(route: {
     modelGroup: null,
     pluginEngineSourcePinned: true,
     ...(current.agentDeviceId ? { agentDeviceId: null, agentDeviceName: null } : {}),
-    ...(leavesRemoteTask
-      ? {
-          deviceLinkDeviceId: null,
-          deviceLinkDeviceName: null,
-          remoteHostId: null,
-          workingDir: null,
-          explicitNoProject: false,
-        }
-      : {}),
+    ...localTaskTargetPatch(current),
   });
   pendingLocalPluginEngineNavigation = true;
   return true;
+}
+
+export function applyLocalBuiltinDraftRoute(
+  vendor: MakerVendor,
+  prefs: Pick<VendorPrefs, 'model' | 'providerId'> & { effort?: Effort },
+): void {
+  rebaseStoredDefaultTuplePreference();
+  resetRemoteDraftEngineFollow();
+  patchDraft({
+    pluginEngine: null,
+    pluginModel: null,
+    modelGroup: null,
+    remoteModelChoice: undefined,
+    agentDeviceId: null,
+    agentDeviceName: null,
+    ...localTaskTargetPatch(currentDraft),
+    sourcePinned: true,
+  });
+  patchVendorPrefs(vendor, prefs, { selectVendor: true });
+  pendingLocalPluginEngineNavigation = true;
 }
 
 export function fallbackUnavailableVendor(

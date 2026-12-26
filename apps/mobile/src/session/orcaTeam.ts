@@ -218,8 +218,20 @@ const ORCA_ERROR_CODES = [
   'ORCA_ACTION_UNCONFIRMED',
 ] as const;
 
+const DETERMINISTIC_SETTINGS_DENIAL_MARKERS = [
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+] as const;
+
 export function isOrcaUnsupportedError(error: unknown): boolean {
   return formatRemoteError(error).includes('CHANNEL_NOT_ALLOWED');
+}
+
+export function isOrcaSettingsDeterministicallyDenied(error: unknown): boolean {
+  const text = formatRemoteError(error);
+  return DETERMINISTIC_SETTINGS_DENIAL_MARKERS.some((marker) => text.includes(marker));
 }
 
 export function isOrcaDuplicateLabelError(error: unknown): boolean {

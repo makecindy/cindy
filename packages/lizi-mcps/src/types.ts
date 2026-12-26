@@ -656,6 +656,7 @@ export interface ComputerMcpCallContext {
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   assertCurrent?: () => void;
   observationPurpose?: 'recovery';
+  onManagedScreenshot?: (png: string) => void;
   signal?: AbortSignal;
   agentKind?: string;
 }
@@ -815,6 +816,7 @@ export interface LiziMcpSessionContext {
   sessionInstanceId?: string;
   mcpCallerKind?: LiziMcpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
 }
 
 export interface CodexHttpMcpConfig {

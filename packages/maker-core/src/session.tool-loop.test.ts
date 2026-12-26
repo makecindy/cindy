@@ -80,7 +80,7 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
 
   it.each([
     { server: 'cindy_scheduler', rejected: true, stop: true },
-    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler_test', rejected: true, stop: true },
     { server: 'cindy_scheduler', rejected: false, stop: false },
   ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
@@ -420,6 +420,73 @@ it('does not count a Codex call repeated in a script burst, but still stops a mo
   }
   expect(t.errors()).toHaveLength(1);
   expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+});
+
+it('stops identical failing Codex calls on the fourth repeat while a script burst runs between them', async () => {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+  const t = setup('codex', false, reviewer);
+  const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+  let n = 0;
+  const call = async (server: string, tool: string, args: unknown, text: string, failed = false) => {
+    const item = {
+      type: 'mcpToolCall', id: `exec-${n++}`, server, tool, arguments: args,
+      status: failed ? 'failed' : 'completed',
+      result: { content: [{ type: 'text', text }] }, error: null,
+    };
+    translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item: { ...item, status: 'inProgress' } }, t.queue, context);
+    translateItemNotification('completed', { threadId: 'thread', turnId: 'turn', item }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await t.session.send('fix the upload');
+  await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+  let failures = 0;
+  for (let step = 1; failures < 4; step++) {
+    await vi.advanceTimersByTimeAsync(800);
+    if (step % 3 === 0) {
+      await call('other', 'call_tool', { name: 'upload', args: { id: 'x' } },
+        '{"ok":false,"error":"permission denied"}', true);
+      failures += 1;
+    } else {
+      await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+    }
+  }
+  expect(reviewer).toHaveBeenCalledOnce();
+  expect(t.errors()).toHaveLength(1);
+  expect(t.handle.abort).toHaveBeenCalledOnce();
+});
+
+it('stops identical failing scheduler calls on the fourth repeat while a script burst runs between them', async () => {
+  const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+  const t = setup('codex', false, reviewer);
+  const context = { rt: newCodexRuntimeState(), log: { info() {}, warn() {}, error() {}, debug() {} } };
+  const receipt = JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{ path: ['id'] }] } });
+  let n = 0;
+  const call = async (server: string, tool: string, args: unknown, text: string, failed = false) => {
+    const item = {
+      type: 'mcpToolCall', id: `exec-${n++}`, server, tool, arguments: args,
+      status: failed ? 'failed' : 'completed',
+      result: { content: [{ type: 'text', text }] }, error: null,
+    };
+    translateItemNotification('started', { threadId: 'thread', turnId: 'turn', item: { ...item, status: 'inProgress' } }, t.queue, context);
+    translateItemNotification('completed', { threadId: 'thread', turnId: 'turn', item }, t.queue, context);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await t.session.send('check the scheduled task');
+  await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+  let failures = 0;
+  for (let step = 1; failures < 4; step++) {
+    await vi.advanceTimersByTimeAsync(800);
+    if (step % 3 === 0) {
+      await call('cindy_scheduler', 'call_tool', { name: 'schedule_get' }, receipt, true);
+      failures += 1;
+    } else {
+      await call('cindy_browser', 'call_tool', { name: 'browser', args: { action: 'snapshot' } }, 'saving');
+    }
+  }
+  expect(reviewer).toHaveBeenCalledOnce();
+  expect(t.errors()).toHaveLength(1);
+  expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+  expect(t.handle.abort).toHaveBeenCalledOnce();
 });
 
 it('keeps omitted Codex results out of equal-output loop detection', async () => {

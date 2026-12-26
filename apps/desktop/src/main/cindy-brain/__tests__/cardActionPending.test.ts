@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { GhostCardActionDispatcher } from '../cardActionDispatch';
+import { GhostCardActionDispatcher, type CardActionDispatchDeps } from '../cardActionDispatch';
 import { CardActionPendingTracker, type CardActionPendingChange } from '../cardActionPending';
 import { GhostCardService } from '../cardService';
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
-import type { InstalledGhost } from '../../../shared/ghost';
+import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime';
+import { ghostRequiresCindyAccount, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 const PUBLISH = '<button data-ghost-action="pr:publish" data-ghost-pending-label="Publishing…">Create PR</button>';
+const PLAY = '<button data-ghost-action="open_phone" data-ghost-pending-label="Opening…" data-ghost-restore-workspace>Play</button>' +
+  '<button data-ghost-action="stop">Stop</button>';
 const PUBLISHING = '<div>Publishing the PR…</div>';
 
 function ghost(id: string): InstalledGhost {
@@ -18,7 +22,7 @@ function ghost(id: string): InstalledGhost {
   } as InstalledGhost;
 }
 
-function setup(initialHtml = PUBLISH) {
+function setup(initialHtml = PUBLISH, overrides: Partial<CardActionDispatchDeps> = {}) {
   const stored = new Map<string, string>([['call', sanitizeGhostCardHtml(initialHtml).ok ? (sanitizeGhostCardHtml(initialHtml) as { html: string }).html : '']]);
   const changes: CardActionPendingChange[] = [];
   let ids = 0;
@@ -48,6 +52,7 @@ function setup(initialHtml = PUBLISH) {
     wake: async () => {},
     sendToGhost,
     pending: tracker,
+    ...overrides,
   });
   const update = async (callId: string, html: string) => {
     expect(cards.handleCardUpdate('github', { type: 'card-update', callId, html, v: 2 }).accepted).toBe(true);
@@ -219,5 +224,281 @@ describe('card click lifecycle', () => {
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: false, reason: 'deliver-failed' });
     expect(tracker.view('call')).toBeNull();
     expect(changes.at(-1)).toEqual({ callId: 'call', sessionId: 's', pending: null });
+  });
+
+  it('cancels every pending click of one stopped plugin and leaves other plugins and timers alone', () => {
+    const { tracker, changes } = setup();
+    tracker.begin({ callId: 'first', spawnCallId: 'first', ghostId: 'github', sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'second', spawnCallId: 'second', ghostId: 'github', sessionId: 's2', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other', spawnCallId: 'other', ghostId: 'linear', sessionId: 's3', actionId: 'issue:create', label: 'Creating…' });
+    changes.length = 0;
+    expect(tracker.isLocked('first')).toBe(true);
+    expect(tracker.isLocked('second')).toBe(true);
+    expect(vi.getTimerCount()).toBe(3);
+
+    tracker.cancelGhost('github');
+
+    expect(tracker.view('first')).toBeNull();
+    expect(tracker.view('second')).toBeNull();
+    expect(tracker.isLocked('first')).toBe(false);
+    expect(tracker.isLocked('second')).toBe(false);
+    expect(tracker.view('other')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other')).toBe(true);
+    expect(changes).toEqual([
+      { callId: 'first', sessionId: 's1', pending: null },
+      { callId: 'second', sessionId: 's2', pending: null },
+    ]);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(4_000);
+    expect(changes.map(change => change.callId)).toEqual(['first', 'second', 'other']);
+    expect(changes.at(-1)).toMatchObject({ callId: 'other', pending: { phase: 'slow' } });
+  });
+
+  it('cancels a stopped plugin only while the pending tracker belongs to the current owner', () => {
+    const load = createGhostProductionCallbacks<{
+      cancelCardActionPendingForGhost: (ghostId: string) => void;
+    }>({ functions: ['cancelCardActionPendingForGhost'] });
+    const changes: CardActionPendingChange[] = [];
+    let ids = 0;
+    const tracker = new CardActionPendingTracker({
+      now: () => Date.now(),
+      newClickId: () => `click${String(++ids).padStart(6, '0')}`,
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      onChange: change => changes.push(change),
+    });
+    tracker.begin({ callId: 'call', spawnCallId: 'call', ghostId: 'github', sessionId: 's', actionId: 'pr:publish', label: 'Publishing…' });
+    changes.length = 0;
+    const first = { dataOwnerId: 'first', generation: 1 };
+    let current = first;
+    const api = load({
+      cardActionPendingSingleton: { owner: first, tracker },
+      isSameGhostMutationOwner: (expected: typeof first) => expected === current,
+    });
+
+    current = { dataOwnerId: 'second', generation: 2 };
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toMatchObject({ phase: 'pending' });
+    expect(changes).toEqual([]);
+
+    current = first;
+    api.cancelCardActionPendingForGhost('github');
+    expect(tracker.view('call')).toBeNull();
+    expect(changes).toEqual([{ callId: 'call', sessionId: 's', pending: null }]);
+  });
+
+  it.each(['suspend', 'stop', 'crash'] as const)('cancels a running plugin’s pending click when its runtime %s stops without retirement', async cause => {
+    const load = createGhostProductionCallbacks<{
+      getGhostRuntime(): GhostRuntime;
+      suspendCindyAccountGhosts(): void;
+      getCardActionPendingTracker(): CardActionPendingTracker;
+    }>({
+      functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices', 'cancelCardActionPendingForGhost',
+        'suspendCindyAccountGhosts', 'getCardActionPendingTracker', 'clearCardActionPending'],
+      initialize: 'let runtimeSingleton = null, managerSingleton = deps.manager, cardActionPendingSingleton = null;',
+    });
+    const account = ghost('github');
+    account.manifest.network = {
+      hosts: ['api.example.test'],
+      secrets: [{ key: 'token', label: 'Token', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}' } }],
+    };
+    const other = ghost('linear');
+    const handles = new Map<string, SandboxHandle>();
+    const noop = () => {};
+    const pendingPush = vi.fn();
+    const remoteChange = vi.fn();
+    const nodeStop = vi.fn();
+    const owner = { mode: 'cloud' as const, dataOwnerId: 'owner', generation: 1 };
+    const api = load({
+      GhostRuntime,
+      ghostRequiresCindyAccount,
+      manager: { list: () => [account, other] },
+      electronSandboxAdapter: {
+        create(installed: InstalledGhost) {
+          let onGone: ((details: { reason: string }) => void) | null = null;
+          const handle: SandboxHandle = {
+            load: async () => {},
+            destroy: noop,
+            crashForTest: () => onGone?.({ reason: 'crashed' }),
+            onGone: callback => { onGone = callback; },
+          };
+          handles.set(installed.manifest.id, handle);
+          return handle;
+        },
+      },
+      pluginRetirement: { admit: () => null, retire: async () => {} },
+      log: { info: noop, warn: noop },
+      hostToolPollGuardSingleton: null,
+      pluginDeviceSync: { invalidate: noop },
+      pluginLiveScreenViews: { invalidate: noop },
+      releasePluginUiRegions: noop,
+      releasePluginAppearance: noop,
+      getGhostPipeDispatcher: () => ({ onRuntimeState: noop }),
+      getGhostGrantConfirmBridge: () => null,
+      getGhostConfirmDialogBridge: () => null,
+      getGhostFormDialogBridge: () => null,
+      networkSlotSingleton: null,
+      fsSlotSingleton: null,
+      liveScreenHostSingleton: null,
+      getDesktopHostTerminalService: () => ({ disposePlugin: noop }),
+      disposePluginHostTools: noop,
+      modelPickerSingleton: null,
+      pluginInvocations: { invalidate: noop },
+      broadcastGhostRuntimeStates: noop,
+      getGhostNodeRuntimeBroker: () => ({ stop: nodeStop }),
+      getActiveAppSession: () => owner,
+      isSameAppSession: (left: typeof owner, right: typeof owner) => left === right,
+      isSameGhostMutationOwner: (expected: typeof owner) => expected === owner,
+      getGhostOwnerPushStamp: () => ({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation }),
+      GHOST_CARD_PENDING_CHANNEL: 'ghosts:card-pending',
+      CardActionPendingTracker,
+      randomUUID: () => 'click-id-000000000001',
+      broadcastGhostWindowPush: pendingPush,
+      notifyGhostCardRemoteChanged: remoteChange,
+      cardReplies: { clear: noop, forget: noop },
+    });
+    const runtime = api.getGhostRuntime();
+    expect(await runtime.spawn(account)).toEqual({ ok: true, state: 'running' });
+    expect(await runtime.spawn(other)).toEqual({ ok: true, state: 'running' });
+    const tracker = api.getCardActionPendingTracker();
+    const accountKey = installedGhostStoragePart(account);
+    const otherKey = installedGhostStoragePart(other);
+    tracker.begin({ callId: 'account-call', spawnCallId: 'account-call', ghostId: accountKey, sessionId: 's1', actionId: 'pr:publish', label: 'Publishing…' });
+    tracker.begin({ callId: 'other-call', spawnCallId: 'other-call', ghostId: otherKey, sessionId: 's2', actionId: 'issue:create', label: 'Creating…' });
+    expect(tracker.isLocked('account-call')).toBe(true);
+    pendingPush.mockClear();
+    remoteChange.mockClear();
+
+    if (cause === 'suspend') api.suspendCindyAccountGhosts();
+    else if (cause === 'stop') runtime.stop(accountKey);
+    else handles.get('github')?.crashForTest();
+    await Promise.resolve();
+
+    expect(tracker.view('account-call')).toBeNull();
+    expect(tracker.isLocked('account-call')).toBe(false);
+    expect(tracker.view('other-call')).toMatchObject({ actionId: 'issue:create', phase: 'pending' });
+    expect(tracker.isLocked('other-call')).toBe(true);
+    expect(pendingPush).toHaveBeenCalledExactlyOnceWith('ghosts:card-pending',
+      { callId: 'account-call', pending: null },
+      { dataOwnerId: 'owner', ownerGeneration: 1 });
+    expect(remoteChange).toHaveBeenCalledExactlyOnceWith('s1', 'account-call');
+    if (cause === 'suspend') expect(nodeStop).toHaveBeenCalledExactlyOnceWith(accountKey);
+  });
+});
+
+describe('buttons that need the task workspace', () => {
+  const restoring = (run: () => Promise<boolean>) => {
+    const restore = vi.fn(run);
+    const prepareWorkspaceRestore = vi.fn(async () => restore);
+    return { restore, prepareWorkspaceRestore, restoringWorkspaceLabel: () => 'Restoring…' };
+  };
+
+  it('answers the click at once, keeps the button locked while restoring, then delivers the click', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { restore, ...ports } = restoring(() => ready.promise);
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, ports);
+    expect(await dispatcher.dispatch('call', 'open_phone', undefined, 'phone-page')).toEqual({ ok: true });
+    expect(ports.prepareWorkspaceRestore).toHaveBeenCalledExactlyOnceWith('s');
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Restoring…', phase: 'pending' });
+    vi.advanceTimersByTime(60_000);
+    expect(tracker.view('call')?.phase).toBe('slow');
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+    expect(sendToGhost).not.toHaveBeenCalled();
+
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(restore).toHaveBeenCalledOnce();
+    expect(sendToGhost.mock.calls[0][1]).toMatchObject({ actionId: 'open_phone', mobilePageId: 'phone-page', sessionId: 's' });
+    expect(tracker.view('call')?.phase).toBe('slow');
+  });
+
+  it('keeps the button locked through card updates while restoring, so the click is delivered once', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { restore, ...ports } = restoring(() => ready.promise);
+    const { tracker, dispatcher, sendToGhost, update } = setup(PLAY, ports);
+    await dispatcher.dispatch('call', 'open_phone');
+    await update('call', PLAY);
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Restoring…' });
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: false, reason: 'action-pending' });
+
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(restore).toHaveBeenCalledOnce();
+    tracker.cardUpdated('call', PLAY.replace('>Play<', '>Play again<'));
+    expect(tracker.view('call')).toBeNull();
+  });
+
+  it('still tells the plugin when restoring fails', async () => {
+    for (const run of [async () => false, async () => { throw new Error('disk full'); }]) {
+      const { dispatcher, sendToGhost } = setup(PLAY, { prepareWorkspaceRestore: async () => run });
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+      await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    }
+  });
+
+  it('leaves other buttons, present workspaces and failed checks on the normal path', async () => {
+    const { restore, ...ports } = restoring(async () => true);
+    const other = setup(PLAY, ports);
+    await other.dispatcher.dispatch('call', 'stop');
+    expect(ports.prepareWorkspaceRestore).not.toHaveBeenCalled();
+    expect(other.sendToGhost).toHaveBeenCalledOnce();
+
+    for (const prepareWorkspaceRestore of [async () => null, async () => { throw new Error('db closed'); }]) {
+      const present = setup(PLAY, { ...ports, prepareWorkspaceRestore });
+      await present.dispatcher.dispatch('call', 'open_phone');
+      expect(present.sendToGhost).toHaveBeenCalledOnce();
+      expect(present.tracker.view('call')).toMatchObject({ label: 'Opening…', phase: 'pending' });
+    }
+    expect(restore).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver to a plugin that was turned off, or for an account that left, while restoring', async () => {
+    for (const change of ['plugin', 'account'] as const) {
+      const ready = Promise.withResolvers<boolean>();
+      let gone = false;
+      const { tracker, dispatcher, sendToGhost } = setup(PLAY, {
+        prepareWorkspaceRestore: async () => () => ready.promise,
+        getGhost: id => gone && change === 'plugin' ? { ...ghost(id), enabled: false } : ghost(id),
+        ownerScope: { capture: () => 'owner', isCurrent: () => !gone || change === 'plugin', isStable: () => !gone || change === 'plugin' },
+      });
+      expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+      gone = true;
+      ready.resolve(true);
+      await vi.waitFor(() => expect(tracker.view('call')?.phase).toBe('rejected'));
+      expect(sendToGhost).not.toHaveBeenCalled();
+    }
+  });
+
+  it('switches from restoring text back to the button’s own processing text once the workspace is back', async () => {
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, restoring(async () => true));
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Opening…', phase: 'pending' });
+    vi.advanceTimersByTime(60_000);
+    expect(tracker.view('call')?.phase).toBe('slow');
+  });
+
+  it('returns a restored button without processing text to the normal short lock', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { tracker, dispatcher, sendToGhost } = setup(
+      '<button data-ghost-action="open" data-ghost-restore-workspace>Open</button>',
+      restoring(() => ready.promise),
+    );
+    expect(await dispatcher.dispatch('call', 'open')).toEqual({ ok: true });
+    vi.advanceTimersByTime(5_000);
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open', label: 'Restoring…', phase: 'slow' });
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open', phase: 'pending' });
+    expect(tracker.view('call')?.label).toBeUndefined();
+    vi.advanceTimersByTime(3_000);
+    expect(tracker.view('call')).toBeNull();
+  });
+
+  it('keeps the declaration only on a real action button', () => {
+    const clean = (html: string) => (sanitizeGhostCardHtml(html) as { html: string }).html;
+    expect(clean(PLAY)).toContain('data-ghost-restore-workspace=""');
+    expect(clean('<div data-ghost-action="open" data-ghost-restore-workspace>x</div>')).not.toContain('restore-workspace');
+    expect(clean('<button data-ghost-restore-workspace>x</button>')).not.toContain('restore-workspace');
   });
 });

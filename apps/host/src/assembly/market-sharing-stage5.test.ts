@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createServerApiClient, ServerApiError } from '../../../desktop/src/main/serverApiClient.js';
 import { assembleMarketSharing } from './market-sharing-stage5.js';
 
-test('binds the sixteen private commands to one owner, with the original lease checked at transport dispatch', async t => {
+test('binds the eighteen private commands to one owner, with the original lease checked at transport dispatch', async t => {
   const profile = await realpath(await mkdtemp(path.join(os.tmpdir(), 'host-market-')));
   const unavailable = () => { throw new Error('unexpected service'); };
   let holdGeneration = 1;
@@ -50,7 +50,7 @@ test('binds the sixteen private commands to one owner, with the original lease c
       region: unavailable, objectUrls: unavailable, put: unavailable, allowClipboard: unavailable } });
     const connect = (id: string) => bind({ id, caller: 1, assertCurrent() {} }, { profile, assertCurrent() {} });
     const first = connect('first');
-    assert.equal(Object.keys(first).length, 16);
+    assert.equal(Object.keys(first).length, 18);
     await writeFile(path.join(profile, 'sources.v1.json.bak'), JSON.stringify({ schemaVersion: 1, sources: [] }));
     assert.deepEqual(await first['plugin-market:list-sources'](), []);
     assert.deepEqual(await readdir(profile), ['sources.v1.json.bak']);

@@ -10,6 +10,7 @@ import { visit } from 'unist-util-visit';
 import type { Definition, PhrasingContent } from 'mdast';
 import { promises as fsp } from 'node:fs';
 import { localTaskImagePath, taskImageReferences, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
+import { disableGfmAutolinkLiterals } from '../../shared/markdownPreviewText.js';
 
 import type { TaskAttachment } from '@cindy/slack-hook-protocol';
 import {
@@ -286,7 +287,7 @@ export function hasOutboundRefs(text: string): boolean {
   );
 }
 
-const mediaLinkParser = unified().use(remarkParse).use(remarkGfm);
+const mediaLinkParser = unified().use(remarkParse).use(remarkGfm).use(disableGfmAutolinkLiterals);
 
 function visibleLabelText(node: PhrasingContent): string {
   if (node.type === 'text' || node.type === 'inlineCode') return node.value;

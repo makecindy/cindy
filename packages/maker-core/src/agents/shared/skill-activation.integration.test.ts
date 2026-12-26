@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { claudeDisabledSkillOverrides, skillEntryPath } from './skill-activation.js';
 import { scanClaudeRuntimeSkills } from '../claude-code/customization-scanner.js';
+import { prepareManagedSkillPlugins } from '../claude-code/managed-skill-plugins.js';
 
 const repo = fileURLToPath(new URL('../../../../..', import.meta.url));
 const suffix = process.platform === 'win32' ? '.exe' : '';
@@ -151,5 +152,76 @@ describe('pinned native Skill activation', () => {
     expect(await skills(true)).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'native-name', enabled: false })]));
     expect(await skills(false)).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'native-name', enabled: true })]));
     expect(fs.readlinkSync(alias)).toBe(source);
+  });
+
+  it.skipIf(!fs.existsSync(binary('claude-code')))('concurrent real Claude CLI processes share one read-only managed skill projection without lock or permission errors', { timeout: 30_000 }, async () => {
+    const { root, home, cwd: project } = fixture();
+    fs.mkdirSync(path.join(project, '.git'));
+    const disabledProjectSkill = path.join(project, '.claude', 'skills', 'muted-skill');
+    writeSkill(disabledProjectSkill, 'muted-skill');
+    const alphaDir = path.join(root, 'managed', 'alpha');
+    const betaDir = path.join(root, 'managed', 'beta');
+    writeSkill(alphaDir, 'alpha');
+    writeSkill(betaDir, 'beta');
+    const managedSkills = [
+      { kind: 'agent-skill' as const, name: 'alpha', source: 'skill' as const, path: path.join(alphaDir, 'SKILL.md'), claudeCommandName: 'cindy:alpha' },
+      { kind: 'agent-skill' as const, name: 'beta', source: 'skill' as const, path: path.join(betaDir, 'SKILL.md'), claudeCommandName: 'cindy-plugin-beta:beta' },
+    ];
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const projections = await Promise.all([
+      prepareManagedSkillPlugins(managedSkills),
+      prepareManagedSkillPlugins([...managedSkills].reverse()),
+      prepareManagedSkillPlugins(managedSkills),
+    ]);
+    try {
+      expect(new Set(projections.map((p) => p.stagingDir)).size).toBe(1);
+      const sharedStaging = projections[0]!.stagingDir!;
+      const runtimeScans = await Promise.all([
+        scanClaudeRuntimeSkills(project),
+        scanClaudeRuntimeSkills(project),
+        scanClaudeRuntimeSkills(project),
+      ]);
+      const overrides = claudeDisabledSkillOverrides(runtimeScans[0]!.items, [disabledProjectSkill]);
+      const runInit = (pluginRoots: string[]) => rpc({
+        binary: binary('claude-code'),
+        cwd: project,
+        env: {
+          ...safeEnv(home),
+          CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+          ANTHROPIC_API_KEY: 'fixture-only',
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:9',
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        },
+        args: [
+          '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+          ...pluginRoots.flatMap((pluginRoot) => ['--plugin-dir', pluginRoot]),
+          '--settings', JSON.stringify({ apiKeyHelper: '', skillOverrides: overrides }),
+        ],
+        initial: { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } },
+        onMessage: (data) => data.type === 'control_response'
+          ? data.response.response.commands.map((item: { name: string }) => item.name)
+          : undefined,
+      });
+
+      const concurrentCommandLists = await Promise.all(projections.map((p) => runInit(p.roots)));
+      for (const commands of concurrentCommandLists) {
+        expect(commands).toEqual(expect.arrayContaining(['cindy:alpha', 'cindy-plugin-beta:beta']));
+        expect(commands).not.toContain('muted-skill');
+      }
+
+      await Promise.all([projections[0]!.dispose(), projections[1]!.dispose()]);
+      expect(fs.existsSync(sharedStaging)).toBe(true);
+
+      const afterPartialDispose = await runInit(projections[2]!.roots);
+      expect(afterPartialDispose).toEqual(expect.arrayContaining(['cindy:alpha', 'cindy-plugin-beta:beta']));
+
+      await projections[2]!.dispose();
+      expect(fs.existsSync(sharedStaging)).toBe(false);
+      expect(fs.existsSync(path.join(alphaDir, 'SKILL.md'))).toBe(true);
+      expect(fs.existsSync(path.join(betaDir, 'SKILL.md'))).toBe(true);
+    } finally {
+      homeSpy.mockRestore();
+      await Promise.all(projections.map((p) => p.dispose().catch(() => {})));
+    }
   });
 });

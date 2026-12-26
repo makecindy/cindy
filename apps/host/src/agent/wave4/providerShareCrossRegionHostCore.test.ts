@@ -15,7 +15,12 @@ import {
 } from '../../../../desktop/src/main/device-link/providerShareCrossRegionCore.ts';
 import type { ProviderShareGuestCrossRegion } from '../../../../desktop/src/main/device-link/providerShareGuestCore.ts';
 import {
-  createHostCrossRegionReceived, type HostCrossRegionPeerRead, type HostCrossRegionReadScope, type HostCrossRegionReceived,
+  createHostCrossRegionMarkerWriteSerializer,
+  createHostCrossRegionReceived,
+  createSerializedCrossRegionMarkerStore,
+  type HostCrossRegionPeerRead,
+  type HostCrossRegionReadScope,
+  type HostCrossRegionReceived,
 } from './providerShareCrossRegionHostCore.ts';
 
 type GuestReadSurface = Pick<ProviderShareGuestCrossRegion, 'received' | 'isShareListUnavailable' | 'hasUnconfirmedReceivedList'
@@ -529,4 +534,100 @@ test('the Desktop marker reader still returns valid accounts when only emptyAcco
   assert.deepEqual(parseCrossRegionMarkerRecords(text, 'accounts'), legacyReadMarkers(text, 'accounts'));
   assert.deepEqual(parseCrossRegionMarkerRecords(text, 'accounts'), { [A]: ['global'] });
   assert.deepEqual(parseCrossRegionMarkerRecords(text, 'emptyAccounts'), {});
+});
+
+test('shared per-path marker write serializer serializes full read-modify-writes across separate stores and path aliases within the same millisecond', async t => {
+  const dir = tempDir(t);
+  const canonical = markerFile(dir);
+  const aliased = path.join(path.dirname(canonical), '.', 'sub', '..', path.basename(canonical));
+  const disk = new Map<string, string>();
+  const trace: string[] = [];
+  const keyOf = (file: string) => path.resolve(file);
+  const fsMock: CrossRegionMarkerFs = {
+    readText(file) {
+      trace.push('read');
+      return disk.get(keyOf(file)) ?? null;
+    },
+    async mkdirp() {},
+    async writeFile(file, text) {
+      trace.push('write');
+      disk.set(keyOf(file), text);
+    },
+    async rename(from, to) {
+      assert.ok(disk.has(keyOf(from)), `missing temp file: ${from}`);
+      trace.push('rename');
+      disk.set(keyOf(to), disk.get(keyOf(from))!);
+      disk.delete(keyOf(from));
+    },
+    async remove(file) {
+      trace.push('remove');
+      disk.delete(keyOf(file));
+    },
+  };
+  disk.set(keyOf(canonical), JSON.stringify({ version: 1, accounts: { [B]: ['global'] }, emptyAccounts: {}, extra: 'kept' }));
+  const serialize = createHostCrossRegionMarkerWriteSerializer();
+  const storeA = createSerializedCrossRegionMarkerStore({ file: () => canonical, fs: fsMock, preserve: true }, serialize);
+  const storeB = createSerializedCrossRegionMarkerStore({ file: () => aliased, fs: fsMock, preserve: true }, serialize);
+
+  const realNow = Date.now;
+  Date.now = () => 1710000000000;
+  try {
+    await Promise.all([storeA.write(A, 'cn', true), storeB.write(A, 'global', true)]);
+  } finally {
+    Date.now = realNow;
+  }
+
+  const parsed = JSON.parse(disk.get(keyOf(canonical))!) as { accounts: Record<string, string[]>; extra?: string };
+  assert.equal(parsed.extra, 'kept');
+  assert.deepEqual(parsed.accounts[B], ['global']);
+  assert.deepEqual([...(parsed.accounts[A] ?? [])].sort(), ['cn', 'global']);
+  assert.deepEqual(trace, ['read', 'write', 'rename', 'remove', 'read', 'write', 'rename', 'remove']);
+});
+
+test('host core rejects mixed or all foreign-region rows directly from readPeerList without clearing existing shares and recovers on next normal read', async t => {
+  const dir = tempDir(t);
+  const queue: Array<() => Promise<{ shares: ReturnType<typeof crossRegionParityShare>[]; credentialPresent: boolean }>> = [];
+  const cross = createHostCrossRegionReceived({
+    account: () => A,
+    epoch: () => 'e1',
+    peerRegion: () => 'global',
+    readPeerList: async () => queue.shift()!(),
+    markerFile: () => markerFile(dir),
+    changed: () => {},
+  });
+
+  queue.push(async () => ({ shares: [crossRegionParityShare('g1', 'global')], credentialPresent: true }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'confirmed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('g1', 'global'), crossRegionParityShare('wrong-cn', 'cn')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'failed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+  assert.equal(cross.isShareListUnavailable('g1'), true);
+  assert.equal(cross.absenceConfirmed('global', 'g1'), false);
+  assert.deepEqual(normalizeCrossRegionParityMarker(bytes(dir)), { accounts: [['global']], emptyAccounts: [] });
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('only-cn', 'cn')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'failed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1']);
+  assert.equal(cross.isShareListUnavailable('g1'), true);
+  assert.equal(cross.absenceConfirmed('global', 'g1'), false);
+
+  queue.push(async () => ({
+    shares: [crossRegionParityShare('g1', 'global'), crossRegionParityShare('g2', 'global')],
+    credentialPresent: true,
+  }));
+  await cross.refresh('global');
+  assert.equal(cross.status('global'), 'confirmed');
+  assert.deepEqual(cross.received().map(item => item.shareId), ['g1', 'g2']);
+  assert.equal(cross.isShareListUnavailable('g1'), false);
 });

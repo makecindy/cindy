@@ -1277,6 +1277,21 @@ describe('transfer', () => {
     expect(failing.state.isDemoted('bot_mia')).toBe(false);
   });
 
+  it.each([
+    [400, 'FAILED'],
+    [422, 'FAILED'],
+    [408, 'OFFLINE'],
+    [429, 'OFFLINE'],
+    [503, 'OFFLINE'],
+  ] as const)('reports a profile sync response of %i as %s without moving the home', async (status, code) => {
+    const syncProfile = vi.fn(async () => { throw rejection(status, 'REQUEST_FAILED'); });
+    const t = setup({ home: 'desk', devices: [device('laptop')], syncProfile });
+    expect(await t.runtime.transfer('bot_mia', 'laptop')).toEqual({ ok: false, code });
+    expect(syncProfile).toHaveBeenCalledWith('bot_mia');
+    expect(t.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+  });
+
   it('uploads an edit made while the name and avatar were being published, before moving the home', async () => {
     let values: Array<{ key: string; value: unknown }> = [{ key: 'companion.profile.v1', value: { name: 'Mia' } }];
     const t = setup({ home: 'desk', devices: [device('laptop')], readValues: async () => values,

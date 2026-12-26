@@ -121,6 +121,38 @@ export function withDesktopBitrateHints(sdp: string, profile: DesktopVideoProfil
   return out.join(eol);
 }
 
+export function withOpusStereoHints(sdp: string, hints: readonly string[] = ['stereo=1', 'sprop-stereo=1']): string {
+  if (typeof sdp !== 'string' || !sdp) return sdp;
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n';
+  const lines = sdp.split(eol);
+  const trailing = lines.at(-1) === '' ? lines.pop() : undefined;
+  const sections: string[][] = [[]];
+  for (const line of lines) {
+    if (line.startsWith('m=')) sections.push([]);
+    sections[sections.length - 1]!.push(line);
+  }
+  const out = sections.flatMap((section) => {
+    if (!section[0]?.startsWith('m=audio')) return section;
+    const opus = new Set<string>();
+    for (const line of section) {
+      const rtpmap = /^a=rtpmap:(\d+) opus\/48000(?:\/2)?$/i.exec(line);
+      if (rtpmap) opus.add(rtpmap[1]!);
+    }
+    if (!opus.size) return section;
+    const written = new Set<string>();
+    const rewritten = section.map((line) => {
+      const fmtp = /^a=fmtp:(\d+) (.*)$/.exec(line);
+      if (!fmtp || !opus.has(fmtp[1]!)) return line;
+      written.add(fmtp[1]!);
+      const kept = fmtp[2]!.split(';').filter((p) => p && !/^(?:sprop-)?stereo=/i.test(p.trim()));
+      return `a=fmtp:${fmtp[1]} ${[...kept, ...hints].join(';')}`;
+    });
+    return [...rewritten, ...[...opus].filter((pt) => !written.has(pt)).map((pt) => `a=fmtp:${pt} ${hints.join(';')}`)];
+  });
+  if (trailing !== undefined) out.push(trailing);
+  return out.join(eol);
+}
+
 export function desktopFrameChange(previous: Uint8ClampedArray, next: Uint8ClampedArray): number {
   if (previous.length !== next.length || !next.length) return 1;
   let changed = 0;

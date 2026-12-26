@@ -213,6 +213,13 @@ describe('resolveModelIconKind', () => {
     expect(resolveModelIconKind('grok')).toBeNull();
     expect(resolveModelIconKind('https://evil.example/icon.svg')).toBeNull();
   });
+  it('连接标记优先于模型图标，普通供应商标记照常解析模型图标', () => {
+    expect(resolveModelIconKind('gpt', 'openai-spectrum')).toBe('codex');
+    expect(resolveModelIconKind('claude', 'anthropic')).toBe('claude');
+    expect(resolveModelIconKind('claude', 'work')).toBeNull();
+    expect(resolveModelIconKind('claude', 'personal')).toBeNull();
+    expect(resolveModelIconKind('codex', 'mark-openai')).toBeNull();
+  });
 });
 
 describe('visibleModelUnion', () => {

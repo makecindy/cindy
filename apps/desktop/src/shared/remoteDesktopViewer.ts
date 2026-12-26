@@ -30,6 +30,8 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  ACTIVE_TARGETS: 'remote-desktop-viewer:active-targets',
+  ACTIVE_TARGETS_CHANGED: 'remote-desktop-viewer:active-targets-changed',
   SYSTEM_KEY: 'remote-desktop-viewer:system-key',
   SHORTCUT_PERMISSION: 'remote-desktop-viewer:shortcut-permission',
 } as const;

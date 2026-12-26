@@ -499,6 +499,7 @@ export function BotSettings({
   const avatarPicker = (
     <BotPortraitPicker
       allowLiveAvatar
+      allowAnimatedUpload={!isRemote}
       value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}

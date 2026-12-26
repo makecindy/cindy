@@ -1,6 +1,7 @@
 export const AGENT_NET_VERSION = 2;
 export * from './sharingOrigins.js';
 export * from './mediaRoute.js';
+export * from './clockOffset.js';
 export const API = '/api/agent-net';
 export const MAX_FRAME_BYTES = 64 * 1024;
 export const MAX_CONTROL_BYTES = 1024 * 1024;

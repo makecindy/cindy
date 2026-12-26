@@ -1772,3 +1772,72 @@ it('shortens long notification bodies before dropping sender.avatar when sealing
   expect(stripped.sender).toEqual({ id: 's'.repeat(64) });
   expect(stripped.body).toBe('完'.repeat(240));
 });
+
+it('calibrates production node-worker.mjs on cold-start WS 401, syncs offset to main thread, reuses it on renew, and clears on clock recovery', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-socket-'));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  let serverSkewMs = -135_000;
+  const serverNow = () => Date.now() + serverSkewMs;
+  const identity = generateIdentity('worker-skew-host');
+  const { root, bootstrap } = createPrivateNetwork('Worker skew', identity);
+  const certificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: bootstrap.ownerCertificate.subject,
+    identity,
+    role: 'owner',
+    now: serverNow(),
+  });
+  const relay = await startAgentNetRelay({ dataDir: dir, bootstrap: { ...bootstrap, ownerCertificate: certificate }, now: serverNow });
+  cleanup.push(() => relay.close());
+  const module = await WebAssembly.compile(await readFile(new URL('../../../agent-net-core/dist/core.wasm', import.meta.url)));
+  const workerFile = new URL('../../dist/node-worker.mjs', import.meta.url);
+  const upgradeStatuses: number[] = [];
+  const trackedCreateWebSocket = (url: string, options: WebSocket.ClientOptions) => {
+    const ws = new WebSocket(url, options);
+    ws.once('unexpected-response', (_req, res) => { upgradeStatuses.push(res.statusCode ?? 0); });
+    ws.once('upgrade', (res) => { upgradeStatuses.push(res.statusCode ?? 101); });
+    return ws;
+  };
+  const firstClient = new AgentNetClient(relay.url, identity, certificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  expect(firstClient.clockOffsetMs()).toBe(0);
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client: firstClient,
+    module,
+    userId: certificate.subject,
+    udp: false,
+  });
+  cleanup.push(() => socket.terminate());
+  expect(upgradeStatuses).toEqual([401, 101]);
+  expect(Math.abs(firstClient.clockOffsetMs() + 135_000)).toBeLessThanOrEqual(5_000);
+
+  const renewedCertificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: certificate.subject,
+    identity,
+    role: 'owner',
+    now: serverNow(),
+  });
+  const secondClient = new AgentNetClient(relay.url, identity, renewedCertificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  await socket.replaceClient(secondClient);
+  expect(upgradeStatuses).toEqual([401, 101, 101]);
+
+  serverSkewMs = 0;
+  const recoveredCertificate = issueCertificate(root, {
+    networkId: bootstrap.networkId,
+    subject: certificate.subject,
+    identity,
+    role: 'owner',
+    now: Date.now(),
+  });
+  const thirdClient = new AgentNetClient(relay.url, identity, recoveredCertificate, bootstrap.rootPublicKey, undefined, {
+    createWebSocket: trackedCreateWebSocket,
+  });
+  await socket.replaceClient(thirdClient);
+  expect(upgradeStatuses).toEqual([401, 101, 101, 401, 101]);
+  expect(thirdClient.clockOffsetMs()).toBe(0);
+});

@@ -1,5 +1,7 @@
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
+export type DesktopSettingsListener = (version: string | undefined) => void;
+
 export interface LinkSettingsObserver<Store, Epochs, Attached, Context> {
   attach(store: Store, closeEpochs: () => Epochs): Attached;
   binding(args: readonly unknown[], ctx: Context): unknown;
@@ -8,8 +10,9 @@ export interface LinkSettingsObserver<Store, Epochs, Attached, Context> {
 
 export interface LinkSettingsObservationPorts<Store, Epochs, Attached, Context> {
   readonly enabled: boolean;
-  create(): LinkSettingsObserver<Store, Epochs, Attached, Context>;
+  create(committed: DesktopSettingsListener): LinkSettingsObserver<Store, Epochs, Attached, Context>;
   readonly boundaries?: readonly ((listener: () => void) => () => void)[];
+  readonly onMainWindow?: (listener: () => void) => () => void;
 }
 
 export type LinkSettingsHook<Store, Epochs, Attached> = {
@@ -42,6 +45,26 @@ export function createLinkSettingsObservations<Store, Epochs, Attached, Context,
   let current: Slot<Store, Epochs, Attached, Context, Link> | undefined;
   let disposed = false;
   const retired = new Set<string>();
+  const watchers = new Set<{ readonly listener: DesktopSettingsListener; off?: () => void }>();
+
+  function committed(version: string | undefined) {
+    for (const watcher of [...watchers]) {
+      if (!watchers.has(watcher)) continue;
+      try { watcher.listener(version); } catch {}
+    }
+  }
+
+  function onDesktopSettingsCommitted(listener: DesktopSettingsListener): () => void {
+    if (disposed) throwIpcError('PRECONDITION_FAILED', 'Desktop settings observation is disposed');
+    const watcher: { readonly listener: DesktopSettingsListener; off?: () => void } = { listener };
+    watchers.add(watcher);
+    watcher.off = ports.onMainWindow?.(() => { if (watchers.has(watcher)) listener(undefined); });
+    if (!watchers.has(watcher)) watcher.off?.();
+    return () => {
+      watchers.delete(watcher);
+      watcher.off?.();
+    };
+  }
 
   function remember(epochs: Set<string>, epoch: string) {
     epochs.add(epoch);
@@ -62,7 +85,7 @@ export function createLinkSettingsObservations<Store, Epochs, Attached, Context,
     if (!ports.enabled) return create({});
     if (disposed) throwIpcError('PRECONDITION_FAILED', 'Desktop settings observation is disposed');
     drop(current);
-    const slot: Slot<Store, Epochs, Attached, Context, Link> = { observer: ports.create(), epochs: new Set(), attached: false };
+    const slot: Slot<Store, Epochs, Attached, Context, Link> = { observer: ports.create(committed), epochs: new Set(), attached: false };
     current = slot;
     let link: Link;
     try {
@@ -108,10 +131,14 @@ export function createLinkSettingsObservations<Store, Epochs, Attached, Context,
     binding,
     retire: () => current?.observer.retire(),
     current: () => current?.link,
+    onDesktopSettingsCommitted,
     dispose() {
       disposed = true;
       for (const off of offs.splice(0)) off();
       drop(current);
+      const ended = [...watchers];
+      watchers.clear();
+      for (const watcher of ended) watcher.off?.();
     },
   };
 }

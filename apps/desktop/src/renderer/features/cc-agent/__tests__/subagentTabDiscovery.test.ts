@@ -853,4 +853,42 @@ describe('startSubagentTabDiscovery', () => {
     await settle();
     expect(h.listRemote).toHaveBeenCalledTimes(callsAtDispose);
   });
+
+  it('defers initial local discovery after paint with background fallback and cancels when disposed before paint', async () => {
+    const h = harness();
+    h.listLocal.mockResolvedValue(runs(1));
+
+    const disposeEarly = startSubagentTabDiscovery({
+      sessionId: 's-early',
+      deviceId: null,
+      listLocal: h.listLocal,
+      listRemote: h.listRemote,
+      subscribeLocalChanges: h.subscribeLocalChanges,
+      registerTab: h.registerTab,
+      isRequestOwnerCurrent: () => true,
+      deferInitialDiscovery: true,
+    });
+    expect(h.listLocal).not.toHaveBeenCalled();
+    disposeEarly();
+    await vi.advanceTimersByTimeAsync(100);
+    await settle();
+    expect(h.listLocal).not.toHaveBeenCalled();
+
+    const dispose = startSubagentTabDiscovery({
+      sessionId: 's-deferred',
+      deviceId: null,
+      listLocal: h.listLocal,
+      listRemote: h.listRemote,
+      subscribeLocalChanges: h.subscribeLocalChanges,
+      registerTab: h.registerTab,
+      isRequestOwnerCurrent: () => true,
+      deferInitialDiscovery: true,
+    });
+    expect(h.listLocal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(50);
+    await settle();
+    expect(h.listLocal).toHaveBeenCalledTimes(1);
+    expect(h.registerTab).toHaveBeenCalledTimes(1);
+    dispose();
+  });
 });

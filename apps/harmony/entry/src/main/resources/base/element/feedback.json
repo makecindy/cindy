@@ -5,7 +5,15 @@
     { "name": "feedback_action_unavailable", "value": "当前电脑或任务无法使用此操作" },
     {
       "name": "feedback_push_enabled",
-      "value": "任务通知已开启"
+      "value": "任务和聊天通知已开启"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "仅任务通知已开启，聊天通知暂不可用"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "仅聊天通知已开启，任务通知暂不可用"
     },
     {
       "name": "feedback_push_signature",

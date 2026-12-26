@@ -5,6 +5,8 @@ import { Readable } from 'node:stream';
 import {
   appendProviderRequestPath,
   buildUserProvider,
+  isLegacyMiniMaxPlanSeed,
+  miniMaxPlanModelMetadata,
   providerBaseUrlForApi,
   storedCustomProviderId,
   type CatalogModel,
@@ -12,8 +14,8 @@ import {
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
-import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
-import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
+import { matchesHostModelProviderAllowlist, stripXaiSubscriptionModelPrefix } from '../../shared/pluginEngines.js';
+import { getActiveCatalog, getBaseOfficialCatalog, getPublishedProviderPresets } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -136,7 +138,56 @@ class RequestBodyAbortedError extends Error {
   }
 }
 
-async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promise<Buffer> {
+function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | undefined): boolean {
+  const declaredBytes = Number(contentLength);
+  if (!Number.isSafeInteger(declaredBytes) || declaredBytes <= MAX_REQUEST_BODY_BYTES) return false;
+  const prefix = Buffer.concat(chunks).toString('utf8');
+  let depth = 0;
+  let contentsDepth = 0;
+  let contentsKeyEnd = -1;
+  let completeContentEnd = -1;
+  for (let i = 0; i < prefix.length; i++) {
+    const ch = prefix[i];
+    if (ch === '"') {
+      const start = i;
+      for (i++; i < prefix.length; i++) {
+        if (prefix[i] === '\\') i++;
+        else if (prefix[i] === '"') break;
+      }
+      if (depth === 1 && prefix.slice(start, i + 1) === '"contents"') contentsKeyEnd = i + 1;
+    } else if (ch === '{' || ch === '[') {
+      if (depth === 1 && ch === '[' && contentsKeyEnd >= 0
+        && prefix.slice(contentsKeyEnd, i).trim() === ':') contentsDepth = depth + 1;
+      depth++;
+    } else if (ch === '}' || ch === ']') {
+      if (contentsDepth && depth === contentsDepth + 1 && ch === '}') completeContentEnd = i + 1;
+      if (depth === contentsDepth) break;
+      depth--;
+    }
+  }
+  if (completeContentEnd < 0) return false;
+  let parsed: { contents?: Array<{ parts?: Array<{ inlineData?: { mimeType?: unknown; data?: unknown } }> }> };
+  try {
+    parsed = JSON.parse(`${prefix.slice(0, completeContentEnd)}]}`) as typeof parsed;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed.contents)) return false;
+  let mediaBytes = 0;
+  for (const content of parsed.contents) {
+    if (!Array.isArray(content?.parts)) continue;
+    for (const part of content.parts) {
+      const media = part?.inlineData;
+      if (typeof media?.data === 'string' && typeof media.mimeType === 'string'
+        && /^(?:image|audio|video)\//.test(media.mimeType)) {
+        mediaBytes += Buffer.byteLength(media.data, 'utf8');
+      }
+    }
+  }
+  return mediaBytes > 0 && declaredBytes - mediaBytes <= MAX_REQUEST_BODY_BYTES;
+}
+
+async function readRequestBody(req: IncomingMessage, signal: AbortSignal, isGemini: boolean): Promise<Buffer> {
   if (signal.aborted) throw new RequestBodyAbortedError();
   const onAbort = () => {
     req.destroy(new RequestBodyAbortedError());
@@ -145,12 +196,15 @@ async function readRequestBody(req: IncomingMessage, signal: AbortSignal): Promi
   const chunks: Buffer[] = [];
   let total = 0;
   try {
-    for await (const chunk of req) {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       if (signal.aborted) throw new RequestBodyAbortedError();
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : (chunk as Buffer);
       total += buf.length;
       if (total > MAX_REQUEST_BODY_BYTES) {
-        throw new Error('Request body exceeds maximum allowed size');
+        const mediaLimit = isGemini && geminiMediaExplainsBodyLimit(chunks, req.headers['content-length']);
+        throw new Error(mediaLimit
+          ? 'Request inline media budget exceeded: local model proxy request body exceeds maximum allowed size'
+          : 'Request body exceeds maximum allowed size');
       }
       chunks.push(buf);
     }
@@ -234,7 +288,7 @@ function allowedInferencePath(protocol: Exclude<GhostHarnessModelProtocol, 'goog
 }
 
 function resolveUpstreamEndpointUrl(
-  route: PluginHarnessModelProxyRoute,
+  route: Pick<PluginHarnessModelProxyRoute, 'protocol' | 'upstreamBaseUrl' | 'requestPath'>,
   incomingPath: string,
   baseUrlOverride?: string,
 ): string {
@@ -273,6 +327,7 @@ export async function openPluginHarnessModelProxy(
   let closed = false;
   let closePromise: Promise<void> | null = null;
   const activeControllers = new Set<AbortController>();
+  const rejectedBodies = new Set<IncomingMessage>();
   const isGemini = route.protocol === 'google-generative-ai';
   const expectedPath = route.protocol === 'google-generative-ai' ? null : allowedInferencePath(route.protocol);
 
@@ -282,6 +337,8 @@ export async function openPluginHarnessModelProxy(
     closed = true;
     for (const controller of activeControllers) controller.abort();
     activeControllers.clear();
+    for (const req of rejectedBodies) req.destroy();
+    rejectedBodies.clear();
     closePromise = new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeIdleConnections?.();
@@ -396,13 +453,18 @@ export async function openPluginHarnessModelProxy(
     try {
       let rawBody: Buffer;
       try {
-        rawBody = await readRequestBody(req, controller.signal);
+        rawBody = await readRequestBody(req, controller.signal, isGemini);
       } catch (error) {
         if (closed || controller.signal.aborted || error instanceof RequestBodyAbortedError) {
           if (!res.headersSent && !res.destroyed) {
             sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
           }
           return;
+        }
+        if (!req.destroyed && !req.readableEnded) {
+          rejectedBodies.add(req);
+          req.once('close', () => rejectedBodies.delete(req));
+          req.resume();
         }
         sendJson(res, 413, { error: { message: error instanceof Error ? error.message : 'Payload too large' } });
         return;
@@ -688,14 +750,6 @@ function resolveCustomRuntimeTarget(
   };
 }
 
-function stripXaiSubscriptionModelPrefix(modelId: string, providerId: string): string {
-  const trimmed = modelId.trim();
-  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
-  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
-  if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
-  return trimmed;
-}
-
 function stripCustomProviderModelPrefix(modelId: string, providerId: string, storedId: string): string {
   const trimmed = modelId.trim();
   if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
@@ -707,7 +761,7 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
   const { presets: activePresets } = getActiveCatalog();
   const { presets: basePresets, modelRegistry } = getBaseOfficialCatalog();
   const presets = activePresets?.length ? activePresets : basePresets;
-  const provider = buildUserProvider(config, presets?.length ? { presets } : undefined);
+  const provider = buildUserProvider(config, { presets, publishedPresets: getPublishedProviderPresets() });
   const openCodeAgents = RUNTIME_PREFERENCE.filter(agent => {
     const presetId = config.runtimes[agent]?.catalogPresetId;
     return presetId === 'opencode' || presetId === 'opencode-go';
@@ -722,6 +776,33 @@ function buildHostProxyProvider(config: CustomProviderConfig) {
     routing: { ...provider.routing, ...openCode.routing },
     models: { ...provider.models, ...openCode.models },
   };
+}
+
+function miniMaxRegistryProxyLimits(
+  config: CustomProviderConfig,
+  target: ResolvedCustomRuntimeTarget & { upstreamModelId: string },
+): HostModelProxyLimits {
+  const { agent, protocol, baseUrl, requestPath, upstreamModelId } = target;
+  const runtime = config.runtimes[agent];
+  if (runtime?.catalogPresetId !== 'minimax-cn' || config.auth?.method !== 'oauth'
+      || (protocol !== 'anthropic-messages' && protocol !== 'openai-responses')
+      || !miniMaxPlanModelMetadata(upstreamModelId, config.auth.oauth, { baseUrl, wireProtocol: protocol, requestPath })) {
+    return {};
+  }
+  const model = runtime.models.find(entry => entry.id === upstreamModelId);
+  if (!model) return {};
+  const modelForProjection = isLegacyMiniMaxPlanSeed(agent, config.auth.oauth, runtime, model)
+    ? { ...model, contextWindow: undefined, supportsImageInput: undefined }
+    : model;
+  const route = {
+    baseUrl, wireProtocol: protocol,
+    requestPath: requestPath ?? (protocol === 'anthropic-messages' ? '/v1/messages' : '/responses'),
+  };
+  const { presets, modelRegistry } = getBaseOfficialCatalog();
+  const projected = buildUserProvider({
+    ...config, runtimes: { [agent]: { ...runtime, models: [{ ...modelForProjection, route }] } },
+  }, { presets, modelRegistry, publishedPresets: getPublishedProviderPresets() });
+  return hostModelProxyLimits(projected.models[agent]?.find(entry => entry.id === upstreamModelId));
 }
 
 export async function resolveHostModelProxyRoute(
@@ -896,6 +977,7 @@ export async function resolveHostModelProxyRoute(
     ...hostModelProxyLimits(modelListedOnAnyRuntime ? provider.models[agent]?.find(entry =>
       stripCustomProviderModelPrefix(entry.id, hostProviderId, storedId) === upstreamModelId,
     ) : undefined),
+    ...(modelListedOnAnyRuntime ? miniMaxRegistryProxyLimits(custom, matched) : {}),
     assertAuthorized: assertCustomCoherent,
     ...(authMethod === 'oauth'
       ? {

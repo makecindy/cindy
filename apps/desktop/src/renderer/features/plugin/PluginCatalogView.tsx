@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode, RefObject, UIEventHandler } from 'react
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { PluginCatalogPublishButton } from './GhostPluginActions';
+import { PluginDetailMemoryContext, type PluginDetailMemory } from './PluginDetailRecord';
 import { GhostPluginDetailView } from './GhostPluginDetailView';
 import { RemotePluginReadOnlyDetail } from './RemotePluginReadOnlyDetail';
 import { MarketPluginDetailView } from './MarketPluginDetailView';
@@ -58,6 +59,7 @@ export interface PluginCatalogModel {
 }
 
 type PluginCatalogViewProps = {
+  publication?: { frame: RefObject<HTMLDivElement | null>; memory: PluginDetailMemory };
   aside?: ReactNode;
   overlay?: ReactNode;
 } & (
@@ -65,18 +67,20 @@ type PluginCatalogViewProps = {
   | { catalog?: never; detail: PluginCatalogDetail; notice?: ReactNode }
 );
 
-export function PluginCatalogView({ catalog, detail, notice, aside, overlay }: PluginCatalogViewProps) {
+export function PluginCatalogView({ catalog, detail, notice, aside, overlay, publication }: PluginCatalogViewProps) {
   if (detail) {
     return (
-      <div className="flex h-full min-h-0 w-full">
+      <div ref={publication?.frame} className="flex h-full min-h-0 w-full">
         <div className="flex min-w-0 flex-1 flex-col">
           {notice}
           <div className="min-h-0 flex-1">
-            {'installed' in detail
-              ? <GhostPluginDetailView {...detail.installed} />
-              : 'market' in detail
-                ? <MarketPluginDetailView key={detail.market.detail.pluginId} {...detail.market} />
-                : <RemotePluginReadOnlyDetail {...detail.readOnly} />}
+            <PluginDetailMemoryContext value={publication?.memory}>
+              {'installed' in detail
+                ? <GhostPluginDetailView {...detail.installed} />
+                : 'market' in detail
+                  ? <MarketPluginDetailView key={detail.market.detail.pluginId} {...detail.market} />
+                  : <RemotePluginReadOnlyDetail {...detail.readOnly} />}
+            </PluginDetailMemoryContext>
           </div>
         </div>
         {aside}

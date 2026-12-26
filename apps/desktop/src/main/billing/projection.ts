@@ -216,6 +216,13 @@ function compareObservedAt(left: string, right: string): number {
   return normalizedLeft < normalizedRight ? -1 : 1;
 }
 
+function projectDebt(value: unknown) {
+  if (value === undefined) return {};
+  const debt = ledgerDecimal(value);
+  if (!debt || debt.scaled < 0n) invalidResponse();
+  return { debtCredits: debt.source };
+}
+
 export function projectModelAccessBalance(value: unknown): ModelAccessBalance {
   if (!isRecord(value) || value.scale !== 9) invalidResponse();
   const planCredits = ledgerDecimal(value.planCredits);
@@ -236,6 +243,7 @@ export function projectModelAccessBalance(value: unknown): ModelAccessBalance {
     invalidResponse();
   }
   return {
+    ...projectDebt(value.debtCredits),
     planCredits: planCredits.source,
     purchasedCredits: purchasedCredits.source,
     promotionalCredits: promotionalCredits.source,
@@ -397,6 +405,7 @@ export function projectModelAccessCreditUsage(value: unknown): ModelAccessCredit
   }
 
   return {
+    ...projectDebt(value.debtCredits),
     available: available.source,
     plan: plan.value,
     purchased: purchased.value,

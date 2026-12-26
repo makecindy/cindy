@@ -7,7 +7,7 @@ import type { PluginMarketService } from '../../../desktop/src/main/plugin-marke
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 type OwnerMarket = Pick<PluginMarketService, 'snapshot' | 'query' | 'recommendations' | 'lookup' | 'detail' |
-  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'myReview' | 'putMyReview' | 'localIcons'>;
+  'consumeRemovalNotice' | 'reviewTarget' | 'reviews' | 'reviewsV3' | 'myReview' | 'putMyReview' | 'localIcons'>;
 
 export function assembleMarketSharing(runtime: {
   current(): MarketScope & { holdGeneration: number; revision: string };
@@ -38,6 +38,8 @@ export function assembleMarketSharing(runtime: {
       'plugin-market:consume-removal-notice': bindCommand(view.consumeRemovalNotice.bind(view)),
       'plugin-market:review-target': bindCommand(view.reviewTarget.bind(view)),
       'plugin-market:reviews': bindCommand(view.reviews.bind(view)),
+      'plugin-market:reviews:v2': bindCommand(view.reviews.bind(view)),
+      'plugin-market:reviews:v3': bindCommand(view.reviewsV3.bind(view)),
       'plugin-market:my-review': bindCommand(view.myReview.bind(view)),
       'plugin-market:put-my-review': bindCommand(view.putMyReview.bind(view)),
       'plugin-market:prepare-share': bindCommand((id: unknown, options?: unknown) => prepareMarketShare(runtime.share, id, options)),

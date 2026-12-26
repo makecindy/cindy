@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildClientDeviceNote,
   buildMessageSourceNote,
+  buildMessageSourceReplyHint,
   describeMessageSourceSender,
   isCrossDeviceSourceSessionId,
   isPeerSourcePluginId,
@@ -277,10 +278,19 @@ describe('buildMessageSourceNote', () => {
 
   it('states the dispatch receipt status from the sending task', () => {
     const meta = (dispatchReceipt: unknown) => ({ origin: { kind: 'session', senderSessionId: 's-1', senderSessionTitle: '执行任务', displayText: 'x', dispatchReceipt } });
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })))).toContain('这是对方对本任务所派工作的回执，状态：完成。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })))).toContain('状态：失败。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })))).toContain('状态：阻塞，需要本任务决定。');
-    expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })))).toContain('这是对方对本任务所派工作的回执。');
+    const doneNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'done' })));
+    const failedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'failed' })));
+    const blockedNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'blocked' })));
+    const genericNote = buildMessageSourceNote(messageSourceSenderFromMeta(meta({ status: 'unknown' })));
+    expect(doneNote).toContain('这是对方对本任务所派工作的回执，状态：完成。');
+    expect(doneNote).toContain('complete_sessions');
+    expect(doneNote).toContain('"s-1"');
+    expect(failedNote).toContain('状态：失败。');
+    expect(failedNote).not.toContain('complete_sessions');
+    expect(blockedNote).toContain('状态：阻塞，需要本任务决定。');
+    expect(blockedNote).not.toContain('complete_sessions');
+    expect(genericNote).toContain('这是对方对本任务所派工作的回执。');
+    expect(genericNote).toContain('complete_sessions');
     expect(buildMessageSourceNote(messageSourceSenderFromMeta(meta(undefined)))).not.toContain('回执');
   });
   it('names the sending task with its id', () => {
@@ -482,6 +492,41 @@ describe('message source conversation anchors', () => {
     expect(readMessageSourceGroupThread({
       groupThread: { groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId },
     })).toEqual({ groupId: 'g-1', speakerId: 'm-1', messageId, threadRootId });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1', threadRootId, replyAsTeammate: true });
+    expect(readMessageSourceGroupThread({
+      groupThread: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: false },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
+    expect(readMessageSourceGroupRequest({
+      groupRequest: { groupId: 'g-1', speakerId: 'm-1', replyAsTeammate: true },
+    })).toEqual({ groupId: 'g-1', speakerId: 'm-1' });
+  });
+});
+
+describe('local group task return hints', () => {
+  const hint = { agentKind: 'claude-code' as const, supportsRemote: true };
+  const origin = { kind: 'session', senderSessionId: 'group-b', senderSessionTitle: 'Group B' };
+
+  it('keeps the normal reply route for an unbound local task', () => {
+    const reply = buildMessageSourceReplyHint(messageSourceSenderFromMeta({ origin }), hint);
+    expect(reply).toContain('name="send_to_session"');
+    expect(reply).toContain('target_session_id="group-b"');
+  });
+
+  it('keeps a local group task already bound to another opener in the current task', () => {
+    const sender = messageSourceSenderFromMeta({ origin: { ...origin, groupTaskReturnUnavailable: true } });
+    expect(sender).toMatchObject({ kind: 'session', groupTaskReturnUnavailable: true });
+    const reply = buildMessageSourceReplyHint(sender, hint);
+    expect(reply).toContain('把结果留在当前任务里');
+    expect(reply).not.toContain('send_to_session');
+    expect(reply).not.toContain('target_session_id');
+  });
+
+  it('ignores the local marker on an old payload without it', () => {
+    const sender = messageSourceSenderFromMeta({ origin });
+    expect(sender).not.toHaveProperty('groupTaskReturnUnavailable');
+    expect(buildMessageSourceReplyHint(sender, { ...hint, agentKind: 'pi' })).toContain('cindy_mcp_call_tool');
   });
 });
 

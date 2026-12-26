@@ -1794,4 +1794,27 @@ describe('steady peer upstream disconnect stops inner burst retries', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves the schedule-index upstream fence when bindings overwrite it after recovery', async () => {
+    const { clearPeerUpstreamDisconnected, isPeerUpstreamDisconnected } = await import(
+      '@/features/device-link/remoteChannelBackoff'
+    );
+    const device = did();
+    const sleep = vi.fn(noSleep);
+    invoke.mockImplementation(async (_peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        clearPeerUpstreamDisconnected(device);
+        throw new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING");
+      }
+      if (channel === 'maker:schedule:list') {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unsupported');
+      }
+      return [];
+    });
+
+    await expect(
+      refreshRemoteDeviceSessions(device, 'Mac B', { scope: 'schedule', maxAttempts: 1, sleep }),
+    ).resolves.toBe('gave-up');
+    expect(isPeerUpstreamDisconnected(device)).toBe(false);
+  });
 });

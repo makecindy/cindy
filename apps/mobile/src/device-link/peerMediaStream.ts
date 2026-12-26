@@ -3,7 +3,7 @@ import { getRandomBytesAsync, randomUUID } from 'expo-crypto';
 import { openNativeByteStream, toBase64Url, type NativeMediaStream } from '@cindy/agent-net/portable';
 import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES, FILE_PEER_RANGE_BYTES, FILE_PEER_WRITE_BATCH_BYTES, validFileVersion, type DeviceFileResult, type FilePeerVideoCompat } from '@cindy/device-link';
 import { registerPeerVideoDownload } from './peerVideoDownload';
-import { reportPeerPlaybackRange } from './peerPlaybackStart';
+import { markPeerPlaybackReporting, reportPeerPlaybackRange } from './peerPlaybackStart';
 import type { VideoRangeCache } from './videoRangeCache';
 import type { FastMediaRead } from './peerMediaRead';
 import { MobileAgentNetEngine } from './agentNetNative';
@@ -75,7 +75,16 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       entry.bytes = fetchRange(start, end, entry.controller.signal, (state, loaded = entry.loaded) => {
         entry.state = state; entry.loaded = Math.max(loaded, entry.loaded);
         for (const listener of entry.listeners) if (!listener.signal?.aborted) listener(state, entry.loaded);
-      }, activity?.background).finally(() => readSignal?.removeEventListener('abort', abort));
+      }, activity?.background).then(
+        value => {
+          if (!value && cached === entry) cached = undefined;
+          return value;
+        },
+        error => {
+          if (cached === entry) cached = undefined;
+          throw error;
+        },
+      ).finally(() => readSignal?.removeEventListener('abort', abort));
     }
     const entry = cached;
     let abort: (() => void) | undefined;
@@ -104,6 +113,7 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
   let stream: NativeMediaStream;
   const playback = new Set<Promise<unknown>>();
   let unregister: (() => void) | undefined;
+  let unmarkReporting: (() => void) | undefined;
   try {
     stream = await openNativeByteStream(engine, metadata.mimeType, async options => ({
       size: metadata.size,
@@ -127,10 +137,11 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
         if (prefix?.length) await write(prefix, 0);
         if (bytes) await write(bytes, offset);
       },
-      async close() { unregister?.(); first = null; cached?.controller.abort(); cached = undefined; fastRead?.close(); cache?.close(); },
+      async close() { unregister?.(); unmarkReporting?.(); first = null; cached?.controller.abort(); cached = undefined; fastRead?.close(); cache?.close(); },
     }), { assertCurrent: guard, signal });
   } catch (error) { await engine.destroy(); throw error; }
   streams.add(stream);
+  if (fastRead) unmarkReporting = markPeerPlaybackReporting(stream.url);
   if (cache && stream.isOpen()) {
     unregister = registerPeerVideoDownload(stream, cache, guard, playback, (start, end, cancel) =>
       read(start, end, signal, Object.assign(() => {}, { signal: cancel, background: true })));

@@ -1,3 +1,4 @@
+import { INDEFINITE_SNOOZE_UNTIL, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import {
   TASK_ARCHIVE_DAY_MS as DAY_MS,
@@ -10,6 +11,9 @@ export interface ArchiveCandidateRow {
   updatedAt: number;
   lastActivityAt: number;
   pinnedAt: number | null;
+  snoozedUntil: number | null;
+  snoozedAt: number | null;
+  userSendAt: number | null;
   hiddenAt: number | null;
   source: string;
   worktreePath: string | null;
@@ -31,6 +35,31 @@ export interface ArchiveProtection {
   drafts: ReadonlySet<string>;
   remoteUnknown: boolean;
 }
+const INDEFINITE_SNOOZE_UNTIL_MS = Date.parse(INDEFINITE_SNOOZE_UNTIL);
+
+function toSnoozeIso(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms)) return null;
+  if (ms >= INDEFINITE_SNOOZE_UNTIL_MS) return INDEFINITE_SNOOZE_UNTIL;
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function isTaskSnoozed(
+  row: Pick<ArchiveCandidateRow, 'snoozedUntil' | 'snoozedAt' | 'userSendAt'>,
+  now: number,
+): boolean {
+  if (row.snoozedUntil == null) return false;
+  const snoozedUntil =
+    row.snoozedUntil === Infinity ? INDEFINITE_SNOOZE_UNTIL : toSnoozeIso(row.snoozedUntil);
+  return (
+    taskSnoozeUntil({
+      snoozedUntil,
+      snoozedAt: toSnoozeIso(row.snoozedAt),
+      userSendAt: toSnoozeIso(row.userSendAt),
+    }) > now
+  );
+}
+
 export function taskArchiveKeepReason(
   row: ArchiveCandidateRow,
   options: {
@@ -45,6 +74,7 @@ export function taskArchiveKeepReason(
   const { now, days, restoredAt, protection, busy } = options;
   if (row.status !== 'active' || !Number.isFinite(row.lastActivityAt)) return 'unknown';
   if (row.pinnedAt != null) return 'pinned';
+  if (isTaskSnoozed(row, now)) return 'snoozed';
   if (protection.viewed.has(row.id)) return 'viewed';
   if (protection.drafts.has(row.id)) return 'draft';
   if (options.waiting || row.queued) return 'pending';
@@ -73,7 +103,7 @@ export function taskArchiveKeepReason(
 }
 
 export type SafeArchiveSkipReason =
-  | Exclude<TaskArchiveKeepReason, 'recent' | 'restored'>
+  | Exclude<TaskArchiveKeepReason, 'recent' | 'restored' | 'snoozed'>
   | 'not_found'
   | 'already_archived'
   | 'deleted'
@@ -158,7 +188,8 @@ export function safeArchiveSkipReason(
 
 export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS updatedAt,
   COALESCE(s.last_activity_at, s.user_send_at, s.updated_at, s.created_at) AS lastActivityAt,
-  s.pinned_at AS pinnedAt, s.hidden_at AS hiddenAt, s.source, s.worktree_path AS worktreePath,
+  s.pinned_at AS pinnedAt, s.snoozed_until AS snoozedUntil, s.snoozed_at AS snoozedAt,
+  s.user_send_at AS userSendAt, s.hidden_at AS hiddenAt, s.source, s.worktree_path AS worktreePath,
   s.remote_host_id AS remoteHostId, s.agent_device_id AS agentDeviceId, s.orca_role AS orcaRole,
   s.orca_remote_lead AS orcaRemoteLead, s.active_turn_started_at AS activeTurnStartedAt,
   s.last_turn_ended_at AS lastTurnEndedAt,
@@ -175,6 +206,7 @@ export const ARCHIVE_CANDIDATE_SELECT = `SELECT s.id, s.status, s.updated_at AS 
 export const IDLE_ARCHIVE_GUARD_SQL = `SELECT id FROM (${ARCHIVE_CANDIDATE_SELECT})
   WHERE id = ? AND status = 'active' AND lastActivityAt <= ?
     AND pinnedAt IS NULL AND hiddenAt IS NULL AND source IN ('desktop', 'scheduler', 'plugin', 'shared')
+    AND (snoozedUntil IS NULL OR snoozedUntil <= ? OR (snoozedAt IS NOT NULL AND userSendAt IS NOT NULL AND userSendAt > snoozedAt))
     AND worktreePath IS NULL AND remoteHostId IS NULL AND agentDeviceId IS NULL
     AND orcaRole IS NULL AND orcaRemoteLead IS NULL
     AND COALESCE(activeTurnStartedAt, 0) <= COALESCE(lastTurnEndedAt, 0)

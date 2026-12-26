@@ -1,0 +1,12 @@
+appId: ${APP_ID}
+---
+- runFlow: queue_menu.yaml
+- tapOn: "^(Edit|编辑)$"
+- extendedWaitUntil:
+    visible:
+      id: "session.queueEditBar"
+    timeout: 10000
+- assertVisible:
+    id: "pendingSend.badge.editing"
+- tapOn:
+    id: "session.composerRichInput"

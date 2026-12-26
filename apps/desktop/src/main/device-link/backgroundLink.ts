@@ -1,7 +1,14 @@
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DeviceLinkError,
   type LinkAcceptPayload,
 } from '@cindy/device-link';
+
+export class DeviceLinkReadinessError extends DeviceLinkError {
+  constructor(error: DeviceLinkError) {
+    super(error.code, error.message);
+  }
+}
 
 export function linkOpenCapabilities(
   base: readonly string[],
@@ -18,5 +25,7 @@ export function assertBackgroundLinkAccepted(
 ): void {
   if (accepted.capabilities?.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1)) return;
   if (!deps.hasOutboundSubscriptions()) deps.closeLink();
-  throw new Error('[UNSUPPORTED_CAPABILITY] remote device does not support background links');
+  throw Object.assign(new Error('[UNSUPPORTED_CAPABILITY] remote device does not support background links'), {
+    code: 'UNSUPPORTED_CAPABILITY',
+  });
 }

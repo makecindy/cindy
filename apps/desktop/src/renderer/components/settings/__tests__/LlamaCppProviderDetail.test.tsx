@@ -264,6 +264,12 @@ describe('llama.cpp uses the Ollama detail flow', () => {
     ['[PRECONDITION_FAILED] MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
     ['[PRECONDITION_FAILED] DOWNLOAD_CHECKSUM', 'settings.providers.llamacpp.downloadError.checksum'],
     ['[PRECONDITION_FAILED] MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_NETWORK', 'settings.providers.llamacpp.downloadError.network'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_TIMEOUT', 'settings.providers.llamacpp.downloadError.timeout'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_FORBIDDEN', 'settings.providers.llamacpp.downloadError.forbidden'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_NOT_FOUND', 'settings.providers.llamacpp.downloadError.notFound'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_BLOCKED', 'settings.providers.llamacpp.downloadError.blocked'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_SIZE', 'settings.providers.llamacpp.downloadError.size'],
     ['[PRECONDITION_FAILED] RUNTIME_OWNED_ELSEWHERE', 'settings.providers.llamacpp.ownedElsewhere'],
     ['[INVALID_PARAMS] INVALID_MODEL', 'settings.providers.llamacpp.invalid'],
     ['[PRECONDITION_FAILED] LLAMACPP_OPERATION_FAILED', failedKey],
@@ -343,5 +349,25 @@ describe('llama.cpp uses the Ollama detail flow', () => {
     await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(add);
     expect(await screen.findByText('settings.providers.llamacpp.downloadError.unavailable')).toBeTruthy();
+  });
+  it.each([
+    ['MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+    ['MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
+  ])('shows the specific reason when looking up files fails with %s', async (reason, key) => {
+    vi.mocked(toast.error).mockClear();
+    const maker = api(true);
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true, supported: true, running: true, models: [], catalog: [],
+    });
+    maker.llamaCppFiles.mockRejectedValueOnce(new Error(`[PRECONDITION_FAILED] ${reason}`));
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.change(await screen.findByPlaceholderText('owner/model-GGUF'), {
+      target: { value: 'owner/model' },
+    });
+    const find = screen.getByRole('button', { name: 'settings.providers.llamacpp.findFiles' });
+    await waitFor(() => expect((find as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(find);
+    expect((await screen.findByRole('alert')).textContent).toBe(key);
+    await waitFor(() => expect(vi.mocked(toast.error).mock.calls).toEqual([[key]]));
   });
 });

@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
@@ -103,6 +104,7 @@ export async function ensureBotGroupLane(
   const priorProject = existing?.projectDir ?? (existing?.workspaceKind === 'project' ? existing.workingDir : null);
   const legacyHome = !wantedProject && existing?.workingDir === path.join(botProfileDir(owner.userDataDir, input.botId), 'workspace');
   const overrideRoute = input.modelRoute ? groupBotModelRoute(input.modelRoute) : null;
+  const overrideEffortChosen = input.modelRoute?.effort != null;
 
   let loadedConfig: Record<string, unknown> | null = null;
   let loadedPrimaryRoute: BotModelRoute | null = null;
@@ -128,9 +130,15 @@ export async function ensureBotGroupLane(
       .limit(1);
     if (!profileVersion) return { ok: false, errorCode: 'MEMBER_UNAVAILABLE', message: '伙伴资料版本不存在' };
     const config = parseJson(profileVersion.capabilitiesJson);
-    const primaryRoute = overrideRoute ?? await ports.readPrimaryRoute(config, undefined, {
-      localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
-    });
+    const primaryRoute = overrideRoute
+      ? (overrideRoute.modelGroup
+          ? (await ports.readPrimaryRoute({ ...config, modelChainOverride: [overrideRoute] }, undefined, {
+              localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting && !overrideEffortChosen,
+            })) ?? overrideRoute
+          : overrideRoute)
+      : await ports.readPrimaryRoute(config, undefined, {
+          localOnly: isReadOnlyProjectGroupLane(routeKey), ignoreSavedEffort: forExisting,
+        });
     if (!primaryRoute) return { ok: false, errorCode: 'NO_MODEL', message: '伙伴还没有可用模型' };
     loadedConfig = config;
     loadedPrimaryRoute = primaryRoute;
@@ -140,13 +148,17 @@ export async function ensureBotGroupLane(
 
   let modelChanged = false;
   if (existing && overrideRoute) {
+    const resolvedOverride = overrideRoute.modelGroup
+      ? ((await loadProfileRoute(true)).ok ? loadedPrimaryRoute ?? overrideRoute : overrideRoute)
+      : overrideRoute;
+    owner.assertCurrent();
     modelChanged = (
-      existing.model !== overrideRoute.model
-      || existing.agentKind !== botSessionAgentKind(overrideRoute)
-      || (existing.agentDeviceId ?? null) !== (overrideRoute.agentDeviceId ?? null)
-      || (overrideRoute.providerId !== null && existing.providerId !== overrideRoute.providerId)
-      || (input.modelRoute?.effort != null && existing.effort !== overrideRoute.effort)
-      || existing.fastMode !== Boolean(overrideRoute.fastMode)
+      existing.model !== resolvedOverride.model
+      || existing.agentKind !== botSessionAgentKind(resolvedOverride)
+      || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
+      || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
+      || (overrideEffortChosen && (!resolvedOverride.modelGroup || !!resolvedOverride.effort) && existing.effort !== resolvedOverride.effort)
+      || fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
@@ -156,8 +168,10 @@ export async function ensureBotGroupLane(
       modelChanged = (
         existing.model !== expected.model
         || existing.agentKind !== expected.agentKind
+        || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
         || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
         || (expected.effort !== undefined && existing.effort !== expected.effort)
+        || fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode)
       );
     }
   }

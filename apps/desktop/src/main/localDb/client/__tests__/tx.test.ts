@@ -13,6 +13,7 @@ import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result
 
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
+import { tx as workerTx } from '../../worker/opHandlers/tx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
@@ -503,6 +504,21 @@ describe('db worker tx handlers', () => {
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
       await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      const indefiniteSnooze = Date.parse('9999-12-31T23:59:59.999Z');
+      await client.exec(`UPDATE sessions SET snoozed_until = ${indefiniteSnooze}, snoozed_at = 90, user_send_at = 50 WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: indefiniteSnooze, snoozedAt: 90 });
+      const futureSnooze = Date.now() + 60_000;
+      await client.exec(`UPDATE sessions SET snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: futureSnooze, snoozedAt: 90 });
+      await seedSession(client, 'idle-snooze-interrupted', { status: 'active' });
+      await client.exec(`UPDATE sessions SET updated_at = 123, last_activity_at = 100, snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = 100 WHERE id = 'idle-snooze-interrupted'`);
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'idle-snooze-interrupted', status: 'archived', idleArchiveCutoff: 200 }))
+        .resolves.toMatchObject({ sessionId: 'idle-snooze-interrupted', status: 'archived', archivedAt: null });
+      await client.exec("UPDATE sessions SET snoozed_until = 1000, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'");
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
@@ -941,6 +957,51 @@ describe('db worker tx handlers', () => {
         { client_id: 'import:s1:part', role: 'tool_result', content: JSON.stringify('replacement full body'), rewind_at: null },
         { client_id: 'import:s1:new', role: 'user', content: JSON.stringify('fresh'), rewind_at: null },
       ]);
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('sessionImport.execute messages batches multi-hundred upserts with exact changed counts (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's-batch');
+      await client.exec(
+        "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES ('t0', 'imp:k-0', 's-batch', 'message_tombstone', 'null', 1000, NULL)",
+      );
+      const rows = Array.from({ length: 425 }, (_, i) => ({
+        key: `k-${i}`,
+        role: 'assistant',
+        content: JSON.stringify(`msg-${i}`),
+        toolUseId: null,
+        agentMeta: null,
+        agentKind: 'cc',
+        createdAt: 1000 + i,
+      }));
+      rows.push({
+        key: 'k-10',
+        role: 'assistant',
+        content: JSON.stringify('msg-10-updated'),
+        toolUseId: null,
+        agentMeta: null,
+        agentKind: 'cc',
+        createdAt: 1010,
+      });
+      await expect(
+        client.tx('sessionImport.execute', {
+          action: 'messages',
+          sessionId: 's-batch',
+          clientIdPrefix: 'imp:',
+          idPrefix: 'imp-id-',
+          rows,
+        }),
+      ).resolves.toEqual({ changed: 425 });
+      await expect(
+        client.queryOne('SELECT content FROM messages WHERE session_id = ? AND client_id = ?', ['s-batch', 'imp:k-10']),
+      ).resolves.toEqual({ content: JSON.stringify('msg-10-updated') });
+      await expect(
+        client.queryOne('SELECT role FROM messages WHERE session_id = ? AND client_id = ?', ['s-batch', 'imp:k-0']),
+      ).resolves.toEqual({ role: 'message_tombstone' });
+      await expect(
+        client.queryOne('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?', ['s-batch']),
+      ).resolves.toEqual({ n: 425 });
     }, { useInlineWorker });
   });
 
@@ -1778,6 +1839,47 @@ describe('db worker tx handlers', () => {
         content: JSON.stringify({ text: 'Review these assets\n\n[image]', images: original.images, files: original.files }),
         agent_meta: JSON.stringify({ uuid: 'pi-user-entry', ...hostAgentMeta }),
       });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('session.treeRehydrate batches multi-hundred upserts with intra-batch duplicates (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's-tree-batch');
+      const messages = Array.from({ length: 425 }, (_, i) => ({
+        id: `tr-m-${i}`,
+        clientId: i === 50 ? 'tr-c-5' : `tr-c-${i}`,
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: JSON.stringify({ text: i === 50 ? 'turn-5-intra-batch' : `turn-${i}` }),
+        toolUseId: null,
+        agentMeta: null,
+        agentKind: 'pi',
+        createdAt: 1000 + i,
+      }));
+      messages.push({
+        id: 'tr-m-dup',
+        clientId: 'tr-c-5',
+        role: 'assistant',
+        content: JSON.stringify({ text: 'turn-5-final' }),
+        toolUseId: null,
+        agentMeta: null,
+        agentKind: 'pi',
+        createdAt: 1005,
+      });
+      await expect(
+        client.tx('session.treeRehydrate', {
+          sessionId: 's-tree-batch',
+          now: 5000,
+          contextTokens: 10,
+          contextWindow: 200000,
+          messages,
+        }),
+      ).resolves.toEqual({ messageCount: 426, hiddenClientIds: [] });
+      await expect(
+        client.queryOne('SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND rewind_at IS NULL', ['s-tree-batch']),
+      ).resolves.toEqual({ n: 424 });
+      await expect(
+        client.queryOne('SELECT content FROM messages WHERE session_id = ? AND client_id = ?', ['s-tree-batch', 'tr-c-5']),
+      ).resolves.toEqual({ content: JSON.stringify({ text: 'turn-5-final' }) });
     }, { useInlineWorker });
   });
 
@@ -3063,6 +3165,169 @@ describe('db worker tx handlers', () => {
     });
   });
 
+  it.each([false, true])('fork.session copies multi-batch history with inline agent_switch parity, escape handling, and atomic rollback (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 'src');
+      const total = 451;
+      const newMessageIds: Array<{ id: string; clientId: string }> = [];
+      const rows: Array<[string, string, string, string, string, string | null, string, number]> = [];
+      for (let i = 0; i < total; i += 1) {
+        const cid = `src-c-${i}`;
+        const ts = 1000 + i;
+        let role = 'tool_use';
+        let content = JSON.stringify({ id: `tu-${i}`, name: 'Read', input: { index: i } });
+        let meta: string | null = JSON.stringify({ model: 'claude-sonnet-4-6', step: i });
+        if (i === 0) {
+          role = 'user';
+          content = JSON.stringify({ text: 'First turn' });
+          meta = null;
+        } else if (i === 5) {
+          role = 'assistant';
+          content = 'escaped-uuid-row';
+          meta = '{"\\u0075uid":"esc-old","keep":true}';
+        } else if (i === 10) {
+          role = 'assistant';
+          content = 'strip-unmapped-uuid';
+          meta = JSON.stringify({ uuid: 'unmapped-u', parentUuid: 'unmapped-p', transcriptParentUuid: 'unmapped-tp', model: 'cc' });
+        } else if (i === 15) {
+          role = 'user';
+          content = '{"\\u006frcaSource":"worker","content":"Escaped worker report"}';
+          meta = null;
+        } else if (i === 20) {
+          role = 'assistant';
+          content = 'codex-anchor';
+          meta = JSON.stringify({
+            turnCompleted: true,
+            nativeForkAnchor: { agentKind: 'codex', kind: 'turn', id: 'turn-1', sdkSessionId: 'old-sdk' },
+          });
+        } else if (i === 250) {
+          role = 'agent_switch';
+          content = JSON.stringify({ refusedTurnClientId: 'src-c-0', consumed: true, fromSdkSessionId: 'keep-sdk' });
+          meta = null;
+        }
+        rows.push([`src-m-${i}`, cid, 'src', role, content, meta, 'cc', ts]);
+        newMessageIds.push({ id: `fork-m-${i}`, clientId: `fork-c-${i}` });
+      }
+      for (let start = 0; start < rows.length; start += 100) {
+        const chunk = rows.slice(start, start + 100);
+        const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+        await client.exec(
+          `INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, agent_kind, created_at) VALUES ${placeholders}`,
+          chunk.flat(),
+        );
+      }
+      const sourceRows = await client.query<ForkSourceMessage>(
+        'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+        ['src'],
+      );
+      const digest = computeForkSourceMessagesDigest(sourceRows);
+
+      const result = await client.tx('fork.session', {
+        sourceSessionId: 'src',
+        targetCreatedAt: 2000,
+        sourceMessagesDigest: digest,
+        newSession: sessionRow('forked-batch', { parentSessionId: 'src', forkedAtMessageId: 'src-c-0', createdAt: 3000 }),
+        uuidMap: [['esc-old', 'esc-new']],
+        nativeForkAnchorSessionMap: [['old-sdk', 'new-sdk']],
+        detachAgentSwitchSessions: false,
+        resetHandoffBoundaryClientId: null,
+        newMessageIds,
+        recoveryMarker: {
+          id: 'rec-marker-1',
+          clientId: 'rec-client-1',
+          content: JSON.stringify({ reason: 'native-session-recovery', handoff: 'summary' }),
+          createdAt: 3000,
+          sourceMessagesDigest: digest,
+        },
+      });
+      expect(result).toEqual({ messageCount: total });
+
+      const copied = await client.query<{
+        id: string;
+        client_id: string;
+        role: string;
+        content: string;
+        agent_meta: string | null;
+      }>(
+        'SELECT id, client_id, role, content, agent_meta FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+        ['forked-batch'],
+      );
+      expect(copied).toHaveLength(total + 2);
+      expect(JSON.parse(copied[5]!.agent_meta!)).toEqual({ uuid: 'esc-new', keep: true });
+      expect(JSON.parse(copied[10]!.agent_meta!)).toEqual({ model: 'cc' });
+      expect(JSON.parse(copied[15]!.agent_meta!)).toEqual({ orcaReportId: 'src-c-15' });
+      expect(JSON.parse(copied[20]!.agent_meta!)).toEqual({
+        turnCompleted: true,
+        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', id: 'turn-1', sdkSessionId: 'new-sdk' },
+      });
+      expect(JSON.parse(copied[250]!.content)).toEqual({
+        refusedTurnClientId: 'fork-c-0',
+        consumed: true,
+        fromSdkSessionId: 'keep-sdk',
+      });
+      expect(copied[total]!.role).toBe('context_rebuild');
+      expect(copied[total + 1]!.id).toBe('rec-marker-1:card');
+
+      const badIds = newMessageIds.map((entry, idx) => (idx === 250 ? { id: 'dup-id', clientId: entry.clientId } : idx === 0 ? { id: 'dup-id', clientId: entry.clientId } : { id: `rb-${idx}`, clientId: `rb-c-${idx}` }));
+      await expect(
+        client.tx('fork.session', {
+          sourceSessionId: 'src',
+          targetCreatedAt: 2000,
+          sourceMessagesDigest: digest,
+          newSession: sessionRow('forked-rollback', { parentSessionId: 'src', forkedAtMessageId: 'src-c-0' }),
+          uuidMap: [],
+          newMessageIds: badIds,
+        }),
+      ).rejects.toThrow();
+      await expect(client.queryOne('SELECT id FROM sessions WHERE id = ?', ['forked-rollback'])).resolves.toBeUndefined();
+      await expect(client.queryOne('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?', ['forked-rollback'])).resolves.toEqual({ n: 0 });
+    }, { useInlineWorker });
+  });
+
+  it('fork.session executes batched multi-row INSERT INTO messages statements instead of one statement per row', () => {
+    const db = new Database(':memory:');
+    try {
+      db.exec(INIT_SQL);
+      db.prepare('INSERT INTO sessions (id, title, agent_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run('src', 'Source', 'cc', 100, 100);
+      const total = 450;
+      const seedInsert = db.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
+      );
+      for (let i = 0; i < total; i += 1) {
+        seedInsert.run(`src-m-${i}`, `src-c-${i}`, 'src', i % 2 === 0 ? 'user' : 'assistant', JSON.stringify(`msg-${i}`), 'cc', 1000 + i);
+      }
+      const insertBatches: number[] = [];
+      const origPrepare = db.prepare.bind(db);
+      db.prepare = ((sql: string) => {
+        const stmt = origPrepare(sql);
+        if (/^\s*INSERT\s+INTO\s+messages\b/i.test(sql)) {
+          const origRun = stmt.run.bind(stmt);
+          stmt.run = ((...params: unknown[]) => {
+            insertBatches.push(params.length);
+            return origRun(...params);
+          }) as typeof stmt.run;
+        }
+        return stmt;
+      }) as typeof db.prepare;
+      const newMessageIds = Array.from({ length: total }, (_, i) => ({ id: `f-m-${i}`, clientId: `f-c-${i}` }));
+      const result = workerTx(db, {
+        name: 'fork.session',
+        args: {
+          sourceSessionId: 'src',
+          targetCreatedAt: 2000,
+          newSession: sessionRow('forked-batched', { parentSessionId: 'src', forkedAtMessageId: 'src-c-0' }),
+          uuidMap: [],
+          newMessageIds,
+        },
+      });
+      expect(result).toEqual({ messageCount: total });
+      expect(insertBatches).toHaveLength(Math.ceil(total / 200));
+    } finally {
+      db.close();
+    }
+  });
+
   it('session.agentSwitchFallback atomically clears sdk id and rewrites boundary', async () => {
     await withClient(async (client) => {
       await seedSession(client, 's1');
@@ -3087,6 +3352,37 @@ describe('db worker tx handlers', () => {
         ]),
       ).resolves.toEqual({ content: '{"handoff":"full","resumed":false}' });
     });
+  });
+
+  it.each([false, true])('moves a restored cloud model and its handoff together (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 's1', { contextTokens: 42_000 });
+      await client.exec("UPDATE sessions SET source='desktop', agent_kind='codex', sdk_session_id=?, agent_device_id=?, model=?, provider_id=? WHERE id=?",
+        ['native', 'retired', 'model', 'provider', 's1']);
+      const route = { from: 'retired', to: 'restored', agentKind: 'codex', model: 'model', providerId: 'provider' } as const;
+      const args = {
+        sessionId: 's1', markerId: 'move', markerClientId: 'move',
+        markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'context', consumed: false }),
+        markerCreatedAt: 1000, updatedAt: 1000, expectedSdkSessionId: 'native', expectedClearedAt: null,
+        restoredModelRoute: route,
+      };
+      const read = () => client.queryOne('SELECT agent_device_id, sdk_session_id, context_tokens FROM sessions WHERE id=?', ['s1']);
+      for (const stale of [
+        { expectedSdkSessionId: 'newer' }, { expectedClearedAt: 1 },
+        { restoredModelRoute: { ...route, from: 'other' } }, { restoredModelRoute: { ...route, model: 'other' } },
+        { restoredModelRoute: { ...route, providerId: 'other' } }, { restoredModelRoute: { ...route, to: 'share:other' } },
+      ]) {
+        await expect(client.tx('context.rebuild', { ...args, ...stale })).rejects.toThrow();
+      }
+      expect(await client.query('SELECT id FROM messages WHERE client_id=?', ['move'])).toEqual([]);
+      expect(await read()).toEqual({ agent_device_id: 'retired', sdk_session_id: 'native', context_tokens: 42_000 });
+      await client.tx('context.rebuild', args);
+      expect(await read()).toEqual({ agent_device_id: 'restored', sdk_session_id: null, context_tokens: 0 });
+      expect(await client.queryOne('SELECT content FROM messages WHERE client_id=?', ['move'])).toEqual({ content: args.markerContent });
+      await client.exec('UPDATE sessions SET sdk_session_id=?, agent_device_id=? WHERE id=?', ['native', 'retired', 's1']);
+      await expect(client.tx('context.rebuild', args)).rejects.toThrow();
+      expect(await read()).toMatchObject({ agent_device_id: 'retired', sdk_session_id: 'native' });
+    }, { useInlineWorker });
   });
 
   it.each([false, true])('context recovery commits route and durable handoff atomically (inline=%s)', async (useInlineWorker) => {
@@ -3199,6 +3495,37 @@ describe('db worker tx handlers', () => {
         list_preview: 'keep me',
         list_message_count: null,
       });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('session.agentSwitchWithBoundary commits the route row and the boundary together (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's1');
+      await client.exec("UPDATE sessions SET sdk_session_id = 'native-old', agent_device_id = 'old-pc', list_message_count = 2 WHERE id = 's1'");
+      const row = { sql: 'update "sessions" set "agent_device_id" = ?, "sdk_session_id" = ? where "sessions"."id" = ?', params: ['mini', null, 's1'] };
+      const boundary = { id: 'b1', clientId: 'agent-switch:b1', content: '{"handoff":"SUMMARY","consumed":false}', createdAt: 900 };
+      await client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary });
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'mini', sdk_session_id: null, list_message_count: 3 });
+      await expect(client.queryOne('SELECT role, content, created_at FROM messages WHERE client_id = ?', ['agent-switch:b1']))
+        .resolves.toEqual({ role: 'agent_switch', content: boundary.content, created_at: 900 });
+
+      await client.exec("UPDATE sessions SET agent_device_id = 'old-pc', sdk_session_id = 'native-old' WHERE id = 's1'");
+      await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary: { ...boundary, id: 'b2' } })).rejects.toThrow();
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'old-pc', sdk_session_id: 'native-old', list_message_count: 3 });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
+
+      for (const foreign of [
+        { ...row, params: ['mini', null, 's2'] },
+        { sql: 'update "messages" set "content" = ? where "sessions"."id" = ?', params: ['x', 's1'] },
+        { sql: 'update "sessions" set "agent_device_id" = ? where 1 = 1 or "sessions"."id" = ?', params: ['mini', 's1'] },
+      ]) {
+        await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row: foreign, boundary: { ...boundary, id: 'b3', clientId: 'agent-switch:b3' } }))
+          .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(client.queryOne('SELECT agent_device_id FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ agent_device_id: 'old-pc' });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
     }, { useInlineWorker });
   });
 
@@ -3540,6 +3867,159 @@ describe('db worker tx handlers', () => {
         }, { useInlineWorker: inline });
       });
     }
+  }
+
+  for (const inline of [false, true]) {
+    const addRun = async (client: DbClient, id: string, parentToolUseId: string | null, startedAt: number) => {
+      await client.exec(
+        `INSERT INTO subagent_runs
+          (id, session_id, provider, logical_agent_id, parent_tool_use_id, title, description, summary, activity, started_at, updated_at)
+         VALUES (?, 's1', 'pi', ?, ?, ?, ?, ?, '[{"sequence":1,"summary":"activity"}]', ?, ?)`,
+        [id, 'logical-' + id, parentToolUseId, id + ' title', id + ' prompt', id + ' result', startedAt, startedAt + 10],
+      );
+      await client.exec(
+        "INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry) VALUES (?, 'entry', 1, 'private output')",
+        [id],
+      );
+    };
+    const seedMessages = async (client: DbClient, rows: Array<[string, string, number, string | null, string | null]>) => {
+      for (const [id, role, createdAt, toolUseId, agentMeta] of rows) {
+        await client.exec(
+          'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, created_at, agent_meta, rewind_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          [id, id, 's1', role, role === 'message_tombstone' ? 'null' : JSON.stringify('text-' + id), toolUseId, createdAt, agentMeta, role === 'message_tombstone' ? createdAt + 10 : null],
+        );
+      }
+    };
+    const eraseScoped = (client: DbClient, id: string) => client.tx('message.delete', {
+      sessionId: 's1', requestedClientId: id, clientIds: [id], updatedAt: 900,
+      contextMarker: { id: 'ctx', clientId: 'ctx', content: '{}', createdAt: 900 },
+    });
+    const runState = (client: DbClient) => client.query<{
+      id: string; title: string | null; description: string | null; summary: string | null; deleted_at: number | null;
+    }>('SELECT id, title, description, summary, deleted_at FROM subagent_runs ORDER BY id');
+
+    it(`Host deletion scrubs target round Subagents after an earlier invalid tombstone, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['legacy', 'message_tombstone', 300, null, null],
+          ['U2', 'user', 400, null, null],
+          ['A2', 'assistant', 500, 'spawn-tool', null],
+          ['U3', 'user', 600, null, null],
+          ['A3', 'assistant', 700, 'next-tool', null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['target-linked', 'spawn-tool', 500],
+          ['target-parentless-at-head', null, 400],
+          ['target-parentless-mid', null, 550],
+          ['earlier-parentless', null, 350],
+          ['next-parentless-at-head', null, 600],
+          ['next-linked', 'next-tool', 700],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        const target = await client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' });
+        expect(target?.deletedClientIds).toEqual(['A2']);
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-linked', 'target-parentless-at-head', 'target-parentless-mid'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-parentless', title: 'earlier-parentless title', description: 'earlier-parentless prompt', summary: 'earlier-parentless result', deleted_at: null },
+          { id: 'next-linked', title: 'next-linked title', description: 'next-linked prompt', summary: 'next-linked result', deleted_at: null },
+          { id: 'next-parentless-at-head', title: 'next-parentless-at-head title', description: 'next-parentless-at-head prompt', summary: 'next-parentless-at-head result', deleted_at: null },
+          { id: 'target-linked', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless-at-head', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless-mid', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'earlier-parentless' },
+          { run_id: 'next-linked' },
+          { run_id: 'next-parentless-at-head' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion ignores an invalid tombstone in a later round, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['U2', 'user', 300, null, null],
+          ['A2', 'assistant', 400, 'spawn-tool', null],
+          ['U3', 'user', 500, null, null],
+          ['broken', 'message_tombstone', 550, null, null],
+          ['A3', 'assistant', 600, null, null],
+        ]);
+        await addRun(client, 'target-linked', 'spawn-tool', 400);
+        await addRun(client, 'target-parentless', null, 450);
+        await addRun(client, 'earlier-linked', 'old-tool', 150);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-linked', 'target-parentless'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-linked', title: 'earlier-linked title', description: 'earlier-linked prompt', summary: 'earlier-linked result', deleted_at: null },
+          { id: 'target-linked', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion refuses and leaves Subagents untouched when the target round boundary is broken, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['U2', 'user', 300, null, null],
+          ['broken', 'message_tombstone', 350, null, null],
+          ['A2', 'assistant', 400, 'spawn-tool', null],
+          ['U3', 'user', 500, null, null],
+        ]);
+        await addRun(client, 'target-linked', 'spawn-tool', 400);
+        await addRun(client, 'target-parentless', null, 450);
+
+        await expect(client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(eraseScoped(client, 'A2')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(await runState(client)).toEqual([
+          { id: 'target-linked', title: 'target-linked title', description: 'target-linked prompt', summary: 'target-linked result', deleted_at: null },
+          { id: 'target-parentless', title: 'target-parentless title', description: 'target-parentless prompt', summary: 'target-parentless result', deleted_at: null },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'target-linked' },
+          { run_id: 'target-parentless' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion keeps reused tool ids ambiguous while scrubbing parentless runs in the proven round, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, 'reused', null],
+          ['U2', 'user', 300, null, null],
+          ['A2', 'assistant', 400, 'reused', null],
+          ['U3', 'user', 500, null, null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['first-linked', 'reused', 200],
+          ['target-linked-ambiguous', 'reused', 400],
+          ['target-parentless', null, 450],
+          ['next-parentless', null, 550],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({ subagentRunIds: ['target-parentless'] });
+        expect(await runState(client)).toEqual([
+          { id: 'first-linked', title: 'first-linked title', description: 'first-linked prompt', summary: 'first-linked result', deleted_at: null },
+          { id: 'next-parentless', title: 'next-parentless title', description: 'next-parentless prompt', summary: 'next-parentless result', deleted_at: null },
+          { id: 'target-linked-ambiguous', title: 'target-linked-ambiguous title', description: 'target-linked-ambiguous prompt', summary: 'target-linked-ambiguous result', deleted_at: null },
+          { id: 'target-parentless', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+      }, { useInlineWorker: inline });
+    });
   }
 
   it('message.delete rejects non-deletable rows without clearing the sdk binding', async () => {

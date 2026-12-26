@@ -48,8 +48,8 @@ it('forwards ' + channel + ' to a legacy Host', async () => {
   } finally { f.close(); }
 });
 
-it('negotiates ' + channel + ':v2 and keeps the admission rejection code', async () => {
-  const extended = findHostIpcEntry(channel + ':v2')!;
+it('negotiates ' + channel + ':v3 and keeps the admission rejection code', async () => {
+  const extended = findHostIpcEntry(channel + ':v3')!;
   const result = {
     ok: false, code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', status: 422, latencyMs: 2, decision: 'blocked',
     attempts: [{ baseUrl: 'https://ordinary.test/v1', wireProtocol: 'openai-chat', code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', status: 422, decision: 'blocked' }],
@@ -61,8 +61,8 @@ it('negotiates ' + channel + ':v2 and keeps the admission rejection code', async
   } finally { f.close(); }
 });
 
-it('refuses the legacy fingerprint when a current Host offers an unknown ' + channel + ':v2 contract', async () => {
-  const extended = findHostIpcEntry(channel + ':v2')!;
+it('refuses the legacy fingerprint when a current Host offers an unknown ' + channel + ':v3 contract', async () => {
+  const extended = findHostIpcEntry(channel + ':v3')!;
   const f = fixture(new Map([[channel, legacy], [extended.channel, 'unknown']]), { ok: true, latencyMs: 0 });
   try {
     await expect(f.invoke()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });

@@ -195,10 +195,10 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
     const i = threadInput.parse(input);
     if (i.cacheOnly) throw Error('NOT_FOUND');
     const room = i.groupId;
-    const state = await snapshot(room);
     const query = new URLSearchParams({ threadRootId: i.rootId, limit: String(THREAD_PAGE_SIZE) });
     if (i.before) query.set('before', String(i.before));
-    const [root, page] = await Promise.all([
+    const [state, root, page] = await Promise.all([
+      snapshot(room),
       get<Message>(`/conversations/${room}/messages/${i.rootId}`),
       get<Message[]>(`/conversations/${room}/messages?${query}`),
     ]);

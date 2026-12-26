@@ -1,6 +1,7 @@
+import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
-import type { RemoteRunReadPosition } from './readRecovery';
+import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
 import type { RemoteEventProjection } from './eventProjection';
 import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
@@ -164,6 +165,7 @@ export function takeStoppedSharedReconnectOffer(error: unknown): (() => void) | 
 
 export interface PreparedRemoteMcp {
   servers: Map<string, LocalMcpTarget>;
+  customMcpServerNames?: ReadonlySet<string>;
   dispose(): void;
   closeSessionInstance?(): void;
   takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
@@ -178,7 +180,7 @@ export interface StartRemoteAgentDeps {
   remoteRunRecovery?: boolean;
   requiredNativeSessionId?: string;
   onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string, projection: RemoteEventProjection): boolean;
-  onRunEnded?(runId: string, nativeId: string): boolean;
+  onRunEnded?(runId: string, nativeId: string): RemoteRunEndedClaim;
   onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
   sendDiagnosticHop?: RemoteSendHop;
@@ -297,6 +299,7 @@ export function shadowAliases(
   const mirrorRoot = started.mirrorRoot?.replace(/\\/g, '/').replace(/\/+$/, '');
   const realPath = /^[A-Za-z]:|^\\\\/.test(workingDir) ? path.win32 : path.posix;
   if (!mirrorRoot) return [...aliases, { from: started.shadowDir, to: workingDir }];
+  const workspaceContainer = started.virtualWorkspace ? `${mirrorRoot}/workspace` : null;
   for (const { dir, ...direction } of workspaces) {
     let shadow = dir;
     let real = workingDir;
@@ -304,7 +307,8 @@ export function shadowAliases(
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);
-      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal || !nextShadow.startsWith(`${mirrorRoot}/`)) break;
+      if (!nextShadow || nextReal === real || realPath.dirname(nextReal) === nextReal
+        || !nextShadow.startsWith(`${mirrorRoot}/`) || nextShadow === workspaceContainer) break;
       shadow = nextShadow;
       real = nextReal;
       aliases.push({ from: shadow, to: real, ...direction });
@@ -555,8 +559,10 @@ async function prepareAndStartRemoteAgentSession(
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
+  const readOnlyQuery = opts.readOnlyTools === true && !!opts.imProjectQuery
+    && !opts.imProjectQuery.snapshot && !pluginEngine;
   const credentialConsent = deps.credentialConsent;
-  const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
+  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
   const grant = credentialConsent?.grant;
@@ -583,6 +589,7 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
       ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
@@ -706,13 +713,21 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
+    hostToolsOnly,
+    attachments,
+    fetch: deps.fetchMcp,
+  });
 
   let model = opts.model;
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
   let contextWindowBudget = opts.contextWindowBudget;
+  let compactionPolicy = opts.compactionPolicy;
   let libraryRoot: string | null | undefined;
   let autoReviewFallback = false;
   const vendorPatches: Record<string, unknown> = {};
@@ -759,8 +774,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
-        push: async (frames) => {
-          await active?.push(frames);
+        push: async (frames, timing) => {
+          await active?.push(frames, timing);
         },
         log: deps.log,
         onProcessesEnded: () => touch(),
@@ -1088,7 +1103,8 @@ async function prepareAndStartRemoteAgentSession(
             reason: manualReason, remoteCloseReason: reason, code: error?.code, nativeIdKnown,
           });
         }
-        const manualRecovery = endedRun && (!!manualReason || !nativeIdKnown || deps.onRunEnded?.(runId, nativeId) !== true);
+        const claim = endedRun && !manualReason && nativeIdKnown ? deps.onRunEnded?.(runId, nativeId) : undefined;
+        const nativeRecovery = claim === true;
         const restart = endedRun || reason === 'missing' || reason === 'provider-restarting' || reason === 'aborted';
         if (!restart && idleReclaimed && controller?.hasActiveTurn()) {
           linkState = 'releasing';
@@ -1101,7 +1117,7 @@ async function prepareAndStartRemoteAgentSession(
               relay?.reset();
               linkState = unfinished ? 'closed' : 'released';
               idleReclaimedByHost = !unfinished;
-              if (unfinished) controller?.onClosed(reason, error?.message, client.runId);
+              if (unfinished) controller?.onClosed(reason, error?.message, client.runId, error?.code);
               else {
                 resetPluginEngineBackground();
                 controller?.onState({ turnRunning: false, preparing: false });
@@ -1123,18 +1139,18 @@ async function prepareAndStartRemoteAgentSession(
             controller.onInterrupted({
               reason,
               runId: client.runId,
-              ...(endedRun ? { endedRun: manualRecovery ? 'manual' : 'native' } : {}),
+              ...(endedRun ? { endedRun: nativeRecovery ? 'native' : claim === 'unclaimed' ? 'unclaimed' : 'manual' } : {}),
             }, () => {
               hasHistory = true;
               restartResumeRequired = true;
-              endedNativeResumeRequired = endedRun && !manualRecovery;
+              endedNativeResumeRequired = nativeRecovery;
             });
           }
           queuePluginEngineBackgroundReset();
           return;
         }
         linkState = 'closed';
-        if (controller) controller.onClosed(reason, error?.message, client.runId);
+        if (controller) controller.onClosed(reason, error?.message, client.runId, error?.code);
         else void disposeLocal();
       },
       walkApproval: () => isCurrent() ? relay?.walkApproval() : undefined,
@@ -1309,7 +1325,7 @@ async function prepareAndStartRemoteAgentSession(
   }
 
   function openOptions(reconnect: boolean): StartSessionOptions {
-    if (!reconnect || !controller) return opts;
+    if (!reconnect || !controller) return { ...opts };
     const state = controller.readState();
     const resumeId = hasHistory && isNativeSessionId(controller.handle.id) ? controller.handle.id : undefined;
     const vendor = { ...vendorOptions };
@@ -1329,6 +1345,7 @@ async function prepareAndStartRemoteAgentSession(
       fastMode: (typeof state.fastMode === 'boolean' || state.fastMode === 'ultrafast') ? state.fastMode : fastMode,
       thinkingEnabled,
       contextWindowBudget,
+      compactionPolicy,
       permissionMode,
       planMode: typeof state.planMode === 'boolean' ? state.planMode : planMode,
       ...openedDirs,
@@ -1336,7 +1353,7 @@ async function prepareAndStartRemoteAgentSession(
       resumeSessionId: resumeId,
       codexHistoryHasProductPrompt: historyHasProductPrompt,
     };
-    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget'] as const) {
+    for (const key of ['resumeSessionId', 'codexHistoryHasProductPrompt', 'effort', 'fastMode', 'thinkingEnabled', 'providerId', 'contextWindowBudget', 'compactionPolicy'] as const) {
       if (next[key] === undefined) delete next[key];
     }
     return next;
@@ -1360,6 +1377,7 @@ async function prepareAndStartRemoteAgentSession(
       group ? group.groupDeviceId ?? undefined : deps.runtimeSelectionDeviceId,
     );
     if (reservePercent !== undefined) startOptions.subscriptionReservePercent = reservePercent;
+    else delete startOptions.subscriptionReservePercent;
     requireOpen();
     const projectFiles = await timing
       .measure('project-files', () => hostToolsOnly ? Promise.resolve([]) : deps.collectProjectFiles(opts.workingDir))
@@ -1425,7 +1443,10 @@ async function prepareAndStartRemoteAgentSession(
       ...(ancestorMarkers ? { ancestorMarkers } : {}),
       ...(importFiles.length ? { importFiles } : {}),
       personal,
-      mcpServers: [...mcp.servers.keys()],
+      mcpServers: [...new Set([
+        ...mcp.servers.keys(),
+        ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
+      ])],
       ...(deps.groupAssigned ? { groupAssigned: true } : {}),
       ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
       ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
@@ -1709,6 +1730,7 @@ async function prepareAndStartRemoteAgentSession(
         },
         workspace,
         getExecutorCwd: () => executor.getCwd(),
+        isOrcaWorker: () => isOrcaWorkerVendorOptions(vendorOptions),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {
@@ -1786,6 +1808,7 @@ async function prepareAndStartRemoteAgentSession(
           if (modelOpts?.providerId !== undefined) providerId = modelOpts.providerId;
           if (modelOpts?.effort) effort = modelOpts.effort;
           if (modelOpts?.contextWindowBudget !== undefined) contextWindowBudget = modelOpts.contextWindowBudget ?? undefined;
+          if (modelOpts?.compactionPolicy !== undefined) compactionPolicy = modelOpts.compactionPolicy ?? undefined;
         },
         onEffort: (next) => {
           effort = next;

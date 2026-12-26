@@ -676,6 +676,9 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   const home = await request('/');
   assert.equal(home.headers.get('set-cookie'), null);
   assert.equal(home.body.includes('private-owner'), false);
+  assert.match(home.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+  assert.equal((home.headers.get('content-security-policy') ?? '').includes('unsafe-inline'), false);
+  assert.equal((await request('/boot.js')).status, 401);
   assert.equal((await request('/web/pair', { method: 'POST' })).status, 401);
   const paired = await request('/web/pair', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
   const exchange = { method: 'POST', body: JSON.stringify({ code: paired.body.code }) };
@@ -683,12 +686,34 @@ test('browser pairing gates boot data, cookies and API access', async (t) => {
   const cookie = connected.headers.get('set-cookie').split(';')[0];
   assert.equal((await request('/web/session', exchange)).status, 401);
   const app = await request('/', { headers: { cookie } });
-  assert.equal(app.body.includes('private-owner'), true);
-  assert.equal(app.body.includes('</script><script>bad()'), false);
+  assert.equal(app.body.includes('<script src="/boot.js"></script><script src="/shim.js"></script>'), true);
+  assert.equal(app.body.includes('private-owner'), false);
+  assert.equal(app.body.includes('window.__cindyBoot='), false);
+  const csp = app.headers.get('content-security-policy') ?? '';
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /script-src-attr 'none'/);
+  assert.equal(/script-src[^;]*'unsafe-inline'/.test(csp), false);
+  assert.equal((await request('/boot.js', { headers: { cookie } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-site' } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'cross-site' } })).status, 403);
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'none' } })).status, 403);
+  const boot = await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } });
+  assert.equal(boot.status, 200);
+  assert.match(boot.headers.get('content-type') ?? '', /javascript/);
+  assert.equal(boot.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(boot.body.includes('private-owner'), true);
+  assert.equal(boot.body.includes('</script><script>bad()'), false);
+  const bearerBoot = await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(bearerBoot.status, 200);
+  assert.equal(bearerBoot.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(bearerBoot.body.includes('private-owner'), true);
+  assert.equal((await request('/boot.js', { headers: { authorization: `Bearer ${TOKEN}`, 'sec-fetch-site': 'same-site' } })).status, 403);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 200);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie, origin: 'https://evil.example' } })).status, 403);
   assert.equal((await request('/sessions', { headers: { host: 'evil.example', authorization: `Bearer ${TOKEN}` } })).status, 403);
   await request('/logout', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal((await request('/boot.js', { headers: { cookie, 'sec-fetch-site': 'same-origin' } })).status, 401);
   assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { cookie } })).status, 401);
 });
 
@@ -802,6 +827,70 @@ test('a refused owner request says why when the Host knows, and stays a bare err
   assert.deepEqual(await ask(undefined), { status: 409, body: { error: 'owner_runtime_unavailable' } });
 });
 
+test('owner runtime refusals before admission log fixed stage and reason codes', async t => {
+  const warnings = [];
+  const serverLog = { warn: (message, fields) => warnings.push({ message, fields }), info() {}, debug() {}, error() {} };
+  const start = async deps => {
+    const server = createHostServer({ token: TOKEN, instanceId: 'fixture-host', probe: () => ({}), serverLog, ...deps });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const call = async pathname => {
+      const response = await fetch(base + pathname, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`,
+        'x-cindy-host-instance': 'fixture-host', 'content-type': 'application/json' }, body: '{}' });
+      return { status: response.status, body: await response.json() };
+    };
+    return { server, call };
+  };
+  const expected = async (call, pathname, stage, reason) => {
+    warnings.length = 0;
+    const reply = await call(pathname);
+    assert.equal(reply.status, 409);
+    assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage, reason } }]);
+  };
+
+  const profileInUse = 'private profile message';
+  const unready = await start({ isOwnerReady: () => false,
+    ownerUnavailableReason: () => ({ reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: profileInUse }) });
+  warnings.length = 0;
+  const refused = await unready.call('/api/ipc/maker:session:enable-orca');
+  assert.deepEqual(refused, { status: 409, body: { error: 'owner_runtime_unavailable', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP', message: profileInUse } });
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'HOST_PROFILE_IN_USE_BY_DESKTOP' } }]);
+  assert.ok(!JSON.stringify(warnings).includes(profileInUse));
+
+  const bare = await start({ isOwnerReady: () => false });
+  await expected(bare.call, '/api/ipc/create-project-from-task:create', 'owner_admission', 'OWNER_NOT_READY');
+  await expected(bare.call, '/api/relaunch/status', 'owner_admission', 'HOST_RUNTIME_TRANSITIONING');
+
+  const unknown = await start({ isOwnerReady: () => false,
+    ownerUnavailableReason: () => ({ reason: 'PRIVATE_UNLISTED_REASON', message: 'private detail' }) });
+  warnings.length = 0;
+  assert.equal((await unknown.call('/api/ipc/maker:session:enable-orca')).status, 409);
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'owner_admission', reason: 'OWNER_NOT_READY' } }]);
+  assert.ok(!JSON.stringify(warnings).includes('PRIVATE_UNLISTED_REASON'));
+  assert.ok(!JSON.stringify(warnings).includes('private detail'));
+
+  const draining = await start({ isOwnerReady: () => false, isNativeSkillDraining: () => true,
+    ipcRoute: { deletionReplies: false, handle() { throw new Error('must not admit'); } } });
+  warnings.length = 0;
+  assert.equal((await draining.call('/api/ipc/' + encodeURIComponent('skillhub:uninstall'))).status, 409);
+  assert.deepEqual(warnings, [{ message: 'request rejected before admission', fields: { stage: 'ipc_uninstall_drain', reason: 'OWNER_NOT_READY' } }]);
+
+  const paused = await start({});
+  paused.server.freezeOwnerRequests();
+  await expected(paused.call, '/api/ipc/maker:session:enable-orca', 'owner_admission', 'OWNER_PAUSED');
+
+  let releaseLogout, logoutStarted;
+  const started = new Promise(resolve => { logoutStarted = resolve; });
+  const blocked = new Promise(resolve => { releaseLogout = resolve; });
+  const loggingOut = await start({ logout: () => { logoutStarted(); return blocked.then(() => ({ signedOut: true })); } });
+  const pending = loggingOut.call('/api/auth/logout');
+  await started;
+  await expected(loggingOut.call, '/api/ipc/maker:session:enable-orca', 'owner_admission', 'LOGOUT_IN_PROGRESS');
+  releaseLogout();
+  assert.equal((await pending).status, 200);
+});
+
 test('private Host pushes are native-only in live SSE and both replay modes', async t => {
   const instanceId = 'fixture-host';
   const events = createEventHub();
@@ -868,6 +957,184 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   const replay = await open('protocol=2&since=0&runtime=' + start.runtime, nativeHeaders);
   assert.deepEqual((await replay.through(end)).filter(event => event.type !== 'host_stream'), [...full, fence]);
   await replay.cancel();
+});
+
+test('credential switch pushes strip ownerStamp for matching web SSE and hide mismatched owners without affecting scoped events', async t => {
+  const instanceId = 'fixture-host';
+  const events = createEventHub();
+  const webAuth = createWebAuth();
+  const currentOwner = { dataOwnerId: 'owner-a', ownerGeneration: 2 };
+  const wrongOwner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+  const staleGen = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+  let activeOwner = currentOwner;
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, webAuth, probe: () => ({}),
+    readSessionOwnerStamp: () => activeOwner,
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const webHeaders = { cookie: 'cindy_host_web=' + webAuth.exchange(webAuth.pair()) };
+  const nativeHeadersFor = (stamp) => ({
+    authorization: 'Bearer ' + TOKEN,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': stamp.dataOwnerId,
+    'x-cindy-host-owner-generation': String(stamp.ownerGeneration),
+  });
+
+  async function open(query, headers, ownerAtSubscribe = currentOwner) {
+    const previous = activeOwner;
+    activeOwner = ownerAtSubscribe;
+    let response;
+    try {
+      response = await fetch(base + '/events?' + query, { headers, signal: AbortSignal.timeout(4_000) });
+    } finally {
+      activeOwner = previous;
+    }
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    return {
+      cancel: () => reader.cancel(),
+      async through(predicate) {
+        const received = [];
+        for (;;) {
+          const boundary = buffer.indexOf('\n\n');
+          if (boundary < 0) {
+            const chunk = await reader.read();
+            if (chunk.done) return received;
+            buffer += decoder.decode(chunk.value, { stream: true });
+            continue;
+          }
+          const lines = buffer.slice(0, boundary).split('\n');
+          buffer = buffer.slice(boundary + 2);
+          const data = lines.find(line => line.startsWith('data: '));
+          if (!data) continue;
+          const frame = JSON.parse(data.slice(6));
+          received.push(frame);
+          if (predicate(frame)) return received;
+        }
+      },
+    };
+  }
+
+  const webMatched = await open('protocol=2', webHeaders, currentOwner);
+  const webWrong = await open('since=0', webHeaders, wrongOwner);
+  const webStale = await open('since=0', webHeaders, staleGen);
+  const nativeMatched = await open('protocol=2', nativeHeadersFor(currentOwner), currentOwner);
+  const nativeStale = await open('protocol=2', nativeHeadersFor(staleGen), currentOwner);
+  const ready = frame => frame.type === 'host_stream' && frame.phase === 'ready';
+  const [start] = await webMatched.through(ready);
+  await nativeMatched.through(ready);
+  await nativeStale.through(ready);
+
+  const applied = events.publish({
+    type: 'plugin_push', channel: 'maker:session-credential-switch-applied',
+    payload: { sessionId: 's1', model: 'm1', providerId: 'p1' }, ownerStamp: currentOwner,
+  });
+  const failed = events.publish({
+    type: 'plugin_push', channel: 'maker:session-credential-switch-failed',
+    payload: { sessionId: 's1', reason: 'apply-failed' }, ownerStamp: currentOwner,
+  });
+  const wrongEvt = events.publish({
+    type: 'plugin_push', channel: 'maker:session-credential-switch-applied',
+    payload: { sessionId: 's1', model: 'm2', providerId: 'p2' }, ownerStamp: wrongOwner,
+  });
+  const staleEvt = events.publish({
+    type: 'plugin_push', channel: 'maker:session-credential-switch-failed',
+    payload: { sessionId: 's1', reason: 'stale' }, ownerStamp: staleGen,
+  });
+  const unstampedEvt = events.publish({
+    type: 'plugin_push', channel: 'maker:session-credential-switch-applied',
+    payload: { sessionId: 's1', model: 'm3', providerId: 'p3' },
+  });
+  const scopedEvents = [
+    events.publish({ type: 'input_projection', sessionId: 's1', projection: { count: 1 }, ownerStamp: currentOwner }),
+    events.publish({ type: 'message_created', sessionId: 's1', message: { id: 'msg1' }, ownerStamp: currentOwner }),
+    events.publish({ type: 'error', sessionId: 's1', message: 'boom', ownerStamp: currentOwner }),
+  ];
+  const unstampedExisting = [
+    events.publish({ type: 'input_projection', sessionId: 's1', projection: { count: 2 } }),
+    events.publish({ type: 'message_created', sessionId: 's1', message: { id: 'msg2' } }),
+    events.publish({ type: 'error', sessionId: 's1', message: 'public' }),
+  ];
+  const fence = events.publish({ type: 'done', sessionId: 's1' });
+  const end = frame => frame.type === 'done' && frame.seq === fence.seq;
+
+  const stripOwner = ({ ownerStamp: _ownerStamp, ...rest }) => rest;
+  const expectedWebMatched = [
+    stripOwner(applied),
+    stripOwner(failed),
+    { type: 'host_event_hidden', seq: wrongEvt.seq },
+    { type: 'host_event_hidden', seq: staleEvt.seq },
+    { type: 'host_event_hidden', seq: unstampedEvt.seq },
+    ...scopedEvents.map(stripOwner),
+    ...unstampedExisting,
+    fence,
+  ];
+  const matchedFrames = await webMatched.through(end);
+  assert.deepEqual(matchedFrames, expectedWebMatched);
+  for (const frame of matchedFrames) {
+    assert.equal(Object.hasOwn(frame, 'ownerStamp'), false);
+  }
+
+  const expectedHidden = [
+    applied, failed, wrongEvt, staleEvt, unstampedEvt, ...scopedEvents,
+  ].map(({ seq }) => ({ type: 'host_event_hidden', seq }));
+  assert.deepEqual(await webWrong.through(end), [...expectedHidden, ...unstampedExisting, fence]);
+  assert.deepEqual(await webStale.through(end), [...expectedHidden, ...unstampedExisting, fence]);
+  assert.deepEqual(await nativeMatched.through(end), [
+    applied,
+    failed,
+    { type: 'host_event_hidden', seq: wrongEvt.seq },
+    { type: 'host_event_hidden', seq: staleEvt.seq },
+    { type: 'host_event_hidden', seq: unstampedEvt.seq },
+    ...scopedEvents,
+    ...unstampedExisting,
+    fence,
+  ]);
+  assert.deepEqual(await nativeStale.through(end), []);
+  await Promise.all([webMatched.cancel(), webWrong.cancel(), webStale.cancel(), nativeMatched.cancel(), nativeStale.cancel()]);
+
+  const replayMatched = await open('protocol=2&since=0&runtime=' + start.runtime, webHeaders, currentOwner);
+  assert.deepEqual(
+    (await replayMatched.through(end)).filter(e => e.type !== 'host_stream'),
+    expectedWebMatched,
+  );
+  await replayMatched.cancel();
+
+  const replayWrong = await open('protocol=2&since=0&runtime=' + start.runtime, webHeaders, wrongOwner);
+  assert.deepEqual(
+    (await replayWrong.through(end)).filter(e => e.type !== 'host_stream'),
+    [
+      { type: 'host_event_hidden', seq: applied.seq },
+      { type: 'host_event_hidden', seq: failed.seq },
+      stripOwner(wrongEvt),
+      { type: 'host_event_hidden', seq: staleEvt.seq },
+      { type: 'host_event_hidden', seq: unstampedEvt.seq },
+      ...scopedEvents.map(({ seq }) => ({ type: 'host_event_hidden', seq })),
+      ...unstampedExisting,
+      fence,
+    ],
+  );
+  await replayWrong.cancel();
+
+  const replayStale = await open('protocol=2&since=0&runtime=' + start.runtime, webHeaders, staleGen);
+  assert.deepEqual(
+    (await replayStale.through(end)).filter(e => e.type !== 'host_stream'),
+    [
+      { type: 'host_event_hidden', seq: applied.seq },
+      { type: 'host_event_hidden', seq: failed.seq },
+      { type: 'host_event_hidden', seq: wrongEvt.seq },
+      stripOwner(staleEvt),
+      { type: 'host_event_hidden', seq: unstampedEvt.seq },
+      ...scopedEvents.map(({ seq }) => ({ type: 'host_event_hidden', seq })),
+      ...unstampedExisting,
+      fence,
+    ],
+  );
+  await replayStale.cancel();
 });
 
 test('loopback server configures keepAliveTimeout above synchronous helper pauses', () => {

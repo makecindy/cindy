@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceChangedPayload } from '@cindy/device-link';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 
 import {
@@ -32,12 +32,15 @@ export function onBotRemoteResourceChanged(listener: (botId: string) => void): (
   return () => { localListeners.delete(listener); };
 }
 
-export function broadcastBotRemoteResourceChanged(botId: string, options: { local?: boolean } = {}): void {
+export function broadcastBotRemoteResourceChanged(botId: string, options: {
+  local?: boolean; activity?: RemoteResourceChangedPayload['activity'];
+} = {}): void {
   if (options.local !== false) for (const listener of localListeners) {
     try { listener(botId); } catch { }
   }
-  const payload = {
+  const payload: RemoteResourceChangedPayload = {
     collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
+    ...(options.activity ? { activity: options.activity } : {}),
     resourceRefs: [{
       collectionId: TEAMMATES_REMOTE_COLLECTION_ID,
       kind: BOT_REMOTE_RESOURCE_KIND,
@@ -61,7 +64,8 @@ export function broadcastBotRemoteResourceChanged(botId: string, options: { loca
   }
 }
 
-const scheduledSessionLookups = new Map<string, ((botId: string) => void) | undefined>();
+type SessionChange = 'message' | ((botId: string) => void) | undefined;
+const scheduledSessionLookups = new Map<string, SessionChange>();
 
 function isOwnerScopeCurrent(ownerScope: string): boolean {
   try {
@@ -74,7 +78,7 @@ function isOwnerScopeCurrent(ownerScope: string): boolean {
 export function scheduleBotRemoteResourceChangedForSession(
   sessionId: string,
   ownerScopeAtMutation?: string,
-  notifyCanonicalProfile?: (botId: string) => void,
+  change?: SessionChange,
 ): void {
   let ownerScope: string;
   try {
@@ -84,12 +88,12 @@ export function scheduleBotRemoteResourceChangedForSession(
   }
   const key = `${ownerScope}\u0000${sessionId}`;
   if (scheduledSessionLookups.has(key)) {
-    if (notifyCanonicalProfile) scheduledSessionLookups.set(key, notifyCanonicalProfile);
+    if (typeof change === 'function' || scheduledSessionLookups.get(key) === 'message') scheduledSessionLookups.set(key, change);
     return;
   }
-  scheduledSessionLookups.set(key, notifyCanonicalProfile);
+  scheduledSessionLookups.set(key, change);
   queueMicrotask(() => {
-    const notifyProfile = scheduledSessionLookups.get(key);
+    const pending = scheduledSessionLookups.get(key);
     scheduledSessionLookups.delete(key);
     if (!isOwnerScopeCurrent(ownerScope)) return;
     void (async () => {
@@ -107,8 +111,10 @@ export function scheduleBotRemoteResourceChangedForSession(
         const groupId = parseBotGroupIdFromRouteKey(link.routeKey);
         if (groupId) broadcastBotGroupRemoteResourceChanged(groupId);
       } else {
-        broadcastBotRemoteResourceChanged(link.botId);
-        if (link.role === 'canonical') notifyProfile?.(link.botId);
+        const canonical = link.role === 'canonical';
+        broadcastBotRemoteResourceChanged(link.botId, canonical && pending === 'message'
+          ? { activity: { kind: 'message', sessionId } } : undefined);
+        if (canonical && typeof pending === 'function') pending(link.botId);
       }
     })().catch((error: unknown) => {
       log.warn('resolve teammate Session invalidation failed', { error: describeErrorChain(error) });

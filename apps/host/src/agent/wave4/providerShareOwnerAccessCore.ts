@@ -19,7 +19,7 @@ export interface OwnerAccessScope {
   policyRevision(): number;
   remoteControlEnabled(): boolean;
   models: {
-    read(providerId: string): { providerModels: string[] | null };
+    read(providerId: string, memberId?: string): { models?: string[] | null; providerModels: string[] | null };
     allows(providerId: string, model: string, memberId: string): boolean;
   };
   plugin?: {
@@ -190,6 +190,15 @@ export function createProviderShareOwnerAccessCore(
         const access = scope?.lifecycle.guestAccess(controller);
         return !!scope && !!access && 'access' in access && access.access.providerId === providerId
           && scope.models.allows(providerId, model, access.access.memberId);
+      } catch { return false; }
+    },
+    hasExplicitModelSelection(controller: string, providerId: string) {
+      try {
+        const scope = current();
+        const access = scope?.lifecycle.guestAccess(controller);
+        if (!scope || !access || !('access' in access) || access.access.providerId !== providerId) return false;
+        const rule = scope.models.read(providerId, access.access.memberId);
+        return (rule.models !== undefined && rule.models !== null) || rule.providerModels !== null;
       } catch { return false; }
     },
     refreshPluginEngine(providerId: string) {

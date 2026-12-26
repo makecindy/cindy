@@ -23,7 +23,7 @@ import {
   writeDbSlimmingResult,
   type DbSlimmingRequestRecord,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
-import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { openOwnerDatabase, OwnerDatabaseError } from '../../../../desktop/src/main/localDb/startupCore.js';
 import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
 import type { BoundReceipt } from '../../maintenance-launch.js';
 import type { MaintenanceGeneration } from '../../maintenance-exit-proof.js';
@@ -467,7 +467,10 @@ test('a request whose schedule failed before writing a receipt is dropped by the
   const { supervised, unsupervised, warnings } = supervisedAndUnsupervised(t, f.ownerId);
   const committed = writeRequest(f, { phase: 'committed' });
 
-  assert.equal(await openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!), 5);
+  await assert.rejects(
+    openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!),
+    /DB_SLIMMING_HANDOVER_UNVERIFIED/,
+  );
   assert.deepEqual(readDbSlimmingRequest(f.profile), committed);
 
   const request = writeRequest(f);
@@ -940,4 +943,61 @@ test('the pre-ready cleanup cancel refuses unauthenticated callers, another owne
   assert.deepEqual(accepted, { status: 200, body: { cancelled: true } });
   assert.deepEqual(again, { status: 200, body: { cancelled: false } });
   assert.equal(job.signal.aborted, true);
+});
+
+test('an interrupted cleanup without a receipt refuses startup instead of creating an empty database at the original path', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-absent-receipt-recovery');
+  const { supervised, unsupervised, warnings } = supervisedAndUnsupervised(t, f.ownerId);
+
+  const swapPrepared = writeRequest(f, { phase: 'swap-prepared', backupEnabled: false });
+  const rollbackPath = `${f.dbPath}.slimming-${swapPrepared.id}.rollback`;
+  fs.renameSync(f.dbPath, rollbackPath);
+
+  await assert.rejects(
+    openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!),
+    (error: unknown) =>
+      error instanceof OwnerDatabaseError &&
+      error.code === 'MIGRATE_FAILED' &&
+      /DB_SLIMMING_HANDOVER_UNVERIFIED/.test(error.message),
+  );
+  await assert.rejects(
+    openWith(f, unsupervised.openDatabasePorts(f.ownerId).runStartupSlimming!),
+    (error: unknown) =>
+      error instanceof OwnerDatabaseError &&
+      error.code === 'MIGRATE_FAILED' &&
+      /DB_SLIMMING_HANDOVER_UNVERIFIED/.test(error.message),
+  );
+  await assert.rejects(readerStart(f, supervised), /DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE/);
+  assert.equal(fs.existsSync(f.dbPath), false);
+  assert.equal(fs.existsSync(rollbackPath), true);
+  assert.deepEqual(readDbSlimmingRequest(f.profile), swapPrepared);
+  assert.deepEqual(warnings, []);
+
+  const scheduledWithRollback = writeRequest(f, { phase: 'scheduled', backupEnabled: false });
+  const scheduledRollbackPath = `${f.dbPath}.slimming-${scheduledWithRollback.id}.rollback`;
+  fs.renameSync(rollbackPath, scheduledRollbackPath);
+
+  await assert.rejects(
+    openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!),
+    /DB_SLIMMING_HANDOVER_UNVERIFIED/,
+  );
+  assert.equal(fs.existsSync(f.dbPath), false);
+  assert.equal(fs.existsSync(scheduledRollbackPath), true);
+  assert.deepEqual(readDbSlimmingRequest(f.profile), scheduledWithRollback);
+  assert.deepEqual(warnings, []);
+
+  fs.renameSync(scheduledRollbackPath, f.dbPath);
+  for (const overrides of [
+    { phase: 'replacement-installed' as const },
+    { phase: 'rollback-completed' as const, rollbackFailureReason: 'replacement-failed' as const },
+  ]) {
+    const marker = writeRequest(f, { ...overrides, backupEnabled: false });
+    await assert.rejects(
+      openWith(f, supervised.openDatabasePorts(f.ownerId).runStartupSlimming!),
+      /DB_SLIMMING_HANDOVER_UNVERIFIED/,
+    );
+    await assert.rejects(readerStart(f, supervised), /DB_SLIMMING_RECOVERY_REQUIRES_WRITER_LEASE/);
+    assert.deepEqual(readDbSlimmingRequest(f.profile), marker);
+  }
 });

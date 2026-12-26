@@ -125,3 +125,70 @@ export function botGroupMentionMember(label: string, context: BotGroupMentionCon
       .some(candidate => candidate?.trim() === name));
   return matches.length === 1 ? matches[0] : undefined;
 }
+
+export const BOT_GROUP_MENTION_PICKER_ROW_HEIGHT = 44;
+export const BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS = 5;
+export const BOT_GROUP_MENTION_PICKER_STRIP_HEIGHT = 44;
+
+export interface BotGroupMentionPickerLayoutInput {
+  viewportHeight: number;
+  keyboardHeight: number;
+  keyboardVisible: boolean;
+  topReserve: number;
+  bottomReserve: number;
+  composerHeight: number;
+  chromeHeight: number;
+  singleLineInputHeight: number;
+  baseComposerMaxHeight: number;
+  optionCount: number;
+}
+
+export interface BotGroupMentionPickerLayout {
+  orientation: 'vertical' | 'horizontal';
+  compact: boolean;
+  scrollMaxHeight: number;
+  composerAutoMaxHeight: number;
+}
+
+export function computeBotGroupMentionPickerLayout(
+  input: BotGroupMentionPickerLayoutInput,
+): BotGroupMentionPickerLayout {
+  const safeViewport = Number.isFinite(input.viewportHeight) && input.viewportHeight > 0 ? input.viewportHeight : 812;
+  const effectiveKeyboard = input.keyboardVisible
+    ? Math.min(Math.max(0, input.keyboardHeight), Math.round(safeViewport * 0.65))
+    : 0;
+  const topReserve = Math.max(0, input.topReserve);
+  const bottomReserve = input.keyboardVisible ? 0 : Math.max(0, input.bottomReserve);
+  const available = Math.max(0, safeViewport - effectiveKeyboard - topReserve - bottomReserve);
+  const minComposerHeight = Math.max(64, input.chromeHeight + input.singleLineInputHeight);
+  const composerAutoMaxHeight = input.keyboardVisible && available < minComposerHeight + BOT_GROUP_MENTION_PICKER_ROW_HEIGHT * 3 + 24
+    ? Math.min(
+      input.baseComposerMaxHeight,
+      Math.max(minComposerHeight, available - BOT_GROUP_MENTION_PICKER_ROW_HEIGHT * 2 - 24),
+    )
+    : input.baseComposerMaxHeight;
+  const effectiveComposer = Math.min(
+    Math.max(input.composerHeight, minComposerHeight),
+    Math.max(minComposerHeight, composerAutoMaxHeight),
+  );
+  const availableForPicker = available - effectiveComposer - 16;
+  const compact = input.keyboardVisible && availableForPicker < BOT_GROUP_MENTION_PICKER_ROW_HEIGHT * 3 + 12;
+  const orientation = input.keyboardVisible
+    && input.optionCount > 1
+    && availableForPicker < BOT_GROUP_MENTION_PICKER_ROW_HEIGHT * 2 + 8
+    ? 'horizontal'
+    : 'vertical';
+  const verticalPadding = compact ? 4 : 8;
+  const scrollMaxHeight = orientation === 'horizontal'
+    ? BOT_GROUP_MENTION_PICKER_STRIP_HEIGHT
+    : Math.min(
+      BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS * BOT_GROUP_MENTION_PICKER_ROW_HEIGHT,
+      Math.max(BOT_GROUP_MENTION_PICKER_ROW_HEIGHT, availableForPicker - verticalPadding),
+    );
+  return {
+    orientation,
+    compact,
+    scrollMaxHeight,
+    composerAutoMaxHeight,
+  };
+}

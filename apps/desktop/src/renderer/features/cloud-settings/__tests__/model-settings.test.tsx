@@ -60,6 +60,11 @@ describe('cloud model settings', () => {
     rerender(panel(route));
     expect(screen.getByText('settings.remoteControl.v2.popover.routeUnavailable')).toBeTruthy();
     expect(screen.queryByText(/route:/)).toBeNull();
+    rerender(<CloudSubagentSettings
+      state={state('subagentModel', { claudeCode: route }, { choices: { claudeCode: [] } })}
+      deviceId="target" disabled={false} attempt={undefined}
+    />);
+    expect(screen.getByText('settings.remoteControl.v2.popover.routeUnavailable')).toBeTruthy();
     rerender(panel(model));
     expect(screen.getByText('Model · Provider')).toBeTruthy();
     rerender(panel({ ...model, providerId: 'gone' }));
@@ -67,6 +72,20 @@ describe('cloud model settings', () => {
     rerender(panel(null));
     expect(screen.getByText('settings.subagentModels.unspecified')).toBeTruthy();
     expect(views.subagent).not.toHaveBeenCalled();
+  });
+
+  it('does not report a route as deleted when an older desktop only supplies provider choices', () => {
+    render(
+      <CloudSubagentSettings
+        state={state('subagentModel', { claudeCode: { providerId: null, modelId: 'route:old' } }, {
+          choices: { claudeCode: [{ value: { providerId: 'provider', modelId: 'model' }, label: 'Model' }] },
+        })}
+        deviceId="peer" disabled attempt={undefined}
+      />,
+    );
+    expect(screen.getByText('modelGroups.title')).toBeTruthy();
+    expect(screen.queryByText('settings.remoteControl.v2.popover.routeUnavailable')).toBeNull();
+    expect(screen.queryByText(/route:/)).toBeNull();
   });
 
   it('saves the Claude Subagent route and restores each field independently', async () => {

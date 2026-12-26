@@ -2,6 +2,7 @@ import {initializeCloudHostAccess,readCloudGuest,cloudGuestAuthorization,cloudGu
 import { readHostProcessStatus } from './control.mjs';
 import { getOrCreateHostDeviceId, readSessionDeviceId } from './auth/device-identity.mjs';
 
+import { Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -79,9 +80,35 @@ export class LoginMethodRequiredError extends Error {
   }
 }
 
+async function readSecret(io, label) {
+  const input = io.stdin ?? process.stdin;
+  const output = io.stdoutStream ?? process.stdout;
+  if (!input.isTTY || !output.isTTY) throw new Error('Run phone login in an interactive terminal.');
+  const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const terminal = createInterface({ input, output: silent, terminal: true, historySize: 0 });
+  const controller = new AbortController();
+  const cancelled = new Error('Phone sign-in cancelled. Run login again to retry.');
+  terminal.once('close', () => controller.abort());
+  try {
+    output.write(`${label} (hidden): `);
+    const answer = (await terminal.question('', { signal: controller.signal })).trim();
+    if (answer) return answer;
+  } catch {
+    throw cancelled;
+  } finally {
+    terminal.close();
+    output.write('\n');
+  }
+  throw cancelled;
+}
+
 async function choosePersonalLoginMethod(methods, io, out) {
   out('Choose how to sign in:');
   methods.forEach((method, index) => {
+    if (method === 'phone') {
+      out(`  ${index + 1}. Continue with a phone number and SMS code (--method=phone)`);
+      return;
+    }
     out(`  ${index + 1}. Continue with ${PERSONAL_PROVIDER_NAMES[method] ?? method} — Complete verification in your browser. (--method=${method})`);
   });
   const input = io.stdin ?? process.stdin;
@@ -260,6 +287,9 @@ export async function runLoginCommand(argv, io = {}) {
         commitOwner: (options) => withGhostSkillProjectionOwnerCommit(options),
       });
     },
+    authApiBaseUrl: endpoints.authApiBaseUrl,
+    readSecret: label => readSecret(io, label),
+    showChallenge: url => out(`Open this link on a device with a browser. After verification, paste the full address here, including #cindy-captcha=. Keep it private.\n${url}`),
     hostedCallbackUrl: endpoints.authDesktopCallbackUrl,
     openBrowser: async (url) => {
       out(organization

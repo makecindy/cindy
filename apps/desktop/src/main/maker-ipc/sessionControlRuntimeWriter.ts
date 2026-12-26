@@ -3,7 +3,7 @@ import type { SessionRuntimeProfile as ToolRuntimeProfile } from '@cindy/mcps';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { isPluginEngineEffort } from '../../shared/pluginEngines.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, targetMatchesPickedKey, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
@@ -89,6 +89,7 @@ type RuntimeRoutePorts<Kind extends EngineKind> = Pick<SessionRuntimeSelectionPo
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      modelGroupPickedKey?: string;
       patch: {
         harness?: EngineKind;
         agentDeviceId?: string | null;
@@ -107,7 +108,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
     isSelfDeviceId, settlePendingRuntimeControlIfIdle, applyModelGroup } = ports;
   const writeConcrete: RuntimeWriter<Kind> = async ({
-    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding, builtinSourceOnly,
+    targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding, modelGroupPickedKey, builtinSourceOnly,
   }) => {
     if (builtinSourceOnly && patch.harness === 'acp') {
       return {
@@ -202,8 +203,9 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       },
       stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
         const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
-        const pickedKey = previous?.modelGroupPickedKey;
-        const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
+        const pickedKey = modelGroupPickedKey && targetMatchesPickedKey(modelGroupPickedKey, profile)
+          ? modelGroupPickedKey : previous?.modelGroupPickedKey;
+        const preserveBinding = Boolean(pickedKey) || (!changesRoute && (source === 'user' || previous)
           ? previous?.preserveModelGroupBinding === true
           : keepModelGroupBinding);
         const switchResult = await performSessionAgentSwitch(agentSwitchDeps, {
@@ -403,11 +405,12 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
         code === 'REMOTE_AGENT_SHARE_PAUSED' ||
         code === 'REMOTE_AGENT_SHARE_REMOVED' ||
         code === 'REMOTE_AGENT_SHARE_UNAVAILABLE' ||
-        code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
+        code === 'REMOTE_AGENT_SHARE_LEGACY_DISABLED' ||
+        code === 'HARNESS_SWITCH_NOT_READY'
       ) {
         return {
           ok: false,
-          errorCode: 'ROUTE_UNAVAILABLE',
+          errorCode: code === 'HARNESS_SWITCH_NOT_READY' ? 'CONFLICT' : 'ROUTE_UNAVAILABLE',
           message: error instanceof Error ? error.message : String(error),
         };
       }

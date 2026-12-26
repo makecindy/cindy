@@ -602,7 +602,9 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
   grid-template-areas: 'icon identity identity identity' 'icon description hover fixed';
   column-gap: 0;
 }
+.plugin-installed-row-compact { grid-template-rows: repeat(2, var(--space-6)); }
 .plugin-installed-row[data-fixed-actions='true'] > :first-child { margin-inline-end: var(--space-4); }
+.plugin-installed-row-compact .plugin-installed-row-description,
 .plugin-installed-row[data-fixed-actions='true'] .plugin-installed-row-description { align-self: center; }
 .plugin-installed-row[data-fixed-actions='true'] .plugin-installed-row-hover-actions {
   grid-area: hover;
@@ -638,27 +640,40 @@ html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugi
   .plugin-catalog-name { white-space: normal; overflow-wrap: anywhere; }
   .plugin-installed-row { column-gap: var(--space-3); }
   .plugin-installed-row[data-fixed-actions='true'] > :first-child { margin-inline-end: var(--space-3); }
-  .plugin-installed-name-group {
+  .plugin-installed-row:not(.plugin-installed-row-compact) .plugin-installed-name-group {
     flex-direction: column;
     align-items: flex-start;
     gap: var(--space-1);
   }
-  .plugin-installed-row-badges {
+  .plugin-installed-row:not(.plugin-installed-row-compact) .plugin-installed-row-badges {
     min-width: 0;
     max-width: 100%;
     flex-wrap: wrap;
   }
-  .plugin-installed-name {
+  .plugin-installed-row:not(.plugin-installed-row-compact) .plugin-installed-name {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
     overflow-wrap: break-word;
   }
-  .plugin-installed-row-actions {
+  .plugin-installed-row:not(.plugin-installed-row-compact) .plugin-installed-row-actions {
     flex-direction: column;
     align-items: flex-end;
   }
+}
+
+@container plugin-management (max-width: 360px) {
+  .plugin-installed-row-compact {
+    width: auto;
+    margin-inline: calc(-1 * var(--space-4));
+    padding-inline: var(--space-1);
+  }
+  .plugin-installed-row-compact[data-fixed-actions='false'] {
+    grid-template-areas: 'icon identity identity' 'icon description actions';
+    column-gap: var(--space-2);
+  }
+  .plugin-installed-row-compact[data-fixed-actions='true'] > :first-child { margin-inline-end: var(--space-2); }
 }
 
 @container plugin-management (width < 800px) {

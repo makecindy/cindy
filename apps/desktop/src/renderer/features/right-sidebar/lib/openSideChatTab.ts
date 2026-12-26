@@ -1,4 +1,5 @@
 import { makerApiForSticky } from '@/lib/makerTransport';
+import { getBotProfiles } from '@/features/bots/botStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -214,20 +215,50 @@ export type SideChatUnavailableKey =
   | 'chat.sideChat.archivedTask'
   | 'chat.sideChat.failed';
 
-export function sideChatUnavailableKey(
-  session: Session | null | undefined,
+type SideChatSource = Partial<Pick<Session, 'source' | 'status' | 'companion' | 'deviceLinkDeviceId'>>;
+
+function sideChatShapeUnavailableKey(
+  session: SideChatSource | null | undefined,
   deviceId?: string | null,
 ): SideChatUnavailableKey | null {
   if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
     return 'chat.sideChat.sharedTaskUnavailable';
   }
   if (!session) return 'chat.sideChat.failed';
-  if (['side-chat', 'bot', 'review'].includes(session.source ?? '')) return 'chat.sideChat.mainTaskOnly';
-  if (session.status === 'archived') return 'chat.sideChat.archivedTask';
-  return session.status === 'active' ? null : 'chat.sideChat.failed';
+  if (session.source === 'side-chat' || session.source === 'review'
+    || (session.source === 'bot' && (session.companion?.role !== 'canonical' || session.companion.channel))) {
+    return 'chat.sideChat.mainTaskOnly';
+  }
+  return null;
 }
 
-export function canOpenSideChat(session: Session | null | undefined): boolean {
+export function sideChatRestoreUnavailableKey(
+  session: SideChatSource | null | undefined,
+  deviceId?: string | null,
+): SideChatUnavailableKey | null {
+  const shapeKey = sideChatShapeUnavailableKey(session, deviceId);
+  if (shapeKey) return shapeKey;
+  if (session!.status === 'archived') return 'chat.sideChat.archivedTask';
+  return session!.status === 'active' ? null : 'chat.sideChat.failed';
+}
+
+export function sideChatUnavailableKey(
+  session: SideChatSource | null | undefined,
+  deviceId?: string | null,
+): SideChatUnavailableKey | null {
+  const shapeKey = sideChatShapeUnavailableKey(session, deviceId);
+  if (shapeKey) return shapeKey;
+  if (session!.source === 'bot' && !deviceId && !session!.deviceLinkDeviceId) {
+    const profile = getBotProfiles().find(bot => bot.id === session!.companion!.id);
+    if (profile && (profile.status !== 'active' || Boolean(profile.hiddenAt))) {
+      return 'chat.sideChat.mainTaskOnly';
+    }
+  }
+  if (session!.status === 'archived') return 'chat.sideChat.archivedTask';
+  return session!.status === 'active' ? null : 'chat.sideChat.failed';
+}
+
+export function canOpenSideChat(session: SideChatSource | null | undefined): boolean {
   return sideChatUnavailableKey(session) === null;
 }
 
@@ -250,6 +281,8 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
     await ensureHydrated(sessionId);
     if (!valid()) return;
+    const parent = resolveLocalParentSession(sessionId, deviceId);
+    if (sideChatRestoreUnavailableKey(parent, deviceId) === 'chat.sideChat.mainTaskOnly') return;
     const previousTabs = getBucket(sessionId).tabs.filter(tab => tab.kind === 'side-chat');
     const children = await makerApiForSticky(sessionId).listSideChats(sessionId);
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
@@ -374,9 +407,23 @@ export async function reopenLinkedSideChat(
   await ensureHydrated(parentId);
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const existing = findLinkedSideChatTab(parentId, childId, deviceId);
-  if (existing) await setActiveTab(parentId, existing.id);
-  else await addTab(parentId, 'side-chat', { sessionId: childId, deviceId });
+  let tabId: string;
+  if (existing) {
+    await setActiveTab(parentId, existing.id);
+    tabId = existing.id;
+  } else {
+    tabId = (await addTab(parentId, 'side-chat', { sessionId: childId, deviceId })).id;
+  }
   if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (!isTabPoppedOut(tabId)) {
+    const groupId = getTabGroup(tabId);
+    setGroupActiveTabId(groupId, parentId, tabId);
+    const globalTabId = getActiveGlobalTabId();
+    if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+      setActiveGlobalTabId(null);
+    }
+    requestRevealSessionTab(parentId, tabId);
+  }
   requestRightSidebarVisibility('open', { sessionId: parentId, userInitiated: false });
   navigate(standardSessionRoute(parentId, deviceId));
 }

@@ -1,8 +1,9 @@
 import { pickModelMetadata, type ModelMetadata } from './modelMetadataLayers.js';
+import { stripModelVendor } from './modelIdentityRules.js';
 
 function generation(id: string, prefix?: string) {
   const lower = id.toLowerCase();
-  const normalized = lower.includes('/') ? lower.replace(/^(?:openai|anthropic|google|x-ai|xai|deepseek|qwen)\//, '') : lower;
+  const normalized = stripModelVendor(lower);
   if (prefix && !normalized.startsWith(prefix)) return undefined;
   if (/^[a-z][a-z/-]*?\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)?[kmbt](?=[-_/.:]|$)/.test(normalized)) return undefined;
   const match = /^([a-z][a-z/-]*?)(\d{1,3}(?:[.-]\d{1,3}(?=[.-]|$))*)([^0-9].*|$)/.exec(normalized);

@@ -569,6 +569,48 @@ describe('local single-account graph display', () => {
     expect(traversal.related(routeId).nodes.has(source.id)).toBe(true);
   });
 
+  it.each([
+    [0.25, 0, 0],
+    [0, 0.25, 0],
+    [0.375, 0.125, 0.125],
+    [0.125, 0.375, 0.125],
+    [0.75, 0.625, 0.625],
+    [0.625, 0.75, 0.625],
+    [0.125, 0.75, 0.125],
+    [0.75, 0.125, 0.125],
+  ])('keeps the minimum on a referenced route for one login with %s and %s left', (here, there, expected) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const model = 'gemini-3-flash';
+    const device = 'demo-mac';
+    const first = { agentKind: 'acp', providerId, model } as const;
+    const second = { ...first, agentDeviceId: device, model: 'google/' + model };
+    const owner = { id: 'auto:antigravity', name: 'Google Gemini', strategy: 'expiring', auto: true,
+      sources: [{ providerId }, { providerId, agentDeviceId: device }] } satisfies ModelGroupSourceRoute;
+    const child = { ...route, id: 'flash', name: 'Gemini Flash', candidates: [first, second],
+      parent: { id: owner.id, name: owner.name, model } };
+    const now = Date.now();
+    const reading = (id: string, modelId: string, left: number) => account(id, 0, HOUR, {
+      accountKey: 'plugin:agy:shared', usage: { plugin: { updatedAt: now, windows: [
+        { label: 'Gemini · weekly', models: [modelId], remainingPercent: left, windowMinutes: 10_080, resetsAt: now + HOUR * 1000 },
+      ] } },
+    });
+    const localAccount = reading('here', model, here);
+    const extra = { ...reading('extra', model, 50), accountKey: 'plugin:agy:extra' };
+    for (const localAccounts of [[localAccount], [localAccount, extra]]) {
+      const graph = buildRelationGraph({
+        ...input(localReading()),
+        userRoutes: [{ ...route, candidates: [{ ...first, merged: { id: owner.id, model } }] }],
+        providerRoutes: [{ route: owner, children: [child] }],
+        pools: new Map([[providerId, pool(providerId, ...localAccounts)]]),
+        remotePools: new Map([[device + '\u0000' + providerId, pool(providerId, reading('there', second.model, there))]]),
+      });
+      const ref = graph.groups[0]!.sources.find(node => node.merged?.id === owner.id)!;
+      const leaf = graph.accounts.find(node => node.verifiedAccountKey === 'plugin:agy:shared')!;
+      const traversal = createRelationGraphTraversal(graph.edges, graphNodes(graph));
+      expect(traversal.accountLeft(ref.id).get(leaf.id)).toBe(expected);
+    }
+  });
+
   it('passes model-scoped values through references whose subgraph has no accounts column', () => {
     const base = input(localReading());
     const owner = { id: 'local-owner', name: 'Local owner', strategy: 'weighted', sources: [local] } satisfies ModelGroupSourceRoute;
@@ -916,6 +958,26 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   };
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
   expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+  expect(shareAccountLeftPercent(sharedAccount, now)).toBe(80);
+  expect(shareAccountLeftPercent({ ...sharedAccount, windows: sharedAccount.windows.slice(2) }, now)).toBe(0);
+});
+
+it.each([['max-20x', 'max-20x', 50], ['max-20x', 'team', 17], [undefined, undefined, 50]])('weighs shared Claude accounts by the sent tiers %s and %s', (spent, fresh, left) => {
+  const now = Date.now();
+  const account = (remainingPercent: number, capacityTier?: string) => ({
+    state: 'ready' as const, updatedAt: now, balance: null, ...(capacityTier ? { capacityTier } : {}),
+    windows: [{ kind: 'week' as const, label: null, remainingPercent, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 }],
+  });
+  const graph = buildRelationGraph({
+    userRoutes: [], providerRoutes: [], standalone: [{ providerId: 'anthropic', agentDeviceId: 'share:seats', name: 'Shared Claude' }],
+    pools: new Map(), remotePools: new Map(), providerGroups: {},
+    shareQuota: new Map([['seats', { group: true, partial: false, accounts: [account(0, spent), account(100, fresh)] }]]),
+    providerName: () => 'Claude', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Claude', sourceLabel: 'Claude', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes)[0]!.left).toBe(left);
 });
 
 it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {
@@ -1752,6 +1814,30 @@ it.each([
     [`account:${agyProviderId}\u0000local-1`]: expectedClaude,
     [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 100,
   });
+});
+
+it('selects the lowest unrounded Gemini window regardless of model order', () => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const readings = (id: string, first: number, second: number) => account(id, 0, HOUR, {
+    usage: { plugin: { updatedAt: now, windows: [first, second].map((remainingPercent, index) => ({
+      label: 'Gemini · weekly', windowMinutes: 10_080, resetsAt: now + HOUR * 1000,
+      models: [index === 0 ? 'gemini-4-neon' : 'gemini-3-flash'], remainingPercent,
+    })) } },
+  });
+  const accounts = [readings('first', 0.25, 0), readings('last', 0, 0.25), readings('positive', 0.75, 0.625)];
+  const graph = buildRelationGraph({
+    userRoutes: [], providerRoutes: [], standalone: [{ providerId, name: 'Google Gemini' }],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Google Gemini',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'Gemini', sourceName: 'Gemini', sourceLabel: 'Gemini', known: true, connected: true }),
+    t, locale: 'en',
+  });
+  const route = graph.groups.find(group => group.key === 'provider')!.routes[0]!;
+  expect(accounts.map(row => route.scopedLeft?.['account:' + providerId + '\u0000' + row.id])).toEqual([0, 0, 0.625]);
+  expect(route.usageCard?.windows.map(row => row.window.utilization)).toEqual([100, 100, 99.375]);
 });
 
 it('scopes Google Gemini smart provider balances, recovery waves, probes, and hover account percentages to Gemini instead of exhausted Claude and GPT', () => {

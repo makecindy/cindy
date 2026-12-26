@@ -15,7 +15,7 @@ import {
 import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
-import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
+import type { WorktreeListingSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
 import { readRegisteredWorkspaceClutter } from '../../../desktop/src/main/worktree/workspaceClutter.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
@@ -24,6 +24,7 @@ import { resolveBoundWorktreeBaseForSession, readWorktreeRegistryForScope, type 
 import { readOnlyWorktreeStatusArgs } from './worktree-status-read.js';
 import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
 import { parseManagedWorktreePath } from '../../../desktop/src/main/worktree/restorePlanCore.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 
 export interface WorktreeBrowseRepository {
   physical: string;
@@ -42,6 +43,7 @@ interface BrowseRepositoryScope extends BrowseScope {
   backgroundGitBudget?: () => ReadOnlyGitBudget;
   resolveCheckout(path: string, signal?: AbortSignal): Promise<WorktreeBrowseRepository | null>;
   resolveMissingCheckout(path: string, signal?: AbortSignal): Promise<string | null>;
+  unverifiableCheckout?(path: string): string | undefined;
 }
 
 function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
@@ -53,9 +55,12 @@ function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undef
   return { ...budget, signal, assertBeforeSpawn: admit && inherited ? () => { inherited(); admit(); } : admit ?? inherited };
 }
 
+const READ_MAX_BUFFER = 4 * 1024 * 1024;
+const INDEX_LISTING_MAX_BUFFER = 64 * 1024 * 1024;
+
 function boundedGit(budget: ReadOnlyGitBudget): typeof gitExec {
   return (args, cwd, opts) => readOnlyGitExec(args, cwd, withSpawnAdmission(budget, opts), {
-    maxBuffer: Math.min(opts?.maxBuffer ?? Infinity, 4 * 1024 * 1024),
+    maxBuffer: Math.min(opts?.maxBuffer ?? Infinity, args[0] === 'ls-files' ? INDEX_LISTING_MAX_BUFFER : READ_MAX_BUFFER),
     timeoutMs: Math.min(opts?.timeoutMs ?? Infinity, budget.timeoutMs ?? 10_000),
   });
 }
@@ -108,6 +113,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
         return checkout.physical;
       },
       resolveMissingCheckout: input.resolveMissingCheckout,
+      unverifiableCheckout: input.unverifiableCheckout,
       readActiveSessionPaths: async () => active,
       listFailedRecyclePaths: async () => (await readRecords()).filter(record =>
         !['removed', 'restoring', 'restored'].includes(record.phase) && !record.meta.ephemeral
@@ -130,32 +136,49 @@ export function createWorktreeBrowseReads(profileDir: string) {
     };
   }
 
-  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, sizesStale = false, demand?: AbortSignal, skipCautionDetails = false, page?: WorktreeStoragePageRequest) {
+  async function cleanupCandidates(repo: string, input: BrowseRepositoryScope, includeSizeTimestamp = false, sizeMode?: WorktreeListingSizeMode, sizesStale = false, demand?: AbortSignal, skipCautionDetails = false, page?: WorktreeStoragePageRequest) {
     await assertReadOnlyGitReady(repo, input.budget);
     return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale, demand, skipCautionDetails, page });
   }
 
+  async function boundWorktreeBase(requested: string, { scope, owner }: BrowseScope, onlySessionId?: string) {
+    if (!path.isAbsolute(requested)) return null;
+    const requestedKey = await physicalWorktreeKey(requested);
+    const profile = await realpath(profileDir);
+    const entries = await readWorktreeRegistryForScope(profile);
+    const bound: BoundWorktreeRegistry = {
+      entries,
+      registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
+    };
+    for (const row of scope.sessions.values()) {
+      if (onlySessionId !== undefined && row.id !== onlySessionId) continue;
+      scope.signal?.throwIfAborted();
+      if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) continue;
+      const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
+      if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
+      const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
+      if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
+    }
+    return null;
+  }
+
   return {
-    async branchSyncBase(requested: string, { scope, owner }: BrowseScope) {
-      if (!path.isAbsolute(requested)) return null;
-      const requestedKey = await physicalWorktreeKey(requested);
-      const profile = await realpath(profileDir);
-      const entries = await readWorktreeRegistryForScope(profile);
-      const bound: BoundWorktreeRegistry = {
-        entries,
-        registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
-      };
-      for (const row of scope.sessions.values()) {
-        scope.signal?.throwIfAborted();
-        if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
-        const parsed = parseManagedWorktreePath(row.worktreePath);
-        if (!parsed) continue;
-        const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
-        if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
-        const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
-        if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
-      }
-      return null;
+    async branchSyncBase(requested: string, input: BrowseScope) {
+      return boundWorktreeBase(requested, input);
+    },
+    async sessionGitScope(sessionId: string, { scope, owner }: BrowseScope): Promise<OwnerWorktreeScope> {
+      const row = scope.sessions.get(sessionId);
+      if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) return scope;
+      if (scope.roots.includes(parsed.baseRepo) || await resolveOwnedDirectory(parsed.baseRepo, scope)) return scope;
+      const base = await runBoundedWorkdirOperation(
+        parsed.baseRepo, Symbol('git-context-session-scope'), 5_000,
+        () => boundWorktreeBase(parsed.baseRepo, { scope, owner }, sessionId),
+      );
+      return base ? { ...scope, roots: [...scope.roots, base] } : scope;
     },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
       return readSessionWorktreeSize(input.client, sessionId, signal, () => registry(input), isCurrent);
@@ -225,7 +248,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
       return preview;
     },
     cleanupCandidates,
-    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeSizeMode, demand?: AbortSignal, page?: WorktreeStoragePageRequest) {
+    storageOverview(repos: ReadonlyMap<string, BrowseRepositoryScope>, includeSizeTimestamp = false, sizeMode?: WorktreeListingSizeMode, demand?: AbortSignal, page?: WorktreeStoragePageRequest) {
       return listWorktreeStorageOverview(undefined, {
         roots: [...repos.keys()],
         listCandidates: (root) => cleanupCandidates(root, repos.get(root)!, includeSizeTimestamp, sizeMode, false, demand, demand !== undefined, page),

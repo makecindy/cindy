@@ -23,6 +23,7 @@ import {
   type RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import { parseConversationSearchJump } from '../../shared/conversationSearchJump.js';
+import { parseSidebarMediaPreview } from '../../shared/sidebarMediaPreview.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 import { parsePluginViewUsageActivation } from '../../shared/pluginUsage.js';
@@ -136,6 +137,11 @@ function parseCommand(raw: unknown): RsbWindowCommand {
   }
   if (r.type === 'toggle-review-tab') {
     return { type: 'toggle-review-tab', sessionId: r.sessionId };
+  }
+  if (r.type === 'open-media-preview') {
+    const preview = parseSidebarMediaPreview(r.preview);
+    if (!preview) throwIpcError('INVALID_PARAMS', 'Invalid media preview');
+    return { type: r.type, sessionId: r.sessionId, preview };
   }
   if (r.type === 'open-web-browser' || r.type === 'open-mail-preview') {
     if (typeof r.url !== 'string' || r.url.length === 0) {

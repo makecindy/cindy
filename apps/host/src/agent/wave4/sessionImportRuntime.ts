@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { assertProjectRootSync } from '@cindy/maker-core/at-resources';
+import {
+  assertProjectRootSync,
+  resolvePersistedProjectRootSync,
+  sameProjectRootIdentity,
+} from '@cindy/maker-core/at-resources';
 import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -59,12 +63,11 @@ function destination(directory: string) {
   const grant = () => readAtResourceRootGrants([directory])
     .find(item => !item.attachmentScope && isRecordedRootSpelling(item.root.path, directory))?.root ?? unavailable();
   const original = grant();
-  assertProjectRootSync(original);
+  const live = resolvePersistedProjectRootSync(original);
   return () => {
-    assertProjectRootSync(original);
+    assertProjectRootSync(live);
     const current = grant();
-    if (current.canonical !== original.canonical) unavailable();
-    assertProjectRootSync(current);
+    if (!sameProjectRootIdentity(current, original)) unavailable();
   };
 }
 

@@ -104,12 +104,17 @@ describe('稳定层:能力必须写进提示词', () => {
     expect(all).toContain('第一次明确说出一条稳定偏好');
     expect(all).toContain('save_teammate_skill');
     expect(all).toContain('用户明确要你把一套做法记成技能时');
+    expect(all).not.toMatch(/每天的回顾自动化|nightly learning/i);
+    expect(all).not.toContain('反复出现的做法才总结成技能');
+    expect(all).toContain('定期的记忆整理只会合并记忆');
     expect(all).not.toContain('第一次验证完就');
     expect(all).toContain('你可以开任务，也可以给伙伴发消息');
     expect(all).not.toContain('session_task');
     expect(all).not.toContain('notify_when_done');
     expect(all).toContain('cindy_helper 的 `call_tool`');
-    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>"}');
+    expect(all).toContain('"name":"send_to_session","args":{"target_session_id":"<来源会话 ID>","message":"<结果>","receipt_status":"done"}');
+    expect(all).toContain('complete_sessions');
+    expect(all).toContain('silent: true');
     expect(all).not.toContain('send_to_agent');
     expect(all).toContain('不启动任务');
     expect(all).toContain('优先在当前对话完成能清楚收口的工作');

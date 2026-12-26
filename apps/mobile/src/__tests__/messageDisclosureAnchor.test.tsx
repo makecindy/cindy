@@ -5,12 +5,15 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { useTranslation } from 'react-i18next';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 import { ProcessDisclosureViewport, useProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { TeammateProcess } from '@/session/TeammateProcess';
+import { commandStepImages, latestWorkFoldImages } from '@cindy/maker-shared/tool-process-media';
+import { userImageTileHeight } from '@cindy/maker-shared/user-image-strip';
 import { workStepStatusKey } from '@/session/WorkTimeline';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { buildMessageHierarchyLayout } from '@/session/messageHierarchyLayout';
@@ -110,10 +113,10 @@ const {
   ) => (expanding?: boolean | null, disclosureKey?: string) => void;
 }>(
   [
-    ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
+    ['collectMobileFoldImages', 'WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
-    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }) {',
+    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureUnmeasuredRef = { current: new Set() }) {',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
@@ -162,6 +165,7 @@ const {
     Layers: leaf,
     Sparkles: leaf,
     CompactActivityIndicator: leaf,
+    isFirstHistoryDetailLoad,
     WorkGroupElapsed: leaf,
     PluginInvocationHeader: leaf,
     WorkRhythmBar: leaf,
@@ -193,6 +197,9 @@ const {
     projectLiveMobileWorkActivities,
     projectRunningMobileToolActivities,
     collectDeferredRunningMobileToolLines,
+    commandStepImages,
+    latestWorkFoldImages,
+    userImageTileHeight,
   },
 );
 

@@ -12,7 +12,10 @@ const log = createLogger('exec-file-diagnostic');
 export type ExecFileDiagnosticSource =
   | 'worktree.git'
   | 'worktree.git.process-table'
-  | 'worktree.restore.mkdir';
+  | 'worktree.restore.mkdir'
+  | 'worktree.git.mac-probe.select-git'
+  | 'worktree.git.mac-probe.check-developer-tools'
+  | 'worktree.git.mac-probe.check-selected-git';
 
 export type DiagnosticFailureLevel = 'info' | 'warn' | 'silent';
 

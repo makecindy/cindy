@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProjectAlias } from '../../../../../shared/projectAliases';
 import { useProjectAliases } from '../useProjectAliases';
+import { useProjectLabel } from '@/features/scheduler/hooks/useProjectLabel';
 import { useProjectPickerOptions, getProjectPickerDisplayName } from '@/hooks/useProjectPickerOptions';
 import { extractDisplayName } from '../../lib/projectGrouping';
 
@@ -35,6 +36,11 @@ const LEGACY_ROWS: ProjectAlias[] = [
     updatedAt: '2026-08-12T01:00:00.000Z',
   },
 ];
+
+vi.mock('@/features/bots/botStore', () => ({ useBotProfiles: () => [] }));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string, options?: { name?: string }) => options?.name ?? key }),
+}));
 
 beforeEach(() => {
   service.list.mockReset().mockResolvedValue(LEGACY_ROWS);
@@ -74,6 +80,29 @@ describe('useProjectAliases Windows comparison identity', () => {
   });
 });
 
+
+describe('scheduler project label aliases on Windows', () => {
+  it('finds a saved alias when the working directory uses another casing on Windows', async () => {
+    service.list.mockResolvedValue([
+      { projectKey: 'local:d:/ai/project', alias: 'My project', updatedAt: '2026-08-13T01:00:00.000Z' },
+    ]);
+    const view = renderHook(() => useProjectLabel());
+    await waitFor(() => expect(view.result.current('D:/AI/Project')).toBe('My project'));
+    view.unmount();
+  });
+
+  it('keeps Windows-looking paths case-sensitive outside Windows', async () => {
+    (window as unknown as { electronAPI: unknown }).electronAPI = { platform: 'linux' };
+    service.list.mockResolvedValue([
+      { projectKey: 'local:d:/ai/project', alias: 'My project', updatedAt: '2026-08-13T01:00:00.000Z' },
+    ]);
+    const view = renderHook(() => useProjectLabel());
+    await waitFor(() => expect(view.result.current('d:/ai/project')).toBe('My project'));
+
+    expect(view.result.current('D:/AI/Project')).toBe('Project');
+    view.unmount();
+  });
+});
 
 describe('project picker aliases (#7831)', () => {
   it('loads persisted Windows aliases with sidebar identity rules without changing paths', async () => {

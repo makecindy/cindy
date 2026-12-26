@@ -1,4 +1,4 @@
-import { useCallback, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useMessageViewport } from './useMessageViewport';
 
 export type MessageViewportApi = Pick<ReturnType<typeof useMessageViewport>, 'syncViewport' | 'reconcileViewport' | 'getViewportTopRow' | 'writeOwnedScrollTop'> & {
@@ -15,13 +15,21 @@ export function MessageViewport({ apiRef, options, children }: {
   const viewport = useMessageViewport({ ...options, connection });
   const layout = useRef(viewport.connectViewport);
   layout.current = viewport.connectViewport;
+  useLayoutEffect(() => () => {
+    connected.current = null;
+  }, []);
   const connect = useCallback(() => {
     const root = options.scrollRef.current, items = options.itemsRef.current;
-    if (!root || !items || (connected.current?.root === root && connected.current.items === items)) return;
+    if (!root || !items) return;
+    if (viewport.isConnectedTo(root, items)) {
+      connected.current = { root, items };
+      return;
+    }
+    if (connected.current?.root === root && connected.current.items === items) return;
     connected.current = { root, items };
     layout.current();
     setConnection(value => value + 1);
-  }, [options.scrollRef, options.itemsRef]);
+  }, [options.scrollRef, options.itemsRef, viewport.isConnectedTo]);
   useImperativeHandle(apiRef, () => ({
     syncViewport: viewport.syncViewport,
     reconcileViewport: viewport.reconcileViewport,
