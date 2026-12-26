@@ -7077,6 +7077,10 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([
       expect.objectContaining({ clientId: queued?.clientId, text: 'ambiguous steer' }),
     ]);
+    const saved = vi.mocked(window.electronAPI!.remoteOutbox!.upsert).mock.calls
+      .map(([record]) => record as DesktopRemoteOutboxMessageRecord)
+      .filter((record) => record.kind === 'message' && record.clientId === queued?.clientId);
+    expect(saved.at(-1)?.deliveryMode).toBe('queue');
   });
 
   it('reconciles an ambiguous steer after reconnect without invoking steer twice', async () => {

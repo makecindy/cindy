@@ -14819,6 +14819,35 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual(['q-auto-stop-references']);
   });
 
+  it('auto-steer does not reapply the Stop pause after Resume during message screening', async () => {
+    const gate = deferred<{ action: 'allow' }>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setScreenUserMessage(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(20);
+    const sid = 'auto-steer-resume-screen';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeItem('q-auto-resume-screen', 'stopped then resumed during screening');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.coordinator.resume(sid);
+    gate.resolve({ action: 'allow' });
+    const result = await pending;
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(result.projection.queuePaused).toBe(false);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+  });
+
   it('auto-steer drops the canceled input when Stop discards the queue during message screening', async () => {
     const gate = deferred<{ action: 'allow' }>();
     const entered = deferred<void>();

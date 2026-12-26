@@ -4106,6 +4106,7 @@ export class AgentInputCoordinator {
     state.queuePausedByRestore = false;
     state.lastStopPreservedQueue = false;
     state.lastStopPauseQueue = false;
+    state.lastStopBoundary = null;
     state.uncertainDeliveryClientId = null;
     if (pausedQueueHeadRecoveryClientId !== null) {
       state.error = null;
@@ -9929,6 +9930,7 @@ export class AgentInputCoordinator {
     state.abortBoundaryToken = null;
     state.lastStopPreservedQueue = false;
     state.lastStopPauseQueue = false;
+    state.lastStopBoundary = null;
     state.retractedSteerUuids.clear();
   }
 

@@ -2175,4 +2175,23 @@ describe('desktop remote outbox auto delivery mode', () => {
     const restored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-auto-dispatch');
     expect(restored?.kind === 'message' && restored.deliveryMode).toBe('auto');
   });
+
+  it('persists the queue delivery mode when an explicit steer falls back to queue', async () => {
+    await persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-steer-fallback',
+      clientId: 'msg-steer-fallback',
+      deliveryMode: 'steer',
+      queued: {
+        clientId: 'msg-steer-fallback',
+        content: 'steer falls back to queue',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    expect(await persistRemoteDispatchState(
+      'sess-steer-fallback', 'msg-steer-fallback', 'mac-mini', undefined, 'queued', 'queue',
+    )).toBe(true);
+    const stored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-steer-fallback');
+    expect(stored?.kind === 'message' && stored.deliveryMode).toBe('queue');
+  });
 });

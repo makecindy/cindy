@@ -12248,6 +12248,10 @@ async function reconcileUncertainRemoteSteer(
     record.steerDispatchUncertain = false;
     record.deliveryMode = 'queue';
     record.phase = 'preflight';
+    void persistRemoteDispatchState(
+      sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs,
+      'queued', record.deliveryMode,
+    );
     return { kind: 'retry' };
   }
 
@@ -12523,6 +12527,7 @@ async function dispatchRemoteOptimisticSend(
     }
     const persisted = await persistRemoteDispatchState(
       sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'confirming',
+      record.deliveryMode,
     );
     if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
     if (record.accepted) return { kind: 'accepted' };
@@ -12589,6 +12594,7 @@ async function dispatchRemoteOptimisticSend(
       if (refusal && !record.needsDeliveryProof) {
         await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+          record.deliveryMode,
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
@@ -12604,6 +12610,7 @@ async function dispatchRemoteOptimisticSend(
         }
         await persistRemoteDispatchState(
           sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+          record.deliveryMode,
         );
         if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
         if (record.accepted) return { kind: 'accepted' };
