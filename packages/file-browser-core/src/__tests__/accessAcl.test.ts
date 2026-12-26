@@ -74,6 +74,7 @@ it.runIf(process.platform !== 'win32').each(['save', 'failed ownership restore',
       if (success) await save;
       else await expect(save).rejects.toThrow(/FILE_ACCESS_ACL/);
       if (scenario === 'failed ownership restore') {
+        await expect(writeFile(root, 'shared.txt', 'retry', 'shared.txt', { preserveAccessAcl: true })).rejects.toThrow(/FILE_ACCESS_ACL/);
         expect(warn.mock.calls).toEqual([['ACL ownership restore failed', { code: 'EPERM' }]]);
       }
       const after = await fs.stat(file, { bigint: true });
@@ -132,7 +133,7 @@ it.runIf(process.platform !== 'win32')('logs only the ACL helper and controlled 
     const file = path.join(root, 'shared.txt');
     await fs.writeFile(file, 'old');
     Object.defineProperty(process, 'platform', { value: 'linux' });
-    for (const code of ['EACCES', 1, file]) {
+    for (const code of ['EACCES', 1, 'EACCES', file, 'EACCES']) {
       vi.spyOn(childProcess, 'execFile').mockImplementation(((_bin: string, _args: string[], callback: (error: Error) => void) =>
         callback(Object.assign(new Error(file), { code }))) as never);
       await expect(writeFile(root, 'shared.txt', 'new', 'shared.txt', { preserveAccessAcl: true }))

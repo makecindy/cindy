@@ -527,7 +527,22 @@ function aclError() {
   return new Error('FILE_ACCESS_ACL: cannot preserve file permissions');
 }
 
-async function aclCommand(command: 'getfacl' | 'setfacl' | 'ls', args: string[]): Promise<string | undefined> {
+type AclCommand = 'getfacl' | 'setfacl' | 'ls';
+const aclWarnings = new Map<string, number>();
+
+function warnAclFailure(stage: AclCommand | 'chown', code: string | number) {
+  const key = `${stage}:${code}`;
+  const now = Date.now();
+  const last = aclWarnings.get(key);
+  if (last !== undefined && now >= last && now - last < 60_000) return;
+  aclWarnings.delete(key);
+  if (aclWarnings.size >= 64) aclWarnings.delete(aclWarnings.keys().next().value!);
+  aclWarnings.set(key, now);
+  if (stage === 'chown') log.warn('ACL ownership restore failed', { code });
+  else log.warn('ACL helper failed', { command: stage, code });
+}
+
+async function aclCommand(command: AclCommand, args: string[]): Promise<string | undefined> {
   for (const dir of ['/usr/bin', '/bin', '/run/current-system/sw/bin']) {
     try {
       return await new Promise<string>((resolve, reject) => {
@@ -541,7 +556,7 @@ async function aclCommand(command: 'getfacl' | 'setfacl' | 'ls', args: string[])
       if (code === 'ENOENT') continue;
       const known = typeof code === 'number' || (typeof code === 'string'
         && ['EACCES', 'EPERM', 'EIO', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE', 'E2BIG', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(code));
-      log.warn('ACL helper failed', { command, code: known ? code : 'UNKNOWN' });
+      warnAclFailure(command, known ? code : 'UNKNOWN');
       throw Object.assign(aclError(), { aclFailureLogged: true });
     }
   }
@@ -576,7 +591,7 @@ async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stat
             await handle.chown(original.uid, original.gid).catch((error: NodeJS.ErrnoException) => {
               const code = error.code;
               const known = code && ['EPERM', 'EACCES', 'EIO', 'EROFS', 'EINVAL', 'EBADF', 'ENOMEM'].includes(code);
-              log.warn('ACL ownership restore failed', { code: known ? code : 'UNKNOWN' });
+              warnAclFailure('chown', known && code ? code : 'UNKNOWN');
               throw Object.assign(aclError(), { aclFailureLogged: true });
             });
           } else {
