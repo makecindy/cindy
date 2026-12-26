@@ -71,7 +71,24 @@ describe('buildLinuxUpdateScript structure', () => {
     expect(portable).toContain("nohup '/home/user/Cindy/current/Cindy' '--password-store=gnome-libsecret'");
     expect(portable).toContain('flock -n 9');
     expect(portable).toContain('INSTALL_EXIT=$?');
+    expect(portable).not.toContain('x-scheme-handler/cindycn');
     if (process.platform !== 'win32') execFileSync('bash', ['-n'], { input: portable });
+  });
+
+  it('refreshes an existing opt-in CN user desktop entry after install completes and before relaunch', () => {
+    const cnPortable = buildLinuxUpdateScript(makeParams({
+      userInstallation: { prefix: '/home/user/cindy-cn', current: 'releases/1.0.0-aaa', region: 'cn', version: '1.0.1' },
+    }));
+    const waitIdx = cnPortable.indexOf('wait "$INSTALL_PID"');
+    const refreshIdx = cnPortable.indexOf('x-scheme-handler/cindycn');
+    const relaunchIdx = cnPortable.lastIndexOf('relaunch_app');
+    expect(waitIdx).toBeGreaterThan(-1);
+    expect(refreshIdx).toBeGreaterThan(waitIdx);
+    expect(relaunchIdx).toBeGreaterThan(refreshIdx);
+    expect(cnPortable).toContain('[ -f "$USER_DESKTOP" ] && [ ! -L "$USER_DESKTOP" ] && [ -O "$USER_DESKTOP" ]');
+    expect(cnPortable).toContain(`bash "$REGISTER_HELPER" '/home/user/cindy-cn'`);
+    expect(cnPortable).toContain('WARNING: could not refresh user desktop registration');
+    if (process.platform !== 'win32') execFileSync('bash', ['-n'], { input: cnPortable });
   });
 
   it('installs the staged .deb through one pkexec bash shell', () => {

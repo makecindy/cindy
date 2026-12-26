@@ -47,8 +47,9 @@ function resolveNativeToolchain() {
 export function personalOpenTypes(region = 'global') {
   if (!['global', 'cn'].includes(region)) throw Error('Invalid personal app region');
   const prefix = region === 'cn' ? 'com.xd.cindycn' : 'com.xd.cindy';
+  const schemes = region === 'cn' ? ['cindy', 'cindycn', 'xdt-maker'] : ['cindy', 'xdt-maker'];
   return {
-    CFBundleURLTypes: [{CFBundleURLName:'Cindy Deep Link', CFBundleURLSchemes:['cindy','xdt-maker']}],
+    CFBundleURLTypes: [{CFBundleURLName:'Cindy Deep Link', CFBundleURLSchemes:schemes}],
     CFBundleDocumentTypes: [
       {CFBundleTypeName:'Folder', CFBundleTypeRole:'Editor', LSHandlerRank:'Alternate', LSItemContentTypes:['public.folder']},
       {CFBundleTypeName:'Cindy Cartridge', CFBundleTypeRole:'Viewer', LSHandlerRank:'Alternate',

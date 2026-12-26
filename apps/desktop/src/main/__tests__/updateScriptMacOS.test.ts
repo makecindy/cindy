@@ -89,6 +89,20 @@ describe('buildMacOSUpdateScript structure', () => {
       .not.toContain('rm -rf "/Applications/xdt-maker.app"');
   });
 
+  it('refreshes LaunchServices synchronously after clearing xattr and before opening the replaced bundle', () => {
+    const xattrIdx = script.indexOf('/usr/bin/xattr -cr "/Applications/.xdt-maker.app.cindy-update-$$-incoming"');
+    const lsIdx = script.indexOf('"$LSREGISTER" -f "/Applications/xdt-maker.app"');
+    const swapIdx = script.indexOf('mv "/Applications/.xdt-maker.app.cindy-update-$$-incoming" "/Applications/xdt-maker.app"');
+    const cleanupIdx = script.indexOf('rm -rf "/Applications/.xdt-maker.app.cindy-update-$$-previous"');
+    const openIdx = script.indexOf('open "/Applications/xdt-maker.app"', cleanupIdx);
+    expect(xattrIdx).toBeGreaterThan(-1);
+    expect(swapIdx).toBeGreaterThan(xattrIdx);
+    expect(cleanupIdx).toBeGreaterThan(swapIdx);
+    expect(lsIdx).toBeGreaterThan(cleanupIdx);
+    expect(openIdx).toBeGreaterThan(lsIdx);
+    expect(script).toContain('"$LSREGISTER" -f "/Applications/xdt-maker.app" >> "/tmp/cindy-update.log" 2>&1 || true');
+  });
+
   it('gates the open retry on the first open having failed', () => {
     expect(script).toContain('] && [ "$OPEN_EXIT" -ne 0 ]; then');
   });
@@ -275,6 +289,8 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
       expect(helper.signalCode).not.toBeNull();
       expect(log.indexOf('terminating before swap')).toBeLessThan(log.indexOf('Setting old app aside'));
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('new');
+      expect(log).toContain('xattr cleared');
+      expect(log).toContain('LaunchServices refreshed');
       expect(log).toContain('PROCESS VERIFIED');
       expect(fs.existsSync(sb.params.lockFilePath)).toBe(false);
       expect(fs.existsSync(sb.params.zipPath)).toBe(false);
@@ -373,6 +389,7 @@ describe.runIf(isDarwin)('generated script behavior (darwin)', () => {
 
       expect(fs.existsSync(failOnce)).toBe(true);
       expect(log).toContain(message);
+      expect(log).not.toContain('LaunchServices refreshed');
       expect(log).toContain('UPDATE NOT APPLIED — reopening the installed version');
       expect(fs.readFileSync(path.join(sb.appPath, 'Contents', 'version.txt'), 'utf8')).toBe('old');
       expect(fs.readFileSync(sb.launchRequest, 'utf8')).toBe(`${sb.appPath}\n`);

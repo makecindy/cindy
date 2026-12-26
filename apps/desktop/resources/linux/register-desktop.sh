@@ -148,8 +148,14 @@ prefix=$(realpath -e -- "$prefix_arg")
 [[ $prefix == "$user_home/"* && $prefix != *[$'\n\r\t=%']* ]] || fail 'PREFIX must be inside HOME with no control characters, = or %.'
 marker="$prefix/.cindy-user-install"
 [[ -d $prefix && -O $prefix && -f $marker && ! -L $marker && -O $marker && -x $prefix/launch ]] || fail 'Not a managed installation.'
-case "$(< "$marker")" in
-  cindy-user-install-v1:global|cindy-user-install-v1:cn) ;;
+marker_value=$(< "$marker")
+case "$marker_value" in
+  cindy-user-install-v1:global)
+    scheme_mimes=(x-scheme-handler/cindy x-scheme-handler/xdt-maker)
+    ;;
+  cindy-user-install-v1:cn)
+    scheme_mimes=(x-scheme-handler/cindy x-scheme-handler/cindycn x-scheme-handler/xdt-maker)
+    ;;
   *) fail 'Not a release installation.' ;;
 esac
 exec 9> "$prefix/.install.lock"
@@ -187,10 +193,11 @@ if [[ $exec_path == *["$reserved"]* ]]; then
 fi
 icon=$prefix/current/resources/icon.png
 icon=${icon//\\/\\\\}
+mime_line=$(printf '%s;' "${scheme_mimes[@]}" application/x-xd-cindy application/x-xd-cshare)
 printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Cindy (User)' \
   "Exec=$exec_path %U" "Icon=$icon" 'Terminal=false' \
   'Categories=Development;' "StartupWMClass=$app_id" \
-  'MimeType=x-scheme-handler/cindy;x-scheme-handler/xdt-maker;application/x-xd-cindy;application/x-xd-cshare;' > "$temp"
+  "MimeType=$mime_line" > "$temp"
 desktop-file-validate "$temp"
 mv -T -- "$temp" "$dest"
 
@@ -201,6 +208,6 @@ mv -T -- "$mime_temp" "$mime_dest"
 
 update-mime-database "$mime_dir"
 update-desktop-database "$apps_dir"
-xdg-mime default "$desktop_id" x-scheme-handler/cindy x-scheme-handler/xdt-maker application/x-xd-cindy application/x-xd-cshare
+xdg-mime default "$desktop_id" "${scheme_mimes[@]}" application/x-xd-cindy application/x-xd-cshare
 printf 'Menu entry, login links and file associations registered: %s (%s)\n' "$dest" "$mime_dest"
 printf 'CLI: use %s/launch (add a cindy symlink to your PATH if desired).\n' "$prefix"

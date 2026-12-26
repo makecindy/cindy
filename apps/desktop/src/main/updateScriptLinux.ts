@@ -1,6 +1,6 @@
 import path from 'node:path';
 import userInstallerSource from '../../resources/linux/install-user.sh?raw';
-import type { LinuxUserInstallation } from './linuxInstallation';
+import { linuxUserDesktopName, type LinuxUserInstallation } from './linuxInstallation';
 
 export interface LinuxUpdateScriptTimings {
   exitKillAfterSeconds: number;
@@ -257,6 +257,14 @@ export function buildLinuxUpdateScript(params: LinuxUpdateScriptParams): string 
     '    exit 1',
     'fi',
     '',
+    ...(userInstallation?.region === 'cn' ? [
+      `USER_DESKTOP="\${XDG_DATA_HOME:-$HOME/.local/share}/applications/${linuxUserDesktopName(userInstallation.prefix)}"`,
+      `REGISTER_HELPER=${shellSingleQuote(`${userInstallation.prefix}/current/resources/linux/register-desktop.sh`)}`,
+      'if [ -f "$USER_DESKTOP" ] && [ ! -L "$USER_DESKTOP" ] && [ -O "$USER_DESKTOP" ] && [ -f "$REGISTER_HELPER" ] && [ ! -L "$REGISTER_HELPER" ] && [ -O "$REGISTER_HELPER" ] && ! grep -q "x-scheme-handler/cindycn" "$USER_DESKTOP" 2>/dev/null; then',
+      `    bash "$REGISTER_HELPER" ${shellSingleQuote(userInstallation.prefix)} >> ${qLog} 2>&1 || echo "[$(date)] WARNING: could not refresh user desktop registration" >> ${qLog}`,
+      'fi',
+      '',
+    ] : []),
     `printf '[%s] Starting app: %s\\n' "$(date)" ${shellSingleQuote(launchPath)} >> ${qLog}`,
     'relaunch_app',
     'OPEN_EXIT=$?',

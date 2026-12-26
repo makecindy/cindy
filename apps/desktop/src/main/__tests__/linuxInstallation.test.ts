@@ -23,7 +23,7 @@ import {
 } from '../../../forge-linux';
 import { buildLinuxUpdateScript } from '../updateScriptLinux';
 import { resolveDesktopLaunchAction } from '../desktopLaunchArgv';
-import { allDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
+import { osRegisteredDeepLinkSchemes } from '@cindy/maker-shared/brand-identity';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../shared/fileTypes';
 
 describe('Linux install routing', () => {
@@ -96,8 +96,16 @@ describe('Linux install routing', () => {
   });
 
   it('declares Linux deep-link schemes alongside .cindy and .cshare MIME types and stages shared-mime-info XML', () => {
-    expect(linuxDesktopMimeTypes(allDeepLinkSchemes())).toEqual([
-      ...allDeepLinkSchemes().map((scheme) => `x-scheme-handler/${scheme}`),
+    expect(linuxDesktopMimeTypes(osRegisteredDeepLinkSchemes('global'))).toEqual([
+      'x-scheme-handler/cindy',
+      'x-scheme-handler/xdt-maker',
+      CINDY_MIME_TYPE,
+      SHARE_MIME_TYPE,
+    ]);
+    expect(linuxDesktopMimeTypes(osRegisteredDeepLinkSchemes('cn'))).toEqual([
+      'x-scheme-handler/cindy',
+      'x-scheme-handler/cindycn',
+      'x-scheme-handler/xdt-maker',
       CINDY_MIME_TYPE,
       SHARE_MIME_TYPE,
     ]);
@@ -417,7 +425,7 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(mimeXml).toContain(SHARE_MIME_TYPE);
     expect(fs.readFileSync(mimeDbLog, 'utf8').trim()).toBe(path.join(data, 'mime'));
     expect(fs.readFileSync(mimeLog, 'utf8').trim().split('\n')).toEqual([
-      'default', entries[0], ...linuxDesktopMimeTypes(allDeepLinkSchemes()),
+      'default', entries[0], ...linuxDesktopMimeTypes(osRegisteredDeepLinkSchemes('global')),
     ]);
 
     fs.mkdirSync(path.join(config, 'autostart'), { recursive: true });
@@ -531,6 +539,35 @@ describe.skipIf(process.platform !== 'linux')('user installer transaction smoke 
     expect(desktop).toContain(`Exec=${launch} %U`);
     expect(desktop).not.toContain(`Exec="${launch}" %U`);
     expect(desktop).not.toContain('/releases/');
+  });
+  it('registers x-scheme-handler/cindycn only for CN managed prefixes', () => {
+    const cnPrefix = path.join(root, 'home', 'cn-prefix');
+    stageManagedPrefix(cnPrefix);
+    fs.writeFileSync(path.join(cnPrefix, '.cindy-user-install'), 'cindy-user-install-v1:cn\n');
+    const bin = path.join(root, 'fake-bin-cn');
+    fs.mkdirSync(bin);
+    const mimeLog = path.join(root, 'mime-args-cn');
+    fs.writeFileSync(path.join(bin, 'xdg-mime'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CINDY_TEST_MIME_LOG"\n', { mode: 0o755 });
+    const data = path.join(root, 'home', 'data-cn');
+    const result = spawnSync('bash', [
+      path.resolve(__dirname, '../../../resources/linux/register-desktop.sh'), cnPrefix,
+    ], {
+      env: { ...process.env, HOME: path.join(root, 'home'), XDG_DATA_HOME: data,
+        XDG_CONFIG_HOME: path.join(root, 'home', 'config-cn'), PATH: bin + path.delimiter + process.env.PATH,
+        CINDY_TEST_MIME_LOG: mimeLog },
+      encoding: 'utf8', timeout: 15_000,
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const entries = fs.readdirSync(path.join(data, 'applications')).filter((name) => name.endsWith('.desktop'));
+    expect(entries).toHaveLength(1);
+    const desktop = fs.readFileSync(path.join(data, 'applications', entries[0]), 'utf8');
+    expect(desktop).toContain(
+      `MimeType=x-scheme-handler/cindy;x-scheme-handler/cindycn;x-scheme-handler/xdt-maker;${CINDY_MIME_TYPE};${SHARE_MIME_TYPE};`,
+    );
+    expect(fs.readFileSync(mimeLog, 'utf8').trim().split('\n')).toEqual([
+      'default', entries[0], ...linuxDesktopMimeTypes(osRegisteredDeepLinkSchemes('cn')),
+    ]);
   });
   it('runs the detached updater and relaunches with the same backend on success and failure', () => {
     const launchLog = path.join(root, 'launch-args');

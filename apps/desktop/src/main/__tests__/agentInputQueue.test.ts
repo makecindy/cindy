@@ -555,6 +555,13 @@ describe('agentInputQueue', () => {
     expect(updated.chatMessage.agentReferences).toBeUndefined();
   });
 
+  it.each(['CindyCN', 'cindydev'])('preserves %s message references on send and queue edit', (scheme) => {
+    const text = `see ${scheme}://session/Task?message=Msg&device=Host`;
+    const refs = [{ sessionId: 'Task', messageClientId: 'Msg', deviceId: 'Host' }];
+    expect(reconcileSessionRefsForText(text, undefined)).toEqual(refs);
+    expect(updateQueuedMessageText(queuedMessage(undefined), text).sessionRefs).toEqual(refs);
+  });
+
   it('uses complete edit hints without reviving prior origins for target-local or removed links', () => {
     const entry = queuedMessage(undefined);
     entry.sessionRefDevices = { removed: 'dev-a', kept: 'dev-b', local: 'dev-b' };
@@ -728,6 +735,13 @@ describe('agentInputQueue', () => {
       expect(projected).toContain('"' + bare + '" -> local task (use session_id "A")');
       expect(projected).toContain('"' + remote + '" -> another computer (device "other", unavailable to read in this task)');
       expect(devices).toBeUndefined();
+    });
+
+    it('preserves the saved origin across regional schemes for the same session', () => {
+      const text = 'CindyCN://session/A?device=other\ncindydev://session/A';
+      const { devices, projected } = project(text, [{ sessionId: 'A', deviceId: 'known' }]);
+      expect(devices).toEqual({ A: 'known' });
+      expect(projected).toContain(text + '?device=known');
     });
 
     it('keeps single origins', () => {

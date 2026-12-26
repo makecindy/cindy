@@ -20,10 +20,10 @@ import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shar
 import { CindyMakerDeb, linuxDebRecommends, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
-  allDeepLinkSchemes,
   brandAppId,
   brandBundleIdPrefix,
   brandExecutableName,
+  osRegisteredDeepLinkSchemes,
   resolveCindyRegion,
 } from '@cindy/maker-shared/brand-identity';
 import { preparePackagedNodePty } from './forge-node-pty';
@@ -1814,7 +1814,7 @@ const makers: ForgeConfig['makers'] = [
       options: {
         categories: ['Development'],
         icon: path.join(__dirname, 'resources', 'icon.png'),
-        mimeType: linuxDesktopMimeTypes(allDeepLinkSchemes()),
+        mimeType: linuxDesktopMimeTypes(osRegisteredDeepLinkSchemes(CINDY_REGION)),
         maintainer: 'Lizi <feedback@cindy.app>',
         name: CINDY_EXE.toLowerCase(),
         bin: CINDY_EXE,
@@ -1883,7 +1883,7 @@ const config: ForgeConfig = {
     },
     icon: 'resources/icon',
     protocols: [
-      { name: 'Cindy Deep Link', schemes: [...allDeepLinkSchemes()] },
+      { name: 'Cindy Deep Link', schemes: [...osRegisteredDeepLinkSchemes(CINDY_REGION)] },
     ],
     extendInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',

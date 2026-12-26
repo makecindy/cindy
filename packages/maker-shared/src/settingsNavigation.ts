@@ -1,3 +1,4 @@
+import { matchDeepLinkSchemePrefix } from './brandIdentity.js';
 import { TAB_IDS, type VisibleSettingsTab } from './settingsTabs.js';
 
 export interface SettingsNavigationTarget {
@@ -25,7 +26,8 @@ export function buildSettingsNavigationUrl(target: SettingsNavigationTarget): st
 }
 export function parseSettingsNavigationUrl(value: string): SettingsNavigationTarget | null {
   try {
-    if (!/^cindy:\/\/settings-link\/[a-z-]+\?/.test(value) || value.length > 2048) return null;
+    const prefix = matchDeepLinkSchemePrefix(value);
+    if (!prefix || value.length > 2048 || !/^settings-link\/[a-z-]+\?/.test(value.slice(prefix.length))) return null;
     const url = new URL(value);
     if (url.hash || url.username || url.password || url.port || !/^\/[a-z-]+$/.test(url.pathname)) return null;
     const keys = [...url.searchParams.keys()];
