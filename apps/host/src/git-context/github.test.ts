@@ -863,6 +863,42 @@ test('PR reads and item identification stay available under hold', deadline, asy
   assert.deepEqual(paths, ['/graphql', '/repos/fixture/demo/issues/1']);
 });
 
+test('a followed pull request keeps its dates, reports each status it reads, and stops reporting under hold', deadline, async t => {
+  let fetched = 0, invalidated = 0;
+  const observed: Array<[number, string | undefined]> = [];
+  const host = await fixture(t, { github: {
+    pullRequestObserved: (query, result) => { observed.push([query.prNumber, result.ok ? String(result.metadata?.merged_at) : undefined]); },
+    pullRequestsInvalidated: () => { invalidated++; },
+    readGhToken: async () => ({ ok: true, token: 'fixture-gh-token' }),
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch() {
+        fetched++;
+        return Response.json({ data: { repository: { pullRequest: {
+          state: 'MERGED', title: 'Fixture PR', headRefName: 'feature', headRefOid: 'fixture-head', mergedAt: '2026-12-01T00:00:00Z',
+        } } } });
+      },
+    },
+  } });
+  const { pulls } = host.github, query = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const ctx = (owner = ownerA) => ({ owner, signal: AbortSignal.timeout(5_000) });
+  assert.deepEqual(await pulls.followed(ctx(), [query], { cached: true }), [undefined]);
+  const [status] = await pulls.followed(ctx(), [query], { refresh: true });
+  assert.ok(status!.ok);
+  assert.equal(status.metadata?.merged_at, '2026-12-01T00:00:00Z');
+  assert.deepEqual(observed, [[1, '2026-12-01T00:00:00Z']]);
+  const [cached] = await pulls.followed(ctx(), [query], { cached: true });
+  assert.ok(cached?.ok);
+  assert.equal(fetched, 1);
+  await assert.rejects(pulls.followed(ctx(ownerB), [query], { refresh: true }));
+  host.enterHold();
+  pulls.invalidateStatuses();
+  assert.equal(invalidated, 1);
+  await pulls.followed(ctx(), [query], { refresh: true });
+  assert.equal(fetched, 2);
+  assert.equal(observed.length, 1);
+});
+
 test('MR status reads the configured GitLab host without forwarding GitHub credentials', deadline, async t => {
   const paths: string[] = [];
   const host = await fixture(t, { github: {

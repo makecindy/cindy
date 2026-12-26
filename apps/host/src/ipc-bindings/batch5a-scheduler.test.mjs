@@ -240,7 +240,7 @@ async function createBatch5aHarness(t, runPrecheck) {
   };
 }
 
-async function createProductionSchedulerHarness(t, groupPorts = {}) {
+async function createProductionSchedulerHarness(t, groupPorts = {}, startDeps = {}) {
   t = lifoCleanup(t);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-batch5a-prod-'));
   const sqlite = new Database(path.join(profileDir, 'scheduler.db'));
@@ -375,7 +375,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     getManagedWorktreeReadinessForSession: async (_id, dir) => (fs.existsSync(dir) ? 'ready' : 'retry'),
     ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
   });
-  await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
+  await runtime.start({ maker: {}, getDb: () => dbClient.drizzle, ...startDeps });
   t.after(async () => {
     await runtime.stop();
     clearCurrentDbClient(dbClient);
@@ -389,7 +389,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     profileDir,
     restart: async () => {
       await runtime.stop();
-      await runtime.start({ maker: {}, getDb: () => dbClient.drizzle });
+      await runtime.start({ maker: {}, getDb: () => dbClient.drizzle, ...startDeps });
     },
     clearDbSnapshot: () => clearCurrentDbClient(dbClient),
     reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
@@ -844,8 +844,8 @@ test('maker-schedule: a saved automation with desktop alerts keeps its schedule,
     /SCHEDULE_UNSUPPORTED:desktop-notifications/);
 });
 
-async function runSavedWhenDue(t, cases, ports) {
-  const production = await createProductionSchedulerHarness(t, ports);
+async function runSavedWhenDue(t, cases, ports, startDeps) {
+  const production = await createProductionSchedulerHarness(t, ports, startDeps);
   const script = path.join(production.profileDir, 'complete.mjs');
   fs.writeFileSync(script, `console.log('{"protocol":"cindy-script/1","type":"complete","resultText":"done"}');`);
   const due = Math.floor(Date.now() / 60_000) * 60_000, at = new Date(due);
@@ -904,8 +904,35 @@ test('maker-schedule: a finished automation tells Feishu and WeCom once, and a f
   assert.match(text, /93000[\s\S]*done$/);
 });
 
+test('maker-schedule: an automation that follows a pull request checks it when due, and says so when it cannot be read', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const url = number => `https://github.com/fixture/repo/pull/${number}`;
+  const read = [];
+  const { saved, runs } = await runSavedWhenDue(t, {
+    ci: { pr_trigger: JSON.stringify({ url: url(1), change: 'ci' }) },
+    any: { pr_trigger: JSON.stringify({ url: url(2), change: 'any' }) },
+    unreadable: { pr_trigger: JSON.stringify({ url: url(3), change: 'review' }) },
+  }, {}, { async refreshSchedulePr(target, schedule) {
+    read.push([target, schedule.id]);
+    if (target === url(3)) throw new Error('PR_VERIFICATION_FAILED');
+    return null;
+  } });
+  assert.deepEqual(read.sort(), [[url(1), saved.ci], [url(2), saved.any], [url(3), saved.unreadable]]);
+  assert.deepEqual(runs(), { ci: [['skipped', null]], any: [['skipped', null]], unreadable: [['failed', 'PR_VERIFICATION_FAILED']] });
+});
+
+test('maker-schedule: events from before the Host opened leave one skipped run with the reason', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const production = await createProductionSchedulerHarness(t);
+  const saved = await createGuardSchedule(production, { webhookTrigger: {} });
+  await production.runtime.skipWebhookBacklog(saved.id);
+  await production.runtime.skipWebhookBacklog(saved.id);
+  const [run, ...others] = await production.runtime.localOperations['maker:schedule:list-runs'](saved.id, 5);
+  assert.deepEqual(others, []);
+  assert.deepEqual([run.status, run.triggerSource, run.resultText], ['skipped', 'webhook', text('scheduler.webhook.skippedBacklog')]);
+  assert.deepEqual(production.events().filter(event => event.type === 'skipped').map(event => event.scheduleId), [saved.id]);
+});
+
 test('maker-schedule: an automation Host cannot run leaves one failed run with the reason, and running it by hand says the same', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const pr = change => JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change });
   const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const reasons = {
     'another device': [{ agent_device_id: 'other-device', model: 'model' }, 'scheduleRemoteAgentLocationUnsupported'],
@@ -913,8 +940,6 @@ test('maker-schedule: an automation Host cannot run leaves one failed run with t
     'a plugin engine': [{ agent_kind: 'acp' }, 'schedulePluginEngineUnsupported'],
     'a dispatching script': [{ script_config: JSON.stringify({ command: 'node', capabilities: ['sessions.dispatch'] }) }, 'scheduleScriptCapabilityUnsupported'],
     'a plugin account': [{ primary_host_key: 'account' }, 'schedulePluginAccountUnsupported'],
-    'a pull request change': [{ pr_trigger: pr('merged') }, 'scheduleEventTriggerUnsupported'],
-    'a pull request without a hook': [{ pr_trigger: pr('any') }, 'scheduleEventTriggerUnsupported'],
   };
   const { production, saved, runs } = await runSavedWhenDue(t, Object.fromEntries(Object.entries(reasons).map(([name, [columns]]) => [name, columns])));
   const expected = Object.fromEntries(Object.entries(reasons).map(([name, [, key]]) => [name, [['failed', text('logic.errors.' + key)]]]));
@@ -1341,7 +1366,7 @@ test('maker-schedule: production local create saves the Desktop form default thi
   assert.equal(production.countSchedules(), 1);
 });
 
-test('maker-schedule: the Host saves plugin event triggers and still refuses other event triggers', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('maker-schedule: the Host saves plugin, webhook, GitHub and pull request triggers', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
   const create = production.runtime.localWriteOperations['maker:schedule:create'];
   const update = production.runtime.localWriteOperations['maker:schedule:update'];
@@ -1357,16 +1382,13 @@ test('maker-schedule: the Host saves plugin event triggers and still refuses oth
   const capped = await update(created.id, { webhookTrigger: { maxRuns: 5 } });
   assert.equal(capped.webhookTrigger.maxRuns, 5);
   assert.deepEqual(capped.webhookTrigger.source, source);
-  for (const manual of [true, false])
-    await assert.rejects(create({ ...base, name: 'Generic webhook', manual, webhookTrigger: {} }), /SCHEDULE_UNSUPPORTED:event-trigger/);
-  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
-    /SCHEDULE_UNSUPPORTED:event-trigger/);
-  await update(created.id, { manual: false });
-  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
-    /SCHEDULE_UNSUPPORTED:event-trigger/);
-  await assert.rejects(create({ ...base, name: 'PR follow-up', manual: false,
-    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /SCHEDULE_UNSUPPORTED:event-trigger/);
-  assert.equal(production.countSchedules(), 1);
+  const webhook = await create({ ...base, name: 'Generic webhook', webhookTrigger: {} });
+  assert.ok(webhook.webhookTrigger.endpointId);
+  const app = { preset: 'github-app', repositories: ['acme/app'] };
+  assert.deepEqual((await update(created.id, { webhookTrigger: { source: app } })).webhookTrigger.source, app);
+  const prTrigger = { url: 'https://github.com/acme/app/pull/1', change: 'review' };
+  assert.deepEqual((await create({ ...base, name: 'PR follow-up', manual: false, prTrigger })).prTrigger, prTrigger);
+  assert.equal(production.countSchedules(), 3);
   assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
   assert.equal(production.runtime.capabilities().supportsScheduleWebhookMaxRuns, true);
   let started = 0;

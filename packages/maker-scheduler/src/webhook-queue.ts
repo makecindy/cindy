@@ -35,6 +35,7 @@ export interface ScheduleWebhookEndpointState {
 
 export interface ScheduleWebhookQueueState {
   port?: number;
+  openedAt?: number;
   endpoints: Record<string, ScheduleWebhookEndpointState>;
 }
 
@@ -50,6 +51,7 @@ export interface ScheduleWebhookQueueDeps {
   getSchedule(id: string): Promise<Schedule | null>;
   isBusy(id: string): boolean;
   fire(id: string, batch: { events: ScheduleWebhookEvent[]; omitted: number }, onRunCreated: () => Promise<void>): Promise<{ deferred?: boolean }>;
+  skipBacklog?(id: string): Promise<void>;
   onMaxRunsReached?(id: string, info: { maxRuns: number; dispatched: number }): void | Promise<void>;
   now(): number;
   onError?(message: string, detail: Record<string, unknown>): void;
@@ -113,6 +115,9 @@ export class ScheduleWebhookQueue {
 
   async start(): Promise<void> {
     this.state = await this.deps.load();
+    if (this.deps.skipBacklog && this.state.openedAt === undefined) {
+      await this.mutate(state => { state.openedAt = this.deps.now(); });
+    }
     this.stopped = false;
     for (const id of Object.keys(this.state.endpoints)) this.arm(id);
   }
@@ -372,7 +377,7 @@ export class ScheduleWebhookQueue {
     try {
       const schedule = await this.deps.getSchedule(id);
       if (this.stopped || this.deps.isBusy(id)) return;
-      const batch: RetryBatch | undefined = await this.mutate(state => {
+      const batch: RetryBatch | undefined = await this.mutate(async state => {
         const endpoint = state.endpoints[id];
         if (!endpoint) return;
         endpoint.endpointId ??= schedule?.webhookTrigger?.endpointId;
@@ -384,13 +389,12 @@ export class ScheduleWebhookQueue {
         const itemScoped = !!schedule.webhookTrigger?.source && 'number' in schedule.webhookTrigger.source
           && schedule.webhookTrigger.source.number !== undefined;
         if (isManagedWebhookSource(schedule.webhookTrigger?.source) || itemScoped) {
-          const retained = endpoint.pending.filter(event => matchesTrigger(schedule.webhookTrigger, event));
-          endpoint.ignored += endpoint.pending.length - retained.length;
-          endpoint.pending = retained;
-          if (!retained.length) {
-            endpoint.omitted = 0;
-            endpoint.firstPendingAt = undefined;
-          }
+          this.retainPending(endpoint, event => matchesTrigger(schedule.webhookTrigger, event));
+        }
+        const { openedAt } = state;
+        if (this.deps.skipBacklog && openedAt !== undefined
+          && this.retainPending(endpoint, event => event.source !== undefined || event.receivedAt >= openedAt)) {
+          await this.deps.skipBacklog(id);
         }
         if (!endpoint.pending.length) return;
         const preparing = { events: endpoint.pending, omitted: endpoint.omitted, firstPendingAt: endpoint.firstPendingAt };
@@ -491,6 +495,18 @@ export class ScheduleWebhookQueue {
       this.discardPending(current);
       return { maxRuns, dispatched: current.dispatched! };
     });
+  }
+
+  private retainPending(endpoint: ScheduleWebhookEndpointState, keep: (event: ScheduleWebhookEvent) => boolean): number {
+    const retained = endpoint.pending.filter(keep);
+    const dropped = endpoint.pending.length - retained.length;
+    endpoint.ignored += dropped;
+    endpoint.pending = retained;
+    if (!retained.length) {
+      endpoint.omitted = 0;
+      endpoint.firstPendingAt = undefined;
+    }
+    return dropped;
   }
 
   private discardPending(endpoint: ScheduleWebhookEndpointState): void {

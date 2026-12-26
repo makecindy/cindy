@@ -258,6 +258,7 @@ import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './assembly/session-control.js';
 import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
+import { createHostPrFollow } from './assembly/schedule-pr-follow.js';
 import { hostScheduleNotifications } from './assembly/schedule-notifications.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { createModelServices } from './assembly/model-services.js';
@@ -1724,7 +1725,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       baseUrl: () => webhookBase, isSignedIn: () => account.authenticated && activeOwnerScopeKey() === pluginOwner,
       getAccessToken: async () => currentSessionToken, refreshAccessToken: refreshAuthSession,
       socketOptions: async url => ({ agent: await createHostWebSocketAgent(url) }),
-      fetch: (url, init, check) => hostOutbound.outboundFetch(url, init, check), logger: hostLog,
+      fetch: (url, init, check) => hostOutbound.outboundFetch(url, init, check), logger: hostLog, ...hostPrFollow.receiverPorts,
     } },
   } : null;
   await modelAccess.start();
@@ -2525,6 +2526,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
             void inputQueue.cancelUndispatchedHostTurn(id).catch((error: unknown) =>
               hostLog.warn('scheduled task cancellation settlement failed', { sessionId: id, error }));
           },
+          ...hostPrFollow.schedulerDeps,
         });
       } catch (error) {
         hostLog.warn('scheduler startup failed; Host remains available', {
@@ -3104,7 +3106,7 @@ const inputQueue = createInputQueue({
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
   },
   beforeGoalStop: (id: string) => hostGoal.beforeStop(id),
-  goalInputIdle: (id: string) => hostGoal.inputIdle(id),
+  goalInputIdle: (id: string) => { hostGoal.inputIdle(id); hostPrFollow.sessionIdle(id); },
   retireGoals: () => { hostGoal.retire(); },
   isLearnRevisionIsolated: (id: string) => hostLearn.isRevisionIsolated(id),
   assertLearnRevisionSendAvailable: (id: string) => hostLearn.assertRevisionSendAvailable(id),
@@ -3333,6 +3335,7 @@ const hostScheduler = createHostScheduler({
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
   notifications: () => hostScheduleNotifications(hostAssemblyContext, () => telegram),
+  githubEventsHealthy: url => wiredMaintenance.githubEventsHealthy(url),
   resolvePluginSkillProjection: readPluginSkillProjection,
   provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
     captureBotCreation: async (_sourceSessionId, botId, assertOwner) => {
@@ -4120,6 +4123,7 @@ const wiredMaintenance = createMaintenanceServices({
   scheduler: hostScheduler, current: () => sessionControlAdmission?.current() ?? null,
   holdGeneration: inputQueue.profileHoldGeneration, assertWritable: assertHostIpcWritable,
   provisioning: () => hostWorktreeProvisioning, receiver: () => receiverPorts,
+  catchUpPullRequests: isCurrent => hostPrFollow.catchUp(isCurrent),
 });
 function captureOfficialIm() {
   const lease = sessionControlAdmission?.current();
@@ -4297,6 +4301,7 @@ const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
   { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
+const hostPrFollow = createHostPrFollow(hostAssemblyContext, { scheduler: hostScheduler, isSessionBusy: inputQueue.isTurnRunning, log: hostLog });
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
 

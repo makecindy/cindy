@@ -11,7 +11,7 @@ import type { Schedule, ScheduleWebhookEvent } from '../types.js';
 
 const event = (deliveryId: string, name = 'check_suite'): ScheduleWebhookEvent => ({ deliveryId, event: name, receivedAt: Date.now() });
 
-function setup(initial?: ScheduleWebhookQueueState) {
+function setup(initial?: ScheduleWebhookQueueState, skipBacklog?: ScheduleWebhookQueueDeps['skipBacklog']) {
   let saved: ScheduleWebhookQueueState = initial ?? { endpoints: {} };
   let schedule: Schedule | null = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1' } } as Schedule;
   const fire = vi.fn<ScheduleWebhookQueueDeps['fire']>(async (_id, _batch, onRunCreated) => {
@@ -28,6 +28,7 @@ function setup(initial?: ScheduleWebhookQueueState) {
     isBusy,
     fire,
     onMaxRunsReached,
+    ...(skipBacklog ? { skipBacklog } : {}),
     now: () => Date.now(),
   });
   return {
@@ -827,6 +828,67 @@ describe('ScheduleWebhookQueue model', () => {
     });
     expect(h.saved().endpoints.s1?.receipts).toEqual({ 'active-1': now });
     h.queue.stop();
+  });
+
+  describe('events that arrived before this receiver first opened', () => {
+    const waiting = (...ids: string[]): ScheduleWebhookQueueState => ({ endpoints: { s1: {
+      endpointId: 'e1', pending: ids.map(id => event(id)), omitted: 2, firstPendingAt: Date.now(), received: ids.length, ignored: 0, receipts: {},
+    } } });
+
+    it('are recorded once as skipped, never run, and later events run normally across restarts', async () => {
+      const skipBacklog = vi.fn(async () => {});
+      const initial = waiting('old-1', 'old-2');
+      vi.setSystemTime(Date.now() + 60_000);
+      const h = setup(initial, skipBacklog);
+      await h.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+      expect(skipBacklog.mock.calls).toEqual([['s1']]);
+      expect(h.fire).not.toHaveBeenCalled();
+      expect(h.saved().endpoints.s1).toMatchObject({ pending: [], omitted: 0, ignored: 2 });
+
+      const late = { ...event('late'), receivedAt: h.saved().openedAt! - 1 };
+      expect(await h.queue.acceptBatch('s1', [late, event('new')], 0, 'e1')).toEqual(['queued', 'queued']);
+      h.queue.stop();
+      const next = setup(h.saved(), skipBacklog);
+      const openedAt = h.saved().openedAt;
+      await next.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+      expect(next.fire.mock.calls.map(([, batch]) => batch.events.map(item => item.deliveryId))).toEqual([['new']]);
+      expect(next.saved().openedAt).toBe(openedAt);
+      expect(skipBacklog).toHaveBeenCalledTimes(2);
+    });
+
+    it('stay queued until the skip is recorded', async () => {
+      const skipBacklog = vi.fn(async () => {}).mockRejectedValueOnce(new Error('disk full'));
+      const initial = waiting('old');
+      vi.setSystemTime(Date.now() + 60_000);
+      const h = setup(initial, skipBacklog);
+      await h.queue.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.saved().endpoints.s1!.pending).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+      expect(skipBacklog).toHaveBeenCalledTimes(2);
+      expect(h.saved().endpoints.s1!.pending).toEqual([]);
+      expect(h.fire).not.toHaveBeenCalled();
+    });
+
+    it('still run for plugin events and for a receiver that keeps its own backlog', async () => {
+      const skipBacklog = vi.fn(async () => {});
+      const initial = waiting();
+      initial.endpoints.s1!.pending = [{ ...event('plugin'), source: 'plugin:public/tickets' }];
+      const schedule = { id: 's1', status: 'active', webhookTrigger: { endpointId: 'e1',
+        source: { preset: 'plugin', sources: [{ plugin: 'public/tickets', events: ['check_suite'] }] } } } as Schedule;
+      vi.setSystemTime(Date.now() + 60_000);
+      const plugins = setup(initial, skipBacklog);
+      plugins.setSchedule(schedule);
+      await plugins.queue.start();
+      const desktop = setup({ ...waiting('kept'), openedAt: Date.now() + 1 });
+      await desktop.queue.start();
+      await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+      expect(skipBacklog).not.toHaveBeenCalled();
+      expect(plugins.fire).toHaveBeenCalledTimes(1);
+      expect(desktop.fire).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

@@ -93,6 +93,7 @@ const isPluginSource = (schedule: Schedule | null | undefined): boolean =>
 export interface ScheduleWebhookHostOptions {
   local?: boolean;
   remote?: Omit<ScheduleWebhookRemoteDeps, 'onBatch' | 'onChanged'> & { isSignedIn(): boolean };
+  skipBacklog?(scheduleId: string): Promise<void>;
   onStatusChanged?(): void;
   onQuotaExhausted?(quota: RemoteWebhookQuota): void;
 }
@@ -117,7 +118,7 @@ function loadState(file: string): ScheduleWebhookQueueState {
   const raw = readAtomicFileSync(file);
   if (raw === null) return { endpoints: {} };
   const parsed = JSON.parse(raw) as Partial<ScheduleWebhookQueueState>;
-  return { port: parsed.port, endpoints: parsed.endpoints ?? {} };
+  return { port: parsed.port, openedAt: parsed.openedAt, endpoints: parsed.endpoints ?? {} };
 }
 
 function remoteIdentityStore(file: string, assertCurrent?: () => void): NonNullable<ScheduleWebhookRemoteDeps['identityStore']> {
@@ -205,6 +206,7 @@ export class ScheduleWebhookCore {
         platform.assertCurrent?.();
         return scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated });
       }),
+      ...(options.skipBacklog ? { skipBacklog: (id: string) => runDetached(() => options.skipBacklog!(id)) } : {}),
       onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;
         await this.refreshing;
