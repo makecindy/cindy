@@ -1472,7 +1472,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         new Set(),
         new Map(),
         new Map(),
-        () => ({ phase: 'completed', attention: true, compactDetail: '', lastActivityAtMs: 1765012000000 }),
+        () => ({ sessionId: remoteTask.id, phase: 'completed', attention: true, compactDetail: '' }),
       ).allTasks;
       expect(taskItem).toBeTruthy();
 
