@@ -16,6 +16,7 @@ import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCo
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
 import type { DbClient } from '../../client/DbClient.js';
 import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
@@ -1597,8 +1598,9 @@ describe('startBotCanonicalRotationMaintenance', () => {
     }
     const closeSession = vi.fn(async () => {});
     const hasDraft = vi.fn(async () => false);
+    const warn = vi.fn();
     const stop = startBotCanonicalRotationMaintenance(() => ({
-      ...idleRestorePorts(), client, closeSession, hasDraft, assertCurrent() {},
+      ...idleRestorePorts(), client, closeSession, hasDraft, log: { warn }, assertCurrent() {},
     }));
     onTestFinished(stop);
     const prepare = sqlite.prepare.bind(sqlite);
@@ -1614,6 +1616,7 @@ describe('startBotCanonicalRotationMaintenance', () => {
     });
 
     await vi.advanceTimersByTimeAsync(90_000);
+    expect(warn).not.toHaveBeenCalledWith('Skipped restore carry-over handoff after read error', expect.anything());
     expect(matches).toBe(occurrence);
     expect(afterStop).toEqual([]);
     expect(hasDraft).not.toHaveBeenCalled();
@@ -2101,6 +2104,65 @@ describe('startBotCanonicalRotationMaintenance', () => {
 });
 
 describe('buildBotNativeRotationHandoff & syncPostCanonicalRotationRuntime', () => {
+  it.each([
+    ['recall', 'SELECT l.session_id AS sessionId', 1],
+    ['recall', 'SELECT child_session_id AS sessionId', 1],
+    ['replay', 'from "messages"', 1],
+    ['replay', 'from "messages"', 2],
+    ['authorization', 'from "sessions"', 2],
+  ] as const)('propagates cancellation during %s at %s (%i)', async (role, fragment, occurrence) => {
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2, messageCount: 4 });
+    if (role === 'authorization') {
+      sqlite.exec(`
+        CREATE TABLE orca_workers (session_id TEXT, team_id TEXT);
+        CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT);
+        INSERT INTO orca_workers VALUES ('session', 'team');
+        INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('lead', 'active', 1, 2);
+      `);
+    }
+    let matches = 0;
+    const afterStop: string[] = [];
+    const prepare = sqlite.prepare.bind(sqlite);
+    vi.spyOn(sqlite, 'prepare').mockImplementation(sql => {
+      if (matches === occurrence) afterStop.push(sql);
+      else if (sql.includes(fragment)) matches++;
+      return prepare(sql);
+    });
+    const assertCurrent = () => {
+      if (matches === occurrence) throw new Error('stopped');
+    };
+    const result = role === 'recall'
+      ? buildBotNativeRotationHandoff({ client, sessionId: 'session', assertCurrent })
+      : readAgentHandoffHistoryPage('session', { client, limit: 1, role, detectTruncation: true, assertCurrent });
+    await expect(result).rejects.toThrow('stopped');
+    expect(afterStop).toEqual([]);
+  });
+
+  it.each(['binding', 'grant'] as const)('propagates cancellation during %s retargeting', async stage => {
+    let stopped = false;
+    const warn = vi.fn();
+    const binding = vi.spyOn(bindingStore, 'retargetSession').mockImplementation(async () => {
+      stopped = stage === 'binding';
+      return true;
+    });
+    const grant = vi.spyOn(grants, 'retargetScheduleGrants').mockImplementation(async () => {
+      stopped = true;
+      throw new Error('stopped');
+    });
+    await expect(syncPostCanonicalRotationRuntime({
+      botId: 'bot', previousSessionIds: ['one', 'two'], nextSessionId: 'next',
+      retargetedScheduleIds: ['schedule'], retargetedImBindings: 1, retargetedDelegations: 0,
+      assertCurrent() { if (stopped) throw new Error('stopped'); },
+      warn,
+    })).rejects.toThrow('stopped');
+    expect(binding).toHaveBeenCalledTimes(1);
+    expect(grant).toHaveBeenCalledTimes(stage === 'binding' ? 0 : 1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('builds a compact canonical-rotation carry-over handoff with companion history recall scope', async () => {
     const { sqlite, client } = createFixtureDb();
     try {

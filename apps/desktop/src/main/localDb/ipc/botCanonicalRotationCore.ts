@@ -476,6 +476,7 @@ export async function restoreRotatedBotCanonicalSessions(
             });
             handoffMarker = built?.marker ?? null;
           } catch (error) {
+            ports.assertCurrent();
             ports.log?.warn?.('Skipped restore carry-over handoff after read error', {
               botId: candidate.botId,
               targetSessionId: chain.targetSessionId,
@@ -576,6 +577,7 @@ export async function restoreRotatedBotCanonicalSessions(
             assertWritable: ports.assertWritable,
             warn: (msg, fields) => ports.log?.warn?.(msg, fields),
           }).catch((error) => {
+            ports.assertCurrent();
             ports.log?.warn?.('Post-restore runtime synchronization failed', {
               botId: candidate.botId,
               restoredCanonicalSessionId: txResult.canonicalSessionId,

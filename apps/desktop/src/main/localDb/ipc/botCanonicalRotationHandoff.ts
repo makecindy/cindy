@@ -267,6 +267,7 @@ export async function buildBotNativeRotationHandoff(
     input.botId,
     input.assertCurrent,
   );
+  input.assertCurrent?.();
   if (recentMessages.length === 0) return null;
 
   let agentKind = input.agentKind;
@@ -295,6 +296,7 @@ export async function buildBotNativeRotationHandoff(
     input.client,
     input.assertCurrent,
   ).catch(() => ({ sessionIds: [input.sessionId], chatsTruncated: false }));
+  input.assertCurrent?.();
 
   const companionSessionIds = [
     ...new Set([input.sessionId, ...recall.sessionIds]),
@@ -365,10 +367,12 @@ export async function syncPostCanonicalRotationRuntime(
 ): Promise<void> {
   const previousIds = [...new Set(event.previousSessionIds.filter(id => id && id !== event.nextSessionId))];
   for (const previousSessionId of previousIds) {
+    event.assertCurrent();
     if (event.retargetedImBindings > 0) {
       try {
         await bindingStore.retargetSession(previousSessionId, event.nextSessionId);
       } catch (error) {
+        event.assertCurrent();
         event.warn('Failed to retarget in-memory IM binding after canonical restore', {
           botId: event.botId,
           previousSessionId,
@@ -376,6 +380,7 @@ export async function syncPostCanonicalRotationRuntime(
           error: String(error),
         });
       }
+      event.assertCurrent();
     }
     if (event.retargetedScheduleIds.length > 0) {
       try {
@@ -386,6 +391,7 @@ export async function syncPostCanonicalRotationRuntime(
           { assertCurrent: event.assertCurrent, assertWritable: event.assertWritable },
         );
       } catch (error) {
+        event.assertCurrent();
         event.warn('Failed to retarget Feishu schedule grants after canonical restore', {
           botId: event.botId,
           previousSessionId,
@@ -394,6 +400,7 @@ export async function syncPostCanonicalRotationRuntime(
           error: String(error),
         });
       }
+      event.assertCurrent();
     }
   }
 }
