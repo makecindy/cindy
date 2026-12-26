@@ -124,7 +124,7 @@ export function ContentHeader({
       ) : (
         <div
           aria-hidden
-          className="h-full shrink-0 group-has-[[data-windows-prs]]/content-header:max-w-[6.5rem]"
+          className="h-full shrink-0 group-has-[[data-titlebar-prs]]/content-header:max-w-[6.5rem]"
           style={{ width: WIN_CONTROLS_WIDTH }}
         />
       )}
