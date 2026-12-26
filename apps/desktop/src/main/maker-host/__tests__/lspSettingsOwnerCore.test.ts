@@ -336,7 +336,7 @@ it('writes LSP settings through a startup-approved linked userData root and reje
   expect(fs.existsSync(path.join(alternate, 'lsp-mode-settings.json'))).toBe(false);
 });
 
-it('rejects a previously captured writer when an approved linked userData target directory is replaced', async () => {
+it('rejects a previously captured writer when an approved linked userData target directory is replaced', () => {
   const previousUserDataDir = getUserDataDir();
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-linked-replace-')));
   cleanup.push(() => {
@@ -351,25 +351,17 @@ it('rejects a previously captured writer when an approved linked userData target
   fs.symlinkSync(physical, linked, linkType);
 
   configureUserDataDir(linked);
-  const occupancy = await acquireHostAdmission(physical, {
-    async verifyRetirement() {}, async fenceDatabases() {}, assertWritable() {},
-  }, true);
-  cleanup.push(occupancy.release);
-  const admission = occupancy.admission!;
-  const abort = new AbortController();
+  // An open admission ledger would prevent renaming the directory on Windows.
   const authority = {
-    lease: {
-      profile: admission.profile,
-      assertCurrent: admission.assertCurrent,
-      assertDeliveryCurrent: admission.assertCurrent,
-    },
-    signal: abort.signal,
+    lease: { profile: fs.realpathSync.native(physical), assertCurrent() {} },
+    signal: new AbortController().signal,
     assertWritable() {},
     assertCallerCurrent() {},
   };
   const owner = createLspSettingsOwner(() => linked, { info() {}, warn() {} }, 'host');
   const writer = owner.captureWriter(authority);
 
+  expect(fs.existsSync(path.join(physical, WRITER_ADMISSION_LEDGER_FILE))).toBe(false);
   fs.renameSync(physical, moved);
   fs.mkdirSync(physical, { recursive: true });
   expect(() => writer.writeLspModeEnabled(true)).toThrow('directory changed');
