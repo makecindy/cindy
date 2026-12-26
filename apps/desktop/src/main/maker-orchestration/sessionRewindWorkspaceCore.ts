@@ -22,6 +22,7 @@ import {
   executeCodexFileRestorePlanWithThreadRollback,
 } from '../git-snapshot/codexFileRestoreExecutor';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
+import { listPathsHiddenFromSnapshot } from '../git-snapshot/snapshotIgnoreRules';
 
 type Workspace = { workDir: string; remoteHostId?: string | null };
 type Probe = (directory: string) => Promise<DetectCwdResp>;
@@ -126,14 +127,18 @@ type Admission = {
   verifyApplied(targetCommit: string): Promise<void>;
 };
 
-async function worktreeMatchesCommit(repoRoot: string, targetCommit: string, paths: readonly string[]): Promise<boolean> {
+async function worktreeMatchesCommit(repoRoot: string, targetCommit: string, paths: readonly string[], targetIsSnapshot: boolean): Promise<boolean> {
   const pathspecs = paths.map((file) => `:(literal)${file}`);
   return writeWorktreeTreeForPaths(repoRoot, paths, async (worktreeTree, diff) => {
+    const changed: string[] = [];
     for (const chunk of chunkPathspecArgs(pathspecs)) {
       const stdout = await diff(['--name-only', '--no-renames', '-z', worktreeTree, targetCommit, '--', ...chunk]);
-      if (stdout.length > 0) return false;
+      changed.push(...stdout.split('\0').filter(Boolean));
     }
-    return true;
+    if (changed.length === 0) return true;
+    if (!targetIsSnapshot) return false;
+    const kept = await listPathsHiddenFromSnapshot(repoRoot, targetCommit, changed);
+    return changed.every(file => kept.has(file));
   });
 }
 
@@ -353,7 +358,7 @@ export async function prepareSessionRewindWorkspace(input: {
           const snapshot = JSON.stringify(files());
           if (paths.length > 0) {
             if (paths.some(file => lstatSync(path.join(root, file), { bigint: true, throwIfNoEntry: false })?.isDirectory())) conflict();
-            if (!(await worktreeMatchesCommit(root, targetCommit, paths))) conflict();
+            if (!(await worktreeMatchesCommit(root, targetCommit, paths, plan.mode === 'file-restore'))) conflict();
           }
           if (JSON.stringify(files()) !== snapshot) conflict();
           applied = snapshot;

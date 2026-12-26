@@ -15,11 +15,19 @@ export class InvalidSavepointSessionIdError extends Error {
   }
 }
 
-export function savepointRefForSession(sessionId: string): string {
+function refForSession(namespace: string, sessionId: string): string {
   if (!SAFE_SESSION_ID_RE.test(sessionId)) {
     throw new InvalidSavepointSessionIdError(sessionId);
   }
-  return `${SAVEPOINT_REF_NAMESPACE}${sessionId}`;
+  return `${namespace}${sessionId}`;
+}
+
+export function savepointRefForSession(sessionId: string): string {
+  return refForSession(SAVEPOINT_REF_NAMESPACE, sessionId);
+}
+
+export function preRollbackRefForSession(sessionId: string): string {
+  return refForSession('refs/cindy/pre-rollback/', sessionId);
 }
 
 export async function readSavepointTip(

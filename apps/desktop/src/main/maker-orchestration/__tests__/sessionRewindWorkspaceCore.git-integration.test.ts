@@ -122,6 +122,30 @@ it.each(['shadow', 'legacy'] as const)('restores %s files once before native rol
   expect(f.effects.history).toHaveBeenCalledOnce();
 }, 60_000);
 
+it('accepts a restore that leaves a file ignored by the baseline in place', async () => {
+  const f = await fixture('none');
+  await f.git('config', 'core.autocrlf', 'false');
+  const ignoreFile = path.join(f.workDir, '.gitignore');
+  const dataFile = path.join(f.workDir, 'data.json');
+  await writeFile(ignoreFile, 'data.json\n');
+  await writeFile(f.file, 'before');
+  await writeFile(dataFile, 'user data');
+  const { commit: baselineCommit } = await createShadowSavepoint(f.workDir, {
+    sessionId, label: 'start', meta: { kind: 'turn-start', anchor },
+  });
+  if (!baselineCommit) throw new Error('Missing baseline');
+  await writeFile(ignoreFile, '');
+  await writeFile(f.file, 'after');
+  await createShadowSavepoint(f.workDir, {
+    sessionId, label: 'edit', meta: { kind: 'after-edit', anchor, baselineCommit },
+  });
+  const p = await f.prepare();
+  expect(await p.commit(p.revision, f.effects)).toEqual(['message-1']);
+  expect(await readFile(dataFile, 'utf8')).toBe('user data');
+  expect(await readFile(ignoreFile, 'utf8')).toBe('data.json\n');
+  expect((await f.git('for-each-ref', 'refs/cindy/pre-rollback')).stdout).toBe('');
+}, 60_000);
+
 it.each(['native', 'history'] as const)('compensates only files once on %s rejection', async stage => {
   const f = await fixture();
   const p = await f.prepare();
