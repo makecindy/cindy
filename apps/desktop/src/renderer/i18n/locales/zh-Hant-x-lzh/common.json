@@ -25220,6 +25220,7 @@
       "attachmentPasteFailed": "貼之未成：{{message}}",
       "migrationDoneAll": "已遷 {{success}} 項{{skipSuffix}}",
       "migrationSkipSuffix": "（略 {{skipped}} 項）",
+      "migrationManualHeadersSuffix": "；以下 MCP 請求標頭須手補：{{headers}}",
       "migrationNoneNeeded": "諸項皆已在，無須遷也",
       "migrationPartial": "遷移畢：成 {{success}} / 略 {{skipped}} / 未成 {{failed}}（凡 {{total}}）",
       "migrationFailed": "遷移未成，請稍後再試",

@@ -25220,6 +25220,7 @@
       "attachmentPasteFailed": "貼り付けに失敗：{{message}}",
       "migrationDoneAll": "{{success}} 件を移行しました{{skipSuffix}}",
       "migrationSkipSuffix": "（{{skipped}} 件スキップ）",
+      "migrationManualHeadersSuffix": "。手動設定が必要な MCP ヘッダー：{{headers}}",
       "migrationNoneNeeded": "すべて存在するため、移行は不要です",
       "migrationPartial": "移行完了：成功 {{success}} / スキップ {{skipped}} / 失敗 {{failed}}（合計 {{total}}）",
       "migrationFailed": "移行に失敗しました。後でもう一度お試しください",

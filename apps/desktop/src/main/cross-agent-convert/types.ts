@@ -24,6 +24,8 @@ export interface MigrationStepEvent {
   itemId: string;
   status: MigrationStepStatus;
   detail?: string;
+  manualHeaders?: string[];
+  target?: string;
 }
 
 export interface DetectResult {

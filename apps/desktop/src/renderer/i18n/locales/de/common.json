@@ -25364,6 +25364,7 @@
       "attachmentPasteFailed": "Einfügen fehlgeschlagen: {{message}}",
       "migrationDoneAll": "{{success}} Einträge migriert{{skipSuffix}}",
       "migrationSkipSuffix": " ({{skipped}} übersprungen)",
+      "migrationManualHeadersSuffix": "; manuelle Einrichtung für MCP-Header erforderlich: {{headers}}",
       "migrationNoneNeeded": "Alle Einträge sind bereits vorhanden, nichts zu migrieren",
       "migrationPartial": "Migration abgeschlossen: {{success}} erfolgreich / {{skipped}} übersprungen / {{failed}} fehlgeschlagen (insgesamt {{total}})",
       "migrationFailed": "Migration fehlgeschlagen, versuche es später erneut",

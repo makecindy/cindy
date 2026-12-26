@@ -25650,6 +25650,7 @@
       "attachmentPasteFailed": "Échec du collage : {{message}}",
       "migrationDoneAll": "{{success}} élément(s) migré(s){{skipSuffix}}",
       "migrationSkipSuffix": " ({{skipped}} ignoré(s))",
+      "migrationManualHeadersSuffix": " ; configuration manuelle requise pour les en-têtes MCP : {{headers}}",
       "migrationNoneNeeded": "Tous les éléments existent déjà, rien à migrer",
       "migrationPartial": "Migration terminée : {{success}} réussi(s) / {{skipped}} ignoré(s) / {{failed}} en échec (total {{total}})",
       "migrationFailed": "Échec de la migration, veuillez réessayer plus tard",

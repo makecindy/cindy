@@ -25362,6 +25362,7 @@
       "attachmentPasteFailed": "Paste failed: {{message}}",
       "migrationDoneAll": "Migrated {{success}} item(s){{skipSuffix}}",
       "migrationSkipSuffix": " (skipped {{skipped}})",
+      "migrationManualHeadersSuffix": "; manual setup required for MCP headers: {{headers}}",
       "migrationNoneNeeded": "All items already exist, nothing to migrate",
       "migrationPartial": "Migration done: {{success}} succeeded / {{skipped}} skipped / {{failed}} failed (total {{total}})",
       "migrationFailed": "Migration failed. Try again later",

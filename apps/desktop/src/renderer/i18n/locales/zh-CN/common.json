@@ -25220,6 +25220,7 @@
       "attachmentPasteFailed": "粘贴失败：{{message}}",
       "migrationDoneAll": "已迁移 {{success}} 项{{skipSuffix}}",
       "migrationSkipSuffix": "（跳过 {{skipped}} 项）",
+      "migrationManualHeadersSuffix": "；以下 MCP 请求头需手动处理：{{headers}}",
       "migrationNoneNeeded": "所有项已存在，无需迁移",
       "migrationPartial": "迁移完成：成功 {{success}} / 跳过 {{skipped}} / 失败 {{failed}}（共 {{total}}）",
       "migrationFailed": "迁移失败，请稍后重试",

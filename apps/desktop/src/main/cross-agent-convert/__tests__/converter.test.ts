@@ -220,4 +220,94 @@ describe('convertAll — agents-md kind', () => {
     expect(cb.mock.calls[0][0].status).toBe('running');
     expect(cb.mock.calls[1][0].status).toBe('success');
   });
+
+  it('forwards manual MCP header names on step events without leaking header values or changing summary shape', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.writeFile(
+      src,
+      JSON.stringify({
+        mcpServers: {
+          defaultExpr: {
+            type: 'http',
+            url: 'https://default.example.test/mcp',
+            headers: {
+              Authorization: 'Bearer ${TOKEN:-fallback-secret}',
+              'X-Key': '${KEY:-default-secret}',
+            },
+          },
+          cleanServer: {
+            type: 'http',
+            url: 'https://clean.example.test/mcp',
+            headers: {
+              Authorization: 'Bearer ${CLEAN_TOKEN}',
+            },
+          },
+        },
+      }),
+    );
+
+    const events: MigrationStepEvent[] = [];
+    const summary = await convertAll(
+      [
+        {
+          id: 'mcp:0',
+          kind: 'mcp',
+          direction: 'to-codex',
+          label: '.mcp.json -> .codex/config.toml',
+          source: src,
+          target: dst,
+        },
+      ],
+      (ev) => events.push(ev),
+    );
+
+    expect(summary).toEqual({ total: 1, successCount: 1, skippedCount: 0, failedCount: 0 });
+    expect(events).toHaveLength(2);
+    expect(events[1]?.status).toBe('success');
+    expect(events[1]?.manualHeaders).toEqual(['defaultExpr.Authorization', 'defaultExpr.X-Key']);
+    expect(events[1]?.target).toBe(dst);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('fallback-secret');
+    expect(serialized).not.toContain('default-secret');
+    expect(serialized).not.toContain('CLEAN_TOKEN');
+  });
+
+  it('omits manualHeaders from MCP step events when no headers require manual setup', async () => {
+    const src = path.join(tmpDir, '.mcp.json');
+    const dst = path.join(tmpDir, '.codex', 'config.toml');
+    await fs.writeFile(
+      src,
+      JSON.stringify({
+        mcpServers: {
+          cleanServer: {
+            type: 'http',
+            url: 'https://clean.example.test/mcp',
+            headers: {
+              Authorization: 'Bearer ${CLEAN_TOKEN}',
+            },
+          },
+        },
+      }),
+    );
+
+    const events: MigrationStepEvent[] = [];
+    const summary = await convertAll(
+      [
+        {
+          id: 'mcp:0',
+          kind: 'mcp',
+          direction: 'to-codex',
+          label: '.mcp.json -> .codex/config.toml',
+          source: src,
+          target: dst,
+        },
+      ],
+      (ev) => events.push(ev),
+    );
+
+    expect(summary).toEqual({ total: 1, successCount: 1, skippedCount: 0, failedCount: 0 });
+    expect(events).toHaveLength(2);
+    expect(events[1]?.manualHeaders).toBeUndefined();
+  });
 });
