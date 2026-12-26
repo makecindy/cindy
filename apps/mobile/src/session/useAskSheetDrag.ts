@@ -71,7 +71,6 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         latest.current.onCollapse();
         return;
       }
-      // A touch can cancel the collapse after JS has already deferred the preceding snap.
       const pending = deferredSnap.current;
       if (!pending || id !== collapseGestureId.value) return;
       target = pending.snap;
