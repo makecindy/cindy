@@ -437,6 +437,18 @@ export function requiresAcpTransientRuntimeRebuild(
   ) !== undefined;
 }
 
+export function isPoisonedAcpRuntimeCatalogError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
+  return (
+    autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
+    acpTransientRebuildMaxAttempts(signals) !== undefined
+  );
+}
+
 export function isAcpTransientRetryableChannelError(
   errorData: unknown,
   errorReason?: string | null,

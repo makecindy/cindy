@@ -117,6 +117,7 @@ import {
   formatChannelSourceSwitchNotice,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
+  isPoisonedAcpRuntimeCatalogError,
   isPreDispatchAccountSwitchError,
   isPreDispatchFallbackCandidateError,
   requiresAcpTransientRuntimeRebuild,
@@ -2499,6 +2500,24 @@ export function createMakerHookSessionRunner(
           }
           const failTerminally = async (): Promise<HookRunOutcome> => {
             if (!fromStartupFailure || userMessagePersisted) notifyTurnTerminalOnce();
+            if (
+              !fromStartupFailure &&
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              isPoisonedAcpRuntimeCatalogError(errData, errReason, createOpts.providerId ?? sessionProviderId) &&
+              maker.getSession(req.sessionId) === session &&
+              session.hasStartedClosing?.() !== true
+            ) {
+              if (typeof maker.closeSessionIfCurrent === 'function') {
+                await maker.closeSessionIfCurrent(session, 'runtime-refresh', { afterCurrentTurn: true }).catch(() => {
+                  log.warn(`failed to retire poisoned Antigravity runtime (session=${session.id.slice(-8)})`);
+                });
+              } else {
+                await maker.closeSession(req.sessionId, 'runtime-refresh').catch(() => {
+                  log.warn(`failed to retire poisoned Antigravity runtime (session=${session.id.slice(-8)})`);
+                });
+              }
+            }
             const collected = !fromStartupFailure && errReason === 'output-limit'
               ? await collectOutboundForFinalText(
                 ports,
