@@ -146,6 +146,19 @@ it('reads nothing while a remote computer owns the same task id', async () => {
   expect(mocks.local).not.toHaveBeenCalled();
 });
 
+it('reads a verified owned share through the registered remote host only', async () => {
+  const href = link(sharedTaskHostPeer('share-1', 'other'));
+  mocks.account.mockResolvedValue([{ ...share, hostDeviceId: 'other', local: false }]);
+  remoteProjectsStore.setDeviceSessions('other', 'Host', [{ id: SESSION, title: 'Remote', source: 'desktop' } as Session]);
+  await expect(outcome(href)).resolves.toEqual({
+    shown: 'Remote body', pasted: 'Remote body', sent: 'Remote body', snapshot: 'Remote body', text: href,
+  });
+  await expect(outcome(link(sharedTaskHostPeer('share-2', 'other')))).resolves.toEqual(
+    refused(link(sharedTaskHostPeer('share-2', 'other'))),
+  );
+  expect(mocks.local).not.toHaveBeenCalled();
+});
+
 it('still reads a joined share from its host', async () => {
   mocks.account.mockResolvedValue([]);
   const peer = sharedTaskHostPeer('share-1', 'other');

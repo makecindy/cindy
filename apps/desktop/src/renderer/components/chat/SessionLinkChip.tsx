@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
-import { isSharedTaskHostedHere, useSharedTaskHostedHere } from '@/features/device-link/ownedSharedTasks';
+import { isSharedTaskHostedHere, useOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import {
   getDataOwnerGeneration,
@@ -240,13 +240,13 @@ function SessionTargetChip({ href, label }: SessionLinkChipProps) {
     };
   }, [sessionId, messageClientId, explicitLabel, targetsOtherDevice]);
 
+  const host = useOwnedShareHost(messageClientId ? targetDeviceId : null, sessionId) ?? targetDeviceId;
   const remoteSession = remoteSessions.find((s) =>
-    s.id === sessionId && (!targetDeviceId || s.deviceLinkDeviceId === targetDeviceId)) ?? null;
+    s.id === sessionId && (!host || s.deviceLinkDeviceId === host)) ?? null;
   const sourceDeviceId = useRemoteSessionDeviceId(sessionId ?? undefined);
   const remoteStatus = remoteSession?.deviceLinkConnectionStatus ?? 'connected';
-  const hostedHere = useSharedTaskHostedHere(messageClientId ? targetDeviceId : null, sessionId);
-  const messageSourceReady = !targetDeviceId || (targetsOtherDevice && targetDeviceId !== 'local' && !hostedHere
-    ? sourceDeviceId === targetDeviceId && remoteStatus === 'connected'
+  const messageSourceReady = !host || (host !== localDeviceId && targetDeviceId !== 'local'
+    ? sourceDeviceId === host && remoteStatus === 'connected'
     : sourceDeviceId === undefined);
   const messageSourceIdentity = targetDeviceId ? localDeviceId : null;
   const messageReadsRef = useRef<MessageReads | null>(null);

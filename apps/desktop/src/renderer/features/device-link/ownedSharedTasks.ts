@@ -24,15 +24,19 @@ export function publishOwnedSharedTasks(snapshot: OwnedSharedTasksSnapshot | nul
   for (const listener of [...listeners]) listener();
 }
 
-export function isSharedTaskHostedHere(peer: string, sessionId: string): boolean {
+export function getOwnedShareHost(peer: string, sessionId: string): string | undefined {
   const selfDeviceId = getCurrentAuthDeviceId();
-  if (!confirmed || !selfDeviceId || !isDataOwnerGenerationCurrent(confirmed.owner)) return false;
+  if (!confirmed || !selfDeviceId || !isDataOwnerGenerationCurrent(confirmed.owner)) return undefined;
   const { dataOwnerId } = getDataOwnerGeneration();
-  return confirmed.tasks.some((task) => task.local
+  return confirmed.tasks.find((task) => task.local === (task.hostDeviceId === selfDeviceId)
     && task.sessionId === sessionId
     && task.ownerAccountId === dataOwnerId
-    && task.hostDeviceId === selfDeviceId
-    && sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId) === peer);
+    && sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId) === peer)?.hostDeviceId;
+}
+
+export function isSharedTaskHostedHere(peer: string, sessionId: string): boolean {
+  const host = getOwnedShareHost(peer, sessionId);
+  return !!host && host === getCurrentAuthDeviceId();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -46,9 +50,9 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function useSharedTaskHostedHere(peer: string | null, sessionId: string | null): boolean {
+export function useOwnedShareHost(peer: string | null, sessionId: string | null): string | undefined {
   const getSnapshot = useCallback(
-    () => !!peer && !!sessionId && isSharedTaskHostedHere(peer, sessionId),
+    () => peer && sessionId ? getOwnedShareHost(peer, sessionId) : undefined,
     [peer, sessionId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

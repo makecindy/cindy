@@ -1,5 +1,5 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isSharedTaskHostedHere } from '@/features/device-link/ownedSharedTasks';
+import { getOwnedShareHost } from '@/features/device-link/ownedSharedTasks';
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { getCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import type { Message } from '@/lib/ccAgent.types';
@@ -57,9 +57,10 @@ export function sessionMessageDisplayText(
 
 function readsFromLinkedDevice(sessionId: string, deviceId: string): boolean {
   const source = getSessionDeviceId(sessionId);
-  return deviceId === 'local' || deviceId === getCurrentAuthDeviceId() || isSharedTaskHostedHere(deviceId, sessionId)
+  const host = getOwnedShareHost(deviceId, sessionId) ?? deviceId;
+  return deviceId === 'local' || host === getCurrentAuthDeviceId()
     ? source === undefined
-    : source === deviceId;
+    : source === host;
 }
 
 export async function resolveSessionMessageText(
