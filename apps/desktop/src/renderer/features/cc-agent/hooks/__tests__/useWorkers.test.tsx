@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -51,6 +51,7 @@ import {
 import {
   __getWorkerAttentionSnapshotForTest,
   __resetWorkerAttentionStoreForTest,
+  clearWorkerAttention,
 } from '../../lib/workerAttentionStore';
 
 function deferred<T>() {
@@ -503,6 +504,27 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
     expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
     remoteProjectsStore.setDeviceSessions(peer, 'Host', []);
+  });
+
+  it('marks a worker completed while sidebar content is unmounted and keeps it cleared after viewing', async () => {
+    mocks.listWorkersByLeads.mockResolvedValue({
+      'lead-1': [workerRecord('worker-a', 'session-a', false, 'running')],
+    });
+    function Owner({ sidebarVisible }: { sidebarVisible: boolean }) {
+      useOrcaWorkerAttentionWatcher([leadSession('lead-1')], 'lead-1');
+      return sidebarVisible ? <div>sidebar</div> : null;
+    }
+    const view = render(<Owner sidebarVisible />);
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-1').workers[0]?.status).toBe('running'));
+    view.rerender(<Owner sidebarVisible={false} />);
+    mocks.listWorkersByLeads.mockResolvedValue({
+      'lead-1': [workerRecord('worker-a', 'session-a', false, 'done')],
+    });
+    act(() => callbacks.get('lead-1')?.());
+    await waitFor(() => expect(__getWorkerAttentionSnapshotForTest().has('worker-a')).toBe(true));
+    act(() => { clearWorkerAttention('worker-a'); });
+    view.rerender(<Owner sidebarVisible />);
+    expect(__getWorkerAttentionSnapshotForTest().has('worker-a')).toBe(false);
   });
 
   it('keeps old attention when a changed lead refresh fails', async () => {
