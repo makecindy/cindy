@@ -386,6 +386,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     size: number;
     truncated?: boolean;
   }> => ipcRenderer.invoke('read-file-for-attachment', params),
+  readDocxPreview: (params: {
+    filePath: string;
+  }): Promise<import('../shared/docxPreview').DocxPreviewData> =>
+    ipcRenderer.invoke('read-docx-preview', params),
   peekFileHeader: (params: {
     filePath: string;
     bytes?: number;

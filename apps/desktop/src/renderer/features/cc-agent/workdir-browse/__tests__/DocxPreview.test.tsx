@@ -7,6 +7,28 @@ import { DocxPreview } from '../DocxPreview';
 import { FileBodyView } from '../FileBodyView';
 import { isDocxPath } from '../lib/docxExt';
 
+const electronBridge = vi.hoisted(() => ({
+  expose: vi.fn(),
+  invoke: vi.fn(),
+  on: vi.fn(),
+  removeListener: vi.fn(),
+  send: vi.fn(),
+  sendSync: vi.fn(() => null),
+  getPathForFile: vi.fn(() => ''),
+}));
+
+vi.mock('electron', () => ({
+  contextBridge: { exposeInMainWorld: electronBridge.expose },
+  ipcRenderer: {
+    invoke: electronBridge.invoke,
+    on: electronBridge.on,
+    removeListener: electronBridge.removeListener,
+    send: electronBridge.send,
+    sendSync: electronBridge.sendSync,
+  },
+  webUtils: { getPathForFile: electronBridge.getPathForFile },
+}));
+
 vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-i18next')>();
   return {
@@ -211,5 +233,29 @@ describe('DocxPreview', () => {
     await waitFor(() => expect(screen.getByText('已取回到本地，可用系统应用打开')).toBeTruthy());
     expect(screen.queryByRole('heading')).toBeNull();
     expect(readCached).not.toHaveBeenCalled();
+  });
+
+  it('renders a local docx when FileBodyView uses the detached sidebar preload API', async () => {
+    electronBridge.invoke.mockReset();
+    electronBridge.invoke.mockResolvedValue(sampleData);
+    await import('../../../../../preload/sidebarWindowPreload');
+    const exposed = electronBridge.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1];
+    expect(exposed).toBeDefined();
+    (window as unknown as { electronAPI: unknown }).electronAPI = exposed;
+    render(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="report.docx"
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+        }}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(screen.queryByText('此文件类型不支持在应用内预览')).toBeNull();
+    expect(electronBridge.invoke).toHaveBeenCalledWith('read-docx-preview', {
+      filePath: '/workspace/report.docx',
+    });
   });
 });
