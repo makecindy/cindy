@@ -83,7 +83,6 @@
       padding: 0;
 
       & > [data-chat-copy-exclude] {
-        /* Keep the toolbar padding inside the scrollport for button focus rings. */
         padding: 2px;
         scroll-padding: 2px;
         flex-wrap: nowrap;
