@@ -34,7 +34,7 @@ import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
-import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
+import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { bindModelGroupSession, readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createSubscriptionProvider, detachRemovedProviders, placeSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/placement.ts';
 import { apiKeyMemberForConnection, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
@@ -1036,6 +1036,30 @@ test('from the window, a paused account takes no new task, a sign-in can be canc
   }
   const { accounts } = await readDefaultSubscriptionPoolView('openai', { localView: true });
   assert.deepEqual(accounts.map(account => [account.id, account.paused]), [['default', false], [SECOND, true], [THIRD, false]]);
+});
+
+test('the ChatGPT login already in the Codex app is connected as the main account without signing in again', unix, async t => {
+  const f = await fixture(t);
+  await updatePool('openai', pool => ({ ...pool, disconnected: true, accounts: [] }));
+  unbindNativeProviderAuth('openai');
+
+  await f.config.subscriptionAccounts.change({ action: 'connect', providerId: 'openai', target: 'default', loginKey: 'one' });
+  await f.runTask('main-task', 'openai');
+
+  assert.deepEqual([f.calls('other'), f.launchedAs()], [[], [MAIN]]);
+  assert.equal(isNativeProviderAuthBound('openai'), true);
+});
+
+test('an open task waits while its account signs in again, and signing Cindy out stops that sign-in', unix, async t => {
+  const f = await fixture(t);
+  await writeAccountBindings(['task:old-task'], 'openai', SECOND);
+  const open = await f.runTask('old-task', 'openai');
+  f.waitForLogin();
+  const adding = assert.rejects(f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: SECOND, loginKey: 'one' }), { message: 'login_cancelled' });
+  await f.loginStarted();
+  await assert.rejects(open.send('next'), /SUBSCRIPTION_ACCOUNT_SIGNING_IN/);
+  await f.config.cancelLogins();
+  await adding;
 });
 
 test('the main ChatGPT login Cindy keeps itself is signed in again in place, and the login in the Codex app stays as it was', unix, async t => {

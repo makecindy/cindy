@@ -1464,7 +1464,7 @@ test('an account a group turn holds cannot be removed from the account settings,
   const [s1, s2] = f.rows as [string, string];
   const commands = createHostSubscriptionAccountCommands({
     facts: { facts: async () => null, known: () => null, invalidate() {} }, running: () => 0, clearCooling() {}, captureCheck: () => () => {},
-    signIn: async () => ({}), setConnectionPaused() {}, retire: async () => {}, changed: async () => {},
+    signIn: async () => ({}), setConnectionPaused() {}, changed: async () => {},
   });
   const remove = (accountId: string) => commands.run({ action: 'remove', providerId: 'openai', accountId });
   const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
@@ -1485,6 +1485,10 @@ test('an account a group turn holds cannot be removed from the account settings,
   await remove(s1);
   assert.deepEqual(readPool('openai')?.accounts.map(account => account.id), [s2]);
 
+  const last = await reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set() }, acquire, ok);
+  assert.equal(last?.accountId, s2);
+  await assert.rejects(remove(s2), { message: 'Account is in use' });
   await f.allocation.close();
   await remove(s2);
   assert.deepEqual(readPool('openai')?.accounts, [], 'closed groups no longer hold accounts back');

@@ -317,7 +317,9 @@ test('an extra Grok account can be added, renamed and deleted, and a failed dele
   assert.deepEqual(names(), ['Work Grok']);
   assert.equal(f.config.grok.hasGrokOAuthLogin(id), true, 'a delete that fails restores the login');
 
+  const stopped = t.mock.method(f.config.grok, 'cancelGrokOAuthLogin');
   await f.invoke('maker:provider:custom:delete', id);
+  assert.deepEqual(stopped.mock.calls.map(call => call.arguments), [[id]], 'a sign-in still open for it is stopped');
   assert.equal(f.rows(), '[]');
   assert.equal(f.config.readStoredXaiLogin(id), null, 'the saved login is gone');
   assert.equal(f.config.grok.hasGrokOAuthLogin(id), false);

@@ -11,8 +11,8 @@ import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscri
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
-import { createSubscriptionProvider, readCreatedSubscriptionProviders, readProviderStrategy, readSubscriptionAccountName,
-  accountProviderId } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { accountProviderId, createSubscriptionProvider, deleteCreatedSubscriptionProvider, discardUnusedSubscriptionAccountPlacement,
+  readCreatedSubscriptionProviders, readProviderStrategy, readSubscriptionAccountName, writeSubscriptionAccountName } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { defaultPool, readPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, MAX_SUBSCRIPTION_ACCOUNTS, type SubscriptionAccountConfig, type SubscriptionPoolConfig,
@@ -41,15 +41,15 @@ async function fixture(context: TestContext, { kind = 'anthropic' as Subscriptio
   const prefix = createHash('sha256').update(ownerId).digest('hex').slice(0, 12);
   const rows = accounts.map(account => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: `cindy-${prefix}-${randomUUID()}`, ...account }));
   if (list) await updatePool(kind, () => ({ ...defaultPool(), accounts: rows, ...pool }));
-  const state = { held: false, holds: 0, running: new Map<string, number>(), log: [] as string[] };
+  const state = { held: false, holds: 0, keep: false, running: new Map<string, number>(), log: [] as string[] };
   const known = new Map<string, HostSubscriptionAccountFacts>();
   const requests: HostAccountSignIn[] = [];
   const box = { signIn: async (_request: HostAccountSignIn): Promise<{ identity?: string }> => ({ identity: 'new@example.invalid' }) };
   const commands = createHostSubscriptionAccountCommands({
     facts: {
-      async facts(_kind, id, check) { check(); return known.get(id) ?? null; },
+      async facts(_kind, id, check) { check(); state.log.push(`read:${id}`); return known.get(id) ?? null; },
       known: (_kind, id) => known.get(id) ?? null,
-      invalidate(_kind, id, reason) { state.log.push(`${reason}:${id}`); if (id) known.delete(id); },
+      invalidate(_kind, id, reason) { state.log.push(`${reason}:${id}`); if (id && !state.keep) known.delete(id); },
     },
     running: (_kind, id) => state.running.get(id) ?? 0,
     clearCooling: (_kind, id) => { state.log.push(`cooling:${id}`); },
@@ -59,14 +59,14 @@ async function fixture(context: TestContext, { kind = 'anthropic' as Subscriptio
     },
     signIn: request => { requests.push(request); return box.signIn(request); },
     setConnectionPaused: (id, paused) => { state.log.push(`${paused ? 'pause' : 'resume'}:${id}`); },
-    retire: async (_kind, id) => { state.log.push(`retire:${id}`); },
     changed: async changedKind => { state.log.push(`changed:${changedKind}`); },
   });
   t.after(() => commands.cancelLogins());
   const saved = () => fs.readdirSync(profile, { recursive: true, encoding: 'utf8' }).filter(name => name.endsWith('.json')).sort()
     .map(name => `${name}:${fs.readFileSync(path.join(profile, name), 'utf8')}`);
+  const everything = () => fs.readdirSync(tmp, { recursive: true, encoding: 'utf8' }).sort();
   const accountsNow = () => readPool(kind)?.accounts ?? [];
-  return { commands, requests, box, state, known, saved, accountsNow, ids: rows.map(row => row.id), kind,
+  return { commands, requests, box, state, known, saved, everything, accountsNow, ids: rows.map(row => row.id), kind,
     run: (command: object) => commands.run({ providerId: kind, ...command } as Command),
     hold(value: boolean) { state.held = value; if (value) state.holds++; } };
 }
@@ -162,12 +162,26 @@ test('signing a Claude account in again asks for the same person and stays uncon
   };
   await assert.rejects(f.run({ action: 'login', accountId: id, loginKey: 'one' }), { message: 'account_mismatch' });
   assert.equal(waiting(), 'work@example.invalid');
-  assert.ok(f.state.log.includes(`login:${id}`), 'the saved sign-in state is read again');
+  assert.deepEqual(f.state.log.slice(0, 2), [`login:${id}`, `read:${id}`], 'who is signed in now is read again at once');
 
   f.box.signIn = async () => ({ identity: 'work@example.invalid' });
   await f.run({ action: 'login', accountId: id, loginKey: 'two' });
   assert.equal(waiting(), undefined);
   assert.ok(f.state.log.includes(`cooling:${id}`));
+});
+
+test('signing a linked ChatGPT account in as someone else is reported as the wrong person', async t => {
+  const f = await fixture(t, { kind: 'openai', accounts: [{ linkedLogin: { directory: path.join(path.sep, 'fixture-login'), identity: 'work@example.invalid', accountKey: 'a'.repeat(64) } }] });
+  const [id] = f.ids;
+  const login = () => f.run({ action: 'login', accountId: id, loginKey: 'one' });
+  f.known.set(id!, signedIn('work@example.invalid', 'a'.repeat(64)));
+  f.box.signIn = async () => { f.known.set(id!, { authenticated: false, identity: 'work@example.invalid' } as HostSubscriptionAccountFacts); return { identity: 'other@example.invalid' }; };
+  f.state.keep = true;
+  await assert.rejects(login(), { message: 'account_mismatch' });
+
+  f.box.signIn = async () => { f.known.set(id!, signedIn('work@example.invalid', 'a'.repeat(64))); return { identity: 'work@example.invalid' }; };
+  assert.equal(await login(), 'openai');
+  assert.equal(f.requests.at(-1)!.login, 'outside');
 });
 
 test('a Claude account nobody can name is not signed in again', async t => {
@@ -252,7 +266,7 @@ test('pausing an original separate ChatGPT connection also switches that connect
   assert.deepEqual(f.state.log.filter(entry => /^(pause|resume):/.test(entry)), ['pause:fixture-legacy', 'resume:fixture-legacy']);
 });
 
-test('removing an account stops its Codex process and clears its name, login and cooling', async t => {
+test('removing an account clears its name, login and cooling', async t => {
   const f = await fixture(t, { kind: 'openai', accounts: [{}, {}] });
   const [id, kept] = f.ids;
   await f.run({ action: 'configure', accountId: id, label: 'Old' });
@@ -261,7 +275,7 @@ test('removing an account stops its Codex process and clears its name, login and
   await f.run({ action: 'remove', accountId: id });
 
   assert.deepEqual(f.accountsNow().map(account => account.id), [kept]);
-  assert.deepEqual(f.state.log, [`retire:${id}`, `logout:${id}`, `cooling:${id}`, 'changed:openai']);
+  assert.deepEqual(f.state.log.filter(entry => !entry.startsWith('read:')), [`logout:${id}`, `cooling:${id}`, 'changed:openai']);
   assert.equal(readSubscriptionAccountName('openai', id!), undefined);
 });
 
@@ -294,8 +308,23 @@ test('a change approved before the desktop app took over writes nothing after it
     assert.deepEqual(f.saved(), before, JSON.stringify(command));
   }
   f.hold(true);
+  const files = f.everything();
   await assert.rejects(f.run({ action: 'add', loginKey: 'one' }), { message: 'Subscription account owner changed' });
   assert.equal(f.requests.length, 0);
+  assert.deepEqual(f.everything(), files, 'not even an empty sign-in folder is made');
+});
+
+test('a name, a placement or a connection waiting to be written is dropped when the desktop app takes over first', async t => {
+  const f = await fixture(t, { accounts: [{}, {}] });
+  const connection = await createSubscriptionProvider('anthropic', f.ids[1]!, 'Work', () => 'aaaaaaaa');
+  const before = f.saved();
+  const stopped = () => { throw new Error('stopped'); };
+
+  await assert.rejects(writeSubscriptionAccountName('anthropic', [f.ids[0]!], 'Late', stopped), { message: 'stopped' });
+  await assert.rejects(discardUnusedSubscriptionAccountPlacement('anthropic', f.ids[1]!, stopped), { message: 'stopped' });
+  await assert.rejects(deleteCreatedSubscriptionProvider(connection, stopped), { message: 'stopped' });
+
+  assert.deepEqual(f.saved(), before);
 });
 
 test('a full account list refuses another sign-in before opening it', async t => {

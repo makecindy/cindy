@@ -21,7 +21,7 @@ import type { HostSubscriptionAccountFactsSource } from './wave4/providerGroup/s
 export const HOST_SUBSCRIPTION_ACCOUNT_COMMANDS_NOTES = {
   scope: '在 Host 上添加、登录、暂停、改名、移除额外的 Claude 和 ChatGPT 账号。合并和移动账号、关联外部登录、长期令牌、API 密钥成员仍如实报不支持。',
   add: '先登录，成功后才写账号文件。取消、失败、换用户或桌面中途接管时，账号列表和独立连接都保持原样，没有需要撤回的半成品；最多留下一个没人用的登录目录。',
-  renew: 'Claude 重新登录前先把预期邮箱写进账号文件，登录成功才清掉。登成了别人时，这个账号会显示要重新登录，不会用别人的登录继续。登录成功后记下邮箱，以后过期了才知道该让谁登录。Cindy 自己目录里的 ChatGPT 账号，新登录先放在临时目录，确认后才替换。',
+  renew: 'Claude 重新登录前先把预期邮箱写进账号文件，登录成功才清掉。登成了别人时，这个账号会显示要重新登录，不会用别人的登录继续。登录成功后记下邮箱，以后过期了才知道该让谁登录。登录没成功也马上重读一次登录：还是原来的人就照常用，换了人就停下，已经开着的任务同样停下。关联到外部登录的账号换了人也报错。Cindy 自己目录里的 ChatGPT 账号，新登录先放在临时目录，确认后才替换。',
   first: '还没有账号列表时，第一次改动会把已连接的主账号带进去，主账号不会因为添加了第二个账号而消失。主账号没连接、也没有任务绑着它时不列出来。',
   once: '同一服务同时只有一个登录；正在使用的账号不能重新登录或移除。登录期间这个账号标为登录中，任务不会选它。',
   groups: '账号分组有自己的占用和登录缓存，接线时用 shareSubscriptionAccountUse 登记：分组正在用的账号同样不能移除或重新登录，登录变化后分组也马上重读。',
@@ -54,7 +54,6 @@ export interface HostSubscriptionAccountCommandPorts {
   captureCheck(): () => void;
   signIn(request: HostAccountSignIn): Promise<{ identity?: string }>;
   setConnectionPaused(providerId: string, paused: boolean): void;
-  retire(kind: Kind, accountId: string): Promise<void>;
   changed(kind: Kind): Promise<void>;
 }
 
@@ -91,7 +90,6 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
 
   async function peersOf(kind: Kind, providerId: string, accountId: string, check: () => void): Promise<ReadonlySet<string>> {
     const own = providerAccounts(kind, accountsOf(kind), providerId);
-    if (!own.some(account => account.id === accountId)) throw new Error('Account not found');
     await Promise.all(own.map(account => ports.facts.facts(kind, account.id, check).catch(() => null)));
     check();
     const latest = accountsOf(kind);
@@ -149,7 +147,6 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
     if (kind === 'openai') revokeOpenAiAccounts(activeOwnerScopeKey(), removed);
     for (const id of removed) {
       check();
-      await ports.retire(kind, id);
       invalidate(kind, id, 'logout');
       ports.clearCooling(kind, id);
       const leftovers = await Promise.allSettled([writeStoredAccountUsage(kind, id, null), ...(kind === 'openai' ? [clearCodexModelSnapshot(id)] : [])]);
@@ -177,6 +174,7 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
     watch.unref();
     const live = () => { if (abort.signal.aborted) throw new Error('login_cancelled'); check(); };
     let target = providerId;
+    let failure: unknown;
     try {
       const expectedEmail = kind === 'anthropic' && renew
         ? (saved()?.reloginIdentity ?? saved()?.lastConfirmedIdentity ?? ports.facts.known(kind, accountId)?.identity)?.trim() : undefined;
@@ -191,8 +189,6 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
       const { identity } = await ports.signIn({ kind, accountId, directory, login, ...(connection ? { connection } : {}), renew,
         ...(expectedEmail ? { expectedEmail } : {}), signal: abort.signal,
         isCurrent() { try { live(); return true; } catch { return false; } } });
-      live();
-      await ports.retire(kind, accountId);
       live();
       if (command.action === 'create') {
         const brand = subscriptionBrandName(kind);
@@ -216,16 +212,18 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
           : discardUnusedSubscriptionAccountPlacement(kind, accountId, check)).catch(() => undefined);
         throw error;
       }
-      invalidate(kind, accountId, 'login');
       ports.clearCooling(kind, accountId);
     } catch (error) {
-      if (renew) invalidate(kind, accountId, 'login');
-      throw abort.signal.aborted ? new Error('login_cancelled') : error;
+      failure = abort.signal.aborted ? new Error('login_cancelled') : error;
+      if (!renew) throw failure;
     } finally {
       clearInterval(watch);
       logins.delete(key);
     }
-    await ports.facts.facts(kind, accountId, check).catch(() => null);
+    invalidate(kind, accountId, 'login');
+    const facts = await ports.facts.facts(kind, accountId, check).catch(() => null);
+    if (failure) throw failure;
+    if (renew && saved()?.linkedLogin && facts && !facts.authenticated && !facts.unavailable) throw new Error('account_mismatch');
     if (command.action !== 'create') await renameGenerated(kind, target, check);
     return target;
   }

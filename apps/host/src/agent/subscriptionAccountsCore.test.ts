@@ -106,6 +106,21 @@ test('running out of quota stops the task on its own account, says when it reset
   assert.equal(f.bound('t1'), first);
 });
 
+test('an open task waits for its account to be read again while another sign-in is expected or running', async t => {
+  const f = await fixture(t, [{ facts: signedIn('a') }]);
+  const [id] = f.ids;
+  const lease = await f.start('t1');
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, reloginIdentity: 'a@example.invalid' })) }));
+  lease!.assertDispatchable();
+
+  f.known.delete(id!);
+  assert.throws(() => lease!.assertDispatchable(), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  f.known.set(id!, { ...signedOut, signingIn: true });
+  assert.throws(() => lease!.assertDispatchable(), /SUBSCRIPTION_ACCOUNT_SIGNING_IN/);
+  f.known.set(id!, signedIn('a'));
+  lease!.assertDispatchable();
+});
+
 test('a new task takes the first account that can run and is refused when none can', async t => {
   const f = await fixture(t, [{ facts: signedOut }, { facts: signedIn('b'), paused: true }, { facts: signedIn('c', 100) }, { facts: signedIn('d') }]);
   const [, , , usable] = f.ids;

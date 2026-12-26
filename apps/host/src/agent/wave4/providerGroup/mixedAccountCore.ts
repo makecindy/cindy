@@ -721,9 +721,10 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
           throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
         if (api && ports.apiKeys.unavailable(api.connectionId, request.agent)) throw new Error(API_UNAVAILABLE);
         if (api) return;
-        const info = kind === 'anthropic' ? ports.knownSubscription?.(selected) ?? known.get(selected) : known.get(selected);
-        if (info?.signingIn) throw new Error(SIGNING_IN);
-        assertIdentity(info);
+        const latest = ports.knownSubscription?.(selected);
+        const info = kind === 'anthropic' ? latest ?? known.get(selected) : known.get(selected);
+        if (latest?.signingIn || info?.signingIn) throw new Error(SIGNING_IN);
+        assertIdentity(kind === 'anthropic' && config()?.reloginIdentity && ports.knownSubscription ? latest ?? undefined : info);
         if (kind !== 'anthropic' || !info || info.unavailable) return;
         const usage = usageOf(info, model ?? request.model, now());
         if (usage.limited) throw limited(LIMITED, usage.resetAtMs, now());

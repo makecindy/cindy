@@ -6,7 +6,6 @@ import type { CodexLoginRenewalPorts } from '../../../desktop/src/main/maker-hos
 import { readModelDisableOverrides, setProviderDisabled } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { setProfileHandoverEpoch } from '../../../desktop/src/main/profileHandoverEpoch.js';
 import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
-import { accountOwnerPrefix } from '../../../desktop/src/main/subscription-accounts/store.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
 import { createHostSubscriptionAccountCommands } from '../agent/subscriptionAccountCommandsCore.js';
@@ -65,10 +64,6 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     clearCooling: (kind, accountId) => allocators[kind].clearCooling(kind, accountId),
     signIn: createHostAccountSignIn({ claude, codexAccounts, codexBinary, profileDir, mainCodex: () => mainCodex }),
     setConnectionPaused: setProviderDisabled,
-    async retire(kind, accountId) {
-      if (kind === 'openai') await codex?.disposeAccountHosts(`${accountOwnerPrefix()}:openai:${accountId}`)
-        .catch(() => log.warn('could not stop the Codex process of a changed account'));
-    },
     async changed(kind) {
       await republish().catch(() => log.warn('could not refresh the provider list after an account change', { kind }));
       ports.changed(kind);
@@ -87,7 +82,6 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     cancelLogins: commands.cancelLogins,
     async close(): Promise<void> {
       retire();
-      commands.cancelLogins();
       await Promise.all([allocators.anthropic.close(), allocators.openai.close()]);
       facts.close();
     },
