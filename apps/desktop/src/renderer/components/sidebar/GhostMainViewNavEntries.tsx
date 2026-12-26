@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useMatch, useNavigate } from 'react-router-dom';
 
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
+import { useGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import {
   DropdownMenu,
@@ -30,6 +31,7 @@ import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
 
+import { AttentionDot } from './AttentionDot';
 import { SIDEBAR_RAIL_ICON_BUTTON_CLASS } from './SidebarIconButton';
 import { Tip } from '../ui/tooltip';
 
@@ -61,6 +63,8 @@ export function GhostMainViewNavEntry({
   const navigate = useNavigate();
   const activeMatch = useMatch('/apps/:ghostId');
   const active = activeMatch?.params.ghostId === item.instanceId;
+  const unread = useGhostUnread(item.instanceId);
+  const unreadDescription = unread ? t('bots.avatarStatus.unread') : undefined;
   const Icon = MAIN_VIEW_ICONS[item.icon];
   const icon = (
     <PluginNavIcon
@@ -156,12 +160,14 @@ export function GhostMainViewNavEntry({
           <button
             type="button"
             aria-label={item.title}
+            aria-description={unreadDescription}
             aria-current={active ? 'page' : undefined}
             onClick={open}
             onContextMenu={onContextMenu}
-            className={cn(SIDEBAR_RAIL_ICON_BUTTON_CLASS, active && RAIL_ACTIVE_CLASS)}
+            className={cn(SIDEBAR_RAIL_ICON_BUTTON_CLASS, 'relative', active && RAIL_ACTIVE_CLASS)}
           >
             {icon}
+            {unread && <AttentionDot size={6} className="absolute right-1.5 top-1.5" />}
           </button>
         </Tip>
         {contextMenu}
@@ -181,12 +187,14 @@ export function GhostMainViewNavEntry({
         aria-label={item.title}
         title={item.title}
         data-native-title="truncated-text"
+        aria-description={unreadDescription}
         aria-current={active ? 'page' : undefined}
         onClick={open}
         className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-full pl-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         {icon}
         <span className="min-w-0 truncate leading-none">{item.title}</span>
+        {unread && <AttentionDot size={6} className="ml-auto" />}
       </button>
       <Tip text={t('settings.ghosts.page.manageAria', { name: item.manifest.name })} side="right">
         <button

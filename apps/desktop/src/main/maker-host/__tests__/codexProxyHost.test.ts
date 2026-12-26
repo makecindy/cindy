@@ -12812,3 +12812,242 @@ describe('Codex bridge Zhipu 1113 quota notice', () => {
     }
   });
 });
+
+describe('custom Codex provider explicit header overrides end-to-end forwarding', () => {
+  afterEach(async () => {
+    bridgeNet.fetch = undefined;
+    const { setCustomProviders } = await import('../active-catalog.js');
+    setCustomProviders([]);
+  });
+
+  it('forwards explicit mixed-case Codex headers without duplicate wire headers while stripping unconfigured and empty Codex account headers', async () => {
+    const received: Array<{
+      path: string;
+      headers: Record<string, string | string[] | undefined>;
+      rawHeaders: string[];
+    }> = [];
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        received.push({ path: req.url ?? '', headers: req.headers, rawHeaders: [...req.rawHeaders] });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'resp_1', output: [] }));
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamBase = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+    const host = await freshCodexProxyHost();
+    const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>(
+      '@cindy/anthropic-compat-proxy',
+    );
+    mockState.createAnthropicCompatProxy.mockImplementation(actualProxy.createAnthropicCompatProxy);
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setCustomProviderHeaderReader, setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const configuredId = 'custom-codex-headers-on';
+    const emptyHeaderId = 'custom-codex-headers-empty';
+    const configuredHeaders = {
+      Originator: 'codex_cli_rs',
+      'User-Agent': 'codex_cli_rs/0.118.0',
+      'OpenAI-Beta': 'responses=custom',
+    };
+    const emptyHeaders = {
+      Originator: '   ',
+    };
+    const configuredProvider = buildUserProvider({
+      id: configuredId,
+      name: 'Custom Relay',
+      runtimes: {
+        codex: {
+          baseUrl: upstreamBase,
+          wireProtocol: 'openai-responses',
+          supportsImageGeneration: true,
+          headers: configuredHeaders,
+          models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+      },
+    });
+    const emptyProvider = buildUserProvider({
+      id: emptyHeaderId,
+      name: 'Empty Originator Relay',
+      runtimes: {
+        codex: {
+          baseUrl: upstreamBase,
+          wireProtocol: 'openai-responses',
+          headers: emptyHeaders,
+          models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+      },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, configuredProvider, emptyProvider],
+    };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader((id) => `key-${id}`);
+    setCustomProviderHeaderReader((id, agent) => {
+      if (agent !== 'codex') return null;
+      if (id === configuredId) return configuredHeaders;
+      if (id === emptyHeaderId) return emptyHeaders;
+      return null;
+    });
+    const routes = deriveCodexCustomProviderRoutes(catalog);
+    const configuredRoute = routes.find((r) => r.providerId === configuredId)!;
+    host.setCodexAppliedCustomProviderRoutes(routes);
+    host.registerComposed('session-custom-hdr-on', 'thread-custom-hdr-on', 'PROMPT');
+    host.registerComposed('session-custom-hdr-empty', 'thread-custom-hdr-empty', 'PROMPT');
+    setSessionProvider('session-custom-hdr-on', configuredId);
+    setSessionProvider('session-custom-hdr-empty', emptyHeaderId);
+    host.setCodexProxyAuthInjection('env-key');
+    const rawHeaderNames = (raw: string[], target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    try {
+      await host.ensureCodexProxyReady();
+      const endpoint = host.getCodexProxyEndpoint();
+      const inboundHeaders = {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'openai-beta': 'responses=inbound',
+        'chatgpt-account-id': 'inbound-account-must-strip',
+        session_id: 'inbound-session-must-strip',
+      };
+
+      const res1 = await fetch(`${endpoint}/responses`, {
+        method: 'POST',
+        headers: { ...inboundHeaders, 'thread-id': 'thread-custom-hdr-on' },
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res1.status).toBe(200);
+      await res1.text();
+      const req1 = received.at(-1)!;
+      expect(req1.headers.authorization).toBe(`Bearer key-${configuredId}`);
+      expect(rawHeaderNames(req1.rawHeaders, 'originator')).toEqual(['Originator:codex_cli_rs']);
+      expect(rawHeaderNames(req1.rawHeaders, 'user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+      expect(rawHeaderNames(req1.rawHeaders, 'openai-beta')).toEqual(['OpenAI-Beta:responses=custom']);
+      expect(req1.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req1.headers).not.toHaveProperty('session_id');
+
+      const res2 = await fetch(`${endpoint}/_cindy/custom-provider/${configuredRoute.routeId}/responses`, {
+        method: 'POST',
+        headers: inboundHeaders,
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res2.status).toBe(200);
+      await res2.text();
+      const req2 = received.at(-1)!;
+      expect(req2.headers.authorization).toBe(`Bearer key-${configuredId}`);
+      expect(rawHeaderNames(req2.rawHeaders, 'originator')).toEqual(['Originator:codex_cli_rs']);
+      expect(rawHeaderNames(req2.rawHeaders, 'user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+      expect(rawHeaderNames(req2.rawHeaders, 'openai-beta')).toEqual(['OpenAI-Beta:responses=custom']);
+      expect(req2.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req2.headers).not.toHaveProperty('session_id');
+
+      const res3 = await fetch(`${endpoint}/responses`, {
+        method: 'POST',
+        headers: { ...inboundHeaders, 'thread-id': 'thread-custom-hdr-empty' },
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res3.status).toBe(200);
+      await res3.text();
+      const req3 = received.at(-1)!;
+      expect(req3.headers.authorization).toBe(`Bearer key-${emptyHeaderId}`);
+      expect(req3.headers).not.toHaveProperty('originator');
+      expect(req3.headers).not.toHaveProperty('openai-beta');
+      expect(req3.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req3.headers).not.toHaveProperty('session_id');
+    } finally {
+      host.unregister('session-custom-hdr-on');
+      host.unregister('session-custom-hdr-empty');
+      clearSessionProvider('session-custom-hdr-on');
+      clearSessionProvider('session-custom-hdr-empty');
+      setCustomProviderHeaderReader(() => null);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+      host.setCodexAppliedCustomProviderRoutes([]);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('forwards explicit custom Codex headers on the local openai-chat bridge without stripping originator', async () => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const id = 'custom-codex-chat-bridge-headers';
+    setCustomProviders([buildUserProvider({
+      id,
+      name: 'Custom Chat Bridge',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://chat-relay.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          requestPath: '/chat/completions',
+          headers: {
+            Originator: 'codex_cli_rs',
+            'User-Agent': 'codex_cli_rs/0.118.0',
+            'OpenAI-Beta': '   ',
+          },
+          models: [{ id: 'bridge-model', name: 'Bridge Model' }],
+        },
+      },
+    })]);
+    setCustomProviderKeyReader(() => 'key-bridge');
+    host.registerComposed(`session-${id}`, `thread-${id}`, 'PROMPT');
+    setSessionProvider(`session-${id}`, id);
+    host.setCodexProxyAuthInjection('env-key');
+    const capturedHeaders: Array<Record<string, string>> = [];
+    const upstreamFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      capturedHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(
+        'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    });
+    bridgeNet.fetch = upstreamFetch;
+    const actual = await vi.importActual<typeof import('@cindy/responses-chat-bridge')>('@cindy/responses-chat-bridge');
+    mockState.createResponsesChatHandler.mockImplementationOnce(actual.createResponsesChatHandler as never);
+    try {
+      const body = { model: 'bridge-model', input: [{ role: 'user', content: 'hi' }], stream: true };
+      const ctx = {
+        reqId: 1,
+        method: 'POST',
+        url: '/responses',
+        headers: {
+          'thread-id': `thread-${id}`,
+          originator: 'cindy',
+          'chatgpt-account-id': 'inbound-acct',
+        },
+      };
+      const decision = await Promise.resolve(host.createModelRoutingTransform()(body, ctx));
+      const res = {
+        headersSent: false, writableEnded: false, destroyed: false,
+        writeHead() { return this; }, setHeader() {}, write: () => true, end() {},
+        once() { return this; }, on() { return this; }, off() { return this; }, removeListener() { return this; },
+      };
+      await decision!.localHandler!({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      const sent = capturedHeaders[0]!;
+      expect(sent.Originator).toBe('codex_cli_rs');
+      expect(sent['User-Agent']).toBe('codex_cli_rs/0.118.0');
+      expect(sent.authorization).toBe('Bearer key-bridge');
+      expect(Object.keys(sent).map((k) => k.toLowerCase())).not.toContain('openai-beta');
+      expect(Object.keys(sent).map((k) => k.toLowerCase())).not.toContain('chatgpt-account-id');
+    } finally {
+      host.unregister(`session-${id}`);
+      clearSessionProvider(`session-${id}`);
+      setCustomProviderKeyReader(() => null);
+    }
+  });
+});

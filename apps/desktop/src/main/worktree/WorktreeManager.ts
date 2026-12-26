@@ -1500,6 +1500,22 @@ export async function ensureBackgroundCheckoutReady(
   }
 }
 
+export async function ensureLocalTurnCheckoutReady(
+  session: { id: string; agentKind: string; workDir: string; agentDeviceId: string | null; remoteHostId: string | null },
+  signal?: AbortSignal,
+): Promise<void> {
+  if (session.agentDeviceId || session.remoteHostId) return;
+  if (session.agentKind === 'acp') return ensureBackgroundCheckoutReady(session.id, signal);
+  if (!session.workDir || !getManagedWorktreeBasePath(session.workDir)) return;
+  try {
+    await ensureBackgroundCheckoutReady(session.id, signal);
+  } catch (error) {
+    if (signal?.aborted) throw createAbortError(signal.reason);
+    const { message, hint } = classifyError(classifyAny(error));
+    throw new Error(`工作区检出未完成，已停止本轮任务。${message}${hint ? `。${hint}` : ''}`);
+  }
+}
+
 export function _resetInMemoryBackgroundCheckoutStateForTests(): void {
   activeBackgroundCheckouts.clear();
   _clearAllBackgroundCheckoutFailuresForTests();

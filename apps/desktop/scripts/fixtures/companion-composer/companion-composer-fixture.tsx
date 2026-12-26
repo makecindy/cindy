@@ -299,6 +299,6 @@ void mountPage({
     else localStorage.removeItem('chat.sendShortcutPreference');
     (window as unknown as { __pluginActions: string[] }).__pluginActions = pluginActions;
     (window as unknown as { __pluginItemValues: string[] }).__pluginItemValues = pluginItemValues;
-    return <PluginUiProvider>{ctx.case === 'late-attachment' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
+    return <PluginUiProvider>{ctx.case === 'late-attachment' || ctx.case === 'pending-image' ? <CacheScenario /> : <Fixture />}</PluginUiProvider>;
   },
 });

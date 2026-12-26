@@ -163,6 +163,7 @@ describe('plugin engine account pool', () => {
     const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
     let list!: (...args: unknown[]) => unknown;
+    let lastListArgs: unknown[] = [];
     const disabledModels = ['other'];
     const dispose = registerPluginEnginesIpc({
       handle: (channel, listener) => {
@@ -185,6 +186,7 @@ describe('plugin engine account pool', () => {
       remoteBackgroundInvoke: async (deviceId: string, channel: string, args: unknown[]) => {
         expect(deviceId).toBe('device-b');
         expect(channel).toBe(PLUGIN_ENGINES_INVOKE.LIST);
+        lastListArgs = args;
         return { ok: true, result: await list(...args) };
       },
     }));
@@ -199,6 +201,7 @@ describe('plugin engine account pool', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(Date.now() + 60_001);
       await expect(admit()).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      expect(lastListArgs).toEqual([{ includeIcons: false, forceRefresh: true }]);
       vi.setSystemTime(Date.now() + 60_001);
       vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
         disabledModels.push('extra');
@@ -3336,6 +3339,100 @@ it.each([
   }
 });
 
+it('marks a running Antigravity task active after its account login is reported later', async () => {
+  const engine = 'antigravity:agy';
+  const provider = `acp-plugin:${engine}`;
+  h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+  await updatePluginEnginePool(engine, pool => ({
+    ...pool,
+    accounts: pool.accounts.filter(account => account.id === 'default'),
+  }));
+  h.status.delete('default');
+  resetPluginEngineAccountsRuntimeForTests();
+  let lease: Awaited<ReturnType<typeof acquirePluginEngineAccount>> = null;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    lease = await acquirePluginEngineAccount(provider, 'gemini-4-neon', ['task:delayed-login']);
+    expect(lease?.accountId).toBe('default');
+    await writePluginEngineBindings(engine, ['task:delayed-login'], 'default', provider);
+    lease!.prepareQuotaDispatch();
+    lease!.running(true, 'gemini-4-neon');
+
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    const reads = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      vi.setSystemTime(Date.now() + 60_001);
+      await readPluginEngineTaskUsage(engine, 'delayed-login');
+      expect(reads).toHaveBeenCalledOnce();
+      expect(reads.mock.calls[0]?.[2]?.treatAsActive).toBe(true);
+    } finally {
+      reads.mockRestore();
+    }
+  } finally {
+    lease?.release();
+    vi.useRealTimers();
+  }
+});
+
+describe('Antigravity shared Gemini cooldowns', () => {
+  const engine = 'antigravity:agy';
+  const first = 'gemini-4-hydrogen';
+  const sibling = 'gemini-4-neon';
+  const other = 'gemini-independent';
+
+  async function hitLimit(usage: GhostHarnessUsage, resetAt: number | undefined, key = engine) {
+    const provider = `acp-plugin:${key}`;
+    h.harnesses = [{ ...h.harnesses[0], key, reportsUsage: true }];
+    await updatePluginEnginePool(key, pool => ({
+      ...pool, strategy: 'order',
+      accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    }));
+    h.usage.set(A, usage);
+    h.usage.set(B, usage);
+    const lease = await acquirePluginEngineAccount(provider, first, ['task:limited']);
+    expect(lease?.accountId).toBe(A);
+    lease!.observeFailure({ usageLimit: true, usageResetAt: resetAt }, first, 'run');
+    lease!.release();
+    expect(readPluginEngineAccountBlocked(key, A, first)).toBe(true);
+    return provider;
+  }
+
+  it('routes a sibling to a healthy account until a newer reading restores the shared window', async () => {
+    const now = Date.now();
+    const resetsAt = now + 3_600_000;
+    const shared = { label: '5h', models: [first, sibling, 'claude-opus-5'], windowMinutes: 300, resetsAt, remainingPercent: 0.2 };
+    const weekly = { label: 'Weekly', models: [first, sibling, other], resetsAt: now + 86_400_000, remainingPercent: 80 };
+    const provider = await hitLimit({ updatedAt: now, windows: [shared, weekly] }, resetsAt);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(true);
+    expect(readPluginEngineAccountBlocked(engine, A, other)).toBe(false);
+    expect(h.cooling[engine]?.[A]).toEqual({ [`model:${first}`]: resetsAt, [`model:${sibling}`]: resetsAt });
+    const next = await acquirePluginEngineAccount(provider, sibling, ['task:next']);
+    expect(next?.accountId).toBe(B);
+    next!.release();
+    h.usage.set(A, { updatedAt: Date.now() + 1_000, windows: [{ ...shared, remainingPercent: 100 }, weekly] });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(readPluginEngineAccountBlocked(engine, A, first)).toBe(false);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
+  });
+
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+    'preserves per-model cooling for %s', async scenario => {
+      const now = Date.now();
+      const resetsAt = now + 3_600_000;
+      const key = scenario === 'other engine' ? ENGINE : engine;
+      const models = scenario === 'omitted models' ? undefined : [first, sibling];
+      if (scenario === 'oversized pool') models!.push(...Array.from({ length: 64 }, (_, i) => `gemini-variant-${i}`));
+      const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
+      if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
+      const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
+      await hitLimit({ updatedAt: now, windows }, reset, key);
+      expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
+      expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
+    },
+  );
+});
+
 describe('legacy Antigravity quota pools named only by label', () => {
   const AGY = 'antigravity:agy';
   const AGY_PROVIDER = `acp-plugin:${AGY}`;
@@ -3526,5 +3623,47 @@ describe('legacy Antigravity quota pools named only by label', () => {
     await expect(acquirePluginEngineAccount(AGY_PROVIDER, OPAQUE, ['task:agy-opaque-resume'], { resuming: true, stayOnProvider: true }))
       .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${weeklyReset}`);
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe('plugin engine account model snapshots', () => {
+  it('keeps previously cached defaultEffort and efforts when account status resolves after a session report was buffered', async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.filter(account => account.id === 'default'),
+    }));
+    const models = [
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'pro', displayName: 'Pro', efforts: ['low', 'high'], defaultEffort: 'low' },
+    ];
+    const first = await acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    first!.observeModels(models);
+    first!.release();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+
+    resetPluginEngineAccountsRuntimeForTests();
+    let resolveStatus!: (value: unknown) => void;
+    vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(
+      () => new Promise(resolve => { resolveStatus = resolve; }) as never,
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const acquiring = acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    await vi.advanceTimersByTimeAsync(2_001);
+    const lease = await acquiring;
+    vi.useRealTimers();
+    expect(lease).not.toBeNull();
+    lease!.observeModels([
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: null, defaultEffortUnknown: true },
+      { id: 'pro', displayName: 'Pro', efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+    lease!.release();
+    const { getCachedPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
+    expect(getCachedPluginHarnessModels(ENGINE)).not.toEqual([]);
+    resolveStatus(h.status.get('default'));
+    await vi.waitFor(() => {
+      expect(getCachedPluginHarnessModels(ENGINE)).toEqual([]);
+    });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
   });
 });

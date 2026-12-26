@@ -18,7 +18,8 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: api.warn, debug() {}, error() {} }) }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scope,
-  isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
+  isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }),
+  peekCommittedAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => api.endpoint }));
 vi.mock('../agentNetRuntime.js', async importOriginal => ({
