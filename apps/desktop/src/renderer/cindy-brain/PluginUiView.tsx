@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type Ref } from 'react';
 import { McpAppCard, type ComposerPetSurface } from '@/components/chat/McpAppCard';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
@@ -15,9 +15,15 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, messageActionId, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({
+  ghost, viewId, petSurface, composerPlacement, composerAction, messageActionId,
+  sessionId: requestedSessionId, input, context, onUnavailable,
+  chrome = 'card', sizing = 'content', sidebarHeight, sidebarViewportRef,
+}: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
   petSurface?: ComposerPetSurface;
+  sidebarHeight?: number;
+  sidebarViewportRef?: Ref<HTMLDivElement>;
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
@@ -72,5 +78,6 @@ export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, com
     composerPlacement={composerPlacement}
     petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
-    chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
+    chrome={chrome} sizing={sizing} sidebarHeight={sidebarHeight} sidebarViewportRef={sidebarViewportRef} title={view.title}
+    plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

@@ -24,6 +24,7 @@ import { ChevronDown, ChevronRight, FolderOpen, Languages, Puzzle, Sparkles } fr
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
+import { useSidebarSectionSize, useSidebarSpace, type SetSectionBudget } from './PluginUiSidebarSectionSize';
 import { MAIN_VIEW_ICONS } from './mainViewIcons';
 import { isPluginUiElementVisible, subscribePluginUiRegions } from './pluginUiVisibility';
 import { registerPluginUiComposerAction, type ComposerActionOutcome } from './pluginUiContext';
@@ -831,17 +832,25 @@ function ObservedPluginUiSlotControls({ entries, sessionId = null, clientId, app
   </span>;
 }
 
-export function PluginUiSidebarSections({ entries, sessionId }: { entries: readonly PluginUiEntry[]; sessionId: string | null }) {
+export function PluginUiSidebarSections({ entries, sessionId, upperRef }: {
+  entries: readonly PluginUiEntry[]; sessionId: string | null; upperRef?: React.RefObject<HTMLDivElement | null>;
+}) {
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const { list, available, limit, maxHeight, setSectionBudget } = useSidebarSpace(upperRef, dataOwnerId);
   if (!dataOwnerId) return null;
-  return <div className="max-h-[45%] shrink-0 overflow-y-auto px-3 pb-2">
+  return <div ref={list} style={{ maxHeight }} className="shrink-0 overflow-y-auto px-3 pb-2">
     {entries.map(entry => {
       const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
-      return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId} />;
+      return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId}
+        availableHeight={available} limit={limit} viewportRef={list} setSectionBudget={setSectionBudget} />;
     })}
   </div>;
 }
-function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: PluginUiEntry; sessionId: string | null; storageKey: string }) {
+function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit, viewportRef, setSectionBudget }: {
+  entry: PluginUiEntry; sessionId: string | null; storageKey: string; availableHeight: number; limit: number;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
+  setSectionBudget: SetSectionBudget;
+}) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(() => {
     try { return localStorage.getItem(storageKey) === 'true'; }
@@ -866,8 +875,11 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
   const view = getApprovedGhostHostUi(entry.ghost)?.views?.find(view => view.id === entry.contribution.view);
   const available = !!view && (view.scope !== 'task' || sessionId && !getStickySessionDeviceId(sessionId));
   const title = state?.title ?? entry.contribution.title;
+  const size = useSidebarSectionSize('height.' + storageKey, availableHeight, limit,
+    !!(visible && available && expanded && state?.visible !== false), title, viewportRef, setSectionBudget);
   if (state?.visible === false) return null;
   return <div ref={root} className="min-w-0">
+    {size.handle}
     <button type="button" aria-expanded={expanded} disabled={!available || state?.disabled}
       onClick={toggleExpanded} title={pluginSourceTooltip(entry.ghost.manifest.name, entry.ghost.installationSource, t)}
       className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-12 text-[var(--text-secondary)] hover:bg-sidebar-item-hover disabled:opacity-40">
@@ -875,7 +887,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey }: { entry: Plugi
       <span className="truncate">{entry.contribution.showPluginName === false ? title : `${title} · ${entry.ghost.manifest.name}`}</span>
     </button>
     <SectionCollapse collapsed={!expanded} inert={!expanded}>
-      {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" ghost={entry.ghost}
+      {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" sidebarHeight={size.height} sidebarViewportRef={size.viewRef} ghost={entry.ghost}
         viewId={view!.id} composerPlacement={JSON.stringify([entry.contribution.id])} sessionId={view!.scope === 'task' ? sessionId : null} input={entry.contribution.arguments} /></Suspense>}
     </SectionCollapse>
   </div>;

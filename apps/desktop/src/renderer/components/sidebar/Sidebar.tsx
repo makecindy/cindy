@@ -66,6 +66,7 @@ export function Sidebar({
   pluginSessionId = null,
 }: SidebarProps) {
   const sidebarRef = useRef<HTMLElement>(null);
+  const upperRef = useRef<HTMLDivElement>(null);
   useSidebarMaterial(sidebarRef);
   const upperContent = useFeatureSidebarUpper();
   const ownsTopNavScrollableRows = useOwnsTopNavScrollableRows();
@@ -200,7 +201,7 @@ export function Sidebar({
               <SidebarTopNav section={ownsTopNavScrollableRows ? 'pinned' : 'all'} />
             )}
 
-            <div className="flex flex-1 flex-col overflow-hidden">
+            <div ref={upperRef} className="flex flex-1 flex-col overflow-hidden">
               <SectionErrorBoundary
                 source="sidebar-upper"
                 resetKey={contentErrorResetKey ?? (isRail ? 'rail' : 'full')}
@@ -210,7 +211,7 @@ export function Sidebar({
               </SectionErrorBoundary>
             </div>
             {!!pluginSections?.length && !isRail && (!isCollapsed || isPeek) &&
-              <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} />}
+              <PluginUiSidebarSections entries={pluginSections} sessionId={pluginSessionId} upperRef={upperRef} />}
           </ConversationSearchProvider>
         )}
 

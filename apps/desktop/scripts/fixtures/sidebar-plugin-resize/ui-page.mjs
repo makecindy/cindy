@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'sidebar-plugin-resize', entry: './fixture.tsx',
+  viewport: { width: 900, height: 760 },
+  real: 'Sidebar flex layout and PluginUiSidebarSections handle and measured proportional sizing',
+  notCovered: 'McpAppCard controller/sandbox rendering and native material; covered by unit tests',
+  stubs: {
+    'src/renderer/cindy-brain/PluginUiView': `
+      import { useState } from 'react';
+      export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement }) {
+        const fixtureCase = window.__uiPage.ctx.case;
+        const details = composerPlacement === JSON.stringify(['details']);
+        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored'].includes(fixtureCase));
+        const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
+        return <div>
+          {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
+          <div ref={sidebarViewportRef} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : 132), overflowY: 'auto', padding: 12 }}>
+            <div style={{ height: 600 }}>Fixture plugin content</div>
+          </div>
+        </div>;
+      }
+    `,
+    'src/renderer/cindy-brain/pluginUiControls': 'export const usePluginUiControl = () => undefined; export const usePluginUiControlStates = () => new Map();',
+    'src/renderer/components/sidebar/SidebarTopNav': 'export const SidebarTopNav = () => null;',
+    'src/renderer/components/sidebar/UpdateBanner': 'export const UpdateBanner = () => null;',
+    'src/renderer/components/sidebar/DatabaseSizeWarningBanner': 'export const DatabaseSizeWarningBanner = () => null;',
+    'src/renderer/components/sidebar/NativeBuildBanner': 'export const NativeBuildBanner = () => null;',
+    'src/renderer/components/sidebar/UserInfoSection': 'export const UserInfoSection = () => null;',
+    'src/renderer/features/cc-agent/sidebar/conversationSearchContext': 'export const ConversationSearchProvider = ({ children }) => children;',
+  },
+  cases: {
+    default: { about: 'Drag and keyboard resize of an expanded plugin sidebar section' },
+    clipped: { about: 'First resize starts at the visible height of a clipped auto-sized section', viewport: { width: 900, height: 600 } },
+    approval: { about: 'A pending approval occupies space without contributing to the saved plugin height', viewport: { width: 900, height: 600 } },
+    multiple: { about: 'Resizing one automatic section does not release extra space to its sibling', viewport: { width: 900, height: 600 } },
+    restored: { about: 'Remounting preserves both automatic and saved manual sections within the list limit', viewport: { width: 900, height: 900 } },
+    'collapse-restored': { about: 'Collapsing a restored section leaves enough room for its resized sibling', viewport: { width: 900, height: 900 } },
+  },
+  async check(page, ui) {
+    const separator = page.getByRole('separator', { name: 'Weekly plan' });
+    await separator.waitFor();
+    const pageEl = page.locator('[data-plugin-page="summary"]');
+    await pageEl.waitFor();
+    if (ui.case === 'collapse-restored') {
+      const details = page.getByRole('separator', { name: 'Plan details' });
+      await separator.press('Home');
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
+      await page.locator('[data-sidebar-mount="1"]').waitFor();
+      await details.waitFor();
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 80);
+      await details.press('ArrowUp');
+      const toggle = page.getByRole('button', { name: 'Weekly plan · Planner' });
+      await toggle.click();
+      await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+      const geometry = () => details.evaluate(el => {
+        const list = el.parentElement.parentElement;
+        const body = list.querySelector('[data-plugin-page="details"]');
+        return { height: list.clientHeight, content: list.scrollHeight, body: Math.round(body.getBoundingClientRect().height) };
+      });
+      assert.deepEqual(await geometry(), { height: 512, content: 512, body: 428 });
+      await ui.capture('collapsed-restored-section');
+      await toggle.click();
+      await separator.press('Enter');
+      await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
+      assert.deepEqual(await geometry(), { height: 656, content: 656, body: 428 });
+      return;
+    }
+    if (ui.case === 'restored') {
+      const detailsSeparator = page.getByRole('separator', { name: 'Plan details' });
+      const details = page.locator('[data-plugin-page="details"]');
+      await detailsSeparator.waitFor();
+      const geometry = () => separator.evaluate(el => {
+        const list = el.parentElement.parentElement;
+        return { height: list.clientHeight, content: list.scrollHeight };
+      });
+      const grow = async handle => {
+        const { x, y, width, height } = await handle.boundingBox();
+        await page.mouse.move(x + width / 2, y + height / 2);
+        await page.mouse.down();
+        await page.mouse.move(x + width / 2, y + height / 2 - 108);
+        await page.mouse.up();
+      };
+      const remount = async generation => {
+        await page.evaluate(() => window.dispatchEvent(new Event('fixture-remount-sidebar')));
+        await page.locator(`[data-sidebar-mount="${generation}"]`).waitFor();
+        await detailsSeparator.waitFor();
+      };
+
+      await grow(separator);
+      const mixed = await geometry();
+      assert.equal(mixed.height, mixed.content);
+      await remount(1);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.equal(Math.round((await details.boundingBox()).height), 132);
+      assert.deepEqual(await geometry(), mixed);
+
+      await grow(detailsSeparator);
+      const before = await geometry();
+      assert.equal(before.height, before.content);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.equal(Math.round((await details.boundingBox()).height), 240);
+
+      await remount(2);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.equal(Math.round((await details.boundingBox()).height), 240);
+      assert.deepEqual(await geometry(), before);
+      await detailsSeparator.press('ArrowDown');
+      assert.deepEqual(await geometry(), { height: before.height - 8, content: before.height - 8 });
+      await detailsSeparator.press('Enter');
+      assert.equal(Math.round((await details.boundingBox()).height), 132);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 240);
+      assert.deepEqual(await geometry(), mixed);
+      await ui.capture('restored-sections');
+
+      await separator.press('End');
+      await detailsSeparator.press('End');
+      await remount(3);
+      const limit = await separator.evaluate(el => {
+        const list = el.parentElement.parentElement;
+        const upper = list.previousElementSibling;
+        return Math.floor(Math.round(list.getBoundingClientRect().height + upper.getBoundingClientRect().height) * 0.8);
+      });
+      const capped = await geometry();
+      assert.equal(capped.height, limit);
+      assert.ok(capped.content > capped.height);
+      return;
+    }
+    if (ui.case === 'multiple') {
+      const details = page.locator('[data-plugin-page="details"]');
+      await details.waitFor();
+      const list = () => separator.evaluate(el => el.parentElement.parentElement.getBoundingClientRect().height);
+      const expectHeight = height => page.waitForFunction(expected =>
+        Math.abs(document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height - expected) < 1, height);
+      const automatic = await list();
+      assert.ok(automatic < 400);
+      await separator.press('ArrowDown');
+      await expectHeight(124);
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
+      assert.equal(Math.round((await details.boundingBox()).height), 420);
+      await separator.press('Enter');
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+
+      const handle = await separator.boundingBox();
+      const x = handle.x + handle.width / 2;
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8);
+      await expectHeight(124);
+      assert.equal(Math.round(await list()), Math.round(automatic - 8));
+      await page.mouse.move(x, y);
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+      await page.mouse.move(x, y + 8);
+      await expectHeight(124);
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await expectHeight(132);
+      assert.equal(await list(), automatic);
+      await separator.press('ArrowUp');
+      await expectHeight(140);
+      assert.equal(Math.round(await list()), Math.round(automatic + 8));
+      await ui.capture('multiple-sections');
+      return;
+    }
+    if (ui.case === 'clipped' || ui.case === 'approval') {
+      const automaticHeight = ui.case === 'clipped' ? 420 : 132;
+      const approval = page.getByRole('button', { name: 'Approve tool' });
+      if (ui.case === 'approval') assert.equal((await approval.boundingBox()).height, 96);
+      const handle = await separator.boundingBox();
+      const box = await pageEl.boundingBox();
+      assert.equal(Math.round(box.height), automaticHeight);
+      const viewportBottom = await separator.evaluate(el => {
+        const viewport = el.parentElement.parentElement;
+        return viewport.getBoundingClientRect().bottom - parseFloat(getComputedStyle(viewport).paddingBottom);
+      });
+      const visible = Math.round(viewportBottom - box.y);
+      assert.ok(visible < box.height && visible > 88);
+      const x = handle.x + handle.width / 2;
+      const y = handle.y + handle.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, y + 8);
+      await page.mouse.up();
+      const shrunk = visible - 8;
+      const expectHeight = (height) => page.waitForFunction(expected =>
+        Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - expected) < 1, height);
+      await expectHeight(shrunk);
+      assert.ok(Math.abs((await separator.boundingBox()).y - handle.y - 8) < 2);
+      await separator.focus();
+      await page.keyboard.press('Enter');
+      await expectHeight(automaticHeight);
+      await page.keyboard.press('ArrowDown');
+      await expectHeight(shrunk);
+      await ui.capture('clipped-resize');
+      if (ui.case === 'approval') {
+        const savedHeight = () => page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('height.'))?.[1]);
+        const beforeApproval = await savedHeight();
+        assert.ok(Number(beforeApproval) > 0);
+        await approval.click();
+        await approval.waitFor({ state: 'detached' });
+        await expectHeight(shrunk);
+        assert.equal(await savedHeight(), beforeApproval);
+        await separator.focus();
+        await page.keyboard.press('Enter');
+        await expectHeight(automaticHeight);
+      }
+      return;
+    }
+    const box = await pageEl.boundingBox();
+    assert.equal(Math.round(box.height), 132);
+    const handle = await separator.boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    const dragBy = 100;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 - dragBy, { steps: 5 });
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('height.')).length), 0, 'storage is unchanged until release');
+    await page.mouse.up();
+    assert.equal(Math.round((await pageEl.boundingBox()).height), 132 + dragBy);
+    const saved = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith('height.'))?.[1]);
+    assert.ok(Number(saved) > 0.2 && Number(saved) < 0.4);
+    await page.setViewportSize({ width: 900, height: 960 });
+    await page.waitForFunction(() => Math.round(document.querySelector('[data-plugin-page]').getBoundingClientRect().height) > 280);
+    await page.setViewportSize({ width: 900, height: 760 });
+    await page.waitForFunction(expected => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - expected) < 1, 132 + dragBy);
+    await separator.focus();
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(expected => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - expected) < 1, 132 + dragBy + 8);
+    assert.ok(await separator.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).boxShadow !== 'none'), 'keyboard focus has a visible ring');
+    await ui.capture('resized');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => Object.entries(localStorage).some(([key]) => key.startsWith('height.'))), false);
+    await page.waitForFunction(() => Math.abs(document.querySelector('[data-plugin-page]').getBoundingClientRect().height - 132) < 1);
+  },
+};
