@@ -46,6 +46,16 @@ function permission(suggestions?: unknown[]): PendingPermission {
 }
 
 describe('PermissionPrompt 的会话级授权按钮', () => {
+  it('在任务挂靠确认中显示伙伴可检索历史的提示', () => {
+    render(<PermissionPrompt permission={{
+      requestId: 'req-task',
+      toolName: 'mcp__cindy_helper__set_task_teammate',
+      input: { teammate_id: 'bot-1', session_ids: ['task-1'] },
+      description: '请核对本次操作。\n挂靠后，该伙伴可检索这些任务的历史记录。',
+    }} onRespond={vi.fn()} />);
+    expect(screen.getByText(/挂靠后，该伙伴可检索这些任务的历史记录/)).toBeTruthy();
+  });
+
   it('供应商分享的凭证确认提供本任务允许，并回传本机提供的授权标记', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL])} onRespond={onRespond} />);
