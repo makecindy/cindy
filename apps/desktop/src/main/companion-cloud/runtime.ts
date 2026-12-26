@@ -347,14 +347,15 @@ export function startCompanionCloud(input: {
           if (beforeRoom) await beforeRoom;
           assertCurrent();
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
-          const beforeUpload = waitCloudSyncSettled();
-          if (beforeUpload) await beforeUpload;
-          assertCurrent();
+          const checkUpload = async () => {
+            const pending = waitCloudSyncSettled();
+            if (pending) await pending;
+            assertCurrent();
+          };
+          await checkUpload();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
-            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
-          const afterUpload = waitCloudSyncSettled();
-          if (afterUpload) await afterUpload;
-          assertCurrent();
+            mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId, checkUpload);
+          await checkUpload();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
