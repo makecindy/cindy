@@ -2414,6 +2414,8 @@ describe('switching away from a renamed or removed model on an active custom pro
           .resolves.toMatchObject({ deferred: false, superseded: false });
         if (entry === 'local' && (piPreviewAction === 'hot' || piPreviewAction === 'refresh')) {
           expect(f.getContextUsage).toHaveBeenCalledOnce();
+        } else if (piPreviewAction === 'rebuild') {
+          expect(f.getContextUsage).not.toHaveBeenCalled();
         }
         expect(f.closeSession).toHaveBeenCalledOnce();
         expect(f.commitRebuild).toHaveBeenCalledOnce();
@@ -2423,6 +2425,87 @@ describe('switching away from a renamed or removed model on an active custom pro
           providerId: f.currentProviderId,
           sdkSessionId: null,
           contextWindow: 200_000,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    { targetWindow: 200_000, entry: 'local' as const },
+    { targetWindow: 500_000, entry: 'local' as const },
+    { targetWindow: 200_000, entry: 'owner' as const },
+    { targetWindow: 500_000, entry: 'owner' as const },
+  ])(
+    'keeps history-handoff rebuild for a zero-usage live Pi task when preview requires rebuild even if live usage probe has headroom (targetWindow=$targetWindow, $entry)',
+    async ({ targetWindow, entry }) => {
+      const f = setupRenamedModelFixture({
+        agentKind: 'pi',
+        liveSession: true,
+        piPreviewAction: 'rebuild',
+        contextTokens: 0,
+        liveContextTokens: 50_000,
+        contextWindow: 500_000,
+        lastTurnEndedAt: Date.now(),
+        targetWindow,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.getContextUsage).not.toHaveBeenCalled();
+        expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(
+          f.id,
+          expect.objectContaining({
+            contextWindow: targetWindow,
+            forceRebuildWhenUsageUnknown: true,
+            currentModelMissing: true,
+          }),
+        );
+        expect(f.closeSession).toHaveBeenCalledOnce();
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.handoffs[0]).toContain('Continue work after model rename');
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.currentProviderId,
+          sdkSessionId: null,
+          contextWindow: targetWindow,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
+
+  it.each([
+    { piPreviewAction: 'hot' as const, entry: 'local' as const },
+    { piPreviewAction: 'refresh' as const, entry: 'local' as const },
+    { piPreviewAction: 'hot' as const, entry: 'owner' as const },
+    { piPreviewAction: 'refresh' as const, entry: 'owner' as const },
+  ])(
+    'retains live Pi session without rebuilding when preview is $piPreviewAction and live usage probe has headroom ($entry)',
+    async ({ piPreviewAction, entry }) => {
+      const f = setupRenamedModelFixture({
+        agentKind: 'pi',
+        liveSession: true,
+        piPreviewAction,
+        contextTokens: 0,
+        liveContextTokens: 50_000,
+        contextWindow: 500_000,
+        lastTurnEndedAt: Date.now(),
+        targetWindow: 200_000,
+      });
+      try {
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false, superseded: false });
+        expect(f.getContextUsage).toHaveBeenCalledOnce();
+        expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+        expect(f.closeSession).not.toHaveBeenCalled();
+        expect(f.commitRebuild).not.toHaveBeenCalled();
+        expect(f.row).toMatchObject({
+          model: f.newModelId,
+          providerId: f.currentProviderId,
+          sdkSessionId: 'native-history-1',
         });
       } finally {
         f.cleanup();

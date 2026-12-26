@@ -1494,9 +1494,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             internalOptions.applyingUserSelectionOnSend === true ||
             internalOptions.source === 'fallback' ||
             internalOptions.configStaged === true;
+          const piPreviewPreservesLiveSession =
+            piPreview?.action === 'hot' || piPreview?.action === 'refresh';
           const usageProbeWindow = recoveringMissingCustomModel
-            ? strictRecoveryTargetWindow
-            : canProbePiLiveUsage && (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
+            ? piPreviewPreservesLiveSession
+              ? strictRecoveryTargetWindow
+              : null
+            : canProbePiLiveUsage && piPreviewPreservesLiveSession &&
                 localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
                 contextTokensKnown && contextTokens === 0 && liveContextTokens === 0
               ? verifiedTargetWindow
