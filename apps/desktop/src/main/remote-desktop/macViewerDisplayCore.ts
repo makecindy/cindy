@@ -198,6 +198,19 @@ export async function createMacViewerDisplayCore(options: {
           if (newline < 0) return;
           try {
             const value = JSON.parse(text.slice(0, newline));
+            if (value.error === 'DISPLAY_SIZE_FAILED') {
+              if (
+                singleInitialDisplay &&
+                value.headless === true &&
+                Number.isSafeInteger(value.id) &&
+                value.id > 0 &&
+                value.id <= 0xffff_ffff
+              ) {
+                virtualDisplayId = value.id;
+                headlessReplacement = true;
+              }
+              return handleExit();
+            }
             if (
               !Number.isSafeInteger(value.id) ||
               value.id <= 0 ||
