@@ -328,7 +328,8 @@ test('the Host share shells stay dormant and the desktop share half enters only 
     path.join('host', 'src', 'agent', 'wave4', 'providerShareEventsCore.ts'),
     path.join('host', 'src', 'agent', 'wave4', 'providerShareRosterCore.ts'),
   ];
-  assert.deepEqual(outside(/provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/, hostShells), []);
+  assert.deepEqual(outside(/provider-share-events|providerShare(?:Events|Roster)Core|createHostProviderShareEvents/,
+    [...hostShells, path.join('host', 'src', 'assembly', 'provider-share-session-hooks.ts')]), []);
   const adapters = path.join('desktop', 'src', 'main', 'host-window-adapters');
   const desktopCores = ['providerShareWindowPushCore.ts', 'providerShareRosterSaveCore.ts', 'providerShareWindowDispatchCore.ts',
     'providerShareHostProxyCore.ts', 'providerShareCutoverCore.ts'].map(file => path.join(adapters, file));

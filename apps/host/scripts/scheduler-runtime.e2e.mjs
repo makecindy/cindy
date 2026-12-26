@@ -1052,6 +1052,7 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readPendingChoice = () => opened.db.prepare('SELECT pending_model_choice IS NOT NULL AS saved FROM sessions WHERE id = ?').get(selectionId).saved;
   const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
@@ -1115,6 +1116,7 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    assert.equal(readPendingChoice(), 0, 'Host must keep remote selections in memory');
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1125,6 +1127,7 @@ setInterval(() => {}, 1000);
     }
     assert.deepEqual(readRoute(), before);
     assert.deepEqual(readAxes(), axesBefore);
+    assert.equal(readPendingChoice(), 0, 'editing remote axes must not persist a local choice');
     const sendsBeforeSwitch = remoteSends.length;
     await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
     await waitFor(() => Boolean(queue.projection(selectionId).error) ||

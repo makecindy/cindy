@@ -370,6 +370,7 @@ export interface ModelGroupRecovery {
   providerGroupMemberBlocked?: true;
   turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
+  discardUnavailableOnNull?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
