@@ -380,6 +380,52 @@ test('a desktop record of a computer that left the group is withdrawn', async t 
   assert.equal((await owner.allocate('new-session'))?.deviceId, 'laptop');
 });
 
+test('a session moved away from a computer the owner cannot reach is stopped there by the next check, and every turn is charged once', async t => {
+  const f = await owned(t);
+  const { direct } = f.owner.direct;
+  const first = await f.owner.allocate('session-1');
+  const chat = await f.mini.converse(GUEST, 'session-1');
+  await chat.send('turn-1');
+  await until(() => f.owner.tokens() === 15, 'usage of the first turn');
+  const offer = await direct.switch(GUEST, { op: 'direct-switch', sessionId: 'session-1', generation: first!.generation! });
+  f.mini.link.online = false;
+  assert.equal(await direct.switched(GUEST, 'session-1', offer.token!), true);
+  assert.equal((await f.owner.allocate('session-1'))?.deviceId, 'laptop');
+  await recheck(t, f);
+  await until(() => f.holders('session-1').join() === 'laptop', 'the first computer to stop');
+  await assert.rejects(chat.send('turn-2'));
+  await assert.rejects(f.mini.converse(GUEST, 'session-1'), /refused/);
+  await (await f.laptop.converse(GUEST, 'session-1')).send('turn-2');
+  await until(() => f.owner.tokens() === 30, 'usage of the second turn');
+  f.mini.link.online = true;
+  await Promise.all([f.owner.direct.refresh(), f.mini.direct.refresh(), f.laptop.direct.refresh()]);
+  assert.equal(f.owner.tokens(), 30);
+  assert.deepEqual([f.mini.texts(), f.laptop.texts()], [['turn-1'], ['turn-2']]);
+});
+
+test('usage on two computers adds up for one guest, and a new usage budget takes the guest off both of them', async t => {
+  const f = await owned(t);
+  await f.owner.allocate('session-1');
+  f.mini.link.online = false;
+  await f.owner.allocate('session-2');
+  f.mini.link.online = true;
+  assert.deepEqual([f.holders('session-1'), f.holders('session-2')], [['mac-mini'], ['laptop']]);
+  const chats = [await f.mini.converse(GUEST, 'session-1'), await f.laptop.converse(GUEST, 'session-2')];
+  for (const chat of chats) await chat.send('turn-1');
+  await until(() => f.owner.tokens() === 30, 'usage of both computers');
+  await f.owner.models.set(GROUP, null, MEMBER, () => {}, {
+    basis: 'member-input-output-7d', enabled: true, recommendedModel: null, rules: [{ id: 'all', models: ['gpt'], maxPercent: 50 }],
+  });
+  assert.equal(await f.owner.allocate('session-1'), null);
+  assert.equal(await f.owner.allocate('session-3'), null);
+  await f.owner.direct.refresh();
+  assert.deepEqual([f.holders('session-1'), f.holders('session-2')], [[], []]);
+  for (const chat of chats) await assert.rejects(chat.send('turn-2'));
+  assert.deepEqual([f.mini.texts(), f.laptop.texts()], [['turn-1'], ['turn-1']]);
+  assert.equal(f.owner.tokens(), 30);
+  assert.equal((await f.owner.allocate('session-1', OTHER_GUEST))?.deviceId, 'mac-mini');
+});
+
 test('the owner can prove who runs a share while one guest uses two computers, and a withdrawal only ends the proof taken before it', async t => {
   const f = await owned(t);
   const { executors, withdraw } = f.owner.executor;

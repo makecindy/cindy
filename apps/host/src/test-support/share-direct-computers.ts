@@ -323,7 +323,7 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
       },
       connect, trackRun: (_providerId, memberKey) => load(memberKey) as never,
     }),
-    providerAllowed: () => true, delegatedExecution: () => state.delegated,
+    providerAllowed: () => true, delegatedExecution: (provider, model, member) => state.delegated && models.allowsDelegatedExecution(provider, model, member),
     delegation: session.delegation, revokeUnsourced: executor.revokeUnsourced, retryUsage: executor.retryUsage,
     sharing: { route: () => false, linked: () => false },
     roster: { readSequence: () => reads.started, refresh: reason => gate.refresh(reason), lastReadFinished: () => reads.finished, complete: () => lifecycle.complete() },
