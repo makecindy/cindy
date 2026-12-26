@@ -419,6 +419,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const failedLocalImports = new Map<string, PersistedComposerDraft>();
   const pendingLegacySessions = new Set<string>();
   const pendingReplaySessions = new Set<string>();
+  const deferredLocalStagingConfirms = new Map<string, () => void>();
   const hydratedOwners = new Set<string>();
   const remoteNewSessionClearedListeners = new Set<() => void>();
   let ownerGeneration = 0;
@@ -663,7 +664,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (pendingLegacySessions.has(localKey)) {
       writePersistedComposerDraft(key, doc, updatedAt, !!composerDocumentToPlainText(doc).trim());
     }
-    if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, { v: 1, text: doc, updatedAt })) {
+    const missingHostHandler = Boolean(window.electronAPI?.hostClientMode && awaitingReplayOwnership(localKey));
+    if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), key, {
+      v: 1, text: doc, updatedAt, ...(missingHostHandler ? { missingHostHandler: true } : {}),
+    })) {
       log.warn('could not retain unconfirmed local draft');
     }
   }
@@ -1485,9 +1489,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (current()) await resumeKnownLegacyDrafts(ownerId, confirmed);
   }
 
+  function awaitingReplayOwnership(sessionId: string): boolean {
+    return pendingReplaySessions.has(sessionId) && adapter.isKnownLocalSession?.(sessionId) === false;
+  }
+
   function awaitingDraftOwnership(sessionId: string): boolean {
-    return pendingLegacySessions.has(sessionId) ||
-      (pendingReplaySessions.has(sessionId) && adapter.isKnownLocalSession?.(sessionId) === false);
+    return pendingLegacySessions.has(sessionId) || awaitingReplayOwnership(sessionId);
   }
 
   function applyDeferredHostClear(sessionId: string): void {
@@ -1510,11 +1517,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
     for (const sessionId of pendingReplaySessions) {
+      const key = scopedKey(sessionId);
       if (adapter.resolveRemoteSessionDeviceId?.(sessionId)) {
         ready.add(sessionId);
         pendingReplaySessions.delete(sessionId);
+        deferredLocalStagingConfirms.delete(key);
       } else if (confirmed?.has(sessionId) || adapter.isKnownLocalSession?.(sessionId)) {
         pendingReplaySessions.delete(sessionId);
+        deferredLocalStagingConfirms.get(key)?.();
+        deferredLocalStagingConfirms.delete(key);
         applyDeferredHostClear(sessionId);
       }
     }
@@ -1593,6 +1604,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         legacy.delete(localKey);
         replayCandidates.delete(localKey);
         pendingReplaySessions.delete(localKey);
+        deferredLocalStagingConfirms.delete(key);
         retireHostPersistence(key, localKey, legacyDraft.updatedAt);
       }
       if (snapshot.revision > 0) {
@@ -1681,8 +1693,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (remoteDeviceId) {
             const remoteSessionKey = remoteNewDevice ? COMPOSER_DRAFT_NEW_SESSION_KEY : localKey;
             pendingReplaySessions.delete(localKey);
+            deferredLocalStagingConfirms.delete(key);
             knownRemoteDeviceByKey.set(key, remoteDeviceId);
-            legacyRemoteDeviceByKey.set(key, { deviceId: remoteDeviceId, updatedAt: Math.min(item.updatedAt, Date.now()) });
+            legacyRemoteDeviceByKey.set(key, { deviceId: remoteDeviceId, updatedAt: item.updatedAt });
             restoredHostFallbacks.delete(key);
             if (!dirtyRemoteTextByKey.has(key)) {
               const plain = composerDocumentToPlainText(item.text);
@@ -1820,14 +1833,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const clearedAt = pending ? undefined : listed?.clearedBySessionKey?.[sessionKey];
       const record = pending ? undefined : records.get(sessionKey);
       const legacyOnly = failedLocalImports.get(key) === item;
+      const plain = composerDocumentToPlainText(text);
       const superseded = record && record.updatedAt >= updatedAt && (legacyOnly || recordMatchesText(record, {
-        plain: composerDocumentToPlainText(text), richKey: JSON.stringify(text),
+        plain, richKey: JSON.stringify(text),
       }));
-      if ((clearedAt !== undefined && clearedAt >= updatedAt) || superseded) {
+      if ((clearedAt !== undefined && clearedAt >= updatedAt) || superseded ||
+          (listed && !pending && !record && !plain.trim())) {
         retireHostPersistence(key, sessionId, updatedAt);
         if (record) restoredHostFallbacks.delete(key);
         continue;
       }
+      if (!plain.trim()) continue;
       if (!record && restoredHostFallbacks.has(key)) continue;
       const current = settledEditorSnapshot(sessionId);
       if (!current || current.text || localEdits.has(key)) continue;
@@ -2073,6 +2089,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         syncedText?.plain === plain &&
         syncedText.richKey === richKey
       ) {
+        if (awaitingReplayOwnership(localKey)) {
+          const confirmStaging = captureLocalComposerDraftStaging(key, textDoc);
+          if (confirmStaging) deferredLocalStagingConfirms.set(key, confirmStaging);
+        }
         return;
       }
     }
@@ -2136,7 +2156,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (res.applied && res.draft) observeLiveHostDraft(revKey, res.revision);
       const confirmedEmpty = !res.draft && plain.trim().length === 0;
       if (confirmedEmpty || (res.applied && res.draft && recordMatchesText(res.draft, edit))) {
-        confirmStaging?.();
+        const pendingReplay = awaitingReplayOwnership(localKey);
+        const localProjection = isLocalProjection(localKey, key);
+        if (pendingReplay || !localProjection) {
+          if (pendingReplay && localProjection && confirmStaging) {
+            deferredLocalStagingConfirms.set(key, confirmStaging);
+          }
+        } else {
+          confirmStaging?.();
+          deferredLocalStagingConfirms.delete(key);
+        }
         const imported = failedLocalImports.get(key);
         if (imported) retireHostPersistence(key, localKey, imported.updatedAt);
         confirmedEdits.set(key, editAtDispatch);
@@ -2484,6 +2513,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const clearedAt = Date.now();
     const deferred = pendingLegacySessions.delete(localKey);
     pendingReplaySessions.delete(localKey);
+    deferredLocalStagingConfirms.delete(key);
     restoredHostFallbacks.delete(key);
     if (target.kind === 'local' || deferred) retireHostPersistence(key, localKey, clearedAt);
     else updateMissingHostDraft(key, undefined, clearedAt);
@@ -3019,6 +3049,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     failedLocalImports.clear();
     pendingLegacySessions.clear();
     pendingReplaySessions.clear();
+    deferredLocalStagingConfirms.clear();
     hydratedOwners.clear();
     deferredIncomingEvents = [];
     imeDeferredTextKeys.clear();
