@@ -332,13 +332,21 @@ function replyHtmlAttributesEnd(input: string, start: number): number {
   return end;
 }
 
-function nextReplyDelimiter(input: string, delimiters: RegExp): RegExpExecArray | null {
+function nextReplyDelimiter(
+  input: string,
+  delimiters: RegExp,
+  scanInside?: (markup: string) => boolean,
+): RegExpExecArray | null {
   for (let match; (match = delimiters.exec(input)); ) {
     if (match[0] === '<') {
       const close = /\s*\/?>/y;
       close.lastIndex = replyHtmlAttributesEnd(input, match.index);
       if (!close.test(input)) continue;
       delimiters.lastIndex = close.lastIndex;
+    }
+    if (match[0].startsWith('<') && scanInside?.(input.slice(match.index, delimiters.lastIndex))) {
+      delimiters.lastIndex = match.index + 1;
+      continue;
     }
     return match;
   }
@@ -355,22 +363,35 @@ function replyDelimiterEnds(input: string, tokens: RegExp) {
   if (input.includes('\\(') || input.includes('\\[')) {
     const targets = input.includes('](') ? new Map(ends) : undefined;
     if (targets) indexReplyLinks(input, delimiters, targets, 'targets');
-    type MathStart = { index: number; bracketDepth: number };
+    type MathStart = { index: number; bracketDepth: number; urlEnd: number };
     const beforeLabels: Map<string, MathStart>[] = [];
     let mathStarts = new Map<string, MathStart>();
+    const mathDelimiters = new RegExp(delimiters.source + '|https?://', 'gi');
+    const urlToken = new RegExp(tokens.source, 'iy');
+    let urlEnd = 0;
     let bracketDepth = 0;
     const isDisplayMath = createDisplayMathChecker(input);
-    for (let match; (match = nextReplyDelimiter(input, delimiters)); ) {
+    const containsMathCloser = (markup: string) => {
+      if (!mathStarts.size) return false;
+      for (const [part] of markup.matchAll(/\\[\\)\]]/g)) {
+        if (mathStarts.has(part)) return true;
+      }
+      return false;
+    };
+    for (let match; (match = nextReplyDelimiter(input, mathDelimiters, containsMathCloser)); ) {
       const { 0: token, index } = match;
       if (token.startsWith('`')) {
         const close = ends.get(index);
         if (close === undefined) continue;
         beforeLabels.length = 0;
         mathStarts.clear();
-        delimiters.lastIndex = close + token.length;
+        mathDelimiters.lastIndex = close + token.length;
       } else if (token.startsWith('$') && !mathStarts.size) {
         const close = (targets ?? ends).get(index);
-        if (close !== undefined) delimiters.lastIndex = close + 1;
+        if (close !== undefined) mathDelimiters.lastIndex = close + 1;
+      } else if (/^https?:/i.test(token)) {
+        urlToken.lastIndex = index;
+        if (urlToken.test(input)) urlEnd = urlToken.lastIndex;
       } else if (token === '[') {
         if (targets?.has(index)) {
           beforeLabels.push(mathStarts);
@@ -383,10 +404,12 @@ function replyDelimiterEnds(input: string, tokens: RegExp) {
         if (input[index + 1] !== '(') continue;
         if (targets?.has(index)) mathStarts = beforeLabels.pop() ?? new Map();
         const close = targets?.get(index + 1);
-        if (close !== undefined) delimiters.lastIndex = close + 1;
+        if (close !== undefined) mathDelimiters.lastIndex = close + 1;
       } else if (token === '\\(' || token === '\\[') {
         const closer = token === '\\(' ? '\\)' : '\\]';
-        if (!mathStarts.has(closer)) mathStarts.set(closer, { index, bracketDepth });
+        const previous = mathStarts.get(closer);
+        const afterUrl = previous && previous.index < previous.urlEnd && index >= previous.urlEnd;
+        if (!previous || afterUrl) mathStarts.set(closer, { index, bracketDepth, urlEnd });
       } else if (token === '\\)' || token === '\\]') {
         const opening = mathStarts.get(token);
         if (!opening) continue;
@@ -424,7 +447,10 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
     }
     delimiters.lastIndex = pattern.lastIndex;
   };
-  for (let match; (match = nextReplyDelimiter(input, delimiters)); ) {
+  const containsMathTarget = mode === 'targets'
+    ? (markup: string) => markup.includes('](') && /\\[)\]]/.test(markup)
+    : undefined;
+  for (let match; (match = nextReplyDelimiter(input, delimiters, containsMathTarget)); ) {
     const { 0: token, index } = match;
     const destination = destinations.at(-1) ?? -1;
     if (token.startsWith('<')) {

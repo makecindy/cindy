@@ -204,6 +204,73 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    String.raw`Matrix \(\begin{matrix}1\\2\end{matrix},x<y z=1\) and q>0.`,
+    String.raw`Matrix \[\begin{pmatrix}1\\2\end{pmatrix},x<y z=1\] and q>0.`,
+    String.raw`\(a__b<x n=v\) and y>0`,
+    String.raw`\[a**b<x n=v\] and y>0`,
+    String.raw`\(f[i](x)<y id=v\) if q>0`,
+    String.raw`\[f[i](x)<y id=v\] if q>0`,
+    String.raw`\(x__v<y label="v\)">0`,
+    String.raw`\[x=1\\2<y label='p\]'>0`,
+    String.raw`\(x__v<y z=1\\\) and q>0`,
+    String.raw`\[x=1\\2<y z=1\\\] and q>0`,
+    String.raw`\(x__v<https://a.test/t\)>0`,
+    String.raw`\[x=1\\2<https://a.test/t\]>0`,
+    String.raw`\(x__i<y v=1\\) and q>0 + b__c\)`,
+    String.raw`\[a=1\\2<y v=1\\] and q>0 + b__c\]`,
+    String.raw`\(x__i<y v=1\] and q>0 + b__c\)`,
+    String.raw`\(x__v<y z=1\) if q>0 \[x=1\\2<y z=2\] or t>0`,
+    String.raw`\(x=1\\2<y data="x\\)" id=v> + **ok**\)`,
+  ])('keeps backslash math closers visible across comparisons (case %#)', (text) => {
+    expect(botGroupLiveTaskReplyLine(text)).toBe(text);
+    expect(botGroupLiveTaskReplyLine('**Result** ' + text + ' [next](doc)')).toBe('Result ' + text + ' next');
+  });
+
+  it.each([
+    [String.raw`\(x__i<y v=1\] and q>0 + b__c`, String.raw`\(xi<y v=1\] and q>0 + bc`],
+    [String.raw`\(x__i<y v=1\\) and q>0`, String.raw`\(xi<y v=1\\) and q>0`],
+    [String.raw`<span title="\(x__y\)"> [note](r) \(x__y\)`, String.raw`<span title="\(x__y\)"> note \(x__y\)`],
+    [String.raw`\(unclosed <i title="\[x=1"> [d](r) \[x=1\\2\]`, String.raw`\(unclosed <i title="\[x=1"> d \[x=1\\2\]`],
+    [String.raw`\[unclosed <i title="\(x__y"> [d](r) \(x=1\\2\)`, String.raw`\[unclosed <i title="\(x__y"> d \(x=1\\2\)`],
+    [String.raw`[\(f[i](x)<y z=1\)](doc) and q>0`, String.raw`\(f[i](x)<y z=1\) and q>0`],
+    [String.raw`\[f[i](x)<y name=1\] and q>0 [link](ref)`, String.raw`\[f[i](x)<y name=1\] and q>0 link`],
+    [String.raw`\(a__b <y title="p\) [doc](target) q">0`, String.raw`\(a__b <y title="p\) doc q">0`],
+    [String.raw`\(x__v<y z=1\) and q>0 <i title="aa">[go](r)</i>`, String.raw`\(x__v<y z=1\) and q>0 <i title="aa">go</i>`],
+    [String.raw`<a data="\(a__b">x</a> \(y=1\\2<y z=1\) and t>0`, String.raw`<a data="\(a__b">x</a> \(y=1\\2<y z=1\) and t>0`],
+    [String.raw`\(x=1\\2<y data="x\)" id=v> + **ok**`, String.raw`\(x=1\\2<y data="x\)" id=v> + ok`],
+    [String.raw`\(x=1\\2<y data="[a](r\)q)"> + b__c\)`, String.raw`\(x=1\\2<y data="[a](r\)q)"> + b__c\)`],
+    [String.raw`\(x=1\\2<y data="[a](r\)q)"> + b__c`, String.raw`\(x=1\2<y data="[a](r\)q)"> + bc`],
+    [String.raw`\(x=1\\2<y data="x\)" id=v> + b__c\)`, String.raw`\(x=1\\2<y data="x\)" id=v> + bc\)`],
+    [String.raw`\(1\\2\) [d](r)`, String.raw`\(1\\2\) d`],
+    [String.raw`\[1\\2\] [d](r)`, String.raw`\[1\2\] d`],
+    [String.raw`\[x=1\\2<y data="[a](r\]q)"> + b__c\]`, String.raw`\[x=1\\2<y data="[a](r\]q)"> + b__c\]`],
+  ])('distinguishes backslash math across tags, escapes and links (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    [String.raw`https://a.test/\( \(x=1\\2<y z=1\) and q>0 [d](r)`, String.raw`https://a.test/\( \(x=1\\2<y z=1\) and q>0 d`],
+    [String.raw`https://a.test/\[ \[x=1\\2<y z=1\] and q>0`, String.raw`https://a.test/\[ \[x=1\\2<y z=1\] and q>0`],
+    [String.raw`HTTPS://a.test/?q[k]=\( \(x=1\\2\) [d](r)`, String.raw`HTTPS://a.test/?q[k]=\( \(x=1\\2\) d`],
+    [String.raw`https://a.test/v/\[id \[x=1\\2\]`, String.raw`https://a.test/v/\[id \[x=1\\2\]`],
+    [String.raw`[a](https://a.test/r)\(x__y<z a=1\) if t>0`, String.raw`a\(x__y<z a=1\) if t>0`],
+    ['`https://a.test/v`\\[x=1\\\\2<y z=1\\] if b>0', String.raw`https://a.test/v\[x=1\\2<y z=1\] if b>0`],
+    [String.raw`\(x=1\\2+\text{https://a.test/x}\) [d](r)`, String.raw`\(x=1\\2+\text{https://a.test/x}\) d`],
+    [String.raw`https://a.test/x[\(x\in[0,1)\)](doc) **ok**`, String.raw`https://a.test/x\(x\in[0,1)\) ok`],
+    [String.raw`https://a.test/x[\(x=1\\2<y v=1\)](doc) if t>0`, String.raw`https://a.test/x\(x=1\\2<y v=1\) if t>0`],
+    [String.raw`$\text{https://a.test/v}$\(x=1\\2\)`, String.raw`$\text{https://a.test/v}$\(x=1\\2\)`],
+    [String.raw`$$x=https://a.test/v$$\[x=1\\2<y z=1\] and q>0`, String.raw`$$x=https://a.test/v$$\[x=1\\2<y z=1\] and q>0`],
+    [String.raw`https://a.test/$v/\( \(x=1\\2<y z=1\) and q>0`, String.raw`https://a.test/$v/\( \(x=1\\2<y z=1\) and q>0`],
+    [String.raw`https://a.test/\( https://b.test/\( \(x=1\\2<y z=1\) and q>0`, String.raw`https://a.test/\( https://b.test/\( \(x=1\\2<y z=1\) and q>0`],
+    [String.raw`https://a.test/a$\(f[i](v)=x\)`, String.raw`https://a.test/a$\(f[i](v)=x\)`],
+    [String.raw`https://a.test/a$\(f[i](v)<y z=1\) and q>0`, String.raw`https://a.test/a$\(f[i](v)<y z=1\) and q>0`],
+    [String.raw`\(x__1 [https://a.test/x](r) \(x=1\\2\) \)`, String.raw`\(x__1 [https://a.test/x](r) \(x=1\\2\) \)`],
+    [String.raw`https://a.test/\[ https://b.test/\[ \[x=1\\2\] [d](r)`, String.raw`https://a.test/\[ https://b.test/\[ \[x=1\\2\] d`],
+  ])('keeps bare URL escapes separate from backslash math openers (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     String.raw`$\begin{matrix}1\\2\end{matrix},x<y z=1$ and q>0.`,
     String.raw`$2 \begin{matrix}a\\b\end{matrix},x<y id=v$ if t>0`,
     String.raw`$$a__b<x n=1$$ and y>0`,
