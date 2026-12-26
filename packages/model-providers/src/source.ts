@@ -1,6 +1,7 @@
 import { withClaudeProviderRuntime } from "./piProviderPresets.js";
 
 import { BUNDLED_CATALOG, parseCatalog } from "./catalog.js";
+import { isMiniMaxChinaPlanModel } from "./miniMaxPlanModelMetadata.js";
 import {
   compareModelRegistryRevisions,
   decideModelRegistrySnapshot,
@@ -361,7 +362,8 @@ function backfillPresetMetadata(
       const bundledContextWindow = bundledModels.get(model.id)?.contextWindow;
       if (
         model.contextWindow !== undefined ||
-        bundledContextWindow === undefined
+        bundledContextWindow === undefined ||
+        (primary.id === "minimax-cn" && isMiniMaxChinaPlanModel(model.id))
       )
         return model;
       runtimeChanged = true;
