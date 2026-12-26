@@ -1987,10 +1987,10 @@ function LocalPluginCatalogSource({
     if (!contributor) {
       const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!ghost || localPublishingUnavailableKey(ghost) || ghost.publishingSource?.kind !== 'local') return false;
+      if (mode === 'local' && (await signInForContribution()) === 'cancelled') return false;
       const nonce = rememberContributionIntent(ghost);
       const next = new URLSearchParams(searchParams); next.set('myPlugins', '1'); next.set('contributionIntent', nonce);
       if (mode === 'local') {
-        if ((await signInForContribution()) === 'cancelled') return false;
         navigate('/login', { replace: true, state: { returnTo: `/plugins?${next}` } });
         return false;
       }

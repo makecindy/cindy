@@ -20,6 +20,7 @@ import {
 import { GhostPluginPage } from '../GhostPluginPage';
 import { useCatalogDevice } from '../useCatalogDevice';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { consumeContributionIntent } from '../lib/contributionIntent';
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
@@ -37,6 +38,7 @@ const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRen
   catalog: { device: null as { deviceId: string; name: string } | null, useRealScope: false },
   pickAndUpdateGhost: vi.fn(),
   auth: {
+    exitLocalMode: vi.fn(),
     user: { membershipKind: 'personal' },
     isAuthenticated: false,
     mode: 'local' as Parameters<typeof pluginCatalogOwnerKey>[0],
@@ -2715,7 +2717,7 @@ describe('plugin use details and independent author management', () => {
     };
   }
 
-  it('keeps the current local plugin detail when leaving local mode is cancelled', async () => {
+  async function renderLocalPublication() {
     auth.mode = 'local';
     const installed = {
       manifest: { ...detail.manifest, id: 'local-author-plugin', name: 'Local Author Plugin' },
@@ -2735,10 +2737,9 @@ describe('plugin use details and independent author management', () => {
       },
     });
     runningSnapshot.set('session-1', { isRunning: true });
-    confirmDialog.mockResolvedValueOnce(false);
     function LocationProbe() {
       const location = useLocation();
-      return <output data-testid="location">{location.pathname + location.search}</output>;
+      return <output data-testid="location" data-return-to={location.state?.returnTo}>{location.pathname + location.search}</output>;
     }
     render(
       <MemoryRouter initialEntries={['/plugins?ghost=' + installed.manifest.id]}>
@@ -2747,8 +2748,28 @@ describe('plugin use details and independent author management', () => {
       </MemoryRouter>,
     );
     await screen.findByRole('heading', { name: 'Local Author Plugin' });
+    return screen.findByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' });
+  }
+
+  it('preserves the login contribution intent on repeated local publish clicks', async () => {
+    const publish = await renderLocalPublication();
+    confirmDialog.mockResolvedValueOnce(true);
+    fireEvent.click(publish);
+    fireEvent.click(publish);
+    const location = screen.getByTestId('location');
+    await waitFor(() => expect(location.textContent).toBe('/login'));
+    expect(confirmDialog).toHaveBeenCalledOnce();
+    const target = new URL(location.dataset.returnTo!, window.location.origin);
+    expect(target.pathname).toBe('/plugins');
+    expect(target.searchParams.get('myPlugins')).toBe('1');
+    expect(consumeContributionIntent(target.searchParams.get('contributionIntent')!)?.ghostId).toBe('local-author-plugin');
+  });
+
+  it('keeps the current local plugin detail when leaving local mode is cancelled', async () => {
+    const publish = await renderLocalPublication();
+    confirmDialog.mockResolvedValueOnce(false);
     const locationBeforeClick = screen.getByTestId('location').textContent;
-    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' }));
+    fireEvent.click(publish);
     await waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce());
     expect(screen.getByTestId('location').textContent).toBe(locationBeforeClick);
     expect(screen.getByTestId('location').textContent).not.toContain('myPlugins');
