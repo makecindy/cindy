@@ -9,7 +9,7 @@ import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { createGhostSecretStore } from './ghostSecretStoreCore.js';
+import { createGhostSecretStore, readGhostSecretSnapshot } from './ghostSecretStoreCore.js';
 import { readChunkedSecret, writeChunkedSecret } from './chunkedSecretFile.js';
 import { readStreamedSecret, writeStreamedSecret } from './streamedSecretFile.js';
 
@@ -650,6 +650,11 @@ const ghostSecretStore = createGhostSecretStore({
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
     }
+  },
+  snapshot(key) {
+    const physicalKey = resolveOwnerScopedSecretStorageKey(key);
+    return physicalKey ? readGhostSecretSnapshot(path.join(secretDir(), `${physicalKey}.enc`),
+      ciphertext => safeStorage.decryptString(Buffer.from(ciphertext, 'base64'))) : null;
   },
 }, log);
 export const { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets } = ghostSecretStore;

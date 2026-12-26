@@ -1,11 +1,31 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import type { SecretStorageIo } from './providerSecretStore.js';
 import { migrateGhostSecretAliases } from './ghostSecretAliasMigration.js';
 import { ghostSecretStorageKey, ghostSecretHintStorageKey, deriveGhostSecretTail,
   GHOST_SECRET_PREFIX, GHOST_SECRET_HINT_PREFIX } from '../../shared/providerSecrets.js';
 
+export interface GhostSecretSnapshot {
+  revision: string;
+  decrypt(): string;
+}
+
 export interface GhostSecretStorageIo extends SecretStorageIo {
   readStrict(key: string): string | null;
   saved(key: string): boolean;
+  snapshot?(key: string): GhostSecretSnapshot | null;
+}
+
+const BOUND_TAIL_PREFIX = 'ghost_hint__bound__';
+
+export function readGhostSecretSnapshot(file: string, decrypt: (ciphertext: string) => string): GhostSecretSnapshot | null {
+  try {
+    const ciphertext = fs.readFileSync(file, 'utf8');
+    return { revision: createHash('sha256').update(ciphertext).digest('hex'), decrypt: () => decrypt(ciphertext) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 export function createGhostSecretStore(io: GhostSecretStorageIo, log: {
@@ -35,26 +55,91 @@ function ghostSecretSaved(instanceKey: string, secretKey: string): boolean {
   return io.saved(ghostSecretStorageKey(instanceKey, secretKey));
 }
 
-function storeGhostSecret(instanceKey: string, secretKey: string, value: string): boolean {
+function invalidateGhostSecretTail(instanceKey: string, secretKey: string): boolean {
+  let invalidated = true;
+  for (const key of [
+    ghostSecretHintStorageKey(instanceKey, secretKey),
+    'ghost_hint__local__' + instanceKey + '_' + secretKey,
+  ]) {
+    try {
+      if (!io.remove(key).success) invalidated = false;
+    } catch {
+      invalidated = false;
+    }
+  }
+  if (!invalidated) {
+    log.warn({ ghostId: instanceKey, secretKey, reason: 'invalidate failed' }, 'invalidate ghost secret tail failed');
+  }
+  return invalidated;
+}
+
+function retireUnconfirmedTail(io: SecretStorageIo, hintKey: string): void {
+  let removed = false;
+  try { removed = io.remove(hintKey).success; } catch { removed = false; }
+  if (!removed) io.write(hintKey, '');
+}
+
+function publishPlainTail(io: SecretStorageIo, instanceKey: string, secretKey: string, value: string): string | null {
+  const hintKey = ghostSecretHintStorageKey(instanceKey, secretKey);
+  const tail = deriveGhostSecretTail(value);
+  let written = false;
+  let confirmed = false;
   try {
+    if (tail) {
+      written = io.write(hintKey, tail);
+      confirmed = io.read(ghostSecretStorageKey(instanceKey, secretKey)) === value;
+    }
+  } finally { if (!written || !confirmed) retireUnconfirmedTail(io, hintKey); }
+  return confirmed ? tail : null;
+}
+
+function readBoundTail(
+  io: SecretStorageIo, snapshot: NonNullable<GhostSecretStorageIo['snapshot']>, instanceKey: string, secretKey: string,
+): string | null {
+  const valueKey = ghostSecretStorageKey(instanceKey, secretKey);
+  const recordKey = BOUND_TAIL_PREFIX + instanceKey + '_' + secretKey;
+  const current = snapshot(valueKey);
+  if (!current) return null;
+  const binding = `${current.revision}|`;
+  let record: string | null = null;
+  try { record = io.read(recordKey); } catch {
+    log.warn({ ghostId: instanceKey, secretKey, reason: 'record unreadable' }, 'read ghost secret tail failed');
+  }
+  if (record?.startsWith(binding)) return record.slice(binding.length);
+  const tail = deriveGhostSecretTail(current.decrypt());
+  if (!tail) return null;
+  let written = false;
+  try { written = io.write(recordKey, binding + tail); } catch { written = false; }
+  if (!written) {
+    log.warn({ ghostId: instanceKey, secretKey, reason: 'write failed' }, 'store ghost secret tail failed');
+  }
+  if (snapshot(valueKey)?.revision === current.revision) return tail;
+  io.remove(recordKey);
+  return null;
+}
+
+function storeGhostSecret(
+  instanceKey: string, secretKey: string, value: string, options?: { strict?: boolean },
+): boolean {
+  try {
+    if (!invalidateGhostSecretTail(instanceKey, secretKey) && options?.strict) return false;
     const ok = io.write(ghostSecretStorageKey(instanceKey, secretKey), value);
-    if (ok) {
+    if (ok && io.snapshot) {
+      if (options?.strict) readGhostSecretTail(instanceKey, secretKey);
+    } else if (ok) {
       try {
-        const tail = deriveGhostSecretTail(value);
-        const hintKey = ghostSecretHintStorageKey(instanceKey, secretKey);
-        if (tail) io.write(hintKey, tail);
-        else io.remove(hintKey);
-      } catch (err) {
+        publishPlainTail(io, instanceKey, secretKey, value);
+      } catch {
         log.warn(
-          { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+          { ghostId: instanceKey, secretKey, reason: 'write threw' },
           'store ghost secret tail failed',
         );
       }
     }
     return ok;
-  } catch (err) {
+  } catch {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey, reason: 'write threw' },
       'store ghost secret failed',
     );
     return false;
@@ -62,21 +147,20 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
 }
 
 function readGhostSecretTailFromIo(
-  io: SecretStorageIo, instanceKey: string,
+  io: SecretStorageIo & Pick<GhostSecretStorageIo, 'snapshot'>, instanceKey: string,
   secretKey: string,
 ): string | null {
   try {
+    if (io.snapshot) return readBoundTail(io, io.snapshot, instanceKey, secretKey);
     const hintKey = ghostSecretHintStorageKey(instanceKey, secretKey);
     const existing = io.read(hintKey);
-    if (existing !== null) return existing;
+    if (existing) return existing;
     const value = io.read(ghostSecretStorageKey(instanceKey, secretKey));
     if (value === null) return null;
-    const tail = deriveGhostSecretTail(value);
-    if (tail) io.write(hintKey, tail);
-    return tail;
-  } catch (err) {
+    return publishPlainTail(io, instanceKey, secretKey, value);
+  } catch {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey, reason: 'read threw' },
       'read ghost secret tail failed',
     );
     return null;
@@ -92,6 +176,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     ghostSecretStorageKey(instanceKey, secretKey),
     ghostSecretHintStorageKey(instanceKey, secretKey),
     'ghost_hint__local__' + instanceKey + '_' + secretKey,
+    BOUND_TAIL_PREFIX + instanceKey + '_' + secretKey,
   ];
   if (options?.strict) {
     for (const key of keys) {
@@ -124,6 +209,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
     `${GHOST_SECRET_PREFIX}${instanceKey}_`,
     `${GHOST_SECRET_HINT_PREFIX}${instanceKey}_`,
     `ghost_hint__local__${instanceKey}_`,
+    `${BOUND_TAIL_PREFIX}${instanceKey}_`,
   ];
   try {
     for (const key of io.list()) {
@@ -182,7 +268,12 @@ function migrateGhostSecrets(
   if (fromGhostId === toGhostId) return () => {};
   const pairs = ghostSecretRelocationPrefixes(fromGhostId, toGhostId);
   const moves: Array<{ from: string; to: string; value: string; destinationExisted: boolean }> = [];
+  const boundTails: string[] = [];
   for (const key of storage.list()) {
+    if (key.startsWith(`${BOUND_TAIL_PREFIX}${fromGhostId}_`)) {
+      boundTails.push(key);
+      continue;
+    }
     for (const [fromPrefix, toPrefix] of pairs) {
       if (!key.startsWith(fromPrefix)) continue;
       const dest = `${toPrefix}${key.slice(fromPrefix.length)}`;
@@ -227,6 +318,11 @@ function migrateGhostSecrets(
       void rollbackError;
     }
     throw error;
+  }
+  for (const key of boundTails) {
+    try { storage.remove(key); } catch {
+      log.warn({ ghostId: fromGhostId, reason: 'remove threw' }, 'remove relocated ghost secret tail failed');
+    }
   }
   return rollback;
 }
