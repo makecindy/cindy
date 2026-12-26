@@ -600,6 +600,7 @@
     "mainDirectory": "Dossier principal",
     "createTitle": "Nouveau projet",
     "createAction": "Créer le projet",
+    "createShort": "Créer",
     "repository": "URL du dépôt",
     "repositoryHint": "Compatible avec GitHub, GitLab et les autres dépôts Git via HTTPS ou SSH.",
     "autoDirectory": "Sans dossier choisi, création dans {{path}}. Un numéro est ajouté si le nom existe.",

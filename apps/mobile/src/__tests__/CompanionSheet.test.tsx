@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ modal: null as any, surface: null as any, mounts: 0, renderSurface: false,
   layouts: new WeakMap<Element, (event: { nativeEvent: { layout: { width: number } } }) => void>(),
 }));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: { action: { label: string } }) => <button>{action.label}</button> }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: { action: { label: string; tone?: string } }) => <button data-tone={action.tone}>{action.label}</button> }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: object) => unknown) => make({}) }));
 vi.mock('lucide-react-native', () => ({ X: () => null, ChevronLeft: () => null }));
@@ -37,6 +37,7 @@ vi.mock('@/session/SheetSurface', async importOriginal => {
   } };
 });
 import { CompanionSheet, type CompanionSheetProps } from '@/session/CompanionSheet';
+import { FormSheet } from '@/session/FormSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root;
@@ -99,4 +100,21 @@ it('keeps the long Android title between header controls and follows the measure
 
   await renderSheet({ ...props, balanceTitleForTrailingAction: false });
   expect(container.querySelector('span')?.parentElement?.style.position).toBe('absolute');
+});
+
+it('keeps the title clear of a wide form action when the header has a leading close button', async () => {
+  h.renderSurface = true;
+  await act(async () => root.render(<FormSheet visible title="New project" onClose={close}
+    leadingAction={{ label: 'Cancel', onPress: close }} trailingAction={{ label: 'Create project', onPress: vi.fn() }}>{null}</FormSheet>));
+  const slot = container.querySelector('span')!.parentElement!;
+  expect(slot.style.position).not.toBe('absolute');
+  expect(slot.style.flexGrow).toBe('1');
+});
+
+it('shows the Android form submit action as the primary button', async () => {
+  h.renderSurface = true;
+  await act(async () => root.render(<FormSheet visible title="New project" onClose={close}
+    leadingAction={{ label: 'Cancel', onPress: close }} trailingAction={{ label: 'Create', onPress: vi.fn() }}>{null}</FormSheet>));
+  const submit = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Create')!;
+  expect(submit.dataset.tone).toBe('primary');
 });

@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { View, Pressable, StyleSheet } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, X } from "lucide-react-native";
 import type { ProjectDirectory } from "@cindy/maker-shared/project-alias-sync";
 import { Text, TextInput } from "@/components/AppText";
 import { MainWindowActionButton } from "@/components/MobilePrimitives";
+import { ActionInfoRow, SettingsGroup } from "./SettingsGroupRows";
 import {
   useTheme,
   spacing,
@@ -15,6 +16,7 @@ import {
 } from "@/theme";
 
 export function ProjectDirectoriesEditor({
+  titleAccessory,
   mainDirectory,
   automatic = false,
   onMainDirectoryChange,
@@ -28,6 +30,7 @@ export function ProjectDirectoriesEditor({
   disabled,
   onBrowse,
 }: {
+  titleAccessory?: ReactNode;
   mainDirectory: string;
   automatic?: boolean;
   onMainDirectoryChange?: (path: string) => void;
@@ -46,26 +49,37 @@ export function ProjectDirectoriesEditor({
   const { colors } = useTheme();
   const [path, setPath] = useState("");
   const [enteringPath, setEnteringPath] = useState(false);
+  const canAdd = allowAdd && !automatic && value.length < 10;
+  const addLabel = label(mainDirectory ? "addDirectory" : "chooseExistingFolder");
   return (
     <View style={styles.group}>
-      <Text style={[styles.body, { color: colors.textPrimary }]}>
-        {label("directories")}
-      </Text>
-      {mainDirectory && (
-        <View style={[styles.item, { borderColor: colors.border }]}>
+      <SettingsGroup
+        title={label("directories")}
+        titleAccessory={titleAccessory}
+        footer={
+          automatic
+            ? label("automaticMain")
+            : showHint
+              ? label("directoriesHint")
+              : null
+        }
+      >
+        {!!mainDirectory && (
           <View style={styles.row}>
-            <View style={{ flex: 1, gap: spacing.xs }}>
+            <View style={styles.location}>
               <Text
                 selectable
                 style={[styles.body, { color: colors.textPrimary }]}
               >
                 {mainDirectory}
               </Text>
-              <Text style={[styles.note, { color: colors.textSecondary }]}>
-                {label(automatic ? "automaticMain" : "mainDirectory")}
-              </Text>
+              {!automatic && (
+                <Text style={[styles.note, { color: colors.textSecondary }]}>
+                  {label("mainDirectory")}
+                </Text>
+              )}
             </View>
-            {onChooseMainDirectory && (
+            {!automatic && onChooseMainDirectory && (
               <Pressable
                 accessibilityRole="button"
                 disabled={disabled}
@@ -73,7 +87,7 @@ export function ProjectDirectoriesEditor({
                 style={[styles.change, { opacity: disabled ? 0.5 : 1 }]}
               >
                 <Text style={[styles.body, { color: colors.textPrimary }]}>
-                  {label(automatic ? "chooseExistingFolder" : "changeMainDirectory")}
+                  {label("changeMainDirectory")}
                 </Text>
               </Pressable>
             )}
@@ -106,17 +120,24 @@ export function ProjectDirectoriesEditor({
               </Pressable>
             )}
           </View>
-        </View>
-      )}
-      {value.map((item, index) => (
-        <View
-          key={item.path}
-          style={[styles.item, { borderColor: colors.border }]}
-        >
-          <View style={styles.row}>
+        )}
+        {automatic && onChooseMainDirectory && (
+          <ActionInfoRow
+            accessibilityLabel={label("chooseExistingFolder")}
+            label={label("chooseExistingFolder")}
+            disabled={disabled}
+            onPress={onChooseMainDirectory}
+          />
+        )}
+        {value.map((item, index) => (
+          <View key={item.path} style={styles.row}>
             <Text
               selectable
-              style={[styles.body, { flex: 1, color: colors.textPrimary }]}
+              style={[
+                styles.body,
+                styles.location,
+                { color: colors.textPrimary },
+              ]}
             >
               {item.path}
             </Text>
@@ -130,92 +151,85 @@ export function ProjectDirectoriesEditor({
               <X size={iconSize.md} color={colors.textSecondary} />
             </Pressable>
           </View>
-        </View>
-      ))}
-      {allowAdd &&
-        !automatic &&
-        value.length < 10 &&
-        (enteringPath ? (
-          <View style={styles.group}>
-            <TextInput
-              value={path}
-              onChangeText={setPath}
-              autoCapitalize="none"
-              autoCorrect={false}
-              editable={!disabled}
-              accessibilityLabel={label("directoryPath")}
-              placeholder={label("directoryPath")}
-              placeholderTextColor={colors.textPlaceholder}
-              style={[
-                styles.input,
-                {
-                  color: colors.textPrimary,
-                  backgroundColor: colors.surfaceChip,
-                },
-              ]}
-            />
-            <MainWindowActionButton
-              action={{
-                label: label(mainDirectory ? "addDirectory" : "chooseExistingFolder"),
-                disabled: disabled || !path.trim(),
-                tone: "secondary",
-                onPress: () => {
-                  const clean = path.trim();
-                  if (
-                    clean &&
-                    clean !== mainDirectory &&
-                    !value.some((item) => item.path === clean)
-                  ) {
-                    if (!mainDirectory && onMainDirectoryChange)
-                      onMainDirectoryChange(clean);
-                    else onChange([...value, { path: clean, access: "write" }]);
-                  }
-                  setPath("");
-                  setEnteringPath(false);
-                },
-              }}
-            />
-            <MainWindowActionButton
-              action={{
-                label: label("cancel"),
-                tone: "secondary",
-                onPress: () => {
-                  setEnteringPath(false);
-                  setPath("");
-                },
-              }}
-            />
-          </View>
-        ) : (
+        ))}
+        {canAdd && !enteringPath && (
+          <ActionInfoRow
+            accessibilityLabel={addLabel}
+            label={addLabel}
+            disabled={disabled}
+            onPress={() => {
+              if (onBrowse) onBrowse();
+              else setEnteringPath(true);
+            }}
+          />
+        )}
+      </SettingsGroup>
+      {canAdd && enteringPath && (
+        <View style={styles.group}>
+          <TextInput
+            value={path}
+            onChangeText={setPath}
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!disabled}
+            accessibilityLabel={label("directoryPath")}
+            placeholder={label("directoryPath")}
+            placeholderTextColor={colors.textPlaceholder}
+            style={[
+              styles.input,
+              {
+                color: colors.textPrimary,
+                backgroundColor: colors.surfaceChip,
+              },
+            ]}
+          />
           <MainWindowActionButton
             action={{
-              label: label(mainDirectory ? "addDirectory" : "chooseExistingFolder"),
+              label: addLabel,
+              disabled: disabled || !path.trim(),
               tone: "secondary",
-              disabled,
               onPress: () => {
-                if (onBrowse) onBrowse();
-                else setEnteringPath(true);
+                const clean = path.trim();
+                if (
+                  clean &&
+                  clean !== mainDirectory &&
+                  !value.some((item) => item.path === clean)
+                ) {
+                  if (!mainDirectory && onMainDirectoryChange)
+                    onMainDirectoryChange(clean);
+                  else onChange([...value, { path: clean, access: "write" }]);
+                }
+                setPath("");
+                setEnteringPath(false);
               },
             }}
           />
-        ))}
-      {showHint && (
-        <Text style={[styles.note, { color: colors.textSecondary }]}>
-          {label("directoriesHint")}
-        </Text>
+          <MainWindowActionButton
+            action={{
+              label: label("cancel"),
+              tone: "secondary",
+              onPress: () => {
+                setEnteringPath(false);
+                setPath("");
+              },
+            }}
+          />
+        </View>
       )}
     </View>
   );
 }
 const styles = StyleSheet.create({
   group: { gap: spacing.md },
-  row: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  item: {
+  row: {
+    minHeight: 52,
+    flexDirection: "row",
+    alignItems: "center",
     gap: spacing.sm,
-    borderWidth: 1,
-    borderRadius: radius.container,
-    padding: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
   },
+  location: { flex: 1, minWidth: 0, gap: spacing.xs },
   remove: {
     width: 44,
     height: 44,

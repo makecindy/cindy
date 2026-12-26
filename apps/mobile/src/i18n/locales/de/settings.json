@@ -600,6 +600,7 @@
     "mainDirectory": "Hauptverzeichnis",
     "createTitle": "Neues Projekt",
     "createAction": "Projekt erstellen",
+    "createShort": "Erstellen",
     "repository": "Repository-URL",
     "repositoryHint": "Unterstützt GitHub, GitLab und andere Git-Repositories über HTTPS oder SSH.",
     "autoDirectory": "Ohne Verzeichnisauswahl wird {{path}} verwendet. Bei Namenskonflikten wird eine Nummer ergänzt.",

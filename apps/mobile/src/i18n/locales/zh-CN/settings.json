@@ -600,6 +600,7 @@
     "mainDirectory": "主目录",
     "createTitle": "新建项目",
     "createAction": "创建项目",
+    "createShort": "创建",
     "repository": "仓库链接",
     "repositoryHint": "支持 GitHub、GitLab，以及其他 Git 仓库的 HTTPS / SSH 链接。",
     "autoDirectory": "不选目录时创建到 {{path}}，重名会自动编号。",

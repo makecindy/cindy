@@ -600,6 +600,7 @@
     "mainDirectory": "主目錄",
     "createTitle": "新增專案",
     "createAction": "建立專案",
+    "createShort": "立",
     "repository": "儲存庫連結",
     "repositoryHint": "支援 GitHub、GitLab，以及其他 Git 儲存庫的 HTTPS / SSH 連結。",
     "autoDirectory": "未選目錄時建立於 {{path}}，重名會自動編號。",

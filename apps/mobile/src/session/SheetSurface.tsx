@@ -61,7 +61,7 @@ export function SheetSurface({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const [trailingWidth, setTrailingWidth] = useState(0);
-  const balanceTitle = balanceTitleForTrailingAction && !headerLeading && !!headerTrailing;
+  const balanceTitle = balanceTitleForTrailingAction && !!headerTrailing;
   const viewport = usePaneViewport();
   const floating = useContext(FloatingSheetContext);
   const nativeSheet = useContext(NativeSheetContext);

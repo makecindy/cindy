@@ -75,7 +75,7 @@ export function FormSheet({
             headerRightBarButtonItems: [{
               type: 'button',
               title: trailingAction.label,
-              variant: 'plain',
+              variant: 'done',
               accessibilityLabel: trailingAction.accessibilityLabel ?? trailingAction.label,
               identifier: trailingAction.testID,
               disabled: !!trailingAction.disabled || !!trailingAction.busy,
