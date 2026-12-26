@@ -647,6 +647,20 @@ function setupCheckout(supportsCheckout = true, overrides = {}) {
   });
   return checkout;
 }
+it('defaults to the local branch for a subproject without persisting a preference', async () => {
+  setupCheckout(true, { current: 'feature' });
+  vi.mocked(window.electronAPI.worktreeListBranches).mockResolvedValue({
+    current: 'feature', branches: ['main', 'feature'], remoteDefaultBranch: 'refs/remotes/origin/main',
+  });
+  const defaultSource = vi.fn();
+  const onSourceChange = vi.fn();
+  render(<CheckoutRow cwd="/repo/group/app" remembered="" defaultEnabled defaultSource={defaultSource} onSourceChange={onSourceChange} />);
+  await waitFor(() => expect(defaultSource).toHaveBeenLastCalledWith({
+    baseRepo: '/repo', deviceId: null, sourceBranch: 'feature',
+  }));
+  expect(onSourceChange).not.toHaveBeenCalled();
+});
+
 function CheckoutRow({
   deviceId,
   onEnabledChange,

@@ -95,7 +95,7 @@ import {
   type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import { checkDraftBranchBeforeStart } from '../newMakerDraftBranchCheck';
-import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draftWorktreeReadiness';
+import { draftProjectSuffix, resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draftWorktreeReadiness';
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
@@ -685,7 +685,7 @@ async function submit(options: {
       captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
       captureLeadInputRejection: () => undefined,
     },
-    newTaskTargetWorkingDir, checkDraftBranchBeforeStart, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
+    newTaskTargetWorkingDir, checkDraftBranchBeforeStart, draftProjectSuffix, resolveDraftWorktreeBeforeSend, activeDraftPage, extractIpcError,
     resolveDetectedProjectWorktreeMode: options.resolveDetectedProjectWorktreeMode,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
@@ -2533,6 +2533,17 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.ipcCreate).not.toHaveBeenCalled();
     expect(result.sendMessage).not.toHaveBeenCalled();
     expect(result.clearDraft).not.toHaveBeenCalled();
+  });
+  it('starts a subproject task on the active branch despite a stale remote default', async () => {
+    const workingDir = '/fixture/repo/group/app';
+    const result = await submit({
+      entry: 'send', workingDir, currentBranch: 'active', worktreeSkills: [],
+      worktree: { enabled: true, sourceBranch: '', baseRepo: null, confirmedIneligible: null,
+        branchPreferenceReady: false, sparseProfile: undefined },
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ baseRepo: workingDir, sourceBranch: 'active' }));
+    expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator/group/app');
   });
   it.each([
     ['send', 'task-computer', syntheticPluginEngine],
@@ -5235,13 +5246,15 @@ describe('local worktree project selection', () => {
     });
     expect(result.errors).toEqual([]);
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ workingDir, workspaceKind: 'project' }));
+    const checkout = '/fixture/repo/.cindy-worktrees/creator';
+    const executionDir = entry === 'send' ? checkout + '/' + subdir : checkout;
     expect(result.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
-      baseRepo: '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
+      baseRepo: entry === 'send' ? workingDir : '/fixture/repo', sourceBranch: 'feature/marker', ...(onDemand && { onDemand: true }),
     }));
     expect(result.environment.sessionsStore.patchLocal).toHaveBeenCalledWith('created', {
-      workingDir: '/fixture/repo/.cindy-worktrees/creator',
+      workingDir: executionDir,
     });
-    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe('/fixture/repo/.cindy-worktrees/creator');
+    if (entry === 'send') expect(result.sendMessage.mock.calls[0][5]).toBe(executionDir);
     else expect(result.setGoal).toHaveBeenCalledOnce();
   });
 

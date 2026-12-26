@@ -35,6 +35,21 @@ beforeEach(async () => {
 });
 afterEach(async () => { if (repo) await fs.rm(repo, { recursive: true, force: true }); });
 
+it.each(['', 'group'])('restores nested placeholders after a conflict in %s and allows retry', async parent => {
+  meta.projectSubdir = 'group/app';
+  await reserveCheckout(meta, guard);
+  const extra = path.join(meta.path, parent, 'keep.txt');
+  await fs.writeFile(extra, 'keep');
+  await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+  await checkReservation(meta);
+  expect(await fs.readFile(extra, 'utf8')).toBe('keep');
+  expect(await fs.readdir(path.join(meta.path, 'group', 'app'))).toEqual([]);
+  await fs.unlink(extra);
+  await releaseCheckout(meta, guard);
+  expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  await forgetReservationRef(meta, guard);
+});
+
 it('retains the original commit through a history rewrite, pruning and interrupted checkout', async () => {
   await reserveCheckout(meta, guard);
   await checkReservation(meta);
