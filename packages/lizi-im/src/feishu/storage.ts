@@ -90,6 +90,7 @@ type TopicRoots = {
 };
 
 function clearCardBinding(): void {
+  getHost().managedCards?.clear(getScope().secretKeyPrefix);
   getHost().secrets.remove(K(KEY_CARD_BINDING));
 }
 
@@ -179,6 +180,7 @@ export function completeLegacyTopicLookup(lane: string, binding: string, replyTo
 }
 
 export function clearAll(): void {
+  getHost().managedCards?.clear(getScope().secretKeyPrefix);
   const secrets = getHost().secrets;
   clearCardBinding();
   secrets.remove(K(KEY_TOPIC_ROOTS));

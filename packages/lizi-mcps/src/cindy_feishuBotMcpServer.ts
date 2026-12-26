@@ -5,6 +5,7 @@ import { jsonObjectArg } from './json-object-arg.js';
 import { FeishuBotToolRegistry, type FeishuBotToolResult } from './cindy_feishuBotToolRegistry';
 import { registerFeishuCardTool, type FeishuCardToolInput } from './feishuCardTool.js';
 import { registerFeishuLaneTools } from './cindy_feishuBotLaneTools.js';
+import { registerManagedFeishuCardTools, type ManagedFeishuCardTools } from './cindy_feishuManagedCards.js';
 import type { FeishuBotLaneScope, FeishuBotMcpHostDeps, FeishuReplyFileScope } from './types.js';
 
 import descListTools from './prompts/cindy_feishu_bot/tools/list_tools.md?raw';
@@ -62,11 +63,18 @@ const FEISHU_MESSAGE_MAX_CHARS = 30_000;
 
 const RULES: Record<string, string> = {};
 
+/**
+ * MCP-server-side deps. The MCP layer never touches `getOwnerOpenId` directly
+ * — the provider closure (in providers.ts) already collapses "current session
+ * chatId or bot owner fallback" into a single `getChatId` result. So this
+ * interface omits the host-only accessor and adds the resolved closure.
+ */
 export type FeishuBotMcpDeps = Omit<FeishuBotMcpHostDeps,
   'getOwnerOpenId' | 'readLaneScope' | 'readReplyFileScope' | 'interactiveCard' | 'hasScheduledCardDelivery'
 > & {
   interactiveCard?: (input: FeishuCardToolInput) => Promise<unknown>;
   hasScheduledCardDelivery?: () => boolean;
+  managedCards?: ManagedFeishuCardTools;
   getLaneScope?: () => FeishuBotLaneScope | null;
   getReplyFileScope?: () => FeishuReplyFileScope | null;
   getChatId: () => string | null | undefined | Promise<string | null | undefined>;
@@ -313,6 +321,9 @@ export function createFeishuBotMcpServer(deps: FeishuBotMcpDeps): McpServer {
   const registry = new FeishuBotToolRegistry();
   registerSendFileToUser(registry, deps, d);
   registerSendMessageToUser(registry, deps, d);
+  if (deps.managedCards) registerManagedFeishuCardTools(
+    registry, deps.managedCards, d.send_message_to_user.slice(D.send_message_to_user.length),
+  );
 
   if (deps.interactiveCard) registerFeishuCardTool(server, deps.interactiveCard);
   registerListToolsEntry(server, registry, d);
