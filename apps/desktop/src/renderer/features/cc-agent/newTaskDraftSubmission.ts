@@ -3,6 +3,7 @@ import {
   flushDraft,
   getDraft,
   hasPendingDraftAttachments,
+  holdDraftInlineImages,
   subscribeDraftContent,
   tiptapDocHasContent,
   type ComposerDraft,
@@ -59,6 +60,7 @@ export function captureNewTaskDraftSubmission(
 ) {
   flushDraft(key);
   const draft = getDraft(key);
+  const releaseInlineImages = holdDraftInlineImages(key);
   let changed = false;
   const onSelectionEdit = (editedKey: string, target: DraftSelectionTarget) => {
     if (key === editedKey && selection?.generation === target.generation &&
@@ -76,6 +78,7 @@ export function captureNewTaskDraftSubmission(
     }
   });
   function dispose() {
+    releaseInlineImages();
     pendingDraftSelections.delete(onSelectionEdit);
     unsubscribe();
   }

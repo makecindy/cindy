@@ -551,6 +551,40 @@ it('opens an empty new task when its editor unmounted before the first send was 
   }
 });
 
+it('clears an inline image new-task draft even if its editor unmounts while submission is in flight', async () => {
+  const key = remoteNewMakerDraftKey('draft-inline-spill');
+  const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const payload = 'YWFh'.repeat(3 * 1024 * 1024);
+  const inlineImage = {
+    id: 'inline-shot',
+    name: 'shot.png',
+    ext: '.png',
+    path: 'clipboard://paste',
+    mimeType: 'image/png',
+    size: payload.length * 0.75,
+    category: 'image' as const,
+    base64: payload,
+  };
+  const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => (name === 'cacheImageFromBuffer' ? cacheImageFromBuffer : Reflect.get(target, name)),
+  });
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-inline-spill" onSend={vi.fn()} />;
+  const view = render(input);
+  saveComposerDraft(key, { text: plainTextToTiptapDoc('First message'), attachments: [inlineImage] });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    view.unmount();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    submission.clearIfUnchanged();
+    expect(getComposerDraft(key)).toBeUndefined();
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
+
 it('keeps the unconfirmed staging of the composing draft when its own input unmounts', async () => {
   const key = 'staging-ime-unmount-self';
   const owner = 'staging-ime-owner';

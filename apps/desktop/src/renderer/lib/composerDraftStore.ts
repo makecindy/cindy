@@ -247,7 +247,7 @@ function startImageGeneration(key: string, id: string, url?: string): DraftImage
 const imageBudget = createDraftImageBudget({
   sessionId: (key) => {
     const prefix = ownerPrefix();
-    if (!key.startsWith(prefix) || listeners.has(key) || draftFlushers.has(key)) return undefined;
+    if (!key.startsWith(prefix) || listeners.has(key) || draftFlushers.has(key) || inlineImageHolds.has(key)) return undefined;
     const sessionId = key.slice(prefix.length);
     return hasPendingDraftAttachments(sessionId) ? undefined : sessionId;
   },
@@ -301,6 +301,7 @@ function deleteStoredDraft(key: string): void {
 
 const draftDiscardGenerations = new Map<string, number>();
 const pendingDraftAttachments = new Set<{ sessionId: string }>();
+const inlineImageHolds = new Map<string, number>();
 const remoteOptimisticRecoveries = new Map<string, RemoteOptimisticRecoveryState>();
 const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
   object,
@@ -1175,6 +1176,22 @@ export function cancelPendingDraftAttachments(sessionId: string): void {
   if (released) imageBudget.request();
 }
 
+export function holdDraftInlineImages(sessionId: string): () => void {
+  const key = draftKey(sessionId);
+  inlineImageHolds.set(key, (inlineImageHolds.get(key) ?? 0) + 1);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    const remaining = (inlineImageHolds.get(key) ?? 1) - 1;
+    if (remaining > 0) inlineImageHolds.set(key, remaining);
+    else {
+      inlineImageHolds.delete(key);
+      imageBudget.request();
+    }
+  };
+}
+
 export function moveDraftToSession(
   fromSessionId: string,
   toSessionId: string,
@@ -1598,6 +1615,7 @@ export function resetComposerDraftSyncForTest(): void {
   persistTimers.clear();
   for (const key of drafts.keys()) deleteStoredDraft(key);
   pendingDraftAttachments.clear();
+  inlineImageHolds.clear();
   presenceCache.clear();
 }
 
