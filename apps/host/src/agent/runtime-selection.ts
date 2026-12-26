@@ -38,6 +38,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import {
   createHandleSetModel,
+  PiModelWindowConfirmationRequiredError,
   piModelSelectionUnderLockOptions,
   type InternalRuntimeSelectionOptions,
   type SessionRuntimeSelectionPorts,
@@ -1177,9 +1178,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         ...piModelSelectionUnderLockOptions(previousRoute, options),
         assertSelectionCurrent: options?.assertSelectionCurrent,
       });
-      if (result.superseded || result.contextWindowConfirmationRequired) {
-        throw new Error('Pi model selection needs confirmation or was superseded');
-      }
+      if (result.superseded) throw new Error('Pi model selection was superseded');
+      if (result.contextWindowConfirmationRequired) throw new PiModelWindowConfirmationRequiredError();
       return { status: result.deferred ? 'deferred' : 'applied', generation: result.generation,
         effectiveProviderId: result.effectiveProviderId, effectiveModelId: result.effectiveModelId };
     },

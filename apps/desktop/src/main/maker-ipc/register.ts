@@ -2028,6 +2028,7 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  PiModelWindowConfirmationRequiredError,
   piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
   type PiModelSelectionOptions,
@@ -29483,7 +29484,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
-      throw new Error('Pi model selection needs confirmation for its smaller context window');
+      throw new PiModelWindowConfirmationRequiredError();
     }
     return {
       status: result.deferred ? 'deferred' : 'applied',
