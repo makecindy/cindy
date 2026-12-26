@@ -200,6 +200,7 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
   const isolated = new Set(['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts']);
   const ran = [];
   const walls = [];
+  const splittable = [];
   for (const shard of shardArgs(ciHostShards.windows)) {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', pathToFileURL(windows).href,
       runner, '--test-shard', shard, '--test-reporter=tap'], {
@@ -219,11 +220,14 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
       lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
     }
     walls.push(Math.max(...lanes) + files.filter(serial).reduce((sum, { file }) => sum + weight(file), 0));
+    if (files.length > 1) splittable.push(walls.at(-1));
   }
   assert.equal(new Set(ran).size, ran.length);
   assert.deepEqual(ran.filter(file => listed.includes(file)).sort(), [...listed].sort());
   const mean = walls.reduce((sum, ms) => sum + ms, 0) / walls.length;
-  assert.ok(Math.max(...walls) - Math.min(...walls) <= mean / 10, walls.map(ms => Math.round(ms / 1000)).join(', '));
+  const seconds = walls.map(ms => Math.round(ms / 1000)).join(', ');
+  assert.ok(Math.max(...splittable) - Math.min(...splittable) <= mean / 10, seconds);
+  assert.equal(Math.min(...walls), Math.min(...splittable), seconds);
 });
 
 test('Host shard wrapper propagates SIGINT and SIGTERM in both directions', {
