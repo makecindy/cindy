@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
+import common from '@/i18n/locales/zh-CN/common.json';
+import type { Session } from '@/lib/ccAgent.types';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -13,7 +15,7 @@ import { toast } from '@/lib/toast';
 const state = vi.hoisted(() => ({ account: vi.fn(), host: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), invoke: vi.fn(), setSessions: vi.fn(), mergeSessions: vi.fn(), pin: vi.fn(), captureRead: vi.fn(), removeDevice: vi.fn(), getSessions: vi.fn(), rawSessions: vi.fn(), findById: vi.fn(), bind: vi.fn(), reset: vi.fn(), logToMain: vi.fn() }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: state.findById } }));
 vi.mock('@/lib/sessionService', () => ({ get: vi.fn() }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key + (args?.title ? ':' + args.title : '') }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, args?: { title?: string }) => key === 'sharedTask.inviteNotice' ? common.sharedTask.inviteNotice : key + (args?.title ? ':' + args.title : '') }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: 'guest', isAuthenticated: true, user: { name: 'Account Guest' } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../remoteProjectsStore', () => ({ remoteProjectsStore: { getDeviceName: () => undefined, setDeviceSessions: state.setSessions, mergeDeviceSessions: state.mergeSessions, pinSessionOrigin: state.pin, captureSessionRead: state.captureRead, removeDevice: state.removeDevice, getVisibleMergedRemoteSessions: state.getSessions, getDeviceSessions: state.rawSessions }, isRemoteDeviceMarkedDisconnected: () => false }));
@@ -707,4 +709,12 @@ it('explains local standby when joining instead of suggesting retry', async () =
   open(); fill();
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.devices.standbyHint'));
   expect(toast.error).not.toHaveBeenCalledWith('sharedTask.retry');
+});
+
+it('explains the Worker restriction on guest messages before sharing', async () => {
+  state.host.mockResolvedValue({ available: true, detail: null });
+  const session = { id: 'new-task', title: 'New task', source: 'desktop' } as Session;
+  render(<MemoryRouter><SharedTaskDialog open session={session} onOpenChange={vi.fn()} /></MemoryRouter>);
+  await screen.findByText('sharedTask.open');
+  expect(screen.getByText(/持有邀请链接/).textContent).toContain('访客的消息不能触发 Agent 向 Worker 派活');
 });
