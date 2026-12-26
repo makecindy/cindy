@@ -64,7 +64,16 @@ export async function probeRemoteGitDir(
   workdir: string,
   savedWorktrees: readonly string[] = [],
 ): Promise<GitHeadInfo | null> {
-  if (!workdir.trim() || host.getStatus() !== 'ready') return null;
+  return probeSessionGitHead(host, workdir, savedWorktrees).catch(() => null);
+}
+
+async function probeSessionGitHead(
+  host: RemoteGitHost,
+  workdir: string,
+  savedWorktrees: readonly string[] = [],
+): Promise<GitHeadInfo | null> {
+  if (!workdir.trim()) return null;
+  if (host.getStatus() !== 'ready') throw new Error('SSH_GIT_HOST_UNAVAILABLE');
 
   const expectedCommon = shellQuote(`${workdir.replace(/\/$/, '')}/.git`);
   const guard = savedWorktrees.length
@@ -97,7 +106,7 @@ export async function probeRemoteGitDir(
     }
     return null;
   } catch {
-    return null;
+    throw new Error('SSH_GIT_PROBE_FAILED');
   }
 }
 
@@ -155,7 +164,7 @@ export async function resolveRemoteSessionGitDir(input: {
   );
 
   for (const { workdir, source } of candidates) {
-    const head = await probeRemoteGitDir(input.host, workdir);
+    const head = await probeSessionGitHead(input.host, workdir);
     if (head) return { workdir, head, source };
   }
 

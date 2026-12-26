@@ -19,6 +19,7 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 import { useSessionGitContext } from '../useSessionGitContext';
+import { resolveRemoteSessionGitDir } from '../../../main/git-context/remoteSessionDirResolver';
 import { createHostGitWatchClient } from '../../../main/host-git-watch';
 import type { HostIpcProxy } from '../../../main/host-ipc-proxy';
 import { PrRefsProvider } from '@/contexts/PrRefsContext';
@@ -1127,6 +1128,37 @@ describe('useSessionGitContext remote polling gates, backoff, and recovery', () 
         unmount();
         setDocumentVisibility('visible');
         vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(['timeout', 'disconnected', 'empty'])(
+    'SSH focus refresh clears a previous branch only after a successful empty probe (%s)',
+    async (mode) => {
+      const session = { ...sessionBase, id: `ssh-probe-${mode}`, remoteHostId: 'ssh-1' };
+      const gitContext = makeGitContext();
+      let connected = true;
+      const exec = vi.fn().mockResolvedValueOnce({ stdout: 'branch:main\n' });
+      if (mode === 'timeout') exec.mockRejectedValueOnce(new Error('timeout'));
+      else exec.mockResolvedValueOnce({ stdout: '' });
+      const read = vi.fn(() => resolveRemoteSessionGitDir({
+        host: { getStatus: () => connected ? 'ready' : 'disconnected', exec },
+        fallbackWorkingDir: '/repo',
+        fallbackWorktreePath: null,
+      }));
+      gitContext.getForSession = read;
+      gitContext.listPrRefs.mockResolvedValue([]);
+      window.electronAPI = { gitContext } as never;
+      const { result, unmount } = renderHook(() => useSessionGitContext(session), { wrapper });
+      try {
+        await act(async () => {
+          connected = mode !== 'disconnected';
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(result.current.head?.branch).toBe(mode === 'empty' ? undefined : 'main');
+      } finally {
+        unmount();
       }
     },
   );
