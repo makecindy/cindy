@@ -2039,7 +2039,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
       if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) {
-        // Claude scans the last legacy ancestor here even though the container has no path alias.
         if (workspaceSegments !== LEGACY_WORKSPACE_SEGMENTS || kind !== 'claude-code' || file.name !== 'CLAUDE.md') continue;
       }
       if (!inside(dir, mirrorRoot)) continue;
