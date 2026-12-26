@@ -20,6 +20,7 @@ import { createHostToolService } from './agent/host-tools.ts';
 import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
 import { writeAgentResourceSetting } from '../../desktop/src/main/maker-host/agent-resource-settings-store.ts';
+import { beginChannelToolScope, resetChannelToolScopeForTests } from '../../desktop/src/main/im/shared/channelToolScope.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -1150,4 +1151,135 @@ test('Node Host host_devices enforces session isolation, restricted surface, and
     clearCurrentDbClient(database);
     sqlite.close();
   }
+});
+
+test('Node Host scheduler tools attach wechatDeliveryNotice for canonical wechat turns without vendorOptions', async (t) => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-wechat-schedule-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('canonical-bot', 'bot', 'codex', 'm', profile, now, now, 'active', 'bot', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'wechat-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'wechat-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const fakeScheduler = {
+    list: async () => [],
+    create: async input => ({ id: 'sch-created', ...input }),
+    updateFromCurrent: async (id, buildPatch) => ({ id, ...(await buildPatch({ id })) }),
+  };
+  const liveSession = { instanceId: 'inst-live' };
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'wechat-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    getGhost: () => null,
+    getSession: id => (id === 'canonical-bot' ? liveSession : undefined),
+    confirmations,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    scheduler: { getScheduler: () => fakeScheduler },
+    t: key => key,
+  });
+  const schedulerProvider = service.providers.find(p => p.name === 'cindy_scheduler');
+  const schedules = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+  });
+  const schedulesWithoutInstance = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+  });
+  const schedulesStaleInstance = schedulerProvider.toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-stale',
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  const baseCreateArgs = {
+    name: '提醒',
+    prompt: '喝水',
+    cronExpr: '*/10 * * * *',
+    timezone: 'Asia/Shanghai',
+    recurring: false,
+    agentKind: 'codex',
+    bindToCurrentSession: true,
+    notify: { desktop: false, feishu: false },
+  };
+  let release;
+  t.after(async () => {
+    release?.();
+    resetChannelToolScopeForTests();
+    await schedules.close();
+    await schedulesWithoutInstance.close();
+    await schedulesStaleInstance.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+
+  release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-user',
+      chatId: 'wx-user',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+
+  const created = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(created.ok, true, JSON.stringify(created));
+  assert.match(created.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+  assert.match(created.data.wechatDeliveryNotice ?? '', /执行成功不能证明微信送达/);
+
+  const updated = body(await schedules.call('schedule_update', { id: 'sch-created', bindToCurrentSession: true }));
+  assert.equal(updated.ok, true, JSON.stringify(updated));
+  assert.match(updated.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+
+  const fallbackInstanceCreated = body(await schedulesWithoutInstance.call('schedule_create', baseCreateArgs));
+  assert.equal(fallbackInstanceCreated.ok, true, JSON.stringify(fallbackInstanceCreated));
+  assert.match(fallbackInstanceCreated.data.wechatDeliveryNotice ?? '', /未配置自动回发微信/);
+
+  const staleCreated = body(await schedulesStaleInstance.call('schedule_create', baseCreateArgs));
+  assert.equal(staleCreated.ok, true, JSON.stringify(staleCreated));
+  assert.equal('wechatDeliveryNotice' in staleCreated.data, false);
+
+  release();
+  release = undefined;
+  const afterReleaseCreated = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(afterReleaseCreated.ok, true);
+  assert.equal('wechatDeliveryNotice' in afterReleaseCreated.data, false);
+
+  release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'discord',
+      botId: 'bot-1',
+      laneUserId: 'dc-user',
+      chatId: 'dc-chat',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  const discordCreated = body(await schedules.call('schedule_create', baseCreateArgs));
+  assert.equal(discordCreated.ok, true);
+  assert.equal('wechatDeliveryNotice' in discordCreated.data, false);
 });
