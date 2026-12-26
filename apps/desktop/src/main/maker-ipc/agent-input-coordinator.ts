@@ -8316,7 +8316,6 @@ export class AgentInputCoordinator {
         return;
       }
       const modelNotFound = result.kind === 'host-send' && result.startupAdmission === 'model-not-found';
-      // Wake must not replay the allocation. While asleep, independent fallback and network recovery still apply.
       const blockWakeReplay = active.skippedDeferredReport && result.kind === 'host-send' && result.startupReplayScope === 'none';
       const blockStartupRecovery = noAutomaticReplay
         || (modelNotFound && (!isAutomaticOriginItem(item) || (item.origin?.kind === 'scheduler'
