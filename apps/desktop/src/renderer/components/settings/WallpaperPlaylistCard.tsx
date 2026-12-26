@@ -20,7 +20,8 @@ export function WallpaperPlaylistCard() {
   const [state, setState] = useState<WallpaperPlaylist>();
   const [busy, setBusy] = useState(false);
   const [minutes, setMinutes] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
+  const [changeFailed, setChangeFailed] = useState(false);
   const revision = useRef(0);
   const bridge = window.electronAPI?.appearanceSettings;
   const label = (key: string) => t('settings.appearance.wallpaper.playlist.' + key);
@@ -32,8 +33,10 @@ export function WallpaperPlaylistCard() {
     const refresh = () => {
       const request = ++revision.current;
       void coalesce(() => bridge.wallpaperPlaylist({ type: 'get' })).then(value => {
-        if (request === revision.current) setState(value);
-      }).catch(() => { if (request === revision.current) setError(true); });
+        if (request !== revision.current) return;
+        setState(value);
+        setReadFailed(false);
+      }).catch(() => { if (request === revision.current) setReadFailed(true); });
     };
     const unsubscribe = bridge.onWallpaperPlaylistChanged(refresh);
     refresh();
@@ -42,16 +45,17 @@ export function WallpaperPlaylistCard() {
 
   const change = async (action: PlaylistAction) => {
     setBusy(true);
-    setError(false);
+    setChangeFailed(false);
     const request = revision.current;
     try {
       const value = await bridge.wallpaperPlaylist(action);
       if (request === revision.current) {
         revision.current++;
         setState(value);
+        setReadFailed(false);
       }
     } catch {
-      setError(true);
+      setChangeFailed(true);
     } finally {
       setBusy(false);
     }
@@ -96,6 +100,6 @@ export function WallpaperPlaylistCard() {
         </div>
       </>}
     </fieldset>
-    {error && <p role="alert">{label('error')}</p>}
+    {(readFailed || changeFailed) && <p role="alert">{label('error')}</p>}
   </SettingsBlock></SettingsCard>;
 }
