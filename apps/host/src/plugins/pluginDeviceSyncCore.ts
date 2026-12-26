@@ -56,13 +56,17 @@ export function createHostPluginDeviceSync(ports: HostPluginDeviceSyncPorts): Ho
   let access: PluginSyncAccess | null = null;
   const refresh = () => {
     const active = !!link && link.online() && ports.active();
-    if (!active) access?.reset();
+    if (!active) {
+      access?.reset();
+      keys.resetMemory();
+    }
     sync.setActive(active);
   };
   return {
     handle: (instance, payload) => sync.handle(instance, payload),
     connect(next) {
       link = next;
+      keys.resetMemory();
       const gate = new PluginSyncAccess({
         eligible: peer => next.eligible(peer),
         revokedByRemote: peer => next.revokedByRemote(peer),
@@ -86,6 +90,7 @@ export function createHostPluginDeviceSync(ports: HostPluginDeviceSyncPorts): Ho
       link = null;
       access?.reset();
       access = null;
+      keys.resetMemory();
       sync.reset();
     },
     receive(peer, payload) {
