@@ -18,6 +18,10 @@ export interface SessionActivityItem {
 export class SessionActivityPushStage {
   private readonly pending = new Map<string, SessionActivityItem>();
   private readonly visibilityRetries = new WeakMap<SessionActivityItem, number>();
+  // Updates keep a session's send position, so capacity eviction must go by
+  // last-update order instead of map order, or a fresh state could be dropped.
+  private readonly enqueuedAt = new WeakMap<SessionActivityItem, number>();
+  private enqueueSeq = 0;
   private readonly pacer: PushStagePacer;
 
   constructor(
@@ -42,10 +46,11 @@ export class SessionActivityPushStage {
   enqueue(key: string, item: SessionActivityItem): void {
     if (this.pacer.isDisposed) return;
     this.pending.set(key, item);
+    this.enqueuedAt.set(item, ++this.enqueueSeq);
     while (this.pending.size > this.maxKeys) {
-      const oldest = this.pending.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      this.pending.delete(oldest);
+      const stalest = this.stalestKey();
+      if (stalest === undefined) break;
+      this.pending.delete(stalest);
     }
     if (this.pacer.canDrainImmediately()) {
       const canWrite = this.writable();
@@ -88,6 +93,19 @@ export class SessionActivityPushStage {
   dispose(): void {
     this.pacer.dispose();
     this.pending.clear();
+  }
+
+  private stalestKey(): string | undefined {
+    let stalest: string | undefined;
+    let stalestSeq = Infinity;
+    for (const [key, item] of this.pending) {
+      const seq = this.enqueuedAt.get(item) ?? 0;
+      if (seq < stalestSeq) {
+        stalest = key;
+        stalestSeq = seq;
+      }
+    }
+    return stalest;
   }
 
   private moveToBack(key: string): void {
