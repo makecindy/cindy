@@ -634,6 +634,26 @@ describe('downloading update banner', () => {
     expect(getUpdateBannerDismissState().revealRequested).toBe(false);
   });
 
+  it('pins the new download on a second manual check before idle or error cleanup', async () => {
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    for (const version of ['1.2.4', '1.2.5']) {
+      updateStatus.current = {
+        status: 'downloading',
+        version,
+        downloadingVersion: version,
+        download: download(),
+        errorCode: null,
+      };
+      await act(async () => {
+        await checkForUpdateWithToast((key) => key);
+        rerender(<UpdateBanner isCollapsed={false} />);
+      });
+      expect(getUpdateBannerDismissState()).toMatchObject({ pinnedByUser: true, decidedVersion: version });
+      expect(screen.getByRole('progressbar')).toBeTruthy();
+    }
+  });
+
   it('does not carry a manual reveal to a different downloading version', async () => {
     anyActivityBlockingRelaunch.mockResolvedValue(true);
     updateStatus.current = {

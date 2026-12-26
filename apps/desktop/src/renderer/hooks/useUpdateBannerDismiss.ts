@@ -173,7 +173,7 @@ export function restoreUpdateBanner(opts?: { pin?: boolean }) {
 }
 
 export function requestUpdateBannerReveal() {
-  state = { ...state, revealRequested: true, revealSeq: state.revealSeq + 1 };
+  state = { ...state, revealRequested: true, revealSeq: state.revealSeq + 1, revealBoundKey: null };
   emit();
 }
 
