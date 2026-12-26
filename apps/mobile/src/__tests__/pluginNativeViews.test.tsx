@@ -831,6 +831,54 @@ it("keeps the avatar's measured native root when its remote image arrives", () =
   expect(measuredRoot()).toBe(originalRoot);
 });
 
+it("only rerenders tool chips crossing the second row when the Android detail pane narrows", () => {
+  bridge.width = 840;
+  const plugin = { ...row, item: { ...row.item, links: [] } };
+  const tools = Array.from({ length: 24 }, (_, i) => ({ name: "calendar_" + i, description: "" }));
+  const props = () => ({ row: plugin, online: true, enabled: true, busy: false, settingsOpen: false,
+    model: { ...pluginDetailModel(plugin, undefined, true, false, false), tools: tools.map(tool => ({ ...tool })) } });
+  const { rerender } = mount(AndroidDetailView, props());
+  const chip = (i: number) => bridge.props.get("plugins.toolChip." + i);
+  const layout = (width: number, columns: number) => act(() => {
+    bridge.props.get("plugins.toolChipsFlow").onLayout({ nativeEvent: { layout: { width, height: tools.length / columns * 36 - 8 } } });
+    tools.forEach((_, i) => chip(i).onLayout({ nativeEvent: { layout: { y: Math.floor(i / columns) * 36, height: 28 } } }));
+  });
+  layout(800, 6);
+  const before = tools.map((_, i) => chip(i));
+  bridge.width = 360;
+  rerender(props());
+  layout(320, 2);
+  expect(tools.filter((_, i) => chip(i) !== before[i])).toEqual(tools.slice(4, 12));
+  expect(chip(3).importantForAccessibility).toBe("auto");
+  expect(chip(4).importantForAccessibility).toBe("no-hide-descendants");
+  act(() => bridge.props.get("plugins.toolsDisclosure").onPress());
+  expect(chip(23).accessibilityElementsHidden).toBe(false);
+  bridge.width = 840;
+  rerender(props());
+  layout(800, 6);
+  act(() => bridge.props.get("plugins.toolsDisclosure").onPress());
+  expect(chip(11).accessibilityElementsHidden).toBe(false);
+  expect(chip(12).accessibilityElementsHidden).toBe(true);
+  bridge.fontScale = 1.5;
+  bridge.mode = "dark";
+  rerender(props());
+  expect(chip(0).style).toContainEqual({ height: 32, backgroundColor: palettes.dark.surfaceChip });
+});
+
+it("ignores a late layout from a replaced market tool at the same position", () => {
+  const item = { pluginId: "market/demo", ghostId: "demo", name: "Demo", publisherKind: "official", scope: "public", sourceType: "server" };
+  const first = ["events", "rooms", "inbox", "contacts"].map(name => ({ name }));
+  const props = (name: string) => ({ market: marketModel(), detail: { item, target: row.host, detail: { manifest: { tools: [...first, { name }] } } } });
+  const { container, rerender } = mount(AndroidMarketDetailView, props("old_tool"));
+  const chip = () => bridge.props.get("plugins.toolChip.4");
+  const stale = chip().onLayout;
+  rerender(props("new_tool"));
+  act(() => chip().onLayout({ nativeEvent: { layout: { y: 36, height: 28 } } }));
+  act(() => stale({ nativeEvent: { layout: { y: 72, height: 28 } } }));
+  expect(container.textContent).toContain("new_tool");
+  expect(chip().importantForAccessibility).toBe("auto");
+});
+
 it("renders real Host facts and hides unavailable information", () => {
   const p = {
     row,
