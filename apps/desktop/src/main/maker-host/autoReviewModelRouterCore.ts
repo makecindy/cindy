@@ -263,7 +263,9 @@ export function createAutoReviewModelRouter(
       }
 
       if (auxiliaryFallback && !controller.signal.aborted) {
-        const timeoutMs = Math.min(AUTO_REVIEW_AUXILIARY_TIMEOUT_MS, totalDeadlineAt - now());
+        const auxiliaryStartedAt = now();
+        const auxiliaryDeadlineAt = Math.min(auxiliaryStartedAt + AUTO_REVIEW_AUXILIARY_TIMEOUT_MS, totalDeadlineAt);
+        const timeoutMs = auxiliaryDeadlineAt - auxiliaryStartedAt;
         if (timeoutMs > 0) {
           try {
             const result = await requestUtilityTextWithinTimeout(
@@ -272,6 +274,17 @@ export function createAutoReviewModelRouter(
                 signal,
                 sessionId,
                 validateResponse: (text) => parseDecision(text) !== null,
+                retry: {
+                  shouldRetry: (result, attempt) => attempt < AUTO_REVIEW_TRANSIENT_RETRY_ATTEMPTS
+                    && !result.attempts.some(item => item.quotaExhausted)
+                    && transientCandidateFailure(result),
+                  beforeRetry: async () => {
+                    if (signal.aborted || auxiliaryDeadlineAt - now() <
+                      AUTO_REVIEW_CANDIDATE_TIMEOUT_MS + AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS) return false;
+                    await sleep(AUTO_REVIEW_TRANSIENT_RETRY_BACKOFF_MS, signal);
+                    return !signal.aborted && auxiliaryDeadlineAt - now() >= AUTO_REVIEW_CANDIDATE_TIMEOUT_MS;
+                  },
+                },
               }),
               timeoutMs,
               controller.signal,

@@ -156,6 +156,7 @@ import { readCustomProviderKey } from '../../secrets/providerSecretStore.js';
 import { reportCindyGatewayKeyRejected } from '../../model-access/gatewayKeyRejection.js';
 import { getUtilityModelChainProfiles } from '../UtilityModelSelection.js';
 import { parseAutoPermissionReviewDecision } from '../../maker-host/auto-permission-reviewer.js';
+import { createAutoReviewModelRouter } from '../../maker-host/autoReviewModelRouterCore.js';
 import { decodeCatalogPin } from '../textOneshotPinOptions.js';
 import {
   DEDICATED_AUTO_REVIEW_CANDIDATES,
@@ -1317,6 +1318,90 @@ describe('utility one-shot candidates', () => {
       expect(result.ok).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(readCustomKey).not.toHaveBeenCalled();
+    });
+
+    describe('budgeted auxiliary retries', () => {
+      const review = (signal?: AbortSignal, now = Date.now) => createAutoReviewModelRouter({
+        candidates: [],
+        logger: { debug: vi.fn(), warn: vi.fn() },
+        requestCandidate: vi.fn(),
+        createAuxiliaryFallback: createCustomAutoReviewFallback,
+        now,
+      })(prompt, signal);
+
+      beforeEach(() => {
+        chainState.refs = chainState.refs.slice(0, 1);
+      });
+
+      it('retries a timed out request after backoff', async () => {
+        vi.useFakeTimers();
+        const parent = new AbortController();
+        fetchMock.mockImplementationOnce((_url, init) => new Promise<never>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+        })).mockResolvedValueOnce(response('{"verdict":"block"}'));
+        const pending = review(parent.signal);
+        try {
+          await vi.advanceTimersByTimeAsync(12_099);
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(1);
+          await expect(pending).resolves.toBe('{"verdict":"block"}');
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+        } finally {
+          parent.abort();
+          await pending;
+          vi.useRealTimers();
+        }
+      });
+
+      it.each([408, 429, 503])('retries HTTP %i only once', async status => {
+        fetchMock.mockImplementation(async () => new Response('busy', { status }) as never);
+        await expect(review()).resolves.toMatchObject({ failure: 'http_error' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('tries the backup before retrying only the rejected output', async () => {
+        chainState.refs.push('cat:review-b:codex:small');
+        fetchMock.mockResolvedValueOnce(response('not JSON'))
+          .mockResolvedValueOnce(new Response('Forbidden', { status: 403 }) as never)
+          .mockResolvedValueOnce(response('{"verdict":"ask"}'));
+        await expect(review()).resolves.toBe('{"verdict":"ask"}');
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname))
+          .toEqual(['review-a.example', 'review-b.example', 'review-a.example']);
+      });
+
+      it.each([401, 403, 429])('does not retry authentication or exhausted quota (%i)', async status => {
+        fetchMock.mockResolvedValueOnce(new Response('{"error":{"code":"insufficient_quota"}}', { status }) as never);
+        await expect(review()).resolves.toMatchObject({ failure: status === 429 ? 'quota_exhausted' : 'http_error' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('requires a full timeout plus backoff in the auxiliary budget', async () => {
+        let elapsed = 0;
+        fetchMock.mockImplementationOnce(async () => {
+          elapsed = 27_901;
+          return response('not JSON');
+        });
+        await expect(review(undefined, () => elapsed)).resolves.toMatchObject({ failure: 'request_failed' });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('stops during backoff when the caller cancels', async () => {
+        vi.useFakeTimers();
+        const parent = new AbortController();
+        fetchMock.mockResolvedValueOnce(response('not JSON'));
+        const pending = review(parent.signal);
+        try {
+          await vi.advanceTimersByTimeAsync(50);
+          parent.abort();
+          await expect(pending).resolves.toBeNull();
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          parent.abort();
+          await pending;
+          vi.useRealTimers();
+        }
+      });
     });
 
     it('validates each response and preserves exact route credentials and native system separation', async () => {
