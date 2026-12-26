@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { _resetStore, getBucket } from '@/features/right-sidebar/store';
+import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
+import { AttachmentCollectionContext } from '../AttachmentCollectionContext';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { TextLightbox } from '../TextLightbox';
 import {
@@ -34,7 +36,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('opens a .mmd file as a rendered Mermaid preview in the sidebar when sidebar preview is the default', async () => {
+it.each([
+  { name: 'flow.mmd', multiple: false },
+  { name: 'flow.mermaid', multiple: true },
+])('opens $name as a rendered sidebar image (multiple attachments: $multiple)', async ({ name, multiple }) => {
+  const source = `/work/${name}`;
+  const items = multiple ? [
+    { id: 'diagram', name, source, kind: attachmentPreviewKind(name) },
+    { id: 'notes', name: 'notes.txt', source: '/work/notes.txt', kind: attachmentPreviewKind('notes.txt') },
+  ] : null;
   localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
   _resetMediaPreviewOpenPreferenceForTests();
   const cacheMediaForSession = vi.fn(async () => ({
@@ -55,7 +65,9 @@ it('opens a .mmd file as a rendered Mermaid preview in the sidebar when sidebar 
   const close = vi.fn();
   render(
     <ChatSessionFileProvider value={{ sessionId: 's', workingDir: '/work', origin: { kind: 'local' }, localConfirmed: true }}>
-      <TextLightbox filePath="/work/flow.mmd" fileName="flow.mmd" onClose={close} />
+      <AttachmentCollectionContext.Provider value={items}>
+        <TextLightbox filePath={source} fileName={name} onClose={close} />
+      </AttachmentCollectionContext.Provider>
     </ChatSessionFileProvider>,
     { wrapper: Tooltip.Provider },
   );

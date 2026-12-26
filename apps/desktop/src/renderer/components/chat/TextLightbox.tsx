@@ -135,7 +135,8 @@ export function TextLightbox(props: TextLightboxProps) {
     !collection &&
     !hasInitialLineTarget(props.initialLine) &&
     getMediaPreviewOpenPreference() === 'sidebar';
-  const directTarget = !isMermaidDocumentPath(props.filePath) && isDirectSidebarFileCandidate(props.filePath)
+  const isMermaid = isMermaidDocumentPath(props.filePath);
+  const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
     ? resolveSidebarFileTarget({
         target,
         ctx,
@@ -150,7 +151,8 @@ export function TextLightbox(props: TextLightboxProps) {
     onOpened: props.onClose,
     errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
   });
-  const items = useOpeningCollection(props.filePath);
+  const openingItems = useOpeningCollection(props.filePath);
+  const items = wantSidebar && target && isMermaid ? null : openingItems;
   const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
   useLightboxLayerPresence(!suppressModal && !directMediaRedirect && !items && props.trackPresence !== false);
   if (suppressModal) return null;
@@ -173,7 +175,7 @@ export function TextLightbox(props: TextLightboxProps) {
   return kind === 'text' ||
     kind === 'markdown' ||
     kind === 'html' ||
-    isMermaidDocumentPath(props.filePath) ? (
+    isMermaid ? (
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
