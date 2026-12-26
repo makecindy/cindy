@@ -12131,7 +12131,6 @@ export function createCindyAvatarHub(options = {}) {
 
   function hasActiveNonIdleSlot() {
     for (const [pid, slots] of mounted) {
-      // Paint idle once to clear the previous state's effects before pausing on blur.
       if (slots.live.length && (slots.renderedActive || states[pid] !== 'idle' || pokes[pid] > 0)) return true;
     }
     return false;
