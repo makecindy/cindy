@@ -13,8 +13,6 @@ export function desktopMain(resources: string, extract: typeof import('@electron
   const { main } = JSON.parse(extract(archive, 'package.json').toString('utf8'));
   requirePin(main === '.vite/build/index.js');
   const entry = extract(archive, path.join('.vite', 'build', 'index.js'));
-  // Vite can emit a facade containing only side-effect imports. Follow its
-  // unique main chunk, never a matching filename found by scanning the ASAR.
   const code = entry.toString('utf8').trim();
   if (!/^(?:"use strict";|'use strict';)?\s*(?:require\((["'])[\w./:@-]+\1\);\s*)+$/.test(code)) return entry;
   const chunks = [...code.matchAll(/require\(["']\.\/(index-[\w-]+\.js)["']\)/g)];
