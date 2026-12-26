@@ -269,6 +269,45 @@ it.each(['completed', 'error'] as const)('publishes the %s state before locking 
   expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state).toMatchObject({ status: phase, runningCount: 0 });
 });
 
+it.each(['completed', 'error'] as const)('publishes the %s result of another running task before locking during the local throttle window', async phase => {
+  const row = (id: string, title: string): RemoteSession => ({
+    id, userId: '', title, workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  });
+  const running = row('running-task', 'Running task');
+  const finishing = row('finishing-task', 'Finishing task');
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'desktop', name: 'Mac' } }, 'tasks');
+  remoteSessionStore.setDeviceSessions('desktop', 'Mac', [running, finishing]);
+  remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: running.id, phase: 'running', attention: false,
+  });
+  await act(async () => { root.render(createElement(AgentActivityBridge)); });
+  await act(() => {
+    remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: finishing.id, phase: 'running', attention: false,
+    });
+    vi.advanceTimersByTime(1_000);
+  });
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state).toMatchObject({
+    status: 'running', title: 'Running task', count: 2,
+  });
+  mock.native.setState.mockClear();
+  await act(() => {
+    remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: finishing.id, phase, attention: true,
+    });
+    mock.appState.currentState = 'background';
+    for (const listener of mock.appStateListeners) listener('background');
+    vi.advanceTimersByTime(1_000);
+  });
+  expect(mock.native.setState).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state).toMatchObject({
+    status: phase, title: 'Finishing task', runningCount: 1, count: 2,
+  });
+});
+
 it('retains the last confirmed activity through background disconnects and verifies it on resume', async () => {
   const row: RemoteSession = {
     id: 'background-task', userId: '', title: 'Long task', workingDir: '/example', workspaceKind: 'project',

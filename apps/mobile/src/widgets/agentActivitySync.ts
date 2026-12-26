@@ -106,8 +106,9 @@ export function createAgentActivitySync(
     const samePresentation = !!next && !!last && next.json === last.json && sameSelection(next.identity, last.identity);
     if (samePresentation) last = next;
     if (!force && !stale && (next === null ? last === null : samePresentation && elapsed < 60_000)) return;
-    const finished = last?.status === "running" && (next?.status === "completed" || next?.status === "error") &&
-      sameSelection(last.identity, next.identity);
+    const finished = (next?.status === "completed" || next?.status === "error") &&
+      (last?.status === "running" || last?.status === "attention" ||
+        (last?.status === "completed" && next.status === "error"));
     if (!force && !finished && (next !== null || last === null) && elapsed < 1_000) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsed);
       return;

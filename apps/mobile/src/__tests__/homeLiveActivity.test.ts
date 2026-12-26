@@ -97,7 +97,6 @@ describe('mobile Home live activity', () => {
       controller.sync();
       value = 'completed';
       controller.sync();
-      vi.advanceTimersByTime(1_000);
       expect(visible).toEqual(['running', 'completed']);
       value = 'another account';
       controller.sync();
@@ -105,6 +104,104 @@ describe('mobile Home live activity', () => {
       vi.advanceTimersByTime(1_000);
       expect(visible).toEqual(['running', 'completed']);
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['completed', 'error'] as const)('throttles repeated count updates while an unread %s activity stays selected', (status) => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    let count = 1;
+    let runningCount = 0;
+    const controller = createAgentActivitySync(
+      () => ({
+        json: JSON.stringify({ status, count, runningCount }),
+        status,
+        identity: { scopeKey: 'scope', row: { id: 'done-1', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      }),
+      { setState, markStale: vi.fn() },
+    );
+    try {
+      controller.sync();
+      expect(setState).toHaveBeenCalledTimes(1);
+      for (let i = 1; i <= 5; i++) {
+        vi.advanceTimersByTime(50);
+        count = 1 + i;
+        runningCount = i;
+        controller.sync();
+      }
+      expect(setState).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(750);
+      expect(setState).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(setState.mock.calls[1]![0])).toEqual({ status, count: 6, runningCount: 5 });
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['completed', 'error'] as const)('throttles disconnect and reconnect flicker for an unread %s activity', (status) => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    const markStale = vi.fn();
+    const snapshot = {
+      json: JSON.stringify({ status, count: 1 }),
+      status,
+      identity: { scopeKey: 'scope', row: { id: 'done-1', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+    };
+    let current: typeof snapshot | undefined = snapshot;
+    const controller = createAgentActivitySync(() => current, { setState, markStale });
+    try {
+      controller.sync();
+      expect(setState).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 6; i++) {
+        vi.advanceTimersByTime(50);
+        current = i % 2 === 0 ? undefined : snapshot;
+        controller.sync();
+      }
+      expect(setState).toHaveBeenCalledTimes(1);
+      expect(markStale).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1_000);
+      expect(setState).toHaveBeenCalledTimes(2);
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it('publishes completed-to-error escalation immediately but throttles error-to-completed and cross-task completed flicker', () => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    let current = {
+      json: 'done-a',
+      status: 'completed' as 'attention' | 'running' | 'completed' | 'error',
+      identity: { scopeKey: 'scope', row: { id: 'a', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+    };
+    const controller = createAgentActivitySync(() => current, { setState, markStale: vi.fn() });
+    try {
+      controller.sync();
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'done-b',
+        status: 'completed',
+        identity: { scopeKey: 'scope', row: { id: 'b', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a']]);
+
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'err-c',
+        status: 'error',
+        identity: { scopeKey: 'scope', row: { id: 'c', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c']]);
+
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'done-a',
+        status: 'completed',
+        identity: { scopeKey: 'scope', row: { id: 'a', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c']]);
+
+      vi.advanceTimersByTime(1_000);
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c'], ['done-a']]);
+    } finally { controller.dispose(); vi.useRealTimers(); }
   });
 
   it('refreshes same-row evidence without sending it or adopting another row with the same payload', () => {
