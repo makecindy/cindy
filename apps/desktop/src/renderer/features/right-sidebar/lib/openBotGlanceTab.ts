@@ -152,7 +152,6 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
       setTabGroup(tabId, DEFAULT_TAB_GROUP);
     }
     setGroupActiveTabId(DEFAULT_TAB_GROUP, sessionId, tabId);
-    await patchTabState(sessionId, tabId, nextState);
     await setActiveTab(sessionId, tabId);
   }
   return tabId;
