@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Slider } from '@/components/ui/slider';
 import { Tip } from '@/components/ui/tooltip';
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { cn } from '@/lib/utils';
 import { sourceCreditsAmountText } from '@/features/model-groups/creditsBackup';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
@@ -53,7 +54,7 @@ export function SourceQuotaBalance({ left, credits, usingCredits, creditsDisable
   const { t, i18n } = useTranslation();
   return (
     <span data-source-quota-balance className={cn('tabular-nums', className)}>
-      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{left}%</span>}
+      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{remainingPercentLabel(left)}%</span>}
       {credits && <>
         {left !== null && ' · '}
         <span data-source-credits-balance className={usingCredits ? QUOTA_TEXT_COLOR_CLASSES.warn : 'text-[var(--text-secondary)]'}>

@@ -953,7 +953,7 @@ export function findCoreHeading(body: string): { start: number; end: number; ind
       fence = marker[1];
       continue;
     }
-    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const heading = /^( {0,3})#[ \t](.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
       const start = match.index ?? 0;
