@@ -2,11 +2,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DeviceView } from '@cindy/device-link';
 import { projectDiagnostic } from '@/debug/diagnosticEvents';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import * as foreground from '@/widgets/foregroundTaskActivity';
 import {
   receiveHostTaskActivity,
   startForegroundTaskActivity,
   type ForegroundActivitySource,
 } from '@/widgets/foregroundTaskActivity';
+
+const forgetForegroundTaskActivity = () =>
+  (foreground as { forgetForegroundTaskActivity?: () => void }).forgetForegroundTaskActivity?.();
 import type { AgentActivityState } from '@/widgets/agentActivity';
 
 type Counts = { waiting?: number; unread?: number; running?: number };
@@ -23,7 +27,7 @@ const device = (deviceId: string, patch: Partial<DeviceView> = {}): DeviceView =
   online: true, busy: false, remoteControlEnabled: true, isSelf: false, ...patch,
 });
 
-function harness(devices: DeviceView[], options: { ongoingOnly?: boolean } = {}) {
+function harness(devices: DeviceView[], options: { ongoingOnly?: boolean; memoryKey?: string } = {}) {
   const identity = new Map<string, number>();
   const presence = new Map<string, boolean>();
   const reads = new Map<string, () => Promise<unknown>>();
@@ -44,6 +48,7 @@ function harness(devices: DeviceView[], options: { ongoingOnly?: boolean } = {})
     staleDetail: 'Outdated',
     url: (id, session) => `cindy://${id}/${session}`,
     ongoingOnly: options.ongoingOnly,
+    memoryKey: options.memoryKey,
     write: (state, observedAt) => writes.push({ state, observedAt }),
   });
   const last = () => writes.at(-1)?.state ?? null;
@@ -64,6 +69,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(Date.parse('2026-12-26T10:00:00.000Z'));
   diagnostics.length = 0;
+  forgetForegroundTaskActivity();
   setMobileDebugSink((_level, scope, args) => { if (scope === 'device-link') diagnostics.push(args); });
 });
 
@@ -72,7 +78,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function twoHealthy(options: { ongoingOnly?: boolean } = {}, a: Counts = { waiting: 1 }, b: Counts = { running: 1 }) {
+async function twoHealthy(options: { ongoingOnly?: boolean; memoryKey?: string } = {}, a: Counts = { waiting: 1 }, b: Counts = { running: 1 }) {
   const h = harness([device('a'), device('b')], options);
   h.answer('a', report('a', 1, a));
   h.answer('b', report('b', 1, b));
@@ -110,18 +116,20 @@ it('stops reusing the old number of a slow computer after 150 seconds and holds 
   const h = await twoHealthy();
   h.identity.set('b', 2);
   h.hang('b');
-  await settle(149_000);
   receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 1 }));
   expect(h.last()).toMatchObject({ runningCount: 2 });
+  await settle(149_000);
+  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 2 }));
+  expect(h.last()).toMatchObject({ runningCount: 3 });
   await settle(2_000);
   const before = h.writes.length;
-  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 4 }));
+  receiveHostTaskActivity('a', report('a', 4, { waiting: 1, running: 4 }));
   expect(h.writes).toHaveLength(before);
   expect(diagnostics).toContainEqual(['foreground activity held', { reason: 'unverified', count: 1 }]);
   h.session.dispose();
 });
 
-it('never counts a computer that has not answered yet as zero, and retries it with a cap only in the foreground', async () => {
+it('never counts a computer that has not answered yet as zero, and retries it quickly only in the foreground', async () => {
   const h = harness([device('a'), device('b')]);
   h.answer('a', report('a', 1, { running: 1 }));
   h.fail('b');
@@ -134,11 +142,7 @@ it('never counts a computer that has not answered yet as zero, and retries it wi
   expect(h.readsOf('b')).toBe(3);
   await settle(15_000);
   expect(h.readsOf('b')).toBe(4);
-  await settle(60_000);
-  expect(h.readsOf('b')).toBe(4);
   expect(h.writes).toEqual([]);
-  h.identity.set('b', 2);
-  receiveHostTaskActivity('a', report('a', 2, { running: 2 }));
   h.background();
   await settle(60_000);
   expect(h.readsOf('b')).toBe(4);
@@ -192,22 +196,101 @@ it('drops the number of a computer as soon as it goes offline, and starts each f
   next.session.dispose();
 });
 
-it('does not clear a blue dot while another computer only has an old number', async () => {
+it('clears the blue dot as soon as the answering computer reports, without covering a newer question from a slow one', async () => {
   const h = await twoHealthy({}, { waiting: 1 }, { waiting: 1 });
+  const bObservedAt = Date.now();
   expect(h.last()).toMatchObject({ attentionCount: 2 });
-  const firstObservedAt = h.writes[0].observedAt;
+  vi.setSystemTime(Date.now() + 5_000);
   h.identity.set('b', 2);
   h.hang('b');
-  vi.setSystemTime(Date.now() + 10_000);
+  const bNewQuestionAt = Date.now() + 5_000;
+  vi.setSystemTime(Date.now() + 15_000);
   receiveHostTaskActivity('a', report('a', 2, { waiting: 0, running: 1 }));
-  expect(h.writes).toHaveLength(1);
-  expect(diagnostics).toContainEqual(['foreground activity held', { reason: 'attention', count: 1 }]);
-  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 1 }));
-  expect(h.writes.at(-1)).toEqual({
-    state: expect.objectContaining({ attentionCount: 2, runningCount: 1 }),
-    observedAt: firstObservedAt,
-  });
+  const written = h.writes.at(-1)!;
+  expect(written.state).toMatchObject({ attentionCount: 1, runningCount: 1 });
+  expect(written.observedAt).toBe(bObservedAt);
+  expect(written.observedAt).toBeLessThan(bNewQuestionAt);
   h.session.dispose();
+});
+
+it('measures the 150 seconds from the moment a computer stops being confirmed, not from the last update', async () => {
+  const h = await twoHealthy();
+  await settle(200_000);
+  h.identity.set('b', 2);
+  h.hang('b');
+  receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 2 }));
+  expect(h.last()).toMatchObject({ count: 4, runningCount: 3 });
+  h.session.dispose();
+});
+
+it('starts the 150 seconds when a conflict recheck marks the computers unconfirmed', async () => {
+  const h = await twoHealthy();
+  await settle(200_000);
+  h.hang('b');
+  h.answer('a', report('a', 2, { waiting: 1, running: 2 }));
+  void h.session.recheck();
+  await settle();
+  expect(h.last()).toMatchObject({ count: 4, runningCount: 3 });
+  await settle(151_000);
+  const before = h.writes.length;
+  receiveHostTaskActivity('a', report('a', 3, { waiting: 1, running: 5 }));
+  expect(h.writes).toHaveLength(before);
+  h.session.dispose();
+});
+
+it('keeps retrying every minute in the foreground after the quick retries', async () => {
+  const h = harness([device('a'), device('b')]);
+  h.answer('a', report('a', 1, { running: 1 }));
+  h.fail('b');
+  await settle(22_000);
+  expect(h.readsOf('b')).toBe(4);
+  await settle(60_000);
+  expect(h.readsOf('b')).toBe(5);
+  await settle(60_000);
+  expect(h.readsOf('b')).toBe(6);
+  h.background();
+  await settle(180_000);
+  expect(h.readsOf('b')).toBe(6);
+  h.session.dispose();
+});
+
+it('keeps confirmed numbers across a rebuild in the same foreground and account only', async () => {
+  const first = await twoHealthy({ memoryKey: 'account-a' }, { waiting: 1 }, { running: 2 });
+  const observedAt = first.writes.at(-1)!.observedAt;
+  await settle(30_000);
+  first.session.dispose();
+
+  const rebuilt = harness([device('a'), device('b')], { memoryKey: 'account-a' });
+  rebuilt.answer('a', report('a', 2, { running: 1 }));
+  rebuilt.hang('b');
+  await settle();
+  expect(rebuilt.writes.at(-1)).toEqual({ state: expect.objectContaining({ count: 3, runningCount: 3 }), observedAt });
+  await settle(151_000);
+  receiveHostTaskActivity('a', report('a', 3, { running: 4 }));
+  expect(rebuilt.writes).toHaveLength(1);
+  rebuilt.session.dispose();
+
+  for (const next of [
+    () => { forgetForegroundTaskActivity(); return harness([device('a'), device('b')], { memoryKey: 'account-a' }); },
+    () => harness([device('a'), device('b')], { memoryKey: 'account-b' }),
+  ]) {
+    const seeded = await twoHealthy({ memoryKey: 'account-a' });
+    seeded.session.dispose();
+    const h = next();
+    h.answer('a', report('a', 2, { running: 1 }));
+    h.hang('b');
+    await settle();
+    expect(h.writes).toEqual([]);
+    h.session.dispose();
+  }
+
+  const seeded = await twoHealthy({ memoryKey: 'account-a' });
+  seeded.session.dispose();
+  const withoutB = harness([device('a'), device('b', { online: false })], { memoryKey: 'account-a' });
+  withoutB.answer('a', report('a', 2, { running: 1 }));
+  await settle();
+  expect(withoutB.last()).toMatchObject({ count: 1 });
+  withoutB.session.dispose();
 });
 
 it('keeps the same rules for the ongoing-only island on Android', async () => {
@@ -218,13 +301,15 @@ it('keeps the same rules for the ongoing-only island on Android', async () => {
   receiveHostTaskActivity('a', report('a', 2, { waiting: 1, running: 1 }));
   expect(h.last()).toMatchObject({ count: 3, runningCount: 2 });
   receiveHostTaskActivity('a', report('a', 3, { running: 1 }));
-  expect(h.last()).toMatchObject({ attentionCount: 1 });
+  expect(h.last()).toMatchObject({ status: 'running', count: 2, attentionCount: 0, runningCount: 2 });
   h.session.dispose();
 });
 
 it('records foreground diagnostics with controlled reasons and counts only', () => {
-  expect(projectDiagnostic(['foreground activity held', { reason: 'attention', count: 2, title: 'private' }], 1))
-    .toEqual({ at: 1, event: 'foreground activity held', fields: { reason: 'attention', count: 2 } });
+  expect(projectDiagnostic(['foreground activity held', { reason: 'unverified', count: 2, title: 'private' }], 1))
+    .toEqual({ at: 1, event: 'foreground activity held', fields: { reason: 'unverified', count: 2 } });
+  expect(projectDiagnostic(['foreground activity held', { reason: 'attention', count: 2 }], 1))
+    .toEqual({ at: 1, event: 'foreground activity held', fields: { count: 2 } });
   expect(projectDiagnostic(['foreground activity read failed', { reason: 'my laptop', count: 1 }], 1))
     .toEqual({ at: 1, event: 'foreground activity read failed', fields: { count: 1 } });
 });

@@ -75,7 +75,16 @@ let nextOwner = 0;
 export const FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS = 2_500;
 export const FOREGROUND_ACTIVITY_REUSE_MS = 150_000;
 export const FOREGROUND_ACTIVITY_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+export const FOREGROUND_ACTIVITY_SLOW_RETRY_MS = 60_000;
 const DIAGNOSTIC_INTERVAL_MS = 60_000;
+type RetainedPeer = { report: ForegroundHostTaskActivity; observedAt: number; staleSince: number };
+const retained = { key: undefined as string | undefined, peers: new Map<string, RetainedPeer>(), writtenObservedAt: 0 };
+
+export function forgetForegroundTaskActivity() {
+  retained.key = undefined;
+  retained.peers.clear();
+  retained.writtenObservedAt = 0;
+}
 
 export function startForegroundTaskActivity(source: ForegroundActivitySource, options: {
   active(): boolean;
@@ -84,6 +93,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
   url(device: string, session: string): string;
   rootUrl?: string;
   ongoingOnly?: boolean;
+  memoryKey?: string;
   write(state: AgentActivityState | null, observedAt: number): void;
 }) {
   const owner = 'live-activity-' + ++nextOwner;
@@ -94,7 +104,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     subscription: number | null;
     observedAt: number;
     verified: boolean;
-    confirmedAt: number;
+    staleSince?: number;
     reading: boolean;
     attempts: number;
     attemptIdentity: number | null;
@@ -103,8 +113,15 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
   const active = () => !disposed && options.active();
   let previous: string | undefined;
   let lastWrittenStatus: Status | null | undefined;
-  let lastWrittenAttention: number | undefined;
-  let lastWrittenObservedAt = 0;
+  if (options.memoryKey && options.memoryKey !== retained.key) {
+    forgetForegroundTaskActivity();
+    retained.key = options.memoryKey;
+  }
+  const memory = options.memoryKey ? retained : undefined;
+  let lastWrittenObservedAt = memory?.writtenObservedAt ?? 0;
+  const isFresh = (device: string, peer: { verified: boolean; report: unknown; subscription: number | null }) =>
+    peer.verified && !!peer.report && peer.subscription != null
+    && peer.subscription === source.getSubscriptionIdentity?.(device, ['sessions']);
   let lastWriteAt = -Infinity;
   let coalesceTimer: ReturnType<typeof setTimeout> | undefined;
   const notedAt = new Map<string, number>();
@@ -125,8 +142,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       peer.attemptIdentity = identity;
       peer.attempts = 0;
     }
-    const delay = FOREGROUND_ACTIVITY_RETRY_DELAYS_MS[peer.attempts];
-    if (delay === undefined) return;
+    const delay = FOREGROUND_ACTIVITY_RETRY_DELAYS_MS[peer.attempts] ?? FOREGROUND_ACTIVITY_SLOW_RETRY_MS;
     peer.attempts += 1;
     peer.retry = setTimeout(() => {
       peer.retry = undefined;
@@ -161,14 +177,13 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
         offline += 1;
         continue;
       }
-      const fresh = peer.verified && !!peer.report && peer.subscription != null
-        && peer.subscription === source.getSubscriptionIdentity?.(device, ['sessions']);
-      if (fresh) {
-        peer.confirmedAt = now;
+      if (isFresh(device, peer)) {
+        peer.staleSince = undefined;
         freshObservedAt = Math.max(freshObservedAt, peer.observedAt);
       } else {
         retry(device);
-        if (!peer.report || now - peer.confirmedAt > FOREGROUND_ACTIVITY_REUSE_MS) {
+        peer.staleSince ??= now;
+        if (!peer.report || now - peer.staleSince > FOREGROUND_ACTIVITY_REUSE_MS) {
           missing += 1;
           continue;
         }
@@ -194,10 +209,6 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     }
     const hasSelected = options.ongoingOnly ? runningCount + attentionCount > 0 : Boolean(selected);
     if (!hasSelected && (offline || devices.some(device => device.remoteControlEnabled && !peers.has(device.deviceId)))) return;
-    if (stale && lastWrittenAttention !== undefined && attentionCount < lastWrittenAttention) {
-      note('foreground activity held', 'attention', stale);
-      return;
-    }
     const observedAt = stale ? Math.max(lastWrittenObservedAt, staleObservedAt) : freshObservedAt;
     let state: AgentActivityState | null;
     if (options.ongoingOnly) {
@@ -258,7 +269,6 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     clearCoalesceTimer();
     previous = key;
     lastWrittenStatus = nextStatus;
-    lastWrittenAttention = attentionCount;
     lastWrittenObservedAt = observedAt;
     lastWriteAt = Date.now();
     options.write(state, observedAt);
@@ -272,6 +282,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     if (report && peer.subscription === identity && peer.report && (report.revision < peer.report.revision
       || (report.revision === peer.report.revision && observedAt < peer.observedAt))) return;
     if (!report) {
+      if (isFresh(device, peer)) peer.staleSince = Date.now();
       peer.verified = false;
       note('foreground activity read failed', 'invalid', peer.attempts);
       publish();
@@ -281,6 +292,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     peer.subscription = identity;
     peer.report = report;
     peer.observedAt = observedAt;
+    peer.staleSince = undefined;
     peer.attempts = 0;
     if (peer.retry !== undefined) clearTimeout(peer.retry);
     peer.retry = undefined;
@@ -343,11 +355,13 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     const online = devices.filter(device => device.online && device.remoteControlEnabled)
       .sort((a, b) => a.deviceId < b.deviceId ? -1 : 1);
     for (const { deviceId } of online) {
+      const kept = memory?.peers.get(deviceId);
       peers.set(deviceId, {
-        report: null, subscription: null, observedAt: 0, verified: false, confirmedAt: 0,
-        reading: false, attempts: 0, attemptIdentity: null,
+        report: kept?.report ?? null, subscription: null, observedAt: kept?.observedAt ?? 0, verified: false,
+        staleSince: kept?.staleSince, reading: false, attempts: 0, attemptIdentity: null,
       });
     }
+    for (const deviceId of memory?.peers.keys() ?? []) if (!peers.has(deviceId)) memory?.peers.delete(deviceId);
     for (const { deviceId } of online) void connect(deviceId, readGeneration, true);
   })().catch(() => { });
 
@@ -360,7 +374,10 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       clearCoalesceTimer();
       previous = undefined;
       lastWrittenStatus = undefined;
-      for (const peer of peers.values()) peer.verified = false;
+      for (const [device, peer] of peers) {
+        if (isFresh(device, peer)) peer.staleSince = Date.now();
+        peer.verified = false;
+      }
       try {
         await Promise.all([...peers.keys()].map(device => readPeer(device, generation)));
       } finally {
@@ -376,7 +393,14 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
     dispose() {
       disposed = true;
       clearCoalesceTimer();
-      for (const peer of peers.values()) if (peer.retry !== undefined) clearTimeout(peer.retry);
+      for (const [device, peer] of peers) {
+        if (peer.retry !== undefined) clearTimeout(peer.retry);
+        if (!memory) continue;
+        if (!peer.report) memory.peers.delete(device);
+        else memory.peers.set(device, { report: peer.report, observedAt: peer.observedAt,
+          staleSince: isFresh(device, peer) ? Date.now() : peer.staleSince ?? Date.now() });
+      }
+      if (memory) memory.writtenObservedAt = lastWrittenObservedAt;
       listeners.delete(receive);
       for (const device of peers.keys()) void source.unsubscribe(owner, device, ['sessions']).catch(() => {});
     },

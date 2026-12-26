@@ -10,7 +10,7 @@ import { projectOrcaQuestionRows } from "@/session/orcaQuestionRows";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import type { RemoteSession } from "@/session/types";
 import { homeNavigationOwner } from "@/session/useHomeMode";
-import { startForegroundTaskActivity } from "./foregroundTaskActivity";
+import { forgetForegroundTaskActivity, startForegroundTaskActivity } from "./foregroundTaskActivity";
 import {
   createMobileLiveActivityScopeMatcher,
   projectAgentActivity,
@@ -235,7 +235,7 @@ export function AgentActivityBridge() {
     const resume = () => {
       current?.dispose();
       current = undefined;
-      if (AppState.currentState !== "active") return;
+      if (AppState.currentState !== "active") return forgetForegroundTaskActivity();
       current = startForegroundTaskActivity(linkRef.current, {
         active: () => AppState.currentState === "active" && linkRef.current.status === "online",
         labels: {
@@ -248,6 +248,7 @@ export function AgentActivityBridge() {
         url: (deviceId, sessionId) => Linking.createURL(`/sessions/${encodeURIComponent(sessionId)}`, { queryParams: { deviceId } }),
         rootUrl: Linking.createURL("/"),
         ongoingOnly: isAndroid,
+        memoryKey: scope,
         write: (state, observedAt) => write(scope, state ? JSON.stringify(state) : null, observedAt),
       });
     };
