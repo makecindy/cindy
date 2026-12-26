@@ -22,7 +22,7 @@ import {
 const NO_EXTERNAL_IMAGES: ReadonlyMap<string, { uri: string }> = new Map();
 const SEARCH_DEBOUNCE_MS = 200;
 
-export function PagedTextDocument({ pages, name, rendered, initialLine, onFailure, showSource, testID }: {
+export function PagedTextDocument({ pages, name, rendered, initialLine: requestedLine, onFailure, showSource, testID }: {
   pages: TextPreviewPages;
   name: string;
   rendered?: 'markdown' | 'html' | 'diagram';
@@ -33,6 +33,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
+  const initialLine = rendered === 'html' || rendered === 'diagram' ? null : requestedLine;
   const [index, setIndex] = useState(0);
   const [target, setTarget] = useState<TextPageLinePosition | null>(null);
   const [locating, setLocating] = useState(() => Number.isSafeInteger(initialLine) && (initialLine ?? 0) > 0);
@@ -70,7 +71,7 @@ export function PagedTextDocument({ pages, name, rendered, initialLine, onFailur
         }
         setLocating(false);
       },
-      () => { if (active) setLocating(false); },
+      () => { if (active) setFailed('page'); },
     );
     return () => { active = false; abort.abort(); };
   }, [initialLine, pages]);
