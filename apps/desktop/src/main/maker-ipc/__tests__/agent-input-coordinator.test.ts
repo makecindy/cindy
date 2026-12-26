@@ -94,7 +94,7 @@ import { sendToSessionLocks as queuedSteerLocks, withSendToSessionLock as withQu
 import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets } from '../sessionContextWindowBudgetState.js';
 import { RemoteAccountReadUnavailable } from '../../subscription-accounts/remotePreflight.js';
-import { canRecoverUndeliveredOrcaReport } from '../../../shared/sharedTaskRecovery.js';
+import { attachStartupReplayScope, canRecoverUndeliveredOrcaReport, sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
 import { AutoResumeBookkeeping } from '../autoResumeBookkeeping.js';
 import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResumeHooks.js';
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
@@ -3881,10 +3881,13 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 });
 
 describe('remote automatic reports during sleep', () => {
-  function setup() {
+  function setup(opts?: {
+    onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
+  }) {
     let sleeping = true;
     const listeners = new Set<() => void>();
     const h = createHarness({
+      onNetworkRecoverableError: opts?.onNetworkRecoverableError,
       remoteAutoBridgeWake: {
         shouldDefer: (_sid, item) => sleeping && Boolean(item.createOpts.agentDeviceId),
         subscribeAwake: listener => {
@@ -4111,6 +4114,174 @@ describe('remote automatic reports during sleep', () => {
     expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
+
+  it('exposes retry tailRecovery and allows expectedTailRecoveryId retry for a failed manual input behind a deferred remote report', async () => {
+    const h = setup();
+    const sid = 'sleep-failed-tail-recovery';
+    const dispatched = trackDispatches(h);
+    await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'remote computer offline'));
+    const manual = makeItem('manual', 'hello');
+    await h.coordinator.enqueue(
+      sid,
+      { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+      { manualUiSend: true },
+    );
+    await flush();
+
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'manual' });
+    expect(projection.errorRetryText).toBe('hello');
+    expect(projection.tailRecovery).toEqual({
+      id: expect.any(String),
+      action: 'retry',
+      targetClientId: 'manual',
+    });
+
+    const retried = await h.coordinator.retryLastErrorWithOutcome(sid, undefined, undefined, {
+      expectedTailRecoveryId: projection.tailRecovery!.id,
+    });
+    expect(retried.outcome).toBe('resumed');
+    await dispatched.next('manual');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['manual']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+  });
+
+  it.each(['ordinary-failure', 'network-recovery-wait'] as const)(
+    'clears a displaced undispatched queue-head recovery on wake so the unblocked report and manual input drain (%s)',
+    async mode => {
+      const onNetworkWait = vi.fn();
+      const h = setup({
+        onNetworkRecoverableError: mode === 'network-recovery-wait' ? onNetworkWait : undefined,
+      });
+      const sid = `sleep-displaced-recovery-${mode}`;
+      const dispatched = trackDispatches(h);
+      await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+      h.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'computer running this agent is unreachable'));
+      const manual = makeItem('manual', 'hello');
+      await h.coordinator.enqueue(
+        sid,
+        { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+        { manualUiSend: true },
+      );
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'manual' });
+
+      let waitToken: number | undefined;
+      if (mode === 'network-recovery-wait') {
+        expect(onNetworkWait).toHaveBeenCalledOnce();
+        waitToken = onNetworkWait.mock.calls[0]![3] as number;
+        expect(h.coordinator.armNetworkRecoveryWait(sid, waitToken, Date.now() + 60_000, 'remote-device')).toBe(true);
+      }
+
+      h.wake();
+      await dispatched.next('report');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        recovery: null,
+        networkRecoveryWait: null,
+      });
+
+      if (waitToken !== undefined) {
+        await expect(
+          h.coordinator.continueAfterNetworkRecovery(sid, waitToken, { attempt: 1, maxAttempts: 1, sessionTotal: 1 }),
+        ).resolves.toBe('superseded');
+      }
+
+      finishTurn(h, sid);
+      await dispatched.next('manual');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['before failure', { startupAdmission: 'no-automatic-replay' }],
+    ['after failure', { startupAdmission: 'no-automatic-replay' }],
+    ['before failure', { startupReplayScope: 'none' }],
+    ['after failure', { startupReplayScope: 'none' }],
+  ] as const)(
+    'keeps manual retry required when waking %s with %j',
+    async (timing, failure) => {
+      const h = setup();
+      const sid = `sleep-blocked-${timing}`;
+      const dispatched = trackDispatches(h);
+      await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+      h.sendToAgent.mockImplementationOnce(async () => {
+        if (timing === 'before failure') h.wake();
+        return {
+          accepted: false, kind: 'host-send', code: 'LAZY_CREATE_FAILED',
+          ...failure, message: 'Backup refused startup',
+        } as const;
+      });
+      const manual = makeItem('manual', 'hello');
+      await h.coordinator.enqueue(
+        sid,
+        { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+        { manualUiSend: true },
+      );
+      await flush();
+      if (timing === 'after failure') h.wake();
+      await flush();
+      const projection = h.coordinator.getProjection(sid);
+      expect(projection.error).toContain('Backup refused startup');
+      expect(projection.tailRecovery).toMatchObject({ action: 'retry', targetClientId: 'manual' });
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      const retry = await h.coordinator.retryLastErrorWithOutcome(sid, undefined, undefined, {
+        expectedTailRecoveryId: projection.tailRecovery!.id,
+      });
+      expect(retry.outcome).toBe('resumed');
+      await dispatched.next('manual');
+      finishTurn(h, sid);
+      await dispatched.next('report');
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    },
+  );
+
+  it.each(['host-send-failure', 'thrown-error'] as const)(
+    'drains an unblocked report when wake fires while a manual input behind it fails before accept (%s)',
+    async mode => {
+      const h = setup();
+      const sid = `sleep-inflight-displaced-${mode}`;
+      const dispatched = trackDispatches(h);
+      await h.coordinator.enqueue(sid, h.report('report', 'remote-device'));
+      let markFirstStarted!: () => void;
+      const firstStarted = new Promise<void>(resolve => { markFirstStarted = resolve; });
+      let settleFirst!: (outcome: AgentInputSendResult | Error) => void;
+      h.sendToAgent.mockImplementationOnce(() => {
+        markFirstStarted();
+        return new Promise((resolve, reject) => {
+          settleFirst = outcome => outcome instanceof Error ? reject(outcome) : resolve(outcome);
+        });
+      });
+      const manual = makeItem('manual', 'hello');
+      await h.coordinator.enqueue(
+        sid,
+        { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: 'remote-device' } },
+        { manualUiSend: true },
+      );
+      await firstStarted;
+      h.wake();
+      settleFirst(
+        mode === 'host-send-failure'
+          ? hostSendFailure('LAZY_CREATE_FAILED', 'remote computer offline')
+          : new Error('remote transport unavailable'),
+      );
+
+      await dispatched.next('report');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: null,
+        recovery: null,
+      });
+
+      finishTurn(h, sid);
+      await dispatched.next('manual');
+      expect(queuedSendClientIds(h.sendToAgent.mock.calls[2]![3])).toEqual(['manual']);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    },
+  );
 });
 
 function createHarness(opts?: {
@@ -20360,12 +20531,13 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
+    routed?: { remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake']; fallbackEngine?: 'codex' | 'pi'; failure?: string | Error; failingSources?: number; byokRelay?: boolean; modelGroup?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void>; applyPendingAgentSwitch?: () => Promise<void> }) {
     const recoveryWiring = createSchedulerDispatchRecoveryHarness();
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
     const h = createHarness({
+      remoteAutoBridgeWake: routed?.remoteAutoBridgeWake,
       bindSchedulerRetryDispatch: recoveryWiring.bindSchedulerRetryDispatch,
       onSchedulerQueueHeadRetryClaim: recoveryWiring.onSchedulerQueueHeadRetryClaim,
       onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
@@ -20474,6 +20646,45 @@ describe('Bot subscription startup admission', () => {
     return { ...h, recoveryWiring, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery, transaction, schedulerBridge, preparations,
       setAvailable: () => { backup = true; } };
   }
+
+  it.each((['capacity', 'budget', 'service', 'timeout'] as const).flatMap(reason =>
+    [false, true].map(deferred => ({ reason, deferred }))))(
+    'preserves allocation recovery for $reason with deferred report = $deferred',
+    async ({ reason, deferred }) => {
+      vi.useFakeTimers();
+      try {
+        const failure = attachStartupReplayScope(sharedTaskRecoveryError('allocation', reason), 'none');
+        const modelGroup = reason === 'capacity' || reason === 'budget';
+        const h = startupHarness(false, false, false, false, {
+          failure, modelGroup,
+          remoteAutoBridgeWake: deferred ? {
+            shouldDefer: (_sid, item) => Boolean(item.createOpts.agentDeviceId),
+            subscribeAwake: () => () => {},
+          } : undefined,
+        });
+        if (deferred) {
+          const report = makeWorkerReportBatchItem('report', 'report', 'worker');
+          await h.coordinator.enqueue(h.sid, {
+            ...report,
+            origin: { kind: 'orca', displayText: 'report', senderLabel: 'Worker', autoBridge: true },
+            createOpts: { ...report.createOpts, agentDeviceId: 'remote-device' },
+          });
+        }
+        h.coordinator.enqueue(h.sid, h.item, { manualUiSend: true });
+        await vi.advanceTimersByTimeAsync(120_000);
+        if (modelGroup) {
+          expect(h.fallback).toHaveBeenCalledOnce();
+          expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ error: null, pendingQueue: deferred ? [{ clientId: 'report' }] : [] });
+        } else {
+          expect(h.coordinator.getProjection(h.sid).pendingQueue.map(row => row.clientId))
+            .toEqual(deferred ? ['report', 'original'] : ['original']);
+          expect(h.networkRecovery).toHaveBeenCalledOnce();
+          expect(h.sendToAgent).toHaveBeenCalledOnce();
+        }
+      } finally { vi.useRealTimers(); }
+    },
+  );
 
   it('automatically replays a model-group Pi startup rejected for gateway quota', async () => {
     vi.useFakeTimers();
