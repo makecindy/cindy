@@ -2193,10 +2193,27 @@ export class WecomIM extends BaseIM implements RichChannelIM {
           await client.replyStream(frame, firstId, chunk, true);
           return;
         } catch (error) {
-          this.log.warn(
-            "passive text reply failed; using active send",
-            safeError(error),
-          );
+          if (
+            isReplyAckTimeoutError(error) &&
+            client.isConnected &&
+            this.isCurrent(client, generation)
+          ) {
+            assertDelivery();
+            try {
+              await client.replyStream(frame, firstId, chunk, true);
+              return;
+            } catch (retryError) {
+              this.log.warn(
+                "passive text reply retry failed; using active send",
+                safeError(retryError),
+              );
+            }
+          } else {
+            this.log.warn(
+              "passive text reply failed; using active send",
+              safeError(error),
+            );
+          }
         }
       }
       assertDelivery();
@@ -2215,6 +2232,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     deliveryCurrent?: () => boolean,
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
+    const generation = this.generation;
     const lane = decodeWecomLane(userId);
     const messageId = response?.streamId ?? randomUUID();
     let start = 0;
@@ -2224,19 +2242,42 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       response.passiveStarted &&
       this.now() - response.startedAt < STREAM_SAFE_TIMEOUT_MS
     ) {
+      const firstChunk = chunks[0] ?? " ";
       try {
         await client.replyStream(
           response.frame,
           response.streamId,
-          chunks[0] ?? " ",
+          firstChunk,
           true,
         );
         start = 1;
       } catch (error) {
-        this.log.warn(
-          "passive stream finalization failed; using active send",
-          safeError(error),
-        );
+        if (
+          isReplyAckTimeoutError(error) &&
+          client.isConnected &&
+          this.isCurrent(client, generation) &&
+          (!deliveryCurrent || deliveryCurrent())
+        ) {
+          try {
+            await client.replyStream(
+              response.frame,
+              response.streamId,
+              firstChunk,
+              true,
+            );
+            start = 1;
+          } catch (retryError) {
+            this.log.warn(
+              "passive stream finalization retry failed; using active send",
+              safeError(retryError),
+            );
+          }
+        } else {
+          this.log.warn(
+            "passive stream finalization failed; using active send",
+            safeError(error),
+          );
+        }
       }
     }
 
@@ -2534,6 +2575,10 @@ function safeError(error: unknown): { code: string; message: string } {
 function errorCode(error: unknown): string {
   if (!error || typeof error !== "object" || !("code" in error)) return "";
   return String(error.code);
+}
+
+function isReplyAckTimeoutError(error: unknown): boolean {
+  return error instanceof Error && /Reply ack timeout/i.test(error.message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
