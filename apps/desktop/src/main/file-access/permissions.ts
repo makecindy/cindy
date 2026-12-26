@@ -31,18 +31,14 @@ function findEpermPhraseIndices(text: string): number[] {
   return indices;
 }
 
+const PATH_END = /[/\\'"`:,;)\]}\r\n\t]/;
+
 function findPathOrDescendantIndices(text: string, folderPath: string): number[] {
   const indices: number[] = [];
   let index = text.indexOf(folderPath);
   while (index !== -1) {
     const nextCharacter = text[index + folderPath.length];
-    if (
-      nextCharacter === undefined ||
-      nextCharacter === '/' ||
-      nextCharacter === '\\' ||
-      nextCharacter === "'" ||
-      nextCharacter === '"'
-    ) {
+    if (nextCharacter === undefined || PATH_END.test(nextCharacter)) {
       indices.push(index);
     }
     index = text.indexOf(folderPath, index + folderPath.length);
@@ -69,8 +65,9 @@ export function detectProtectedFolderEperm(
   if (platform !== 'darwin') return null;
   const phraseIndices = findEpermPhraseIndices(text);
   if (phraseIndices.length === 0) return null;
+  const lowerText = text.toLowerCase();
   for (const [kind, folderPath] of Object.entries(PROTECTED_PATHS) as [ProtectedFolderKind, string][]) {
-    const pathIndices = findPathOrDescendantIndices(text, folderPath);
+    const pathIndices = findPathOrDescendantIndices(lowerText, folderPath.toLowerCase());
     if (hasNearbyIndex(phraseIndices, pathIndices, EPERM_PROXIMITY_CHARS)) return kind;
   }
   return null;

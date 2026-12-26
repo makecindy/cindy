@@ -71,6 +71,28 @@ describe('protected folder permission guidance', () => {
     ).toBe('Desktop');
   });
 
+  it.each([
+    ['ls colon', 'Desktop', `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`],
+    ['find colon', 'Documents', `find: ${path.join(homedir(), 'Documents')}: Operation not permitted`],
+    ['rg colon', 'Downloads', `rg: ${path.join(homedir(), 'Downloads')}: Operation not permitted (os error 1)`],
+    ['go open colon', 'Desktop', `open ${path.join(homedir(), 'Desktop')}: operation not permitted`],
+    ['zsh newline', 'Desktop', `zsh: operation not permitted: ${path.join(homedir(), 'Desktop')}\nexit code 1`],
+    ['backtick quote', 'Documents', `EPERM: operation not permitted on \`${path.join(homedir(), 'Documents')}\``],
+    ['closing paren', 'Downloads', `opendir(${path.join(homedir(), 'Downloads')}): Operation not permitted`],
+    ['firmlink path', 'Documents', `ls: /System/Volumes/Data${path.join(homedir(), 'Documents')}: Operation not permitted`],
+    ['lowercase macOS path', 'Desktop', `ls: ${path.join(homedir(), 'desktop')}: Operation not permitted`],
+  ] as const)('detects CLI macOS EPERM output (%s -> %s)', (_label, expected, output) => {
+    expect(detectProtectedFolderEperm(output, 'darwin')).toBe(expected);
+  });
+
+  it.each([
+    ['cat file', `cat: ${path.join(homedir(), 'Desktop', 'secret.txt')}: Permission denied`],
+    ['ls folder', `ls: ${path.join(homedir(), 'Downloads')}: Permission denied`],
+    ['node EACCES', `Error: EACCES: permission denied, open '${path.join(homedir(), 'Documents', 'secret.txt')}'`],
+  ])('does not misclassify ordinary POSIX permission denied output (%s)', (_label, output) => {
+    expect(detectProtectedFolderEperm(output, 'darwin')).toBeNull();
+  });
+
   it.each(['DesktopBackup', 'Documents (Archive)', 'Downloads-old'])(
     'does not classify a similarly prefixed folder: %s',
     (folderName) => {
@@ -80,13 +102,22 @@ describe('protected folder permission guidance', () => {
           'darwin',
         ),
       ).toBeNull();
+      expect(
+        detectProtectedFolderEperm(
+          `ls: ${path.join(homedir(), folderName)}: Operation not permitted`,
+          'darwin',
+        ),
+      ).toBeNull();
     },
   );
 
   it('does not classify non-macOS or unrelated failures', () => {
     const failure = `Error: EPERM: operation not permitted, open '${path.join(homedir(), 'Desktop', 'blocked.txt')}'`;
+    const cliFailure = `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`;
     expect(detectProtectedFolderEperm(failure, 'linux')).toBeNull();
     expect(detectProtectedFolderEperm(failure, 'win32')).toBeNull();
+    expect(detectProtectedFolderEperm(cliFailure, 'linux')).toBeNull();
+    expect(detectProtectedFolderEperm(cliFailure, 'win32')).toBeNull();
     expect(
       detectProtectedFolderEperm(
         `ENOENT: '${path.join(homedir(), 'Desktop', 'missing.txt')}'`,

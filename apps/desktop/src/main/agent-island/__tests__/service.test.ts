@@ -3335,6 +3335,53 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('shows macOS folder guidance for CLI Operation not permitted output and skips ordinary Permission denied', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-perm-denied',
+            fullText: `cat: ${protectedFolderFile('Desktop', 'secret.txt')}: Permission denied`,
+            isError: true,
+          },
+        },
+      );
+      await Promise.resolve();
+      expect(mocks.opendir).not.toHaveBeenCalled();
+      expect(mocks.showMessageBox).not.toHaveBeenCalled();
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-cli-eperm',
+            fullText: `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it('does not show macOS protected-folder guidance on other platforms', async () => {
     const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     try {
