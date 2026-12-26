@@ -1573,7 +1573,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const syncedRevision = syncedTextByHostKey.get(revisionKey)?.revision;
         if (local(draft.sessionKey)
           && (seen === undefined || draft.revision > seen
-            || (draft.revision === seen && syncedRevision !== draft.revision))) {
+            || (draft.revision === seen && isLocalClearPending(revisionKey) && syncedRevision !== draft.revision))) {
           applyRecord(draft, 'hydrate');
         }
       }
