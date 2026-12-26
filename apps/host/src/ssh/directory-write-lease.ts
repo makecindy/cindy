@@ -48,6 +48,7 @@ interface DirectoryWriteLease {
   ): ReturnType<typeof commitSshHostPrefs>;
 }
 
+const HOST_EDIT_LOCK_WAIT_MS = 2_500;
 const readOnlyScanPorts = { ...nodeProfileScanPorts, async unlink() {} };
 
 async function refuseLegacyWriters(profileDirs: readonly string[]): Promise<void> {
@@ -137,7 +138,11 @@ export async function checkSshDirectoryLocation(
     };
     if (platform === 'win32') assertCurrent();
     const assertDeliveryCurrent = () => { fence.assertCurrent(); assertCurrent(); };
-    return { assertCurrent, assertDeliveryCurrent, withWriteLease<T>(assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>) {
+    return { assertCurrent, assertDeliveryCurrent, withWriteLease<T>(
+      assertWritable: () => void,
+      run: (lease: DirectoryWriteLease) => Promise<T>,
+      mode: 'immediate' | 'user-edit' = 'immediate',
+    ) {
       while (missing.length) {
         const name = missing[0]!;
         assertWritable();
@@ -160,7 +165,8 @@ export async function checkSshDirectoryLocation(
         state = current[2];
         missing.shift();
       }
-      return withVerifiedWriteLease(profileDir, fence, domain.lockPath, assertCurrent, assertWritable, run);
+      const waitMs = mode === 'user-edit' ? HOST_EDIT_LOCK_WAIT_MS : 0;
+      return withVerifiedWriteLease(profileDir, fence, domain.lockPath, waitMs, assertCurrent, assertWritable, run);
     } };
   } catch {
     throw new SshDirectoryWriteUnavailableError('unavailable');
@@ -179,7 +185,7 @@ export async function withSshDirectoryWriteLease<T>(
 }
 
 async function withVerifiedWriteLease<T>(
-  profileDir: string, fence: LaunchFence, lock: string, assertCurrent: () => void,
+  profileDir: string, fence: LaunchFence, lock: string, waitMs: number, assertCurrent: () => void,
   assertWritable: () => void, run: (lease: DirectoryWriteLease) => Promise<T>,
 ): Promise<T> {
   const profiles = [...new Set([profileDir, ...fence.profileDirs])];
@@ -191,7 +197,7 @@ async function withVerifiedWriteLease<T>(
 
   return withSecurityBoundaryLock(lock, {
     label: 'ssh-directory-writer',
-    waitMs: 0,
+    waitMs,
     beforeAttempt: assertFence,
   }, async status => {
     if (!status.held) throw new SshDirectoryWriteUnavailableError(status.reason);

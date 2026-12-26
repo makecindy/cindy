@@ -418,27 +418,28 @@ test('the attached Desktop and a packaged Host contend for the same SSH director
   assert.equal(domain.kind === 'key' && domain.lockPath, lockPath);
 });
 
+function onDirectoryContention(t: TestContext, lockPath: string, onBusy: () => void) {
+  const link = fsp.link;
+  t.mock.method(fsp, 'link', async (...args: Parameters<typeof link>) => {
+    try {
+      await link(...args);
+    } catch (error) {
+      if (args[1] === lockPath && code(error) === 'EEXIST') onBusy();
+      throw error;
+    }
+  });
+}
+
 test('Host SSH edits and attached Desktop device pins interleave without losing entries', async t => {
   const f = await sshFixture(t);
-  const { hostKeys, desktopPin } = attachToPackagedHost(f);
+  const { lockPath, hostKeys, desktopPin } = attachToPackagedHost(f);
   const original = f.ports.pool.get('fixture')!;
   const known = new Map<string, unknown>();
   Object.assign(f.ports.pool, { get: (id: string) => id === 'fixture' ? original : known.get(id) });
-  let sawBusy!: () => void;
-  const busySeen = new Promise<void>(resolve => { sawBusy = resolve; });
-  let busy = 0;
+  const busySeen = Promise.withResolvers<void>();
+  onDirectoryContention(t, lockPath, busySeen.resolve);
   const hostWrite = async (channel: 'maker:remote-ssh:add' | 'maker:remote-ssh:update' | 'maker:remote-ssh:remove', payload: { id: string }) => {
-    for (;;) {
-      try {
-        await invoke(f.h, f.bridge, channel, 'ssh', payload);
-        break;
-      } catch (error) {
-        if (code(error) !== 'SSH_CONFIG_CONCURRENT_MODIFICATION' || busy > 500) throw error;
-        busy++;
-        sawBusy();
-        await new Promise(resolve => setTimeout(resolve, 2));
-      }
-    }
+    await invoke(f.h, f.bridge, channel, 'ssh', payload);
     if (channel !== 'maker:remote-ssh:add') return;
     const parsed = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
     const config = parsed.hosts.find(entry => entry.id === payload.id)!;
@@ -447,7 +448,7 @@ test('Host SSH edits and attached Desktop device pins interleave without losing 
   let entered!: () => void;
   const inside = new Promise<void>(resolve => { entered = resolve; });
   const desktop = (async () => {
-    await desktopPin(0, { entered, until: busySeen });
+    await desktopPin(0, { entered, until: busySeen.promise });
     for (const i of [1, 2, 3]) {
       await desktopPin(i);
       await new Promise(resolve => setImmediate(resolve));
@@ -462,7 +463,6 @@ test('Host SSH edits and attached Desktop device pins interleave without losing 
     await hostWrite('maker:remote-ssh:remove', { id: 'host-0' });
   })();
   await Promise.all([host, desktop]);
-  assert.ok(busy > 0);
   const parsed = await readSshConfigDetailed(f.userConfig, { managedConfigPath: f.managed });
   assert.equal(parsed.diagnostic, null);
   assert.deepEqual(parsed.hosts.map(entry => entry.id).sort(),
@@ -478,29 +478,53 @@ test('Host SSH edits and attached Desktop device pins interleave without losing 
   assert.equal(f.counts.connects, 0);
 });
 
-test('Host SSH edits fail closed without writing while the attached Desktop holds the SSH directory lock', async t => {
+for (const [reason, expected] of [
+  ['cancellation', 'AbortError'], ['authorization revoked', 'PERMISSION_DENIED'],
+  ['account changed', 'PRECONDITION_FAILED'], ['lease lost', 'UNSUPPORTED_CAPABILITY'], ['profile held', 'WRITER_STILL_RUNNING'],
+] as const) {
+  test('Host stops retrying SSH add during contention: ' + reason, async t => {
+    const f = await sshFixture(t);
+    const { bytes, lockPath } = attachToPackagedHost(f);
+    const before = await bytes();
+    const caller = new AbortController();
+    let attempts = 0;
+    onDirectoryContention(t, lockPath, () => {
+      if (++attempts !== 2) return;
+      if (reason === 'cancellation') caller.abort();
+      else if (reason === 'authorization revoked') f.h.state.authorized = false;
+      else if (reason === 'account changed') f.h.account();
+      else if (reason === 'lease lost') f.h.state.released = true;
+      else f.h.hold();
+    });
+    await withSshDirectoryWriterLock(async () => {
+      await assert.rejects(invokeWithSignal(f.h, f.bridge, 'maker:remote-ssh:add', 'ssh', caller.signal,
+        { ...f.edit, id: 'other' }), error => expected === 'AbortError'
+        ? error === caller.signal.reason : code(error) === expected);
+      assert.equal(attempts, 2);
+    }, { lockPath });
+    assert.deepEqual(await bytes(), before);
+    assert.equal(f.counts.reloads, 0);
+  });
+}
+
+test('Host SSH edits time out without writing while Desktop holds the SSH directory lock', async t => {
   const f = await sshFixture(t);
   const { bytes, desktopPin, lockPath } = attachToPackagedHost(f);
   const before = await bytes();
-  let release!: () => void;
-  let entered!: () => void;
-  const inside = new Promise<void>(resolve => { entered = resolve; });
-  const held = withSshDirectoryWriterLock(async () => {
-    entered();
-    await new Promise<void>(resolve => { release = resolve; });
-  }, { lockPath });
-  await inside;
-  try {
-    for (const [channel, payload] of [['maker:remote-ssh:update', f.edit], ['maker:remote-ssh:add', { ...f.edit, id: 'other' }],
-      ['maker:remote-ssh:remove', { id: 'fixture' }]] as const) {
-      await assert.rejects(invoke(f.h, f.bridge, channel, 'ssh', payload), error => code(error) === 'SSH_CONFIG_CONCURRENT_MODIFICATION');
-    }
+  await withSshDirectoryWriterLock(async () => {
+    const edits = [['maker:remote-ssh:update', f.edit], ['maker:remote-ssh:add', { ...f.edit, id: 'other' }],
+      ['maker:remote-ssh:remove', { id: 'fixture' }]] as const;
+    await Promise.all(edits.map(async ([channel, payload]) => {
+      const start = performance.now();
+      await assert.rejects(invoke(f.h, f.bridge, channel, 'ssh', payload), {
+        code: 'SSH_CONFIG_CONCURRENT_MODIFICATION', message: /Another Cindy process is writing the SSH directory/,
+      });
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed >= 2_000 && elapsed < 5_000, channel + ' waited ' + elapsed + ' ms');
+    }));
     assert.deepEqual(await bytes(), before);
     assert.equal(f.counts.reloads, 0);
-  } finally {
-    release();
-    await held;
-  }
+  }, { lockPath });
   await desktopPin(0);
   await invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh', f.edit);
   assert.match(await fsp.readFile(f.managed, 'utf8'), /edited\.invalid[\s\S]*device-0\.invalid|device-0\.invalid[\s\S]*edited\.invalid/);

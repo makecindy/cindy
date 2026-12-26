@@ -117,9 +117,6 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
     const location = await checkSshDirectoryLocation(directory);
     target();
     location.assertDeliveryCurrent();
-    const { revision } = preferences();
-    const initial = await captureDeviceHostConfig(files, id);
-    target();
     let publication: Guard | undefined = target;
     const deliver = () => {
       guards.delivery();
@@ -132,6 +129,9 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
       publication?.();
     };
     const receipt = await location.withWriteLease(writable, async locked => {
+      locked.assertCurrent();
+      const { revision } = preferences();
+      const initial = await captureDeviceHostConfig(files, id);
       locked.assertCurrent();
       initial.verify();
       if (preferences().revision !== revision) changed();
@@ -211,7 +211,7 @@ export function createSshSettingsMutator(ports: SshSettingsPorts, guards: { chec
         throwIpcError('SSH_CONFIG_RELOAD_REQUIRED', 'Reload the committed SSH configuration');
       }
       return { host, saved: saved[id], reloaded };
-    });
+    }, 'user-edit');
     const reply = () => {
       deliver();
       receipt.reloaded();
