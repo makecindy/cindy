@@ -1,0 +1,1123 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
+import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import type { ManagementItem, ManagementResult } from '../../../../shared/settingsManagement';
+import type { CloudSettingsClient } from '../client';
+import type { CloudProviderWrite } from '../cloudProviderCatalog';
+import { useCloudAuthorization } from '../useCloudAuthorization';
+import { useCloudProviderSetup } from '../cloudProviderSetup';
+import { ProviderSetupSourceContext, type ProviderSetupSource } from '@/components/settings/providerSetupSource';
+import { AddProviderWizard } from '@/components/settings/AddProviderWizard';
+import { ProviderConnectionDialog } from '@/components/settings/ProviderConnectionDialog';
+
+vi.mock('react-i18next', async (original) => ({
+  ...(await original<typeof import('react-i18next')>()),
+  useTranslation: () => ({
+    t: (k: string) => k,
+    i18n: { language: 'en', resolvedLanguage: 'en' },
+  }),
+}));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
+  useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
+}));
+const toastCalls = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+}));
+vi.mock('@/lib/toast', () => ({ toast: toastCalls }));
+vi.mock('@/hooks/useModelPricing', () => ({
+  useGatewayModelPricing: () => null,
+  useReferenceModelPricing: () => null,
+}));
+vi.mock('@/components/icons/ProviderLogoMark', () => ({
+  hasProviderLogo: () => false,
+  ProviderLogoMark: () => null,
+}));
+vi.mock('@/components/settings/useFirstRunGuideConnectionDialog', () => ({
+  useFirstRunGuideConnectionDialog: () => ({ complete: vi.fn(), cancel: vi.fn() }),
+}));
+vi.mock('@/components/ui/use-dialog-exit', () => ({
+  useDialogExit: () => ({
+    closing: false,
+    close: (done?: () => void) => done?.(),
+  }),
+}));
+
+const makeSetupItem = (actionId: string): ManagementItem =>
+  ({
+    id: 'setup:apply',
+    label: 'Provider setup',
+    status: 'available',
+    group: 'management.providerSetup',
+    actions: [
+      {
+        id: actionId,
+        label: 'connect',
+        intent: 'connect',
+        expiresAt: 9e15,
+        fields: [
+          { name: 'stage', label: 'stage', kind: 'text', required: true, maxLength: 64 },
+          { name: 'secrets', label: 'secrets', kind: 'password', required: false, maxLength: 16384 },
+        ],
+      },
+    ],
+  }) as unknown as ManagementItem;
+
+const makeOAuthPanelItem = (actionId: string, status = 'disconnected'): ManagementItem =>
+  ({
+    id: 'provider:openai',
+    label: 'OpenAI',
+    status,
+    group: 'management.providers',
+    actions: [
+      {
+        id: actionId,
+        label: 'authorize',
+        intent: 'authorize',
+        expiresAt: 9e15,
+        fields: [],
+      },
+    ],
+  }) as unknown as ManagementItem;
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+describe('326 cloud provider setup disconnect recovery (real useCloudAuthorization)', () => {
+  it('unblocks apply queue after ~60s disconnect on run failure and executes subsequent Save Key cleanly', async () => {
+    vi.useFakeTimers();
+    let disconnected = false;
+    let actionSeq = 1;
+    let stageSeq = 0;
+    const onUnknown = vi.fn();
+    const runStages: string[] = [];
+
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string; values?: Record<string, string> }): Promise<ManagementResult> => {
+        if (disconnected) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000000${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          if (command.values?.stage) runStages.push(command.values.stage);
+          return { kind: 'operation', operationId: command.operationId!, phase: 'succeeded' };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => {
+      if (request.op === 'setup-stage') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { stageId: `stage-${++stageSeq}` } };
+      }
+      if (request.op === 'setup-result') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { status: 'done', value: { ok: true } } };
+      }
+      throw new Error(`unexpected ${request.op}`);
+    });
+
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth, onUnknown });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    disconnected = true;
+    let firstError: unknown;
+    await act(async () => {
+      void result.current.setup.source!.builtinApiKeyStore('openai', 'sk-first').catch((e) => { firstError = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('SETUP_UNKNOWN');
+    expect(toastCalls.warning).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown');
+    expect(toastCalls.error).not.toHaveBeenCalled();
+    expect(onUnknown).toHaveBeenCalledTimes(1);
+    expect(result.current.auth.settling).toBe(false);
+    expect(result.current.auth.operation).toBeUndefined();
+
+    disconnected = false;
+    let secondDone = false;
+    await act(async () => {
+      await result.current.setup.source!.builtinApiKeyStore('anthropic', 'sk-second');
+      secondDone = true;
+    });
+
+    expect(secondDone).toBe(true);
+    expect(runStages).toEqual(['stage-2']);
+  });
+
+  it('unblocks apply queue after running OAuth poll disconnects across online false -> true and executes next Save Key', async () => {
+    vi.useFakeTimers();
+    let disconnected = false;
+    let actionSeq = 1;
+    let stageSeq = 0;
+    let runCount = 0;
+
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (disconnected) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000010${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          runCount += 1;
+          return {
+            kind: 'operation',
+            operationId: command.operationId!,
+            phase: runCount === 1 ? 'running' : 'succeeded',
+          };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => {
+      if (request.op === 'setup-stage') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { stageId: `stage-${++stageSeq}` } };
+      }
+      if (request.op === 'setup-result') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { status: 'done', value: { ok: true } } };
+      }
+      throw new Error(`unexpected ${request.op}`);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ online }: { online: boolean }) => {
+        const auth = useCloudAuthorization(
+          { client, online, active: true, name: 'cloud-1' },
+          'providers',
+          { all: true },
+        );
+        const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth });
+        return { auth, setup };
+      },
+      { initialProps: { online: true } },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let loginError: unknown;
+    await act(async () => {
+      void result.current.setup.source!.providerOAuthLogin('openai').catch((e) => { loginError = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.auth.operation?.phase).toBe('running');
+
+    disconnected = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    rerender({ online: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+
+    expect(loginError).toBeInstanceOf(Error);
+    expect((loginError as Error).message).toBe('SETUP_UNKNOWN');
+    expect(result.current.auth.settling).toBe(false);
+
+    disconnected = false;
+    rerender({ online: true });
+
+    let saved = false;
+    await act(async () => {
+      await result.current.setup.source!.builtinApiKeyStore('openai', 'sk-after');
+      saved = true;
+    });
+    expect(saved).toBe(true);
+    expect(runCount).toBe(2);
+  });
+
+  it('does not leak settled when !current() happens right before onSettled', async () => {
+    vi.useFakeTimers();
+    let listGate: (() => void) | null = null;
+    let actionSeq = 1;
+    let stageSeq = 0;
+    let runCalls = 0;
+
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          if (runCalls === 1) {
+            await new Promise<void>((resolve) => { listGate = resolve; });
+          }
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000020${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          runCalls += 1;
+          if (runCalls === 1) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+          return { kind: 'operation', operationId: command.operationId!, phase: 'succeeded' };
+        }
+        if (command.operation === 'status') {
+          throw new Error('NOT_FOUND');
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => {
+      if (request.op === 'setup-stage') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { stageId: `stage-${++stageSeq}` } };
+      }
+      if (request.op === 'setup-result') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { status: 'done', value: { ok: true } } };
+      }
+      throw new Error(`unexpected ${request.op}`);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ online }: { online: boolean }) => {
+        const auth = useCloudAuthorization(
+          { client, online, active: true, name: 'cloud-1' },
+          'providers',
+          { all: true },
+        );
+        const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth });
+        return { auth, setup };
+      },
+      { initialProps: { online: true } },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let firstError: unknown;
+    await act(async () => {
+      void result.current.setup.source!.builtinApiKeyStore('openai', 'sk-1').catch((e) => { firstError = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(listGate).not.toBeNull();
+
+    listGate!();
+    await Promise.resolve();
+    await Promise.resolve();
+    rerender({ online: false });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('SETUP_UNKNOWN');
+  });
+
+  it('isolates account/instance switch so old unknown exhaustion never touches new client or pops toast', async () => {
+    vi.useFakeTimers();
+    let client1Down = false;
+    const makeClient = (id: string, isDown: () => boolean) =>
+      ({
+        manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+          if (isDown()) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+          if (command.operation === 'list') {
+            return {
+              kind: 'page',
+              section: 'providers',
+              offset: 0,
+              items: [makeSetupItem(`00000000-0000-4000-8000-00000000030${id}`)],
+            };
+          }
+          if (command.operation === 'run') {
+            return { kind: 'operation', operationId: command.operationId!, phase: 'running' };
+          }
+          if (command.operation === 'status') {
+            return { kind: 'operation', operationId: command.operationId!, phase: 'running' };
+          }
+          throw new Error(`unexpected ${command.operation}`);
+        }),
+      }) as unknown as CloudSettingsClient;
+
+    const client1 = makeClient('1', () => client1Down);
+    const client2 = makeClient('2', () => false);
+    const send = vi.fn(async (request: CloudProviderWrite) => ({
+      version: 1,
+      ownerGeneration: 1,
+      revision: 1,
+      value: request.op === 'setup-stage' ? { stageId: 'stage-1' } : { status: 'done', value: { ok: true } },
+    }));
+
+    const { result, rerender } = renderHook(
+      ({ client }: { client: CloudSettingsClient }) => {
+        const auth = useCloudAuthorization(
+          { client, online: true, active: true, name: 'cloud' },
+          'providers',
+          { all: true },
+        );
+        const setup = useCloudProviderSetup({ supported: true, send: send as never, auth });
+        return { auth, setup };
+      },
+      { initialProps: { client: client1 } },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    client1Down = true;
+    let oldErr: unknown;
+    await act(async () => {
+      void result.current.setup.source!.builtinApiKeyStore('openai', 'sk-old').catch((e) => { oldErr = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.auth.settling).toBe(true);
+
+    rerender({ client: client2 });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(oldErr).toBeInstanceOf(Error);
+    expect((oldErr as Error).message).toBe('SETUP_UNKNOWN');
+    expect(toastCalls.warning).not.toHaveBeenCalled();
+    expect(result.current.auth.operation).toBeUndefined();
+    expect(result.current.auth.settling).toBe(false);
+
+    await act(async () => {
+      void result.current.auth.run(result.current.auth.items[0]!, result.current.auth.items[0]!.actions[0]!, { stage: 's' }, { confirmed: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const newOpId = result.current.auth.operation?.operationId;
+    expect(newOpId).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+
+    expect(result.current.auth.operation?.operationId).toBe(newOpId);
+    expect(toastCalls.warning).not.toHaveBeenCalled();
+  });
+
+  it('auto-rechecks a normal panel OAuth item once on reconnect from unreadable without looping', async () => {
+    vi.useFakeTimers();
+    let disconnected = false;
+    let statusCalls = 0;
+
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'status') statusCalls += 1;
+        if (disconnected) throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeOAuthPanelItem('00000000-0000-4000-8000-000000000401')],
+          };
+        }
+        throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const { result, rerender } = renderHook(
+      ({ online }: { online: boolean }) =>
+        useCloudAuthorization({ client, online, active: true, name: 'cloud-1' }, 'providers'),
+      { initialProps: { online: true } },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    disconnected = true;
+    await act(async () => {
+      await result.current.run(result.current.items[0]!, result.current.items[0]!.actions[0]!);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(result.current.settling).toBe(true);
+    expect(result.current.checking).toBe(false);
+
+    rerender({ online: false });
+    const statusCallsBeforeReconnect = statusCalls;
+    rerender({ online: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+
+    expect(statusCalls - statusCallsBeforeReconnect).toBe(1);
+    expect(result.current.settling).toBe(true);
+    expect(result.current.checking).toBe(false);
+  });
+
+  it('keeps normal recovery within 60s unchanged', async () => {
+    vi.useFakeTimers();
+    let failRun = true;
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem('00000000-0000-4000-8000-000000000501')],
+          };
+        }
+        if (command.operation === 'run' && failRun) {
+          failRun = false;
+          throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        }
+        if (command.operation === 'status') {
+          return { kind: 'operation', operationId: command.operationId!, phase: 'succeeded' };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => ({
+      version: 1,
+      ownerGeneration: 1,
+      revision: 1,
+      value: request.op === 'setup-stage' ? { stageId: 'stage-fast' } : { status: 'done', value: { ok: true } },
+    }));
+
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, send: send as never, auth });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let resolved = false;
+    await act(async () => {
+      void result.current.setup.source!.builtinApiKeyStore('openai', 'sk-fast').then(() => { resolved = true; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(resolved).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+
+    expect(resolved).toBe(true);
+    expect(toastCalls.warning).not.toHaveBeenCalled();
+    expect(toastCalls.error).not.toHaveBeenCalled();
+  });
+
+  it('warns once and unblocks queue when status directly returns phase unknown after instance restart', async () => {
+    vi.useFakeTimers();
+    let actionSeq = 1;
+    let stageSeq = 0;
+    let runCount = 0;
+
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000060${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          runCount += 1;
+          return {
+            kind: 'operation',
+            operationId: command.operationId!,
+            phase: runCount === 1 ? 'running' : 'succeeded',
+          };
+        }
+        if (command.operation === 'status') {
+          return { kind: 'operation', operationId: command.operationId!, phase: 'unknown' };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => ({
+      version: 1,
+      ownerGeneration: 1,
+      revision: 1,
+      value: request.op === 'setup-stage' ? { stageId: `stage-${++stageSeq}` } : { status: 'done', value: { ok: true } },
+    }));
+
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let firstError: unknown;
+    await act(async () => {
+      void result.current.setup.source!.providerOAuthLogin('openai').catch((e) => { firstError = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.auth.operation?.phase).toBe('running');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+    });
+
+    expect(firstError).toBeInstanceOf(Error);
+    expect((firstError as Error).message).toBe('SETUP_UNKNOWN');
+    expect(toastCalls.warning).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown');
+    expect(toastCalls.error).not.toHaveBeenCalled();
+
+    let nextSaved = false;
+    await act(async () => {
+      await result.current.setup.source!.builtinApiKeyStore('openai', 'sk-after-restart');
+      nextSaved = true;
+    });
+    expect(nextSaved).toBe(true);
+    expect(runCount).toBe(2);
+  });
+
+  it('converts setup-result read failure after succeeded operation into SETUP_UNKNOWN with single warning', async () => {
+    let actionSeq = 1;
+    const onUnknown = vi.fn();
+    const client = {
+      manage: vi.fn(async (command: { operation: string; operationId?: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000070${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          return { kind: 'operation', operationId: command.operationId!, phase: 'succeeded' };
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => {
+      if (request.op === 'setup-stage') {
+        return { version: 1, ownerGeneration: 1, revision: 1, value: { stageId: 'stage-result-err' } };
+      }
+      if (request.op === 'setup-result') {
+        throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+      }
+      throw new Error(`unexpected ${request.op}`);
+    });
+
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth, onUnknown });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let err: unknown;
+    await act(async () => {
+      await result.current.setup.source!.providerOAuthLogin('openai').catch((e) => { err = e; });
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('SETUP_UNKNOWN');
+    expect(onUnknown).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown');
+    expect(toastCalls.error).not.toHaveBeenCalled();
+  });
+
+  it('treats lost status receipt with readable setup list as SETUP_UNKNOWN instead of SETUP_FAILED', async () => {
+    vi.useFakeTimers();
+    let actionSeq = 1;
+    const onUnknown = vi.fn();
+    const client = {
+      manage: vi.fn(async (command: { operation: string }): Promise<ManagementResult> => {
+        if (command.operation === 'list') {
+          return {
+            kind: 'page',
+            section: 'providers',
+            offset: 0,
+            items: [makeSetupItem(`00000000-0000-4000-8000-00000000080${actionSeq++}`)],
+          };
+        }
+        if (command.operation === 'run') {
+          throw new Error('CLOUD_SETTINGS_UNAVAILABLE');
+        }
+        if (command.operation === 'status') {
+          throw new Error('NOT_FOUND');
+        }
+        throw new Error(`unexpected ${command.operation}`);
+      }),
+    } as unknown as CloudSettingsClient;
+
+    const send = vi.fn(async (request: CloudProviderWrite) => ({
+      version: 1,
+      ownerGeneration: 1,
+      revision: 1,
+      value: request.op === 'setup-stage' ? { stageId: 'stage-lost-receipt' } : { status: 'done', value: { ok: true } },
+    }));
+
+    const { result } = renderHook(() => {
+      const auth = useCloudAuthorization(
+        { client, online: true, active: true, name: 'cloud-1' },
+        'providers',
+        { all: true },
+      );
+      const setup = useCloudProviderSetup({ supported: true, scopeKey: 'dev-1', send: send as never, auth, onUnknown });
+      return { auth, setup };
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    let err: unknown;
+    await act(async () => {
+      void result.current.setup.source!.providerOAuthLogin('openai').catch((e) => { err = e; });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe('SETUP_UNKNOWN');
+    expect(onUnknown).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledTimes(1);
+    expect(toastCalls.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown');
+    expect(toastCalls.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse', () => {
+  const baseSetupSource = (overrides: Partial<ProviderSetupSource>): ProviderSetupSource => ({
+    localRuntimes: false,
+    scopeKey: 'dev-1',
+    listProviderPresets: vi.fn(async () => ({ presets: [], modelRegistry: [] })) as never,
+    scanLocalCli: vi.fn(async () => ({ detections: [] })) as never,
+    readProvider: vi.fn(async () => undefined),
+    fetchProviderModels: vi.fn(async () => ({ ok: true, models: [] })) as never,
+    testProviderConnection: vi.fn(async () => ({ ok: true, latencyMs: 10, decision: 'ok' })) as never,
+    builtinApiKeyStore: vi.fn(async () => undefined),
+    createCustomProvider: vi.fn(async () => ({ ok: true })) as never,
+    updateCustomProvider: vi.fn(async () => ({ ok: true })) as never,
+    deleteCustomProvider: vi.fn(async () => undefined),
+    readCustomProviderKey: vi.fn(async () => null),
+    providerOAuthLogin: vi.fn(async () => ({ ok: true })) as never,
+    providerOAuthCancel: vi.fn(async () => ({ ok: true })) as never,
+    ...overrides,
+  });
+
+  it('AddProviderWizard OAuth: does not delete or show error on SETUP_UNKNOWN, reuses same id on retry, and still cleans up on explicit failure', async () => {
+    const createCustomProvider = vi.fn(async () => ({ ok: true }));
+    const deleteCustomProvider = vi.fn(async () => undefined);
+    const providerOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockResolvedValueOnce({ ok: false, reason: 'login_failed' });
+
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      deleteCustomProvider,
+      providerOAuthLogin: providerOAuthLogin as never,
+    });
+    const xaiProvider = {
+      id: 'xai',
+      name: 'xAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { codex: [] },
+      connected: false,
+    } as unknown as ProviderView;
+
+    render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard
+          providers={[xaiProvider]}
+          onClose={vi.fn()}
+          onDone={vi.fn()}
+          onOpenCustomForm={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByTitle('xAI'));
+    const loginBtn = await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i });
+    fireEvent.click(loginBtn);
+
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    const firstId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+    expect(toastCalls.error).not.toHaveBeenCalled();
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i }));
+
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+    expect((providerOAuthLogin.mock.calls[1] as unknown as [string])[0]).toBe(firstId);
+    expect(deleteCustomProvider).toHaveBeenCalledWith(firstId);
+    expect(toastCalls.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('AddProviderWizard OAuth: deletes created provider without error toast when user cancels and remote returns SETUP_UNKNOWN', async () => {
+    const createCustomProvider = vi.fn(async () => ({ ok: true }));
+    const deleteCustomProvider = vi.fn(async () => undefined);
+    let rejectLogin!: (error: Error) => void;
+    const providerOAuthLogin = vi.fn(
+      () => new Promise<{ ok: boolean }>((_resolve, reject) => { rejectLogin = reject; }),
+    );
+    const providerOAuthCancel = vi.fn(async () => {
+      rejectLogin(new Error('SETUP_UNKNOWN'));
+      return { ok: true as const };
+    });
+
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      deleteCustomProvider,
+      providerOAuthLogin: providerOAuthLogin as never,
+      providerOAuthCancel,
+    });
+    const xaiProvider = {
+      id: 'xai',
+      name: 'xAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { codex: [] },
+      connected: false,
+    } as unknown as ProviderView;
+
+    render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard
+          providers={[xaiProvider]}
+          onClose={vi.fn()}
+          onDone={vi.fn()}
+          onOpenCustomForm={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByTitle('xAI'));
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i }));
+
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    const createdId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.button\.cancel/i }));
+
+    await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(createdId));
+    expect(toastCalls.error).not.toHaveBeenCalled();
+  });
+
+  it('AddProviderWizard OAuth: preserves already-connected reused provider when retry fails explicitly', async () => {
+    const createCustomProvider = vi.fn(async () => ({ ok: true }));
+    const deleteCustomProvider = vi.fn(async () => undefined);
+    const readProvider = vi.fn(async (id: string) => ({ id, connected: true } as unknown as ProviderView));
+    const providerOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockResolvedValueOnce({ ok: false, reason: 'login_failed' });
+
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      deleteCustomProvider,
+      readProvider,
+      providerOAuthLogin: providerOAuthLogin as never,
+    });
+    const xaiProvider = {
+      id: 'xai',
+      name: 'xAI',
+      source: 'builtin',
+      agents: ['codex'],
+      auth: { method: 'oauth' },
+      routing: {},
+      models: { codex: [] },
+      connected: false,
+    } as unknown as ProviderView;
+
+    render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard
+          providers={[xaiProvider]}
+          onClose={vi.fn()}
+          onDone={vi.fn()}
+          onOpenCustomForm={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByTitle('xAI'));
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i }));
+
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    const firstId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i }));
+
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(readProvider).toHaveBeenCalledWith(firstId));
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+    expect(toastCalls.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('AddProviderWizard Gemini preset: reuses same id on retry after SETUP_UNKNOWN and switches to updateCustomProvider when id appears', async () => {
+    const geminiPreset = (BUNDLED_CATALOG.presets ?? []).find((p) => p.id === 'google-gemini-api')!;
+    const createCustomProvider = vi.fn().mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+    const updateCustomProvider = vi.fn(async () => ({ ok: true }));
+    const onDone = vi.fn();
+    const source = baseSetupSource({
+      listProviderPresets: vi.fn(async () => ({ presets: [geminiPreset], modelRegistry: [] })) as never,
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [{ id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' }] })) as never,
+      createCustomProvider: createCustomProvider as never,
+      updateCustomProvider: updateCustomProvider as never,
+    });
+
+    const { rerender } = render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard
+          providers={[]}
+          entry={{ kind: 'preset', presetId: 'google-gemini-api' }}
+          onClose={vi.fn()}
+          onDone={onDone}
+          onOpenCustomForm={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    const keyInput = await screen.findByPlaceholderText('AIza…');
+    fireEvent.change(keyInput, { target: { value: 'AIza-test-key' } });
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.wizard\.next/i }));
+
+    const finishBtn = await screen.findByRole('button', { name: /settings\.providers\.wizard\.finish/i });
+    fireEvent.click(finishBtn);
+
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
+    const firstId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+    expect(toastCalls.error).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+
+    rerender(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard
+          providers={[{ id: firstId, name: 'Gemini', source: 'custom', agents: ['codex'], auth: { method: 'apiKey' }, routing: {}, models: { codex: [] }, connected: true } as unknown as ProviderView]}
+          entry={{ kind: 'preset', presetId: 'google-gemini-api' }}
+          onClose={vi.fn()}
+          onDone={onDone}
+          onOpenCustomForm={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.wizard\.finish/i }));
+
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+    expect((updateCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id).toBe(firstId);
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(firstId));
+  });
+
+  it('ProviderConnectionDialog create: uses random cloud-scoped suffix so retry never overwrites a same-named provider from another device', async () => {
+    const createCustomProvider = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockResolvedValueOnce({ ok: true });
+    const updateCustomProvider = vi.fn(async () => ({ ok: true }));
+    const onSaved = vi.fn();
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      updateCustomProvider: updateCustomProvider as never,
+    });
+
+    const draft = {
+      config: {
+        id: 'my-gateway',
+        name: 'My Gateway',
+        auth: { method: 'apiKey' as const },
+        runtimes: {
+          codex: {
+            baseUrl: 'https://gateway.example.test/v1',
+            wireProtocol: 'openai-chat' as const,
+            models: [{ id: 'gpt-x', name: 'GPT X', defaultEnabled: true }],
+          },
+        },
+      },
+      keys: { codex: 'sk-keep-me' },
+    };
+
+    const { rerender } = render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <ProviderConnectionDialog
+          draft={draft as never}
+          existingIds={[]}
+          onSaved={onSaved}
+          onClose={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.custom\.save/i }));
+
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
+    const createdId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+    expect(createdId).toMatch(/^my-gateway-[0-9a-f]{8}$/);
+
+    rerender(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <ProviderConnectionDialog
+          draft={draft as never}
+          existingIds={['my-gateway']}
+          onSaved={onSaved}
+          onClose={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.custom\.save/i }));
+
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(2));
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect((createCustomProvider.mock.calls[1] as unknown as [{ id: string }])[0].id).toBe(createdId);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+
+  it('ProviderConnectionDialog create: keeps modal open without error toast on SETUP_UNKNOWN and switches to update with same id when provider appears', async () => {
+    const createCustomProvider = vi.fn().mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+    const updateCustomProvider = vi.fn(async () => ({ ok: true }));
+    const onSaved = vi.fn();
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      updateCustomProvider: updateCustomProvider as never,
+    });
+
+    const draft = {
+      config: {
+        id: 'my-gateway',
+        name: 'My Gateway',
+        auth: { method: 'apiKey' as const },
+        runtimes: {
+          codex: {
+            baseUrl: 'https://gateway.example.test/v1',
+            wireProtocol: 'openai-chat' as const,
+            models: [{ id: 'gpt-x', name: 'GPT X', defaultEnabled: true }],
+          },
+        },
+      },
+      keys: { codex: 'sk-keep-me' },
+    };
+
+    const { rerender } = render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <ProviderConnectionDialog
+          draft={draft as never}
+          existingIds={[]}
+          onSaved={onSaved}
+          onClose={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    const saveBtn = await screen.findByRole('button', { name: /settings\.providers\.custom\.save/i });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledTimes(1));
+    const createdId = (createCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id;
+    expect(toastCalls.error).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+
+    rerender(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <ProviderConnectionDialog
+          draft={draft as never}
+          existingIds={[createdId]}
+          onSaved={onSaved}
+          onClose={vi.fn()}
+        />
+      </ProviderSetupSourceContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.custom\.save/i }));
+
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+    expect((updateCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id).toBe(createdId);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+});

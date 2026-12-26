@@ -17,17 +17,19 @@ export function useSettleUnknown<C>({
   delays,
   until,
   onSettled,
+  onUnreadable,
 }: {
   check(context: C): Promise<SettleVerdict>;
   delays: readonly number[];
   until?(context: C): number | undefined;
   onSettled(verdict: 'done' | 'notDone', context: C): void;
+  onUnreadable?(context: C): void;
 }) {
   const [state, setState] = useState<SettleState>();
   const [context, setContext] = useState<C>();
   const run = useRef(0);
-  const latest = useRef({ check, until, onSettled });
-  latest.current = { check, until, onSettled };
+  const latest = useRef({ check, until, onSettled, onUnreadable });
+  latest.current = { check, until, onSettled, onUnreadable };
   useEffect(
     () => () => {
       run.current++;
@@ -67,7 +69,10 @@ export function useSettleUnknown<C>({
       while (!isForeground()) if (!(await wait(id, 1_000))) return;
       if (await read(id, value)) return;
     }
-    if (id === run.current) setState('unreadable');
+    if (id === run.current) {
+      setState('unreadable');
+      latest.current.onUnreadable?.(value);
+    }
   }, [delays]);
   const reload = useCallback(async () => {
     if (state !== 'unreadable' || context === undefined) return;

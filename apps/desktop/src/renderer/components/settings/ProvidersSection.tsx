@@ -27,6 +27,7 @@ import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEf
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { isCloudSetupUnknownError } from './providerSetupSource';
 import {
   ArrowLeft,
   Copy,
@@ -1598,8 +1599,8 @@ function GenericOAuthHeader({
           t('settings.providers.genericOAuth.toast.loginFailed', { name: provider.name }),
         );
       }
-    } catch {
-      if (attempt === loginAttempt.current)
+    } catch (error) {
+      if (attempt === loginAttempt.current && !isCloudSetupUnknownError(error))
         toast.error(
           t('settings.providers.genericOAuth.toast.loginFailed', { name: provider.name }),
         );
@@ -1758,8 +1759,9 @@ function BuiltinApiKeyHeader({
       setEditing(false);
       setDraftKey('');
       onChanged();
-    } catch {
-      toast.error(t('settings.providers.builtinApiKey.toast.saveFailed', { name: provider.name }));
+    } catch (error) {
+      if (!isCloudSetupUnknownError(error))
+        toast.error(t('settings.providers.builtinApiKey.toast.saveFailed', { name: provider.name }));
     } finally {
       setBusy(false);
     }
