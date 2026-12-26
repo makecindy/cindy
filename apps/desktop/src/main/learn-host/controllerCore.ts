@@ -200,6 +200,8 @@ export class LearnController {
   private watchers = new Map<string, RevisionWatcher>();
   private readonly revisionTurnActive = new Map<string, number | undefined>();
   private readonly revisionRescans = new Map<string, Promise<void>>();
+  private readonly pendingErrorRescans = new Map<string, PromiseWithResolvers<boolean> & { count: number }>();
+  private readonly revisionCounts = new Map<string, number>();
   private disposed = false;
   private readonly creatingSessions = new Map<string, Promise<LearnSessionLike | null>>();
   private readonly writingReferences = new Map<string, Promise<string>>();
@@ -709,12 +711,13 @@ export class LearnController {
     let settling = false;
     let rescanPending = false;
     const scheduleRescan = (): void => {
-      if (!this.watchers.has(runId)) return;
+      const watcher = this.watchers.get(runId);
       const run = this.deps.store.get(runId);
-      if (!run || run.status !== 'awaiting-review') {
+      if (!watcher || !run || run.status !== 'awaiting-review') {
         this.detachWatcher(runId);
         return;
       }
+      this.revisionCounts.set(runId, (this.revisionCounts.get(runId) ?? 0) + 1);
       if (settling) {
         rescanPending = true;
         return;
@@ -723,6 +726,8 @@ export class LearnController {
       const rescan = this.rescanProposal(runId)
         .catch((err) => {
           this.deps.logger.warn('[learn] revision rescan failed', { runId, error: String(err) });
+          return this.revisionFailed(run, 'proposal rescan failed').catch(error =>
+            this.deps.logger.warn('[learn] revision error unavailable', { runId, error: String(error) }));
         })
         .finally(() => {
           settling = false;
@@ -733,22 +738,34 @@ export class LearnController {
           }
         });
       this.revisionRescans.set(runId, rescan);
-      void rescan;
     };
-    const settled = (ev: LearnTurnEvent, observed: () => void) => {
-      if (!this.turnDriver) {
-        observed();
-        return;
-      }
-      void this.turnDriver.revisionSettled(session, ev).then(current => {
+    const settled = (ev: LearnTurnEvent, observed: () => void | Promise<void>) => {
+      if (!this.turnDriver) return observed();
+      return this.turnDriver.revisionSettled(session, ev).then(current => {
         const active = this.revisionTurnActive.get(runId);
         if (current && this.watchers.get(runId)?.stopListening === stopListening
-          && (active === undefined || active === ev.sessionTurnGeneration)) observed();
+          && (active === undefined || active === ev.sessionTurnGeneration)) return observed();
       }).catch(error => this.deps.logger.warn('[learn] revision settlement unavailable', { runId, error: String(error) }));
+    };
+    const finishRevision = () => {
+      this.revisionTurnActive.delete(runId);
+      scheduleRescan();
     };
     const off = session.onEvent((ev) => {
       if (this.deps.isTerminalErrorEvent(ev)) {
-        settled(ev, () => { this.revisionTurnActive.delete(runId); });
+        const current = settled(ev, async () => {
+          finishRevision();
+          while (this.revisionRescans.has(runId)) await this.revisionRescans.get(runId);
+        });
+        const pending = this.pendingErrorRescans.get(runId) ?? { ...Promise.withResolvers<boolean>(), count: 0 };
+        pending.count++;
+        this.pendingErrorRescans.set(runId, pending);
+        void Promise.resolve(current).catch(() => pending.resolve(false)).finally(() => {
+          if (--pending.count === 0 && this.pendingErrorRescans.get(runId) === pending) {
+            this.pendingErrorRescans.delete(runId);
+            pending.resolve(true);
+          }
+        });
         return;
       }
       if (ev.type !== 'done') {
@@ -758,10 +775,7 @@ export class LearnController {
         return;
       }
       if (isTurnContinuationBoundaryEvent(ev)) return;
-      settled(ev, () => {
-        this.revisionTurnActive.delete(runId);
-        scheduleRescan();
-      });
+      void settled(ev, finishRevision);
     });
     const offStatus = session.onStatusChange?.(status => {
       if (status === 'closed' && this.watchers.get(runId)?.session === session) this.detachWatcher(runId);
@@ -781,6 +795,8 @@ export class LearnController {
     this.revisionTurnActive.delete(runId);
     const watcher = this.watchers.get(runId);
     if (watcher) {
+      this.pendingErrorRescans.get(runId)?.resolve(false);
+      this.pendingErrorRescans.delete(runId);
       watcher.stopListening();
       this.watchers.delete(runId);
       return watcher;
@@ -802,17 +818,18 @@ export class LearnController {
     this.attachRevisionWatcher(runId, watcher.session);
   }
 
+  private async revisionFailed(run: LearnRunPublic, error: string): Promise<void> {
+    await this.update(run, { error, reviewedProposalFingerprint: undefined, reviewTargetFingerprint: undefined });
+  }
+
   private async rescanProposal(runId: string): Promise<void> {
     const run = this.mustGet(runId);
     const scan = await this.deps.staging.scan(runId);
     const candidate = scan.candidates.length === 1 ? scan.candidates[0] : null;
     if (!candidate) {
-      await this.update(run, {
-        error:
-          scan.candidates.length === 0
-            ? 'the last turn removed the skill directory — previous proposal kept'
-            : `expected exactly one skill directory, got ${scan.candidates.length}`,
-      });
+      await this.revisionFailed(run, scan.candidates.length === 0
+        ? 'the last turn removed the skill directory — previous proposal kept'
+        : `expected exactly one skill directory, got ${scan.candidates.length}`);
       return;
     }
     const verdict = validateProposal({
@@ -821,14 +838,14 @@ export class LearnController {
       violations: candidate.violations,
     });
     if (!verdict.ok) {
-      await this.update(run, { error: verdict.reason });
+      await this.revisionFailed(run, verdict.reason);
       return;
     }
     if (verdict.needsRename) {
       try {
         await this.deps.staging.renameProposalDir(candidate.absPath, verdict.skillName);
       } catch (err) {
-        await this.update(run, { error: `rename proposal dir failed: ${String(err)}` });
+        await this.revisionFailed(run, `rename proposal dir failed: ${String(err)}`);
         return;
       }
     }
@@ -857,17 +874,25 @@ export class LearnController {
   }
 
   async getProposalDiff(runId: string, assertAuthorized?: () => void): Promise<{ targetExists: boolean; targetPath?: string; changes: FileChange[] }> {
+    let pending = this.pendingErrorRescans.get(runId);
     await this.deps.store.load();
+    pending ??= this.pendingErrorRescans.get(runId);
+    while (pending) {
+      if (!await pending.promise) throw new LearnError('LEARN_INVALID_STATE', 'revision watcher stopped during review');
+      pending = this.pendingErrorRescans.get(runId);
+    }
     const run = this.mustGet(runId);
     if (run.status !== 'awaiting-review' || !run.skillName) {
       throw new LearnError('LEARN_INVALID_STATE', `run ${runId} has no reviewable proposal (${run.status})`);
     }
+    const revision = this.revisionCounts.get(runId) ?? 0;
     const proposalDir = this.proposalDirOf(run);
     if (!proposalDir || !(await this.deps.dirExists(proposalDir))) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal directory is gone');
     }
     const legacy = /^[0-9a-f]{64}$/.test(run.proposalFingerprint ?? '');
-    const upgraded = legacy ? await this.verifyLegacyReview(run, proposalDir) : undefined;
+    const strict = Boolean(run.proposalFingerprint) && (legacy || Boolean(run.error));
+    const before = await this.matchProposalFingerprint(run, proposalDir, legacy, strict);
     const installedDir = await this.findInstalledSkillDir(run.skillName);
     const targetExists = installedDir != null;
     const targetFingerprint = await this.computeCombinedTargetFingerprint(run.skillName);
@@ -891,24 +916,39 @@ export class LearnController {
       }
       changes.sort((a, b) => a.path.localeCompare(b.path));
     }
-    if (upgraded && upgraded !== await this.verifyLegacyReview(run, proposalDir)) {
+    const after = before ? await this.matchProposalFingerprint(run, proposalDir, legacy, strict) : undefined;
+    if (strict && after !== before) {
       throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
     }
+    const verified = before && after === before ? after : undefined;
+    const assertRevision = () => {
+      if (this.pendingErrorRescans.has(runId) || (this.revisionCounts.get(runId) ?? 0) !== revision)
+        throw new LearnError('LEARN_INVALID_STATE', 'proposal changed while opening the review — reopen the proposal');
+    };
+    assertRevision();
     await this.updateSilent(run, {
-      ...(upgraded ? { proposalFingerprint: upgraded } : {}),
-      reviewedProposalFingerprint: upgraded ?? run.proposalFingerprint,
-      reviewTargetFingerprint: targetFingerprint,
-    }, assertAuthorized);
+      ...(legacy && verified ? { proposalFingerprint: verified } : {}),
+      reviewedProposalFingerprint: verified,
+      reviewTargetFingerprint: verified ? targetFingerprint : undefined,
+    }, () => { assertRevision(); assertAuthorized?.(); });
     return { targetExists, ...(installedDir ? { targetPath: installedDir } : {}), changes };
   }
 
-  private async verifyLegacyReview(run: LearnRunPublic, directory: string): Promise<string> {
+  private async matchProposalFingerprint(
+    run: LearnRunPublic,
+    directory: string,
+    legacy: boolean,
+    strict: boolean,
+  ): Promise<string | undefined> {
+    if (!run.proposalFingerprint) return undefined;
     const collected = await this.deps.staging.collectProposal(directory);
-    this.assertNotDisposedForReview(run.runId);
-    if (collected.violations.length || computeLegacyProposalFingerprint(collected.files) !== run.proposalFingerprint) {
-      throw new LearnError('LEARN_INVALID_STATE', 'proposal changed since the last scan — revise it before reviewing');
+    if (strict) this.assertNotDisposedForReview(run.runId);
+    const fingerprint = computeProposalFingerprint(collected.files);
+    if (collected.violations.length || (legacy ? computeLegacyProposalFingerprint(collected.files) : fingerprint) !== run.proposalFingerprint) {
+      if (strict) throw new LearnError('LEARN_INVALID_STATE', 'proposal changed since the last scan — revise it before reviewing');
+      return undefined;
     }
-    return computeProposalFingerprint(collected.files);
+    return this.disposed ? undefined : fingerprint;
   }
 
   async apply(runId: string, assertAuthorized?: () => void, onCommit?: LearnApplyContext['onCommit']): Promise<ApplyProposalResult> {
@@ -1030,6 +1070,7 @@ export class LearnController {
       }));
       applied = true;
       this.detachWatcher(runId);
+      this.revisionCounts.delete(runId);
       await this.deps.staging.cleanup(runId);
       await this.update(run, { status: 'applied', skillName: verdict.skillName, usedSessionEvidence });
       return result;
@@ -1054,6 +1095,7 @@ export class LearnController {
       const watcher = this.watchers.get(runId);
       const discard = async () => {
         this.detachWatcher(runId);
+        this.revisionCounts.delete(runId);
         await this.revisionRescans.get(runId)?.catch(() => undefined);
         if (assertAuthorized) await this.update(this.mustGet(runId), { status: 'discarded' }, assertAuthorized, onCommit);
         await this.deps.staging.cleanup(runId);
@@ -1170,6 +1212,7 @@ export class LearnController {
         : watcher.session.abort().catch(() => undefined));
       this.detachWatcher(runId);
     }
+    this.revisionCounts.clear();
     const pendingReviewWork = [
       ...this.revisionRescans.values(),
       ...this.reviewActionPromises.values(),

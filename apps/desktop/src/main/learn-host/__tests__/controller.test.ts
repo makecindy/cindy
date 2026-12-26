@@ -10,8 +10,10 @@ import {
   type LearnSessionLike,
   type LearnSessionSendResult,
 } from '../controller';
+import { LearnController as LearnControllerCore, type LearnTurnDriver } from '../controllerCore';
 import type { ScanStagingResult } from '../staging';
 import { computeProposalFingerprint } from '../stagingValidation.pure';
+import { acquireSharedSkillMutationLease } from '../../skillhub/sharedMutationLease';
 import { tryAcquireSkillInstallLock } from '../../skillhub/installLock';
 vi.mock('../../skillhub/sharedMutationLease', () => ({
   acquireSharedSkillMutationLease: vi.fn(async () => Object.assign(async () => {}, {
@@ -39,6 +41,11 @@ class FakeStore implements LearnRunStoreLike {
 
 class FakeSession implements LearnSessionLike {
   id = 'fake-session-1';
+  statusListener?: (status: string) => void;
+  onStatusChange(listener: (status: string) => void): () => void {
+    this.statusListener = listener;
+    return () => { this.statusListener = undefined; };
+  }
   listeners: Array<(ev: { type: string; data?: unknown }) => void> = [];
   sent: string[] = [];
   aborted = false;
@@ -87,7 +94,7 @@ type HarnessOverrides = Omit<Partial<LearnControllerDeps>, 'staging'> & {
   staging?: Partial<LearnControllerDeps['staging']>;
 };
 
-function makeHarness(overrides: HarnessOverrides = {}): Harness {
+function makeHarness(overrides: HarnessOverrides = {}, revisionSettled?: LearnTurnDriver['revisionSettled']): Harness {
   const store = new FakeStore();
   const session = new FakeSession();
   const cleanupCalls: string[] = [];
@@ -182,7 +189,19 @@ function makeHarness(overrides: HarnessOverrides = {}): Harness {
     ...depOverrides,
   };
 
-  const controller = new LearnController(deps);
+  const controller = revisionSettled
+    ? new LearnControllerCore(deps, {
+        tryAcquire: () => () => {},
+        getOwner: () => null,
+        acquireShared: async () => acquireSharedSkillMutationLease(['my-skill']),
+      }, {
+        start: vi.fn(),
+        revisionActive: () => true,
+        revisionSettled,
+        discardRevision: vi.fn(),
+        retireRevision: vi.fn(),
+      })
+    : new LearnController(deps);
   return {
     controller,
     store,
@@ -789,13 +808,14 @@ describe('LearnController 状态机', () => {
     let releaseCollect: (() => void) | undefined;
     const h = makeHarness({
       staging: {
-        collectProposal: () =>
-          new Promise((resolve) => {
-            releaseCollect = () => {
-              const c = goodScan().candidates[0];
-              resolve({ files: c.files, violations: c.violations });
-            };
-          }),
+        collectProposal: (absPath) => {
+          const c = goodScan().candidates[0];
+          const collected = { files: c.files, violations: c.violations };
+          if (!absPath.includes('.apply')) return Promise.resolve(collected);
+          return new Promise((resolve) => {
+            releaseCollect = () => resolve(collected);
+          });
+        },
       },
     });
     h.setScan(goodScan());
@@ -1121,7 +1141,6 @@ describe('LearnController 状态机', () => {
       releaseMarket();
     }
 
-    const { acquireSharedSkillMutationLease } = await import('../../skillhub/sharedMutationLease');
     vi.mocked(acquireSharedSkillMutationLease).mockResolvedValueOnce(null);
     await expect(h.controller.apply('r1')).rejects.toMatchObject({ code: 'LEARN_BUSY' });
     expect(h.applyCalls).toHaveLength(0);
@@ -1135,6 +1154,289 @@ describe('LearnController 状态机', () => {
     } finally {
       releaseUnrelated();
     }
+  });
+
+  async function reviewingProposal(revisionSettled?: LearnTurnDriver['revisionSettled']) {
+    let content = SKILL_MD;
+    const computeDiff = vi.fn<LearnControllerDeps['computeDiff']>(async () => [{
+      path: 'SKILL.md', kind: 'added', isBinary: false, oldContent: '', newContent: content,
+      oldSize: 0, newSize: content.length,
+    }]);
+    const h = makeHarness({ computeDiff, now: () => 1 }, revisionSettled);
+    const updateFile = (text: string) => {
+      content = text;
+      const scan = goodScan();
+      scan.candidates[0].files = [{ relPath: 'SKILL.md', text, size: text.length }];
+      h.setScan(scan);
+    };
+    updateFile(SKILL_MD);
+    const runId = 'review';
+    await h.store.put({
+      runId, sessionId: h.session.id, status: 'awaiting-review', sourceKind: 'freetext',
+      input: 'x', skillName: 'my-skill', usedSessionEvidence: false, createdAt: 1, updatedAt: 1,
+      proposalFingerprint: computeProposalFingerprint(goodScan().candidates[0].files),
+    });
+    h.controller.notifySessionAlive(h.session);
+    await vi.waitFor(() => expect(h.session.listeners).toHaveLength(1));
+    return { ...h, updateFile, computeDiff, runId };
+  }
+
+  it.each(['stable', 'close', 'replace', 'closed-before', 'repeat'] as const)('245 unchanged review succeeds on %s', async mode => {
+    const h = await reviewingProposal();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    if (mode === 'closed-before') h.session.statusListener!('closed');
+    if (mode === 'repeat') await h.controller.getProposalDiff(h.runId);
+    const compute = h.computeDiff.getMockImplementation()!;
+    h.computeDiff.mockImplementationOnce(async (...args) => {
+      const snap = await compute(...args);
+      entered.resolve();
+      await release.promise;
+      return snap;
+    });
+    const reading = h.controller.getProposalDiff(h.runId);
+    await entered.promise;
+    if (mode === 'close') h.session.statusListener!('closed');
+    if (mode === 'replace') h.controller.notifySessionAlive(new FakeSession());
+    await new Promise<void>(resolve => setImmediate(resolve));
+    release.resolve();
+    expect((await reading).changes[0].newContent).toBe(SKILL_MD);
+    await expect(h.controller.apply(h.runId)).resolves.toMatchObject({ name: 'my-skill' });
+  });
+
+  it.each(['closed', 'replaced'] as const)('245 reopening after %s cannot approve unseen A', async kind => {
+    const ack = Promise.withResolvers<boolean>();
+    const h = await reviewingProposal(() => ack.promise);
+    h.session.emit({ type: 'text' });
+    h.updateFile(SKILL_MD + 'new revision B');
+    h.session.emit({ type: 'error' });
+    const first = h.controller.getProposalDiff(h.runId).catch(error => error.code);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (kind === 'closed') h.session.statusListener!('closed');
+    else h.controller.notifySessionAlive(new FakeSession());
+    expect(await first).toBe('LEARN_INVALID_STATE');
+    expect(h.computeDiff).not.toHaveBeenCalled();
+    const reopened = await h.controller.getProposalDiff(h.runId).catch(() => null);
+    if (reopened) expect(reopened.changes[0].newContent).toBe(SKILL_MD + 'new revision B');
+    ack.resolve(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    h.updateFile(SKILL_MD);
+    await expect(h.controller.apply(h.runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+    expect(h.applyCalls).toHaveLength(0);
+  });
+
+  it('245 diff stays readable mid-revision without registering stale review, and registers once content matches', async () => {
+    const h = await reviewingProposal();
+    const initial = await h.controller.getProposalDiff(h.runId);
+    expect(initial.changes[0].newContent).toBe(SKILL_MD);
+    expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBe(h.store.get(h.runId)!.proposalFingerprint);
+
+    h.session.emit({ type: 'text' });
+    const draft = SKILL_MD + 'in-progress revision';
+    h.updateFile(draft);
+    const mid = await h.controller.getProposalDiff(h.runId);
+    expect(mid.changes[0].newContent).toBe(draft);
+    expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBeUndefined();
+    await expect(h.controller.apply(h.runId)).rejects.toMatchObject({ code: 'LEARN_BUSY' });
+
+    h.session.statusListener!('closed');
+    h.updateFile(SKILL_MD);
+    await expect(h.controller.apply(h.runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+    expect(h.applyCalls).toHaveLength(0);
+
+    const matched = await h.controller.getProposalDiff(h.runId);
+    expect(matched.changes[0].newContent).toBe(SKILL_MD);
+    expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBe(h.store.get(h.runId)!.proposalFingerprint);
+    await expect(h.controller.apply(h.runId)).resolves.toMatchObject({ name: 'my-skill' });
+  });
+
+  it('245 empty proposalFingerprint record stays readable without registering review', async () => {
+    const h = await reviewingProposal();
+    await h.store.put({ ...h.store.get(h.runId)!, proposalFingerprint: undefined, reviewedProposalFingerprint: undefined });
+    const diff = await h.controller.getProposalDiff(h.runId);
+    expect(diff.changes[0].newContent).toBe(SKILL_MD);
+    expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBeUndefined();
+  });
+
+  it.each(['invalid', 'valid'])('245 late diff cannot overwrite a newer review after terminal error %s', async kind => {
+    const h = await reviewingProposal();
+    const { controller, runId } = h;
+    const gate = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const compute = h.computeDiff.getMockImplementation()!;
+    h.session.emit({ type: 'text' });
+    const text = kind === 'invalid' ? 'missing frontmatter' : SKILL_MD + 'latest revision';
+    h.updateFile(text);
+    h.computeDiff.mockImplementationOnce(async (...args) => {
+      const snapshot = await compute(...args);
+      entered.resolve();
+      await gate.promise;
+      return snapshot;
+    });
+    const old = controller.getProposalDiff(runId).catch(error => error.code);
+    await entered.promise;
+    h.session.emit({ type: 'error' });
+    const fresh = controller.getProposalDiff(runId);
+    if (kind === 'invalid') {
+      await expect(fresh).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+      expect(h.store.get(runId)!.reviewedProposalFingerprint).toBeUndefined();
+    } else {
+      expect((await fresh).changes[0].newContent).toBe(text);
+      expect(h.store.get(runId)!.reviewedProposalFingerprint).toBe(h.store.get(runId)!.proposalFingerprint);
+    }
+    gate.resolve();
+    await old;
+    if (kind === 'invalid') {
+      h.updateFile(SKILL_MD);
+      await expect(controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+      expect(h.applyCalls).toHaveLength(0);
+    } else {
+      await expect(controller.apply(runId)).resolves.toMatchObject({ name: 'my-skill' });
+    }
+  });
+
+  it('245 late diff cannot register an unchanged proposal after a rescan during storage commit', async () => {
+    const h = await reviewingProposal();
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const rescanned = Promise.withResolvers<void>();
+    const put = h.store.put.bind(h.store);
+    h.store.put = async (run, beforeCommit?: () => void) => {
+      if (run.reviewedProposalFingerprint) {
+        entered.resolve();
+        await gate.promise;
+        beforeCommit?.();
+      }
+      await put(structuredClone(run));
+      if (!run.reviewedProposalFingerprint) rescanned.resolve();
+    };
+    const old = h.controller.getProposalDiff(h.runId).catch(error => error.code);
+    await entered.promise;
+    h.session.emit({ type: 'error' });
+    await rescanned.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    gate.resolve();
+    expect(await old).toBe('LEARN_INVALID_STATE');
+    expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBeUndefined();
+    await expect(h.controller.apply(h.runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+    expect(h.applyCalls).toHaveLength(0);
+  });
+
+  it.each(['invalid', 'exception'])('修订报错后重扫失败时不能登记旧内容 %s', async reason => {
+    const h = await reviewingProposal();
+    h.updateFile('missing frontmatter');
+    if (reason === 'exception') h.setBeforeScan(async () => { throw new Error('read failed'); });
+    h.session.emit({ type: 'error' });
+    const review = await h.controller.getProposalDiff(h.runId).catch(error => error.code);
+    h.setBeforeScan(null);
+    h.updateFile(SKILL_MD);
+    await expect(h.controller.apply(h.runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+    expect(h.applyCalls).toHaveLength(0);
+    expect(review).toBe('LEARN_INVALID_STATE');
+    const result = await h.controller.getProposalDiff(h.runId);
+    expect(result.changes[0].newContent).toBe(SKILL_MD);
+    await expect(h.controller.apply(h.runId)).resolves.toMatchObject({ name: 'my-skill' });
+  });
+
+  it('修订报错后刷新会等 Host 确认和重扫', async () => {
+    const settlement = Promise.withResolvers<boolean>();
+    const scan = Promise.withResolvers<void>();
+    const h = await reviewingProposal(() => settlement.promise);
+    const scanning = vi.fn(() => scan.promise);
+    h.setBeforeScan(scanning);
+    h.session.emit({ type: 'text' });
+    h.session.emit({ type: 'error' });
+    const review = h.controller.getProposalDiff(h.runId);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const revised = SKILL_MD + 'host revision';
+    h.updateFile(revised);
+    settlement.resolve(true);
+    await vi.waitFor(() => expect(scanning).toHaveBeenCalledOnce());
+    scan.resolve();
+    expect(h.computeDiff).not.toHaveBeenCalled();
+    expect((await review).changes[0].newContent).toBe(revised);
+    await expect(h.controller.apply(h.runId)).resolves.toMatchObject({ name: 'my-skill' });
+  });
+
+  it.each(['closed', 'replaced', 'offline', 'settled'])('245 pending review drains on %s', async kind => {
+    const settlement = Promise.withResolvers<boolean>();
+    const h = await reviewingProposal(() => settlement.promise);
+    const scan = vi.fn(async () => {});
+    h.setBeforeScan(scan);
+    h.session.emit({ type: 'text' });
+    h.session.emit({ type: 'error' });
+    const inspect = () => h.controller.getProposalDiff(h.runId).then(() => 'read', error => error.code);
+    const opened = inspect();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (kind === 'closed') h.session.statusListener!('closed');
+    if (kind === 'replaced') h.controller.notifySessionAlive(new FakeSession());
+    if (kind === 'offline') await h.controller.dispose({ persist: false });
+    if (kind === 'settled') settlement.resolve(false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(await opened).toBe(kind === 'settled' ? 'read' : 'LEARN_INVALID_STATE');
+    if (kind !== 'settled') {
+      expect(h.computeDiff).not.toHaveBeenCalled();
+      expect(h.store.get(h.runId)!.reviewedProposalFingerprint).toBeUndefined();
+    }
+    expect(await inspect()).toBe('read');
+    settlement.resolve(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it.each(['stale', 'rejected', 'done'])('修订确认不阻塞后续刷新 %s', async reason => {
+    const settlement = Promise.withResolvers<boolean>();
+    const h = await reviewingProposal(() => settlement.promise);
+    const scan = vi.fn(async () => {});
+    h.setBeforeScan(scan);
+    h.session.emit({ type: reason === 'done' ? 'done' : 'error' });
+    const review = h.controller.getProposalDiff(h.runId);
+    if (reason === 'rejected') settlement.reject(new Error('unavailable'));
+    if (reason === 'stale') settlement.resolve(false);
+    expect((await review).changes[0].newContent).toBe(SKILL_MD);
+    settlement.resolve(false);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { queued: false, changedAgain: false },
+    { queued: true, changedAgain: false },
+    { queued: false, changedAgain: true },
+  ])('修订写入后报错，刷新后仅可应用审查过的内容 %j', async ({ queued, changedAgain }) => {
+    const h = makeHarness();
+    h.setScan(goodScan());
+    const { runId } = await h.controller.startLearn({ input: 'x', sourceKind: 'freetext' });
+    await h.waitForStatus(runId, 'distilling');
+    h.session.emit({ type: 'done' });
+    await h.waitForStatus(runId, 'awaiting-review');
+    await h.controller.getProposalDiff(runId);
+    const previous = h.store.get(runId)!.proposalFingerprint;
+
+    const gate = Promise.withResolvers<void>();
+    const scan = vi.fn(() => gate.promise);
+    h.setBeforeScan(scan);
+    if (queued) h.session.emit({ type: 'done' });
+    h.session.emit({ type: 'text', data: { text: 'rewriting' } });
+    const revised = goodScan();
+    const text = SKILL_MD + 'Revised before the error.\n';
+    revised.candidates[0].files = [{ relPath: 'SKILL.md', text, size: text.length }];
+    h.setScan(revised);
+    h.session.emit({ type: 'error', data: { isTerminal: true, message: 'revision failed' } });
+    const review = h.controller.getProposalDiff(runId);
+    gate.resolve();
+    await review;
+    h.setBeforeScan(null);
+
+    if (changedAgain) {
+      h.setScan(goodScan());
+      await expect(h.controller.apply(runId)).rejects.toMatchObject({ code: 'LEARN_INVALID_STATE' });
+      expect(h.applyCalls).toHaveLength(0);
+    } else {
+      await expect(h.controller.apply(runId)).resolves.toMatchObject({ name: 'my-skill' });
+      expect(h.applyCalls).toHaveLength(1);
+    }
+    expect(scan).toHaveBeenCalledTimes(queued ? 2 : 1);
+    expect(h.store.get(runId)!.proposalFingerprint).not.toBe(previous);
   });
 
   it('修订回合进行中 apply 拒 LEARN_BUSY;done 后可正常应用', async () => {
