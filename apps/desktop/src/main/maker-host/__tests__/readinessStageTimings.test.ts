@@ -41,7 +41,8 @@ describe('readiness stage timings', () => {
       refreshProvider: (providerId, observe) => refreshBuiltinProviderModels(providerId, {
         refreshXd: () => time.after(1_000),
         refreshAnthropic: async () => { await time.after(500); return true; },
-        refreshOpenAi: async (observePhase) => {
+        refreshOpenAi: async (observePhases) => {
+          const observePhase = observePhases?.();
           await observePhase?.('codex-host-start', () => time.after(6_000));
           await observePhase?.('codex-model-list', () => time.after(1_000));
           return true;
@@ -74,8 +75,8 @@ describe('readiness stage timings', () => {
       { stage: 'provider-xai', atMs: 100, ms: 50, state: 'threw', origin: 'started' },
       { stage: 'provider-anthropic', atMs: 100, ms: 500, state: 'returned', origin: 'started' },
       { stage: 'openai-chat-models', atMs: 100, ms: 7_000, state: 'returned', outcome: 'applied' },
-      { stage: 'codex-host-start', atMs: 100, ms: 6_000, state: 'returned' },
-      { stage: 'codex-model-list', atMs: 6_100, ms: 1_000, state: 'returned' },
+      { stage: 'codex-host-start', parent: 'openai-chat-models', refresh: 1, atMs: 100, ms: 6_000, state: 'returned' },
+      { stage: 'codex-model-list', parent: 'openai-chat-models', refresh: 1, atMs: 6_100, ms: 1_000, state: 'returned' },
       { stage: 'openai-media-models', atMs: 7_100, ms: 300, state: 'returned', outcome: 'not-applied' },
       { stage: 'xai-chat-models', atMs: 100, ms: 50, state: 'returned', outcome: 'not-applied' },
     ].sort(byStart));

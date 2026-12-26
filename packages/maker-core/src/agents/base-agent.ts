@@ -378,11 +378,13 @@ export type LocalModelRefreshPhase =
 
 export type LocalModelRefreshPhaseObserver = <T>(
   phase: LocalModelRefreshPhase,
-  work: () => Promise<T>,
-) => Promise<T>;
+  work: () => T | Promise<T>,
+) => T | Promise<T>;
+
+export type LocalModelRefreshPhaseSource = () => LocalModelRefreshPhaseObserver;
 
 export interface RefreshLocalModelsOptions {
-  observePhase?: LocalModelRefreshPhaseObserver;
+  observePhases?: LocalModelRefreshPhaseSource;
   assertCurrent?: () => void;
   assertDeliveryCurrent?: () => void;
   signal?: AbortSignal;

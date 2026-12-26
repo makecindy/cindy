@@ -1,3 +1,4 @@
+import type { LocalModelRefreshPhaseSource } from '@cindy/maker-core';
 import type { BuiltinRefreshableProviderId } from '../../shared/providerModelRefresh.js';
 import { unobservedStage, type ReadinessStageObserver } from './readiness-stage-timings.js';
 
@@ -20,7 +21,7 @@ export async function refreshModelsWithCatalog<T>(deps: {
 export interface BuiltinProviderModelRefreshDeps {
   refreshXd(): Promise<void>;
   refreshAnthropic(): Promise<boolean>;
-  refreshOpenAi(observe?: ReadinessStageObserver): Promise<boolean>;
+  refreshOpenAi(observePhases?: LocalModelRefreshPhaseSource): Promise<boolean>;
   refreshOpenAiMedia(): Promise<boolean>;
   refreshXai(): Promise<boolean>;
   refreshXaiMedia(): Promise<boolean>;
@@ -33,9 +34,8 @@ const appliedOutcome = {
 export async function refreshBuiltinProviderModels(
   providerId: BuiltinRefreshableProviderId,
   deps: BuiltinProviderModelRefreshDeps,
-  observer?: ReadinessStageObserver,
+  observe: ReadinessStageObserver = unobservedStage,
 ): Promise<void> {
-  const observe = observer ?? unobservedStage;
   switch (providerId) {
     case 'xd':
       await deps.refreshXd();
@@ -49,7 +49,7 @@ export async function refreshBuiltinProviderModels(
       let chatApplied = false;
       let chatError: unknown;
       try {
-        chatApplied = await observe('openai-chat-models', () => deps.refreshOpenAi(observer), appliedOutcome);
+        chatApplied = await observe('openai-chat-models', (phases) => deps.refreshOpenAi(phases), appliedOutcome);
       } catch (error) {
         chatError = error;
       }

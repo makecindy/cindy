@@ -28,9 +28,13 @@ import {
   type AgentSessionHandle,
   type StartSessionOptions,
   type ForkSdkSessionOptions,
+  type LocalModelRefreshPhaseSource,
   type Logger,
   type SendOptions,
 } from '@cindy/maker-core';
+import { createCodexModelBackfillCoordinator } from '../../maker-host/codex-model-backfill.js';
+import { refreshBuiltinProviderModels } from '../../maker-host/provider-model-refresh.js';
+import { createReadinessStageTimings } from '../../maker-host/readiness-stage-timings.js';
 const h = vi.hoisted(() => ({
   afterPoolWrite: undefined as (() => void) | undefined,
   captureTunnelHttp: undefined as ((http: TunnelHandlers['http']) => void) | undefined,
@@ -3690,6 +3694,66 @@ describe('pooled Codex model discovery', () => {
     expect(refresh).toHaveBeenLastCalledWith({ credentialMode: 'provider-oauth', onModelsListed });
     expect(h.rpc).not.toHaveBeenCalled();
     expect(h.bindings.size).toBe(0);
+  });
+
+  it('keeps a late Codex phase under the backfill that started it once discovery is running', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('one'), account('two')],
+      legacyCodexAccounts: { 'openai-one': 'one', 'openai-two': 'two' } };
+    let at = 0;
+    const timings = createReadinessStageTimings(() => at);
+    const starts: Array<{ providerId?: string; resolve: () => void; reject: (error: Error) => void }> = [];
+    const refresh = vi.fn<BaseAgent['refreshLocalModels']>(async options => {
+      const observe = options!.observePhases!();
+      await observe('codex-host-start', () => new Promise<void>((resolve, reject) => {
+        starts.push({ providerId: options?.providerId, resolve, reject });
+      }));
+      await observe('codex-model-list', async () => undefined);
+      return true;
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', refreshLocalModels: refresh } as unknown as BaseAgent);
+    const refreshModels = (observePhases?: LocalModelRefreshPhaseSource) =>
+      agent.refreshLocalModels({ credentialMode: 'oauth-bearer', observePhases });
+    const coordinator = createCodexModelBackfillCoordinator({
+      hasCodexLogin: async () => true, hasCodexModels: () => false, refreshLive: refreshModels,
+      onApplied: vi.fn(), log: { info: vi.fn(), warn: vi.fn() },
+    });
+
+    const backfill = timings.observe('codex-model-backfill',
+      observePhases => coordinator.request({ observePhases }), { outcome: outcome => outcome });
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+    const [failing, late] = ['openai-one', 'openai-two'].map(id => starts.find(start => start.providerId === id)!);
+    at = 100;
+    failing!.reject(new Error('account one failed'));
+    expect(await backfill).toBe('error');
+
+    at = 200;
+    const discovery = refreshBuiltinProviderModels('openai', {
+      refreshXd: async () => undefined, refreshAnthropic: async () => true, refreshOpenAi: refreshModels,
+      refreshOpenAiMedia: async () => true, refreshXai: async () => true, refreshXaiMedia: async () => true,
+    }, timings.observe);
+    await vi.waitFor(() => expect(starts).toHaveLength(4));
+    const lists = () => timings.snapshot().filter(({ stage }) => stage === 'codex-model-list');
+    at = 300;
+    late!.resolve();
+    await vi.waitFor(() => expect(lists()).toHaveLength(1));
+    at = 400;
+    for (const start of starts.slice(2)) start.resolve();
+    await discovery;
+
+    const [lateList, ...discoveryLists] = lists();
+    expect(lateList).toMatchObject({ atMs: 300, parent: 'codex-model-backfill' });
+    expect(discoveryLists).toEqual([
+      expect.objectContaining({ atMs: 400, parent: 'openai-chat-models' }),
+      expect.objectContaining({ atMs: 400, parent: 'openai-chat-models' }),
+    ]);
+    const phases = timings.snapshot().filter(({ parent }) => parent);
+    expect(phases.map(({ stage, parent, refresh: run }) => [run, parent, stage]).sort()).toEqual([
+      [1, 'codex-model-backfill', 'codex-host-start'],
+      [2, 'codex-model-backfill', 'codex-host-start'], [2, 'codex-model-backfill', 'codex-model-list'],
+      [3, 'openai-chat-models', 'codex-host-start'], [3, 'openai-chat-models', 'codex-model-list'],
+      [4, 'openai-chat-models', 'codex-host-start'], [4, 'openai-chat-models', 'codex-model-list'],
+    ]);
+    expect(JSON.stringify(timings.snapshot())).not.toMatch(/openai-one|openai-two/);
   });
 
   it('does not refresh a paused legacy login during automatic account discovery', async () => {

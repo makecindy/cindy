@@ -10081,10 +10081,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       refreshBuiltinProviderModels(providerId, {
         refreshXd: options.refreshXdGatewayModels,
         refreshAnthropic: refreshAnthropicModelsFromProbe,
-        refreshOpenAi: (observePhase) =>
+        refreshOpenAi: (observePhases) =>
           maker.refreshAgentLocalModels('codex', {
             credentialMode: 'oauth-bearer',
-            ...(observePhase ? { observePhase } : {}),
+            ...(observePhases ? { observePhases } : {}),
           }),
         refreshOpenAiMedia: refreshOpenAiMediaModels,
         refreshXai: refreshXaiModelsFromHttp,

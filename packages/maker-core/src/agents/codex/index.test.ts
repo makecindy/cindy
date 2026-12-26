@@ -1552,15 +1552,18 @@ describe('CodexAgent spawn configuration', () => {
     const refresh = agent.refreshLocalModels({
       credentialMode: 'oauth-bearer',
       onModelsListed: () => { events.push('deliver'); },
-      observePhase: async (phase, work) => {
-        events.push(phase);
-        return work();
+      observePhases: () => {
+        events.push('refresh');
+        return (phase, work) => {
+          events.push(phase);
+          return work();
+        };
       },
     });
     if (succeeds) await expect(refresh).resolves.toBe(true);
     else await expect(refresh).rejects.toThrow('model failure');
     expect(events).toEqual([
-      'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
+      'refresh', 'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
       ...(succeeds ? ['codex-model-list', 'request:page-2', 'codex-models-apply', 'deliver'] : []),
     ]);
     await agent.dispose();

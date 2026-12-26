@@ -2738,10 +2738,10 @@ export function getMaker(): Maker {
         (getActiveCatalog().providers.find((p) => p.id === 'openai')?.models.codex?.length ?? 0) >
         0,
       isModelListStale: () => isDesktopCodexModelsCacheStale(codexCatalogVersion()),
-      refreshLive: (observe) =>
+      refreshLive: (observePhases) =>
         makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'oauth-bearer',
-          ...(observe ? { observePhase: observe } : {}),
+          ...(observePhases ? { observePhases } : {}),
         }),
       onApplied: () => refreshSelectableModelsAndBroadcast({}),
       log: desktopMakerLogger,
@@ -2784,7 +2784,7 @@ export function getMaker(): Maker {
 }
 
 async function settleCodexModelBackfill(
-  options?: { liveModelsApplied?: boolean; observe?: ReadinessStageObserver },
+  options?: Parameters<CodexModelBackfillCoordinator['request']>[0],
 ): Promise<CodexBackfillOutcome | undefined> {
   const coordinator = _codexModelBackfill;
   if (!coordinator) return undefined;
@@ -3042,7 +3042,7 @@ export async function finalizeCodexAfterAuthModeChange(
   resetCodexModelBackfillState();
   await observe(
     'codex-model-backfill',
-    () => settleCodexModelBackfill(options.observe ? { observe: options.observe } : undefined),
+    (observePhases) => settleCodexModelBackfill(observePhases ? { observePhases } : undefined),
     { outcome: (outcome) => outcome },
   );
   syncOpenAiMediaAfterCodexAuthChange();
