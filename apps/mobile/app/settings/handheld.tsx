@@ -1,6 +1,6 @@
-import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useIsFocused, useRouter } from 'expo-router';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Alert, AppState, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Check } from 'lucide-react-native';
@@ -34,11 +34,28 @@ export default function HandheldSettingsScreen() {
   const [capturing, setCapturing] = useState(false);
   const captureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const secondaryDisplay = useMemo(
-    () => (supported ? pickSecondaryDisplay(cindyHandheld!.getDisplays()) : null),
-    [supported],
-  );
-  const gamepads = useMemo(() => (supported ? cindyHandheld!.getGamepads() : []), [supported]);
+  const focused = useIsFocused();
+  const [hasSecondaryDisplay, setHasSecondaryDisplay] = useState(false);
+  const [gamepad, setGamepad] = useState<string>();
+
+  useLayoutEffect(() => {
+    if (!supported || !focused) return;
+    const refresh = () => {
+      setHasSecondaryDisplay(settings.enabled && Boolean(pickSecondaryDisplay(cindyHandheld!.getDisplays())));
+      setGamepad(cindyHandheld!.getGamepads()[0]);
+    };
+    refresh();
+    const focus = AppState.addEventListener('focus', () => {
+      if (AppState.currentState === 'active') refresh();
+    });
+    const state = AppState.addEventListener('change', (next) => {
+      if (next === 'active') refresh();
+    });
+    return () => {
+      focus.remove();
+      state.remove();
+    };
+  }, [focused, settings.enabled, supported]);
 
   const save = useCallback((patch: Partial<HandheldModeSettings>) => {
     void updateHandheldSettings(patch).catch(() => {
@@ -123,10 +140,10 @@ export default function HandheldSettingsScreen() {
 
         {settings.enabled ? (
           <SettingsGroup
-            footer={secondaryDisplay ? t('settings.handheld.display.hint') : t('settings.handheld.display.none')}
+            footer={hasSecondaryDisplay ? t('settings.handheld.display.hint') : t('settings.handheld.display.none')}
             title={t('settings.handheld.display.title')}
           >
-            {secondaryDisplay ? (
+            {hasSecondaryDisplay ? (
               <ToggleRow
                 label={t('settings.handheld.display.secondary')}
                 onValueChange={(useSecondaryDisplay) => save({ useSecondaryDisplay })}
@@ -141,7 +158,7 @@ export default function HandheldSettingsScreen() {
 
         <SettingsGroup footer={t('settings.handheld.controls.taskHint')} title={t('settings.handheld.controls.title')}>
           {[
-            <InfoRow key="gamepad" label={t('settings.handheld.controls.gamepad')} value={gamepads[0] ?? t('settings.handheld.controls.noGamepad')} />,
+            <InfoRow key="gamepad" label={t('settings.handheld.controls.gamepad')} value={gamepad ?? t('settings.handheld.controls.noGamepad')} />,
             <InfoRow key="move" label={t('settings.handheld.controls.moveKeys')} value={t('settings.handheld.controls.move')} />,
             <InfoRow key="confirm" label="A" value={t('settings.handheld.controls.confirm')} />,
             <InfoRow key="back" label="B" value={t('settings.handheld.controls.back')} />,
