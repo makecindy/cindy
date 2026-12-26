@@ -83,6 +83,7 @@ export function createHostSettingsObservation(ports: {
   profileDir: string;
   holdGeneration(): number;
   held(): boolean;
+  committed?(version: string | undefined): void;
   ownership?: HostSettingsOwnership;
 }) {
   const file = path.join(ports.profileDir, DEVICE_LINK_SETTINGS_FILE);
@@ -91,7 +92,7 @@ export function createHostSettingsObservation(ports: {
   const observation = createSettingsObservation({
     hostInstance: ports.instanceId, ownerId, profileKey,
     holdGeneration: ports.holdGeneration, held: ports.held, fileVersion: () => controlFileVersion(file),
-    fileDigest: version => controlFileDigest(file, version),
+    fileDigest: version => controlFileDigest(file, version), committed: ports.committed,
     ...ports.ownership ? { ownership: ports.ownership.ownership, pidAlive: isProcessAliveStrict } : {},
   });
   let attached = false;

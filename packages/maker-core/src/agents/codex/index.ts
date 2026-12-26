@@ -62,6 +62,7 @@ import {
   type StartSessionOptions,
   type OneShotOptions,
   type PinnedSkillInvocation,
+  type LocalModelRefreshPhaseObserver,
   type RefreshLocalModelsOptions,
   assertModelRefreshCurrent,
   assertModelRefreshDeliveryCurrent,
@@ -3251,21 +3252,22 @@ assertRouteCurrent();
           credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
         )
       : hostKey();
+    const observe: LocalModelRefreshPhaseObserver = options?.observePhases?.() ?? ((_phase, work) => work());
     return this.withHostOperation(async () => ({
       key,
       host: credentialMode
-        ? await this.getHost(undefined, credentialMode, {
+        ? await observe('codex-host-acquire', () => this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
           nativeSubscriptionAccount,
           ...(credentialMode === 'gateway-key' || credentialMode === 'provider-oauth'
             ? { localAuthPolicy: 'isolated' as const } : {}),
           keyOverride: key,
           hostPurpose: 'control-plane',
-        })
+        }))
         : (await this.getUtilityHost()).host,
     }), async (host) => {
       assertModelRefreshCurrent(options);
-      const init = await host.ensureStarted();
+      const init = await observe('codex-host-start', () => host.ensureStarted());
       assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
@@ -3275,15 +3277,17 @@ assertRouteCurrent();
       try {
         do {
           assertModelRefreshCurrent(options);
-          const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
-            Method.ModelList,
-            {
-              cursor,
-              limit: 100,
-              includeHidden: false,
-            },
-            { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
-          );
+          const pageCursor: string | null = cursor;
+          const page: CodexModelListResponse = await observe('codex-model-list', () =>
+            host.request<CodexModelListResponse>(
+              Method.ModelList,
+              {
+                cursor: pageCursor,
+                limit: 100,
+                includeHidden: false,
+              },
+              { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
+            ));
           models.push(...(Array.isArray(page.data) ? page.data : []));
           const next: string | null = typeof page.nextCursor === 'string' && page.nextCursor.length > 0
             ? page.nextCursor
@@ -3306,10 +3310,12 @@ assertRouteCurrent();
 
       assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
-      if (options?.onModelsListed) await options.onModelsListed(models);
-      else if (!this.deps.onCodexLocalModelsListed) return false;
-      else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
-      else await this.deps.onCodexLocalModelsListed(models);
+      if (!options?.onModelsListed && !this.deps.onCodexLocalModelsListed) return false;
+      await observe('codex-models-apply', () => {
+        if (options?.onModelsListed) return options.onModelsListed(models);
+        if (options?.providerId) return this.deps.onCodexLocalModelsListed?.(models, options.providerId);
+        return this.deps.onCodexLocalModelsListed?.(models);
+      });
       assertModelRefreshDeliveryCurrent(options);
       return true;
     });
