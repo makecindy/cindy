@@ -260,7 +260,6 @@ async function startCustomNativeRealtimeAudio(
     finishStartCueRouteWait?.(allowed);
   };
   const readStartCueRoute = (input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>): void => {
-    // A route change can reach JS before the older start snapshot resolves.
     if (!enableStartCue || startCueRouteAllowed !== undefined) return;
     let allowed = false;
     tryMobileVoiceDiagnostics(() => {
