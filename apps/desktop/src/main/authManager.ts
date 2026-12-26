@@ -6338,7 +6338,6 @@ async function runLoginAction(
             state: loginPreparingErrorState(),
           };
         }
-        // A successful account-free commit clears auth and advances both epochs.
         if (
           boundaryEpoch !== undefined &&
           authStateEpoch === boundaryEpoch + 1 &&
