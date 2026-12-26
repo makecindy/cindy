@@ -1,4 +1,4 @@
-import { DeviceLinkError, isLegacyRemoteChannelDenial } from '@cindy/device-link';
+import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
@@ -869,10 +869,7 @@ function startupFailureMessage(error: unknown, fallback: string): string {
     return `[MODEL_SELECTION_UNAVAILABLE] ${error.message}`;
   }
   if (error instanceof DeviceLinkError) {
-    if (
-      (error.code === 'CHANNEL_NOT_ALLOWED' && isLegacyRemoteChannelDenial(error.code, error.message))
-      || remoteAgentLinkGuidanceCode(error.code)
-    ) {
+    if (error.code === 'CHANNEL_NOT_ALLOWED' || remoteAgentLinkGuidanceCode(error.code)) {
       return remoteAgentLinkError(error).message;
     }
     return error.message.startsWith(`[${error.code}]`) ? error.message : `[${error.code}] ${error.message}`;

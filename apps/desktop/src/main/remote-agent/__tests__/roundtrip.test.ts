@@ -1,3 +1,4 @@
+import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
@@ -5693,7 +5694,7 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { remoteInvoke, owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string, remainingMs?: number) => {
         const options = { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) };
@@ -6681,6 +6682,31 @@ describe('shared startup lease budget', () => {
     })]);
     expect(f.calls.some(call => call.op === 'call')).toBe(false);
     await outcome.handle.close({ reason: 'navigation' });
+  });
+
+  it.each([
+    ['renew', 'Transport disabled by current host policy'],
+    ['invoke', 'Untrusted transport mode'],
+    ['result', 'Encrypted transport required'],
+  ])('does not schedule remote recovery after transport policy denial at %s', async (stage, message) => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.duration = 300_000;
+    const denial = new DeviceLinkError('CHANNEL_NOT_ALLOWED', message);
+    if (stage === 'renew') {
+      guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', memberId: 'm1', hostOnline: true };
+      historyOpenLink.mockRejectedValueOnce(denial);
+    } else if (stage === 'invoke') {
+      f.remoteInvoke.mockRejectedValueOnce(denial);
+    } else {
+      f.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: denial.code, message } } as never);
+    }
+    const error = await f.open('policy-denial', stage === 'renew' ? f.owner : 'ordinary-device')
+      .then(() => null, (err: unknown) => err);
+    expect(error).toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: expect.stringContaining(message) });
+    const detail = (error as Error).message;
+    expect(classifyNetworkRecoveryReason({ code: 'LAZY_CREATE_FAILED', message: detail })).toBeNull();
+    expect(detail).toMatch(/^\[REMOTE_AGENT_ACCESS_DENIED\]/);
   });
 
   it('wraps raw link-accept DeviceLinkError from renewSharedProviderLink into standard REMOTE_AGENT_TIMEOUT and preserves bracketed temporary codes', async () => {

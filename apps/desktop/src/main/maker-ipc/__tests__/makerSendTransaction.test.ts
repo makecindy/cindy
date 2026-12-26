@@ -1,5 +1,4 @@
 import { DeviceLinkError } from '@cindy/device-link';
-import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
@@ -1705,13 +1704,9 @@ describe('maker SEND transaction', () => {
   it.each([
     ['INVOKE_TIMEOUT', 'no link-accept within 30000ms after first socket write', '[REMOTE_AGENT_TIMEOUT]', undefined],
     ['REMOTE_DISABLED', 'remote control disabled on target device', '[REMOTE_AGENT_ACCESS_DENIED]', undefined],
-    ['CHANNEL_NOT_ALLOWED', "channel 'maker:remote-agent' not allowed remotely", '[REMOTE_AGENT_PEER_TOO_OLD]', '[REMOTE_AGENT_UNAVAILABLE]'],
-    ['CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy', '[CHANNEL_NOT_ALLOWED]', '[REMOTE_AGENT_UNAVAILABLE]'],
-    ['CHANNEL_NOT_ALLOWED', 'Untrusted transport mode', '[CHANNEL_NOT_ALLOWED]', '[REMOTE_AGENT_UNAVAILABLE]'],
-    ['CHANNEL_NOT_ALLOWED', 'Encrypted transport required', '[CHANNEL_NOT_ALLOWED]', '[REMOTE_AGENT_UNAVAILABLE]'],
     ['NOT_CONNECTED', 'relay connection lost', '[NOT_CONNECTED]', '[REMOTE_AGENT_UNAVAILABLE]'],
     ['PAYLOAD_TOO_LARGE', 'frame exceeds limit', '[PAYLOAD_TOO_LARGE]', '[REMOTE_AGENT_UNAVAILABLE]'],
-  ] as const)('formats raw DeviceLinkError %s (%s) during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
+  ] as const)('formats raw DeviceLinkError %s during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
     const err = new DeviceLinkError(code, rawMessage);
     const { deps, session } = createDeps({
       getSession: () => undefined,
@@ -1729,11 +1724,8 @@ describe('maker SEND transaction', () => {
     });
     const message = (result.outcome as { message?: string }).message ?? '';
     expect(message).toContain(expectedTag);
-    if (expectedTag !== '[REMOTE_AGENT_PEER_TOO_OLD]') expect(message).toContain(rawMessage);
+    expect(message).toContain(rawMessage);
     if (forbiddenTag) expect(message).not.toContain(forbiddenTag);
-    if (code === 'CHANNEL_NOT_ALLOWED') {
-      expect(classifyNetworkRecoveryReason({ code: 'LAZY_CREATE_FAILED', message })).toBeNull();
-    }
     expect(session.send).not.toHaveBeenCalled();
   });
 
