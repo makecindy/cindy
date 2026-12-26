@@ -86,6 +86,43 @@ describe('synthetic trigger detection', () => {
     expect(isContinuationMessage({ role: 'user', content })).toBe(false);
   });
 
+  it('recognizes only validated user-action ghost agent continuations', () => {
+    const ghostContinuation = {
+      schemaVersion: 1,
+      ghostId: 'mail',
+      ghostVersion: '1.0.0',
+      mode: 'continue',
+      trigger: 'user-action',
+      promptTemplate: '[UI_ACTION_TRIGGER]{{user_message}}\n{{event_json}}',
+      userMessage: 'Sent',
+      eventJson: '{}',
+    };
+    const content = {
+      text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+      ghostAgent: ghostContinuation,
+    };
+    for (const value of [content, JSON.stringify(content)]) {
+      expect(isContinuationMessage({ role: 'user', content: value })).toBe(true);
+    }
+    expect(isContinuationMessage({ role: 'assistant', content })).toBe(false);
+    for (const ghostAgent of [
+      { ...ghostContinuation, mode: 'new' },
+      { ...ghostContinuation, mode: 'fork' },
+      { ...ghostContinuation, trigger: 'background' },
+      { ...ghostContinuation, schemaVersion: 2 },
+      { ...ghostContinuation, ghostId: ' ' },
+      { ...ghostContinuation, ghostId: undefined },
+    ]) {
+      const candidate = { text: `${UI_ACTION_TRIGGER_PREFIX}Sent`, ghostAgent };
+      expect(isContinuationMessage({ role: 'user', content: candidate })).toBe(false);
+      expect(isContinuationMessage({ role: 'user', content: JSON.stringify(candidate) })).toBe(false);
+    }
+    expect(isContinuationMessage({
+      role: 'user',
+      content: `{"text":"${UI_ACTION_TRIGGER_PREFIX}Sent","ghostAgent":`,
+    })).toBe(false);
+  });
+
   it('detects the magic prefix on raw text', () => {
     expect(isSyntheticTriggerText(`${UI_ACTION_TRIGGER_PREFIX} do something`)).toBe(true);
     expect(isSyntheticTriggerText('normal user message')).toBe(false);

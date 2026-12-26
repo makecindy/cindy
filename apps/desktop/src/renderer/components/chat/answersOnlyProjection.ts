@@ -46,6 +46,11 @@ function isExplicitLocalResultCard(message: ChatMessage): boolean {
     && MINIMAL_ALLOWED_SYSTEM_CARDS.has(message.systemCardType);
 }
 
+function isActionableLearnCard(message: ChatMessage): boolean {
+  return message.systemCardType === 'learn'
+    && message.systemCardData?.status === 'awaiting-review';
+}
+
 const MCP_APP_MESSAGE_CLIENT_ID_PREFIX = 'mcp-app-message:';
 const TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX = 'task-move-continue:';
 
@@ -183,7 +188,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     if (message.role === 'ask_user' || message.role === 'plan_review' ||
-      message.systemCardType === 'bot-authorization' || message.actionRequired) {
+      message.systemCardType === 'bot-authorization' || message.actionRequired
+      || isActionableLearnCard(message)) {
       answerRunOpen = false;
       result.push(item);
       continue;
@@ -286,7 +292,8 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
       continue;
     }
     if (message.role === 'ask_user' || message.role === 'plan_review' ||
-      message.systemCardType === 'bot-authorization' || message.actionRequired) {
+      message.systemCardType === 'bot-authorization' || message.actionRequired
+      || isActionableLearnCard(message)) {
       result.push(item);
       continue;
     }

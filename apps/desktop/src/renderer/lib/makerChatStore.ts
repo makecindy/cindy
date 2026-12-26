@@ -17655,10 +17655,17 @@ function insertSystemCard(
   const clientId = placement?.clientId ?? crypto.randomUUID();
   setState(sessionId, (s) => {
     if (cardType === 'learn' && data?.runId != null) {
-      const exists = s.messages.some(
+      const index = s.messages.findIndex(
         (m) => m.systemCardType === 'learn' && m.systemCardData?.runId === data.runId,
       );
-      if (exists) return s;
+      if (index >= 0) {
+        const existing = s.messages[index]!;
+        const merged = { ...(existing.systemCardData ?? {}), ...data };
+        if (Object.keys(merged).every((key) => existing.systemCardData?.[key] === merged[key])) return s;
+        const messages = s.messages.slice();
+        messages[index] = { ...existing, systemCardData: merged };
+        return { ...s, messages };
+      }
     }
     if (placement && s.messages.some((message) => message.clientId === clientId)) return s;
     const message: ChatMessage = {
@@ -19035,7 +19042,12 @@ import {
   syntheticTriggerKind,
   UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn.js';
-import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  isContinuationMessage,
+  isGhostAgentContinuationContent,
+  isSyntheticTriggerContent,
+  parseInputHandoffEndRecord,
+} from '@cindy/maker-shared/synthetic-trigger';
 export { UI_ACTION_TRIGGER_PREFIX };
 
 function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
@@ -20110,13 +20122,7 @@ function readInputHandoffEndRecord(m: Message) {
 function isSyntheticTriggerRow(m: Message): boolean {
   if (m.role !== 'user') return false;
   if (isAnsweredAsyncQuestionClientId(m.clientId)) return true;
-  const c = m.content;
-  if (typeof c === 'string') return c.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  if (c && typeof c === 'object') {
-    const text = (c as { text?: unknown }).text;
-    return typeof text === 'string' && text.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  }
-  return false;
+  return isSyntheticTriggerContent(m.content);
 }
 
 function isHiddenThinkingRow(m: Message): boolean {
@@ -20645,6 +20651,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(isGhostAgentContinuationContent(m.content) ? { isContinuationTrigger: true } : {}),
         ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),

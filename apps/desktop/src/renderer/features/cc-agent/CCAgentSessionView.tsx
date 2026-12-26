@@ -6560,7 +6560,7 @@ function CCAgentSessionContent({
           if (cancelled) return;
           learnCardsRestoredRef.current = learnRestoreKey;
           for (const run of runs) {
-            insertSystemCard('learn', { runId: run.runId });
+            insertSystemCard('learn', { runId: run.runId, status: run.status });
           }
           return;
         }
@@ -6577,7 +6577,7 @@ function CCAgentSessionContent({
     const off = subscribeLearnEvents(sessionId, (payload) => {
       if (payload.type !== 'state-changed') return;
       if (payload.run.sessionId !== sessionId && payload.run.originSessionId !== sessionId) return;
-      insertSystemCard('learn', { runId: payload.run.runId });
+      insertSystemCard('learn', { runId: payload.run.runId, status: payload.run.status });
       if (payload.run.status === 'awaiting-review') {
         makerChatStore.moveLearnCardToEnd(sessionId, payload.run.runId);
       }

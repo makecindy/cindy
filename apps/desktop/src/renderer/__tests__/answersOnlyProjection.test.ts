@@ -659,6 +659,54 @@ describe('eighth-round codex review findings', () => {
   });
 });
 
+describe('ninth-round codex review findings', () => {
+  it('preserves personal ghost agent continuations and hides machine continuations in both densities', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const ghostInput = row('ghost-continue', 'user', {
+      isSyntheticTrigger: true,
+      isContinuationTrigger: true,
+      content: '',
+      sourcePlugin: { pluginId: 'mail', name: 'Mail' },
+    });
+    const ghostAnswer = row('ghost-answer', 'assistant', {
+      replyToClientId: 'ghost-continue',
+      turnCompleted: true,
+    });
+    const personal: RenderItem[] = [question, ghostInput, ghostAnswer];
+    expect(projectAnswersOnly(personal, false)).toEqual([question, ghostAnswer]);
+    expect(projectDensityStandard(personal, false)).toEqual([question, ghostAnswer]);
+    const machine: RenderItem[] = [internal, receipt, ghostInput, ghostAnswer];
+    expect(projectAnswersOnly(machine, false)).toEqual([]);
+    expect(projectDensityStandard(machine, false)).toEqual([]);
+  });
+
+  it('keeps the actionable learn card while awaiting review and hides progress cards in minimal density', async () => {
+    const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');
+    const awaitingReview = row('learn-review', 'assistant', {
+      role: 'assistant',
+      isLocalSystemCard: true,
+      systemCardType: 'learn',
+      systemCardData: { runId: 'r1', status: 'awaiting-review' },
+    });
+    const collecting = row('learn-progress', 'assistant', {
+      isLocalSystemCard: true,
+      systemCardType: 'learn',
+      systemCardData: { runId: 'r2', status: 'collecting' },
+    });
+    const legacy = row('learn-legacy', 'assistant', {
+      isLocalSystemCard: true,
+      systemCardType: 'learn',
+      systemCardData: { runId: 'r3' },
+    });
+    expect(projectAnswersOnly([question, reply, collecting, legacy, awaitingReview], false))
+      .toEqual([question, reply, awaitingReview]);
+    expect(projectDensityStandard([question, reply, collecting, legacy, awaitingReview], false))
+      .toEqual([question, reply, collecting, legacy, awaitingReview]);
+    expect(projectAnswersOnly([internal, receipt, awaitingReview], false)).toEqual([awaitingReview]);
+    expect(projectDensityStandard([internal, receipt, awaitingReview], false)).toEqual([awaitingReview]);
+  });
+});
+
 describe('seventh-round codex review findings', () => {
   it('preserves personal turns across task-move continuations', async () => {
     const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');

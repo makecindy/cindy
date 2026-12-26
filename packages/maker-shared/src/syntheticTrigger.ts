@@ -34,14 +34,32 @@ export function isSyntheticTriggerContent(content: unknown): boolean {
   return isSyntheticTriggerText(readUserText(content));
 }
 
-function readUserText(content: unknown): string {
-  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
-    try { content = JSON.parse(content) as unknown; }
-    catch { return ''; }
+function readContentObject(content: unknown): Record<string, unknown> | null {
+  let value = content;
+  if (typeof value === 'string') {
+    if (!value.trimStart().startsWith('{')) return null;
+    try { value = JSON.parse(value) as unknown; }
+    catch { return null; }
   }
-  const text = typeof content === 'string' ? content
-    : (content as { text?: unknown } | null)?.text;
-  return typeof text === 'string' ? text : '';
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function readUserText(content: unknown): string {
+  const record = readContentObject(content);
+  if (record) return typeof record.text === 'string' ? record.text : '';
+  return typeof content === 'string' ? content : '';
+}
+
+export function isGhostAgentContinuationContent(content: unknown): boolean {
+  const ghost = readContentObject(readContentObject(content)?.ghostAgent);
+  return ghost !== null
+    && ghost.schemaVersion === 1
+    && typeof ghost.ghostId === 'string'
+    && ghost.ghostId.trim().length > 0
+    && ghost.mode === 'continue'
+    && ghost.trigger === 'user-action';
 }
 
 const CONTINUE_COMMON =
@@ -102,7 +120,8 @@ export function isContinuationMessage(message: {
       && (message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX)
         || message.clientId.startsWith(REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX)))
     || (message.agentMeta as { autoResume?: unknown } | null)?.autoResume === true
-    || message.systemCardType === 'auto-resume') return true;
+    || message.systemCardType === 'auto-resume'
+    || isGhostAgentContinuationContent(message.content)) return true;
   return syntheticTriggerKind(readUserText(message.content)) === 'continue';
 }
 
