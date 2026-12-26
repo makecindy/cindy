@@ -493,15 +493,19 @@ describe('KeyboardShortcutsSection redesign', () => {
     }
   });
 
-  it('toggles terminal Ctrl priority switch, shows related shortcut previews, and invokes tab jumps', () => {
+  it('toggles terminal Ctrl priority switch, shows related shortcut previews, and opens their settings', () => {
     storeState.voiceShortcut = {
       trigger: 'keyboard',
       code: 'Space',
       key: ' ',
       modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
     };
-    const onSelectTab = vi.fn();
-    render(<KeyboardShortcutsSection onSelectTab={onSelectTab} />);
+    const openSetting = vi.fn();
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0, openSetting }}>
+        <KeyboardShortcutsSection />
+      </SettingsSearchNavigationContext.Provider>,
+    );
 
     const terminalSwitch = screen.getByRole('switch', {
       name: 'settings.shortcuts.compatibility.terminalPreferCtrl.label',
@@ -516,9 +520,9 @@ describe('KeyboardShortcutsSection redesign', () => {
     expect(voiceRow.querySelectorAll('kbd').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByText('settings.shortcuts.compatibility.voiceInput.label'));
-    expect(onSelectTab).toHaveBeenCalledWith('voice-input');
+    expect(openSetting).toHaveBeenCalledWith(expect.objectContaining({ id: 'settings.voiceInput.shortcut.label' }));
     fireEvent.click(screen.getByText('settings.shortcuts.compatibility.messageSend.label'));
-    expect(onSelectTab).toHaveBeenCalledWith('general');
+    expect(openSetting).toHaveBeenCalledWith(expect.objectContaining({ id: 'settings.composer.sendShortcut.label' }));
   });
 
   it('enforces mutually exclusive capture modes across search capture, recording, and conflict re-record', async () => {

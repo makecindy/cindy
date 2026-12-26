@@ -108,6 +108,7 @@ export function RemoteDesktopSetting() {
   };
   return (
     <section
+      id={remoteControlSettings.desktop.targetId}
       aria-label={t('remoteDesktop.allow')}
       className="flex flex-col gap-3 rounded-lg bg-[var(--settings-input-bg)] p-3"
     >
@@ -135,7 +136,7 @@ export function RemoteDesktopSetting() {
           </Button>
         ) : (
           <Switch
-            data-setting-id={remoteControlSettings.devices.id}
+            data-setting-id={remoteControlSettings.desktop.id}
             aria-label={t('remoteDesktop.allow')}
             disabled={busy}
             checked={enabled}

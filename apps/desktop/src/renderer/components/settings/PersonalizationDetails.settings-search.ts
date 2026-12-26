@@ -6,7 +6,7 @@ export const personalizationDetailsSettings = defineSettings({
     id: 'settings.composer.sendShortcut.label',
     fallbackTargetId: 'settings-composer',
     tab: 'general',
-    targetId: 'settings-composer',
+    targetId: 'settings-composer-send-shortcut',
     titleKey: 'settings.composer.sendShortcut.label',
     sectionKey: 'settings.sections.composer',
     descriptionKey: 'settings.composer.sendShortcut.hint',

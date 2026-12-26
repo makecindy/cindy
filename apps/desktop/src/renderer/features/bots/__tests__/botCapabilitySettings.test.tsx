@@ -8,7 +8,7 @@ const h = vi.hoisted(() => ({
   offPush: vi.fn(),
   offMcp: vi.fn(),
   list: vi.fn(async () => ({ agentKind: 'pi', servers: [] })),
-  session: vi.fn(async () => ({ agentKind: 'pi' })),
+  session: vi.fn(async (): Promise<{ agentKind: string; workingDir?: string }> => ({ agentKind: 'pi' })),
   setEnabled: vi.fn(async () => {}),
   confirm: vi.fn(async () => true),
   skillPage: null as null | { view: { type: string; editing?: boolean }; onView: (view: unknown) => void;
@@ -210,6 +210,34 @@ it.each(['mcp', 'toolset'] as const)('preserves inherited %s tools until its fai
   expect(onChange).toHaveBeenCalledExactlyOnceWith(kind, ['inherited']);
 });
 
+it.each([
+  ['docs', false, 'builtin-tools&section=builtinTools.tool.docs'],
+  ['collab', false, 'builtin-tools&section=builtinTools.tool.collab'],
+  ['feishu_bot', false, 'builtin-tools&section=builtinTools.tool.feishu_bot'],
+  ['feishu_bot', true, 'im-bot&section=imBot.feishu'],
+  ['wechat', false, 'builtin-tools&section=builtinTools.tool.wechat'],
+  ['wechat', true, 'im-bot&section=imBot.wechat'],
+] as const)('opens the unavailable %s tool in its project when enabled=%s', async (id, effectiveEnabled, path) => {
+  h.session.mockResolvedValueOnce({ agentKind: 'pi', workingDir: '/example/project' });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+    maker: { onMcpChanged: () => h.offMcp, listCustomMcpServers: h.list,
+      listAgentSkills: async () => ({ success: true, skills: [] }),
+      plugins: { list: async () => [{ id, name: id, effectiveEnabled, available: false }] },
+    },
+  } });
+  const onConfigure = vi.fn();
+  const onChange = vi.fn();
+  const view = render(<BotCapabilitySettings expanded onConfigure={onConfigure}
+    bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+    capabilities={{ modelChain: [], modelChainOverride: null, mcpServers: [], toolsets: [],
+      toolsetMode: 'inherit', mcpMode: 'inherit' } as unknown as BotProfile['capabilities']}
+    skills={[]} onChange={onChange} />);
+  fireEvent.click(await view.findByRole('button', { name: 'bots.capabilities.turnOn' }));
+  expect(onConfigure).toHaveBeenCalledExactlyOnceWith('toolset', '/settings?tab=' + path, '/example/project');
+  expect(onChange).not.toHaveBeenCalled();
+});
+
 it('offers turning on an unavailable tool and keeps tool settings in the group heading', async () => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
@@ -231,7 +259,7 @@ it('offers turning on an unavailable tool and keeps tool settings in the group h
   const field = view.getByRole('switch', { name: 'Browser' }).closest('fieldset')!;
   expect(field.textContent).toContain('Read and operate web pages');
   fireEvent.click(view.getByRole('button', { name: 'bots.capabilities.turnOn' }));
-  expect(onConfigure).toHaveBeenLastCalledWith('toolset', 'computer');
+  expect(onConfigure).toHaveBeenLastCalledWith('toolset', '/settings?tab=computer-use&section=settings.computerUse.directControl.title', null);
   fireEvent.click(view.getByRole('button', { name: 'bots.capabilities.toolSettings' }));
   expect(onConfigure).toHaveBeenLastCalledWith('toolset');
   fireEvent.change(view.getByRole('textbox'), { target: { value: 'web pages' } });

@@ -622,12 +622,12 @@ function MyDevicesPanelBody({
             ) : null}
           </div>
           <DeviceIdentityConflictRow conflict={identityConflict} />
-          <div className="mt-3 border-t border-[var(--border-default)] pt-3">
+          <div id={remoteControlSettings.allowControl.targetId} className="mt-3 border-t border-[var(--border-default)] pt-3">
             <ControlRow
               label={t('settings.devices.allowControl')}
               reason={t('settings.devices.allowControlHint')}
             >
-              <Switch data-setting-id={remoteControlSettings.devices.id}
+              <Switch data-setting-id={remoteControlSettings.allowControl.id}
                 checked={s.enabled}
                 onCheckedChange={(v) => void s.setEnabled(v)}
                 aria-label={t('settings.devices.allowControl')}

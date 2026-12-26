@@ -77,10 +77,11 @@ vi.mock('@/hooks/useProviders', () => ({
   }),
 }));
 
+const auth = vi.hoisted(() => ({ mode: 'local' }));
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
   useOptionalAuthDeviceId: () => null,
-  useAuth: () => ({ mode: 'local', exitLocalMode: vi.fn(async () => undefined) }),
+  useAuth: () => ({ mode: auth.mode, exitLocalMode: vi.fn(async () => undefined) }),
 }));
 
 vi.mock('@/hooks/useCodexAuth', () => ({
@@ -237,6 +238,7 @@ function renderAt(search: string, onSearch?: (search: string) => void) {
 }
 
 beforeEach(() => {
+  auth.mode = 'local';
   dataOwnerTesting.reset();
   taskState.rows = [];
   taskState.useAttribution = false;
@@ -1377,6 +1379,22 @@ describe('ProvidersSection — 允许被远程调用与供应商组', () => {
     expect(screen.queryByTestId('provider-share-owned')).toBeNull();
     expect(screen.getByRole('button', { name: /Shared B/ }).getAttribute('aria-current')).toBe('true');
     resetProviderShareStoreForTests();
+  });
+
+  it.each(['local', 'cloud'])('offers the control permission only when available in %s mode', async mode => {
+    auth.mode = mode;
+    Object.assign(window.electronAPI, {
+      deviceLink: { getState: vi.fn(async () => ({ remoteControlEnabled: false })) },
+    });
+    providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true, remoteInvocationEnabled: true })];
+    renderAt('?tab=providers&connect=anthropic');
+    await screen.findByTestId('provider-remote-access');
+    if (mode === 'local') {
+      expect(screen.queryByRole('button', { name: 'providerShare.entry.openRemoteControl' })).toBeNull();
+      return;
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'providerShare.entry.openRemoteControl' }));
+    expect(screen.getByTestId('search').textContent).toBe('?tab=remote-control&section=remoteControl.allowControl');
   });
 
   it('opens sharing from the loaded provider group row and returns to both provider scroll positions', async () => {

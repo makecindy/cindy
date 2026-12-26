@@ -1,3 +1,4 @@
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -708,7 +709,8 @@ export function DeviceStatusModal() {
         remoteAvailable={mode === 'cloud'}
         onOpenRemoteSettings={() => {
           setPairDialogOpen(false);
-          openAdvancedSettings();
+          closeDeviceStatusModal();
+          navigate(settingPath(remoteControlSettings.allowControl));
         }}
         onOpenDevices={() => {
           setPairDialogOpen(false);

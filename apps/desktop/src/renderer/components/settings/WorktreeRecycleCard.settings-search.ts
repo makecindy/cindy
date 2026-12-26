@@ -28,7 +28,7 @@ export const worktreeRecycleCardSettings = defineSettings({
   },
   worktreeRecycleTitle: {
     id: 'settings.worktreeRecycle.title',
-    fallbackTargetId: 'settings-panel-storage',
+    fallbackTargetId: 'settings-search-settings-worktreeStorage-title',
     tab: 'storage',
     targetId: 'settings-search-settings-worktreeRecycle-title',
     titleKey: 'settings.worktreeRecycle.title',

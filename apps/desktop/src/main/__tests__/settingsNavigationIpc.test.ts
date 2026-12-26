@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { registerSettingsNavigationIpc } from '../settingsNavigationIpc';
-const state = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, target: unknown) => unknown>(), remote: true, trusted: false, open: vi.fn() }));
-vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: (event: unknown, target: unknown) => unknown) => { state.handlers.set(channel, fn); } } }));
+const state = vi.hoisted(() => ({ handlers: new Map<string, (event: unknown, target: unknown, section?: unknown) => unknown>(), remote: true, trusted: false, open: vi.fn() }));
+vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: (event: unknown, target: unknown, section?: unknown) => unknown) => { state.handlers.set(channel, fn); } } }));
 vi.mock('../authManager', () => ({ getDeviceId: () => 'computer-a' }));
 vi.mock('../deepLink', () => ({ openMainWindowSettingsNavigation: state.open }));
 vi.mock('../security/trustedAppRenderer', () => ({ isTrustedAppRendererEvent: () => state.trusted }));
@@ -25,4 +25,9 @@ it('allows a trusted app renderer to open local appearance settings', () => {
   const localHandler = state.handlers.get('maker:settings:open-local')!;
   expect(localHandler(null, 'appearance')).toEqual({ ok: true, deviceId: 'computer-a' });
   expect(state.open).toHaveBeenCalledWith({ tab: 'appearance', deviceId: 'computer-a' });
+  localHandler(null, 'storage', 'storage.projectsRoot');
+  expect(state.open).toHaveBeenLastCalledWith({ tab: 'storage', deviceId: 'computer-a', section: 'storage.projectsRoot' });
+  expect(() => localHandler(null, 'storage', 'a&other=value')).toThrow('INVALID_PARAMS');
+  state.trusted = false;
+  expect(() => localHandler(null, 'storage', 'storage.projectsRoot')).toThrow('PERMISSION_DENIED');
 });

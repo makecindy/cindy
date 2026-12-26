@@ -16,10 +16,10 @@ export function registerSettingsNavigationIpc(): void {
     openMainWindowSettingsNavigation(target);
     return { ok: true, deviceId: target.deviceId };
   });
-  ipcMain.handle(LOCAL_SETTINGS_NAVIGATE_CHANNEL, (event, tab: unknown) => {
+  ipcMain.handle(LOCAL_SETTINGS_NAVIGATE_CHANNEL, (event, tab: unknown, section?: unknown) => {
     if (!isTrustedAppRendererEvent(event)) throwIpcError('PERMISSION_DENIED', 'Settings navigation requires an app renderer');
     if (typeof tab !== 'string') throwIpcError('INVALID_PARAMS', 'Settings tab is required');
-    const target = parseSettingsNavigationTarget({ tab, deviceId: getDeviceId() });
+    const target = parseSettingsNavigationTarget({ tab, section, deviceId: getDeviceId() });
     if (!target) throwIpcError('INVALID_PARAMS', 'Settings tab is invalid');
     openMainWindowSettingsNavigation(target);
     return { ok: true, deviceId: target.deviceId };

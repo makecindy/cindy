@@ -132,7 +132,7 @@ export interface WorkerTeamViewProps {
   removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
-  onOpenLimitSettings?: (runningRunId?: string) => void;
+  onOpenLimitSettings?: (limit: 'soft' | 'hard', runningRunId?: string) => void;
   restoreMember: (seed: WorkerTeamMemberSeed) => WorkerDraftValues;
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
@@ -1501,7 +1501,7 @@ export function WorkerTeamView({
                   aria-label={t(progress ? 'orca.teamProgress.title' : 'orca.teamView.memberSettings')}
                   className={cn('min-w-0 border-t border-[var(--border-default)] p-4 min-[720px]:overflow-y-auto min-[720px]:border-l min-[720px]:border-t-0',
                     !progress && 'worker-team-settings flex flex-col')}>
-                  {progress ? progress.details(onOpenLimitSettings) : <>
+                  {progress ? progress.details(onOpenLimitSettings && ((runId) => onOpenLimitSettings('soft', runId))) : <>
                     {existing ? (
                       <ExistingWorkerEditor key={existing.id} member={existing} name={existingName} fields={editFields} identityDirty={identityDirty} onChange={(field, fields) => {
                         if (!baseline) return;
@@ -1638,7 +1638,7 @@ export function WorkerTeamView({
                     </p>
                     {showsLimitHint && onOpenLimitSettings && (
                       <Button type="button" size="xs" variant="secondary" onClick={() => {
-                        void afterVoiceSettles(() => onOpenLimitSettings());
+                        void afterVoiceSettles(() => onOpenLimitSettings(capacityMessage ? 'hard' : 'soft'));
                       }}>{t('orca.rolePill.settingsCollaboration')}</Button>
                     )}
                   </div>

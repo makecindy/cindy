@@ -827,7 +827,7 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
 
     fireEvent.click(screen.getByText('settings.providers.xd.asset.viewUsage'));
     await waitFor(() =>
-      expect(screen.getByTestId('search').textContent).toBe('/settings?tab=billing'),
+      expect(screen.getByTestId('search').textContent).toBe('/settings?tab=billing&section=billing.usage'),
     );
 
     fireEvent.click(screen.getByText('settings.providers.xd.asset.buyPlan'));

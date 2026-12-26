@@ -1,3 +1,5 @@
+import { voiceInputSettings } from '@/components/settings/VoiceInputSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
@@ -1048,6 +1050,10 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings') {
+        if (payload.tab === 'voice-input') {
+          navigate(settingPath(voiceInputSettings.serviceSource));
+          return;
+        }
         const connect =
           payload.tab === 'providers' && payload.connect
             ? `&connect=${encodeURIComponent(payload.connect)}`

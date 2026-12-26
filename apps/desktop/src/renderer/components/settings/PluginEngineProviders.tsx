@@ -1,3 +1,4 @@
+import { OpenRemoteControlButton } from '@/components/settings/OpenRemoteControlButton';
 import { Eye, EyeOff, MoreHorizontal, Pencil, Power, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -218,7 +219,6 @@ function RemoteAccessRow({
   onManageShare: () => void;
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { supported, shareSupported, enabled, busy, setEnabled } = usePluginEngineRemoteUseSwitch(engine);
   const labelId = useId();
   return (
@@ -235,14 +235,7 @@ function RemoteAccessRow({
           {!remoteControlEnabled ? (
             <>
               {t('settings.ghosts.detail.engineRemoteUse.remoteControlOff')}{' '}
-              <button
-                type="button"
-                data-settings-search-action="Open the remote control settings"
-                onClick={() => navigate('/settings?tab=remote-control')}
-                className="rounded-sm text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-              >
-                {t('providerShare.entry.openRemoteControl')}
-              </button>
+              <OpenRemoteControlButton />
             </>
           ) : !supported ? (
             t('settings.ghosts.detail.engineRemoteUse.unsupported')

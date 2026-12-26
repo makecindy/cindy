@@ -17,6 +17,7 @@ export type BotCapabilityEntry = {
   personal?: boolean;
   cindyOfficial?: boolean;
   missing?: boolean;
+  tool?: { enabled: boolean; workingDir: string | null };
 };
 export type BotCapabilityCatalog = Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> & {
   personalFailed?: boolean;

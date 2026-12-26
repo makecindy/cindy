@@ -1351,7 +1351,7 @@ function LocalPluginCatalogSource({
     if (!picked || 'canceled' in picked) return;
     await importCindyFile(picked.filePath, {
       t,
-      openThemes: () => navigate('/settings?tab=appearance'),
+      openThemes: navigate,
       openPluginPanel: (instanceId) => {
         setSelectedId(null);
         setPanelActivation(capturePluginViewIntent(instanceId, 'panel', 'automatic'));

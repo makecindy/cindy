@@ -12,6 +12,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       options && Object.keys(options).length > 0 ? `${key}:${JSON.stringify(options)}` : key,
   }),
 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'cloud' }) }));
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: toastError, success: vi.fn() } }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: () => {} }));
@@ -356,6 +357,8 @@ describe('plugin providers in the provider list', () => {
     const blocked = renderDetail(engine(), { remoteControlEnabled: false });
     expect((row().getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
     expect(row().getByText(/settings\.ghosts\.detail\.engineRemoteUse\.remoteControlOff/)).toBeTruthy();
+    fireEvent.click(row().getByRole('button', { name: 'providerShare.entry.openRemoteControl' }));
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=remote-control&section=remoteControl.allowControl');
     blocked.unmount();
 
     const unsupported = renderDetail(engine({ remoteUse: { supported: false, enabled: false } }));

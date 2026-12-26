@@ -20,6 +20,22 @@ export const builtinToolsSettings = defineSettings({
   },
 });
 
+const toolPrefix = 'builtinTools.tool.';
+
+export function builtinToolSetting(id: string) {
+  return {
+    ...builtinToolsSettings.title,
+    id: toolPrefix + id,
+    targetId: 'settings-builtin-tool-' + id,
+    fallbackTargetId: builtinToolsSettings.title.targetId,
+  };
+}
+
+export function resolveBuiltinToolSetting(section: string) {
+  const id = section.startsWith(toolPrefix) ? section.slice(toolPrefix.length) : '';
+  return id ? builtinToolSetting(id) : null;
+}
+
 export default {
   id: 'builtin-tools',
   order: 8,

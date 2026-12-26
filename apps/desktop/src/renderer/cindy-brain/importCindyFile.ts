@@ -9,6 +9,8 @@ import { i18n } from '@/i18n';
 import { fetchChatFileWithToasts } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin, type SessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
+import { appearanceSettings } from '@/components/settings/AppearanceSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { refreshLocalThemes } from '@/themes/local-themes';
 import { isCindyPackageFilePath, type PendingCindyFileInstall } from '../../shared/cindyFile';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
@@ -18,7 +20,7 @@ import { installGhostFromFile } from './installFlow';
 interface CindyFileImportDeps {
   t: TFunction;
   openPluginPanel?: (ghostId: string) => void;
-  openThemes?: () => void;
+  openThemes?: (path: string) => void;
 }
 
 const inFlightCindyPackageOpens = new Set<string>();
@@ -73,7 +75,7 @@ export async function importCindyFile(file: string | PendingCindyFileInstall, de
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) toast.error(deps.t('cindyFiles.refreshFailed'));
     }
-    if (isDataOwnerGenerationCurrent(owner)) deps.openThemes?.();
+    if (isDataOwnerGenerationCurrent(owner)) deps.openThemes?.(settingPath(appearanceSettings.localThemesTitle));
   } else {
     toast.error(deps.t(`cindyFiles.${result.type}`));
   }

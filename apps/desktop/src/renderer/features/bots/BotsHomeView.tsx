@@ -784,15 +784,14 @@ export function BotSettings({
         {page === 'capabilities' && (
           <div>
             <BotCapabilitySettings
-              onConfigure={isRemote ? undefined : (kind, id) => {
+              onConfigure={isRemote ? undefined : (kind, path, workingDir) => {
                 void canLeave().then(ok => {
-                  if (!ok) return;
-                  const toolSettings: Record<string, string> = {
-                    browser: 'computer-use', computer: 'computer-use', android: 'computer-use',
-                    ssh: 'remote-control&section=remoteControl.ssh',
-                    slack: 'im-bot&section=imBot.cindy.slack', feishu_bot: 'im-bot', wechat: 'im-bot',
-                  };
-                  navigate(kind === 'skill' ? '/skillhub/local' : `/settings?tab=${toolSettings[id ?? ''] ?? 'builtin-tools'}`);
+                  if (!ok || !isDataOwnerGenerationCurrent(saveOwner)) return;
+                  if (path) {
+                    navigate(path, { state: { toolScope: { workingDir, owner: saveOwner } } });
+                  } else {
+                    navigate(kind === 'skill' ? '/skillhub/local' : '/settings?tab=builtin-tools');
+                  }
                 });
               }}
               expanded={page === 'capabilities'}

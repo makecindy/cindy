@@ -1,5 +1,6 @@
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
 import { DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN } from '../../../shared/voiceInputAsrProfiles';
+import { personalizationSettings } from './PersonalizationSettings.settings-search';
 import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -395,11 +396,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  const openPersonalizationTab = useCallback(() => {
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', 'personalization');
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  const { openSetting } = useSettingsSearchNavigation();
 
   const isCindyAsrProfile = useCallback(
     (profile: { id: string; source?: 'cindy' | 'byok' | 'local' }) =>
@@ -1008,7 +1005,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
                   size="md"
                   compact
                   type="button"
-                  onClick={openPersonalizationTab}
+                  onClick={() => openSetting?.(personalizationSettings.auxiliaryModels)}
                   className="shrink-0"
                 >
                   {t('settings.voiceInput.serviceSource.refiner.openAuxiliary')}

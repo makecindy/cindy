@@ -3,7 +3,7 @@
  * 再按一次才退出设置。各分区内容与本测试无关，统一替换为空壳。
  * @vitest-environment jsdom
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -137,7 +137,9 @@ vi.mock('../SessionImportSection', () => ({ SessionImportSection: Stub }));
 vi.mock('../AgentResourceSection', () => ({ AgentResourceSection: Stub }));
 vi.mock('../CollaborationSection', () => ({ CollaborationSection: Stub }));
 vi.mock('../NewChatDefaultPermissionSection', () => ({ NewChatDefaultPermissionSection: Stub }));
-vi.mock('../BuiltinToolsSection', () => ({ BuiltinToolsSection: Stub }));
+vi.mock('../BuiltinToolsSection', () => ({
+  BuiltinToolsSection: ({ workingDir }: { workingDir?: string }) => <output data-testid="tool-scope">{workingDir}</output>,
+}));
 vi.mock('../ComputerUseSection', () => ({ ComputerUseSection: Stub }));
 vi.mock('../CindyMakeSection', () => ({ CindyMakeSection: Stub }));
 vi.mock('../SettingsCatalogPanel', () => ({ SettingsCatalogPanel: Stub }));
@@ -281,6 +283,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   setDataOwnerGeneration(null);
   localStorage.clear();
   vi.unstubAllGlobals();
@@ -289,6 +292,17 @@ afterEach(() => {
 });
 
 describe('SettingsView Escape', () => {
+  it.each([true, false])('uses a linked tool project only for the current owner (%s)', async current => {
+    const owner = getDataOwnerGeneration();
+    const toolScope = { workingDir: '/example/project', owner: current ? owner : { ...owner, generation: owner.generation + 1 } };
+    renderSettings({ pathname: '/settings', search: '?tab=builtin-tools&section=builtinTools.tool.docs', state: { toolScope } });
+    expect((await screen.findByTestId('tool-scope')).textContent).toBe(current ? '/example/project' : '');
+    if (current) {
+      act(() => setDataOwnerGeneration('new-owner'));
+      expect(screen.getByTestId('tool-scope').textContent).toBe('');
+    }
+  });
+
   it.each([undefined, '//evil', '/settings?tab=x', '/task/../settings', '/\\evil'])(
     'returns home without a safe return path (%s)', async returnTo => {
       renderSettings({ pathname: '/settings', state: returnTo === undefined ? null : { returnTo } });
@@ -422,7 +436,7 @@ describe('SettingsView Escape', () => {
     expect(screen.getByText(cannotRefine)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.refiner.openAuxiliary' }));
-    await waitFor(() => expect(location()).toContain('tab=personalization'));
+    await waitFor(() => expect(location()).toContain('tab=model-groups&section=personalization.auxiliaryModels'));
     snapshot.selection.refinerProviderChain = ['configured-refiner'];
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.voiceInput' }));
     await waitFor(() => expect(screen.queryByText(cannotRefine)).toBeNull());

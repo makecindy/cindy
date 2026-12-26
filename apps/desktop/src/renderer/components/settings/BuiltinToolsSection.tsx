@@ -1,4 +1,4 @@
-import { builtinToolsSettings } from './BuiltinToolsSection.settings-search';
+import { builtinToolSetting, builtinToolsSettings } from './BuiltinToolsSection.settings-search';
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -236,6 +236,7 @@ export function BuiltinToolsSectionView({
         {plugins.map((plugin, index) => (
           <BuiltinToolRow
             key={plugin.id}
+            id={builtinToolSetting(plugin.id).targetId}
             plugin={plugin}
             divider={index > 0}
             disabled={pendingIds.has(plugin.id)}
@@ -258,6 +259,7 @@ export function BuiltinToolsSectionView({
 }
 
 export function BuiltinToolRow({
+  id,
   plugin,
   divider,
   disabled,
@@ -268,6 +270,7 @@ export function BuiltinToolRow({
   onToggle,
   onClearOverride,
 }: {
+  id?: string;
   plugin: BuiltinToolListItem;
   divider: boolean;
   disabled: boolean;
@@ -291,6 +294,7 @@ export function BuiltinToolRow({
 
   return (
     <div
+      id={id}
       className={cn(
         'flex items-center justify-between gap-3 px-4 py-3.5',
         divider && 'border-t border-[var(--settings-theme-card-border)]',

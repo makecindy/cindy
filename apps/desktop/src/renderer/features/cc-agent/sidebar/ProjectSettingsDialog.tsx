@@ -1,3 +1,5 @@
+import { storageManagementCardSettings } from '@/components/settings/StorageManagementCard.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -30,7 +32,6 @@ import {
 import { LinkedDeviceIcon } from '@/features/remote-device/LinkedDeviceIcon';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
-import { STORAGE_SETTINGS_PATH } from './environmentHealth';
 import {
   isProjectImage,
   isProjectImageDraft,
@@ -314,12 +315,13 @@ export function ProjectSettingsDialog({
     if (dirty) setDiscard(() => finish);
     else finish();
   };
-  const openStorageSettings = async () => {
+  const openProjectsRoot = async () => {
+    const setting = storageManagementCardSettings.projectsRoot;
     try {
       if (window.electronAPI.openSettingsNavigation) {
-        await window.electronAPI.openSettingsNavigation('storage');
+        await window.electronAPI.openSettingsNavigation(setting.tab, setting.id);
       } else if (navigate) {
-        await navigate(STORAGE_SETTINGS_PATH);
+        await navigate(settingPath(setting));
       } else {
         toast.error(t('settings.navigation.unavailable'));
       }
@@ -795,7 +797,7 @@ export function ProjectSettingsDialog({
                         source: importParent ? label('thisImport') :
                           t(snapshot?.creationRootSource === 'setting' ? 'settings.defaults.customizedBadge' :
                             snapshot?.creationRootSource === 'inferred' ? 'settings.about.storage.projectsRootInferred' : 'settings.about.storage.projectsRootDefault'),
-                        openSettings: () => leave(openStorageSettings),
+                        openSettings: () => leave(openProjectsRoot),
                       } : undefined}
                       mainDirectory={directoryPreview}
                       automatic={automaticDirectory}

@@ -28,6 +28,7 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { useSettingsSubpageBack } from './useSettingsEscape';
+import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DingTalkBotSettings, useDingTalkListStatus } from './DingTalkBotSection';
 import { DiscordBotSettings, useDiscordListStatus } from './DiscordBotSection';
@@ -41,7 +42,7 @@ import {
 } from './HookConnectionsSection';
 import { ImChangeAllModelsPanel } from './ImChangeAllModelsPanel';
 import { imExistingTasksSupported } from './ImExistingTasksNote';
-import { ImBotNavProvider, ImBotStatusText, ImCompanionBotRows, type ImBotNav, type ImBotStatusTone } from './ImBotPageParts';
+import { ImBotNavProvider, ImBotStatusText, ImCompanionBotRows, type ImBotNav, type ImBotStatusTone, type ImProjectTarget } from './ImBotPageParts';
 import { ImPluginEntrancesCard, useImEntrancePlugins } from './ImPluginEntrances';
 import { useImReplyTarget } from './ImReplyTargetField';
 import { TelegramBotSettings, useTelegramListStatus } from './TelegramBotSection';
@@ -87,7 +88,7 @@ const APPS: readonly AppDef[] = [
 
 type Nav =
   | { app: ImBotApp; page: string | null }
-  | { app: 'projects'; page: null; returnApp?: ImBotApp; returnPage?: string | null }
+  | { app: 'projects'; page: null; target?: ImProjectTarget; returnApp?: ImBotApp; returnPage?: string | null }
   | { app: 'change-all'; page: null }
   | null;
 
@@ -97,6 +98,7 @@ function navForTarget(targetId: string | undefined): Nav {
   if (!targetId) return null;
   if (targetId === imBotSettings.projects.targetId) return { app: 'projects', page: null };
   if (targetId === imBotSettings.changeAll.targetId) return { app: 'change-all', page: null };
+  if (targetId === imBotSettings.wecomGroupNotify.targetId) return { app: 'wecom', page: 'groupNotify' };
   if (targetId === 'personal-im-feishu-groups') return { app: 'feishu', page: 'personal' };
   if (targetId === 'personal-im-discord-channels') return { app: 'discord', page: 'channels' };
   if (targetId === 'cindy-im-feishu-working-device') return { app: 'feishu', page: 'official' };
@@ -180,7 +182,7 @@ function ImBotPages({
   ownerBoundaryPending: boolean;
 }) {
   const { t } = useTranslation();
-  const { entry, activation } = useSettingsSearchNavigation();
+  const { entry, activation, scrollContainer } = useSettingsSearchNavigation();
   const imPlugins = useImEntrancePlugins();
   const bots = useBotProfiles();
   const [official, setOfficial] = useState<OfficialImSummary>({});
@@ -267,6 +269,9 @@ function ImBotPages({
     }
   }, [nav, official, cindyGroupAvailable]);
 
+  const projectTarget = nav?.app === 'projects' ? nav.target : undefined;
+  useSettingsSectionTarget(projectTarget ? 'im-project-linked-field' : null, scrollContainer ?? null,
+    String(activation), imBotSettings.projects.targetId);
   const navKey = nav ? `${nav.app}/${nav.page ?? ''}` : '';
   useLayoutEffect(() => {
     rootRef.current?.scrollIntoView({ block: 'start' });
@@ -295,8 +300,9 @@ function ImBotPages({
     return {
       page: nav?.page ?? null,
       open: (page) => setNav((current) => (current && current.app !== 'projects' && current.app !== 'change-all' ? { ...current, page } : current)),
-      openProjects: () => setNav((current) => ({
+      openProjects: (target) => setNav((current) => ({
         app: 'projects',
+        target,
         page: null,
         ...(current && current.app !== 'projects' && current.app !== 'change-all' ? { returnApp: current.app, returnPage: current.page } : {}),
       })),
@@ -581,7 +587,7 @@ function ImBotPages({
         <div ref={rootRef} className={cn('flex min-w-0 flex-col', appHeaderShown && 'gap-9 [&>*:first-child]:-mb-3')}>
           {content}
           {cindyGroupAvailable || officialShow === 'projects' ? (
-            <HookConnectionsSection show={officialShow} onSummary={cindyGroupAvailable ? setOfficial : undefined} />
+            <HookConnectionsSection projectTarget={projectTarget} show={officialShow} onSummary={cindyGroupAvailable ? setOfficial : undefined} />
           ) : null}
           {personalPart && nav && desktopOnlyTakeover(nav.app) && (
             <p className="text-13 text-[var(--text-secondary)]">{t('newChat.takeoverMask.desktopOnly')}</p>

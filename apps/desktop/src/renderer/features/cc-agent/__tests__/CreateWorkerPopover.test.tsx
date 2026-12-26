@@ -4217,7 +4217,7 @@ describe('CreateWorkerPopover', () => {
     expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(onDone).not.toHaveBeenCalled();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=general&section=settings.collaboration.workerSoftLimit', {
       state: {
         returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(),
         returnState: { restoreOrcaTeam: { kind: 'progress', leadSessionId, runId: run.id, owner: getDataOwnerGeneration() } },
@@ -4272,7 +4272,7 @@ describe('CreateWorkerPopover', () => {
     expect(onDone).toHaveBeenCalledOnce();
     await act(async () => confirmation.resolve());
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?section=collaboration', {
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=general&section=settings.collaboration.workerSoftLimit', {
       state: { returnTo: '/cc-agent/new-task-lead?team=1', returnOwner: getDataOwnerGeneration(), returnState: undefined },
     });
   });

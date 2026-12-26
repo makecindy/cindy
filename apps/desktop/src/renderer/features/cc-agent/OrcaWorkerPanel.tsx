@@ -1,3 +1,5 @@
+import { collaborationSettings } from '@/components/settings/CollaborationSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -250,7 +252,7 @@ export function OrcaWorkerPanel({
   }, [deviceId, leadSessionId, openLocalCreate]);
 
   const handleOpenSettings = useCallback(() => {
-    navigate('/settings?section=collaboration');
+    navigate(settingPath(collaborationSettings.workerHardLimit));
   }, [navigate]);
 
   const activeTeamBotIds = useMemo(() => {

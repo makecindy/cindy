@@ -145,7 +145,7 @@ describe('ProjectSettingsDialog', () => {
     const { view, onClose, navigate } = await renderImport();
     fireEvent.click(view.getByRole('button', storageButton));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage&section=storage.projectsRoot');
   });
 
   it('preserves the URL on cancel and only opens Storage after confirming discard', async () => {
@@ -160,7 +160,7 @@ describe('ProjectSettingsDialog', () => {
     expect(navigate).not.toHaveBeenCalled();
     fireEvent.click(view.getByRole('button', { name: 'projectSettings.discard' }));
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage');
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=storage&section=storage.projectsRoot');
   });
 
   it('does not navigate for a different owner after the discard prompt', async () => {
@@ -177,7 +177,7 @@ describe('ProjectSettingsDialog', () => {
     window.electronAPI.openSettingsNavigation = open;
     const { view, navigate } = await renderImport();
     fireEvent.click(view.getByRole('button', storageButton));
-    expect(open).toHaveBeenCalledExactlyOnceWith('storage');
+    expect(open).toHaveBeenCalledExactlyOnceWith('storage', 'storage.projectsRoot');
     expect(navigate).not.toHaveBeenCalled();
   });
 

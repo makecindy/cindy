@@ -52,6 +52,10 @@ export interface SettingsSearchEntry {
   isVisible?: (context: SettingsSearchContext) => boolean;
 }
 
+export function settingPath({ tab, id }: SettingsSearchEntry): string {
+  return `/settings?${new URLSearchParams({ tab, section: id })}`;
+}
+
 export function defineSettings<const T extends Record<string, SettingsSearchEntry>>(definitions: T): T {
   return definitions;
 }

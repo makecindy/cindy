@@ -1,3 +1,5 @@
+import { worktreeRecycleCardSettings } from '@/components/settings/WorktreeRecycleCard.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import {
   activeScheduleFailures,
   readPrecheckContext,
@@ -106,7 +108,7 @@ export const PROVIDERS_SETTINGS_PATH = '/settings?tab=providers';
 export const GITHUB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-github';
 export const GITLAB_PLUGIN_SETTINGS_PATH = '/plugins?ghost=cindy-gitlab';
 export const AUTOMATIONS_PAGE_PATH = '/cc-agent/scheduled';
-export const STORAGE_SETTINGS_PATH = '/settings?tab=storage';
+export const WORKTREE_RECYCLE_SETTINGS_PATH = settingPath(worktreeRecycleCardSettings.worktreeRecycleTitle);
 
 function worktreeRecycleDescriptionKey(reason: WorktreeRecycleStatus['reason']): string {
   switch (reason) {
@@ -504,7 +506,7 @@ export function buildEnvironmentHealthAlerts(
       titleParams: { name: target.name },
       descriptionKey: worktreeRecycleDescriptionKey(target.reason),
       actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      action: { type: 'navigate', path: WORKTREE_RECYCLE_SETTINGS_PATH },
     });
   } else if (pausedRecycles.length > 1) {
     alerts.push({
@@ -517,7 +519,7 @@ export function buildEnvironmentHealthAlerts(
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
       descriptionParams: { names: formatNamePreview(pausedRecycles.map((item) => item.name)) },
       actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      action: { type: 'navigate', path: WORKTREE_RECYCLE_SETTINGS_PATH },
     });
   }
 

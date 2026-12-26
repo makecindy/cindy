@@ -15,12 +15,11 @@ describe('settings search anchor contract', () => {
     });
     Object.assign(
       sources,
-      import.meta.glob<string>('../../../features/bots/BotsGlobalSettingsSection.tsx', {
-        query: '?raw',
-        eager: true,
-        import: 'default',
-      }),
-      import.meta.glob<string>('../../../features/device-link/SharedTaskGuestDelegationSetting.tsx', {
+      import.meta.glob<string>([
+        '../../../features/billing/BillingPage.tsx',
+        '../../../features/bots/BotsGlobalSettingsSection.tsx',
+        '../../../features/device-link/SharedTaskGuestDelegationSetting.tsx',
+      ], {
         query: '?raw',
         eager: true,
         import: 'default',

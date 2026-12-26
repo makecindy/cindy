@@ -166,8 +166,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
     onPayload(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   appearanceSettings: appearanceSnapshot,
-  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab): Promise<{ ok: true; deviceId: string }> =>
-    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab),
+  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab, section?: string): Promise<{ ok: true; deviceId: string }> =>
+    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab, section),
   localThemes: {
     listSync: (): LocalThemesResult => {
       try {

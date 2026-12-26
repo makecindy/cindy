@@ -343,7 +343,7 @@ export function WecomGroupNotificationSectionView({
   const localDraft = useState('');
   const [webhookUrl, setWebhookUrl] = webhookDraft ?? localDraft;
   return (
-    <div className="flex flex-col gap-4">
+    <div id={imBotSettings.wecomGroupNotify.targetId} className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <p
@@ -360,7 +360,7 @@ export function WecomGroupNotificationSectionView({
               : (hint ?? t('settings.notifications.wecomGroupHint'))}
           </p>
         </div>
-        <Switch data-setting-id={imBotSettings.wecom.id}
+        <Switch data-setting-id={imBotSettings.wecomGroupNotify.id}
           checked={wecomGroup.enabled && wecomGroup.configured}
           onCheckedChange={(next) => {
             void wecomGroup
@@ -374,7 +374,7 @@ export function WecomGroupNotificationSectionView({
 
       {wecomGroup.configured ? (
         <div className="flex flex-wrap gap-2">
-          <Button data-setting-id={imBotSettings.wecom.id}
+          <Button data-setting-id={imBotSettings.wecomGroupNotify.id}
             variant="secondary"
             size="lg"
             compact
@@ -392,7 +392,7 @@ export function WecomGroupNotificationSectionView({
             <Send size={13} />
             {t('settings.notifications.wecomGroupTest')}
           </Button>
-          <Button data-setting-id={imBotSettings.wecom.id}
+          <Button data-setting-id={imBotSettings.wecomGroupNotify.id}
             variant="secondary"
             size="lg"
             compact
@@ -412,7 +412,7 @@ export function WecomGroupNotificationSectionView({
         </div>
       ) : (
         <div className="flex flex-col gap-2">
-          <input data-setting-id={imBotSettings.wecom.id}
+          <input data-setting-id={imBotSettings.wecomGroupNotify.id}
             type="password"
             value={webhookUrl}
             onChange={(event) => setWebhookUrl(event.target.value)}
@@ -428,7 +428,7 @@ export function WecomGroupNotificationSectionView({
               'focus:border-[var(--settings-input-border-focus)]',
             )}
           />
-          <Button data-setting-id={imBotSettings.wecom.id}
+          <Button data-setting-id={imBotSettings.wecomGroupNotify.id}
             variant="cta"
             size="lg"
             loading={wecomGroup.busy}

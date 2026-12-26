@@ -1,5 +1,10 @@
 import type { GhostControlPointCandidate } from '../../../shared/ghost';
 import type { CompanionPayloadScope } from '../../../shared/pluginRuntime';
+import { builtinToolSetting } from '@/components/settings/BuiltinToolsSection.settings-search';
+import { imBotSettings } from '@/components/settings/ImBotSection.settings-search';
+import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
+import { computerUseSettings } from '@/components/settings/ComputerUseSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { Button } from '@/components/ui/button';
 import { SearchInput } from '@/components/ui/search-input';
 import { Collapse } from '@/components/ui/collapse';
@@ -25,6 +30,19 @@ const FOLD = 4;
 
 type Row = Entry & { checked: boolean; disabled: boolean };
 
+function toolSetting({ id, tool }: Entry) {
+  if (id === 'browser') return computerUseSettings.browserTitle;
+  if (id === 'computer') return computerUseSettings.directControlTitle;
+  if (id === 'android') return computerUseSettings.androidTitle;
+  if (tool?.enabled) {
+    if (id === 'ssh') return remoteControlSettings.ssh;
+    if (id === 'slack') return imBotSettings.cindySlack;
+    if (id === 'feishu_bot') return imBotSettings.feishu;
+    if (id === 'wechat') return imBotSettings.wechat;
+  }
+  return builtinToolSetting(id);
+}
+
 function folded(rows: Row[], open: boolean, searching: boolean) {
   const rank = (row: Row) => (!row.available ? 2 : row.checked ? 0 : 1);
   const ordered = [...rows].sort((a, b) => rank(a) - rank(b));
@@ -46,7 +64,7 @@ export function BotCapabilitySettings({
 }: {
   expanded?: boolean;
   showCompanionPayloadPlugins?: boolean;
-  onConfigure?: (kind: Kind, id?: string) => void;
+  onConfigure?: (kind: Kind, path?: string, workingDir?: string | null) => void;
   bot: BotProfile;
   capabilities: BotCapabilities;
   skills: string[];
@@ -321,7 +339,7 @@ export function BotCapabilitySettings({
             {kind === 'toolset' && !item.missing && onConfigure ? (
               <>
                 {' · '}
-                <button type="button" className={linkClass} onClick={() => onConfigure(kind, item.id)}>
+                <button type="button" className={linkClass} onClick={() => onConfigure(kind, settingPath(toolSetting(item)), item.tool?.workingDir ?? null)}>
                   {t('bots.capabilities.turnOn')}
                 </button>
               </>

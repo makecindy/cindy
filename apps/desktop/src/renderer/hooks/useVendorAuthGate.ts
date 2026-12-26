@@ -1,3 +1,5 @@
+import { voiceInputSettings } from '@/components/settings/VoiceInputSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
 import { LIVE_SHARE_CATALOG_REQUEST, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -256,7 +258,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           autoFocusConfirm: true,
         });
         if (ok) {
-          navigate(`/settings?tab=${recovery.settingsTab}`);
+          navigate(recovery.settingsTab === 'voice-input' ? settingPath(voiceInputSettings.serviceSource) : '/settings?tab=providers');
         }
         return { proceed: false };
       }

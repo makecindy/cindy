@@ -21,6 +21,32 @@ export default {
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: (window.__uiPage.ctx.data.cloud || window.__uiPage.ctx.data.tab === 'billing') ? 'cloud' : 'local', dataOwnerId: 'fixture-account', user: { id: 'fixture-account', name: 'Preview', membershipKind: 'personal' } });` },
   },
   cases: {
+    'shortcut-voice': { about: 'Jump from Shortcuts to the voice shortcut recorder', data: { tab: 'voice-input', routeTab: 'shortcuts', link: '#settings-shortcut-related-voice-input', target: 'settings-search-settings-voiceInput-shortcut-label' } },
+    'shortcut-send': { about: 'Jump from Shortcuts to the send shortcut control', data: { tab: 'general', routeTab: 'shortcuts', link: '#settings-shortcut-related-message-send', target: 'settings-composer-send-shortcut' } },
+    'voice-auxiliary': { about: 'Jump from voice refinement to auxiliary models', data: { tab: 'voice-input', customAuxiliary: true, link: '[data-settings-search-action="Open auxiliary-model settings"]', target: 'settings-search-target-personalization-auxiliary-models' } },
+    'qr-control': { about: 'Jump from My QR code to the local control permission', data: { tab: 'general', cloud: true, permissionLink: true, link: '#settings-search-target-general-my-qr-code', target: 'settings-remote-allow-control' } },
+    controllers: { about: 'View connected devices from the multiple-controller banner', data: { tab: 'remote-control', routeTab: 'storage', cloud: true, target: 'settings-search-target-remote-devices' } },
+    'pair-control': { about: 'Jump from Connect new device to the local control permission', data: { tab: 'general', cloud: true, permissionLink: true, target: 'settings-remote-allow-control' } },
+    ...Object.fromEntries([
+      ['feishu-link', 'im-bot', 'imBot.feishu', 'personal-im-feishu'],
+      ['docs-link', 'builtin-tools', 'builtinTools.tool.docs', 'settings-builtin-tool-docs'],
+      ['disabled-feishu', 'builtin-tools', 'builtinTools.tool.feishu_bot', 'settings-builtin-tool-feishu_bot'],
+      ['wecom-link', 'im-bot', 'imBot.wecom.groupNotify', 'personal-im-wecom-group-notify'],
+      ['voice-service', 'voice-input', 'voiceInput.serviceSource', 'settings-voice-serviceSource'],
+      ['browser-link', 'computer-use', 'settings.computerUse.browser.title', 'settings-search-settings-computerUse-browser-title'],
+      ['computer-link', 'computer-use', 'settings.computerUse.directControl.title', 'settings-search-settings-computerUse-directControl-title'],
+      ['android-link', 'computer-use', 'settings.computerUse.android.title', 'settings-search-settings-computerUse-android-title'],
+      ['projects-root', 'storage', 'storage.projectsRoot', 'settings-projects-root'],
+      ['recycle-link', 'storage', 'settings.worktreeRecycle.title', 'settings-search-settings-worktreeRecycle-title'],
+      ['recycle-empty', 'storage', 'settings.worktreeRecycle.title', 'settings-search-settings-worktreeStorage-title'],
+      ['team-soft', 'general', 'settings.collaboration.workerSoftLimit', 'settings-search-settings-collaboration-workerSoftLimit'],
+      ['team-hard', 'general', 'settings.collaboration.workerHardLimit', 'settings-search-settings-collaboration-workerHardLimit'],
+      ['theme-link', 'appearance', 'settings.appearance.localThemes.title', 'settings-search-settings-appearance-localThemes-title'],
+      ['desktop-link', 'remote-control', 'remoteControl.desktop', 'settings-remote-desktop'],
+      ['billing-link', 'billing', 'billing.usage', 'settings-billing-usage'],
+    ].map(([name, tab, section, target]) => [name, {
+      about: 'Reveal the linked setting for ' + section, data: { tab, section, target, cloud: tab === 'remote-control' || tab === 'billing' },
+    }])),
     'model-tokens': { about: 'One analytics switch controls activity and model totals', data: {tab: 'about', cloud: true, modelTokens: true} },
     'archive-search': { about: 'Searching for auto archive or idle days opens the inline controls inside Storage', data: { tab: 'general', archiveEnabled: true } },
     'archive-legacy': { about: 'The previous Task management link opens Storage and highlights auto archive', data: { tab: 'storage', routeTab: 'task-management' } },
@@ -91,6 +117,45 @@ export default {
       return;
     }
     const panel = page.getByRole('tabpanel');
+    if (ui.data.target) {
+      if (ui.case === 'shortcut-voice') await page.emulateMedia({ reducedMotion: 'no-preference' });
+      if (ui.case === 'controllers') {
+        await page.getByRole('button', { name: await ui.t('remoteDevice.viewControllers'), exact: true }).click();
+      } else if (ui.case === 'pair-control') {
+        await page.getByRole('button', { name: await ui.t('remoteDevice.statusModal.connectNewDevice'), exact: true }).click();
+      } else if (ui.data.link) {
+        await page.locator(ui.data.link).click();
+      }
+      if (ui.data.permissionLink) {
+        await page.getByRole('dialog').getByText(await ui.t('sidebar.mobileDownload.allowControl'), { exact: true }).click();
+      }
+      await page.waitForFunction(id => {
+        const row = document.getElementById(id);
+        const rect = row?.getBoundingClientRect();
+        return row?.classList.contains('settings-search-target-highlight') && rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight;
+      }, ui.data.target, { timeout: 3000 });
+      const target = page.locator('#' + ui.data.target);
+      assert.ok(await target.isVisible());
+      if (ui.case === 'controllers') {
+        assert.equal(await target.locator(':scope > button').getAttribute('aria-expanded'), 'true');
+        for (const name of ['Preview Mac', 'Preview Phone']) assert.ok(await target.getByText(name, { exact: true }).isVisible());
+      }
+      if (ui.data.routeTab === 'shortcuts') {
+        const paint = await target.evaluate(readPaint);
+        assert.ok(paint.alpha > 0, 'Shortcut rows should show a highlight inside the clipped card');
+      }
+      if (ui.case === 'recycle-link') assert.ok(await target.getByText('Example', { exact: true }).isVisible());
+      await ui.capture('setting-target');
+      await page.waitForFunction(id => document.getElementById(id)?.classList.contains('settings-search-target-highlight') === false, ui.data.target);
+      assert.ok(await target.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.top >= 0 && rect.bottom <= innerHeight && el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }), 'Target should remain in view after the highlight fades');
+      if (ui.data.permissionLink || ui.data.tab === 'builtin-tools') {
+        assert.equal(await target.getByRole('switch').getAttribute('aria-checked'), 'false');
+      }
+      return;
+    }
     await panel.waitFor();
     if (ui.data.osRelease === '22.6.0') {
       assert.equal(await page.locator('#settings-shortcut-away-guard').count(), 0);

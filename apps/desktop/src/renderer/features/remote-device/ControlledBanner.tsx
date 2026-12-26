@@ -1,3 +1,5 @@
+import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { Button } from '@/components/ui/button';
 
 import {
@@ -178,7 +180,7 @@ export function ControlledBanner({
     } finally { toast.dismiss(pending); }
   };
   const onViewControllers = () => {
-    navigate('/settings?tab=remote-control');
+    navigate(settingPath(remoteControlSettings.devices));
   };
 
   const tooltipContent = (

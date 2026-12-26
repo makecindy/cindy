@@ -210,6 +210,13 @@ export const imBotSettings = defineSettings({
     ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
+  wecomGroupNotify: {
+    id: 'imBot.wecom.groupNotify',
+    tab: 'im-bot',
+    targetId: 'personal-im-wecom-group-notify',
+    titleKey: 'settings.notifications.wecomGroupLabel',
+    sectionKey: 'settings.imBot.groups.personal',
+  },
   wecom: {
     id: 'imBot.wecom',
     tab: 'im-bot',

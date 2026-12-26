@@ -185,10 +185,10 @@ export function ImBotDefaultsCard({ channel, appName, settingId }: {
           <>
             <FollowProjectField settingId={settingId}
               label={t('settings.imBot.rows.followProjectField', { field: t('settings.imBot.rows.model') })}
-              value={projectModel} onOpen={nav.openProjects} />
+              value={projectModel} onOpen={() => nav.openProjects({ alias: project.name, field: 'model' })} />
             <FollowProjectField settingId={settingId}
               label={t('settings.imBot.rows.followProjectField', { field: t('settings.imBot.rows.permission') })}
-              value={projectPermission} onOpen={nav.openProjects} />
+              value={projectPermission} onOpen={() => nav.openProjects({ alias: project.name, field: 'permission' })} />
           </>
         ) : (
           <ImDefaultSettingsSection channel={channel} variant="fields" />

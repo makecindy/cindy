@@ -1,3 +1,4 @@
+import { billingSettings } from '@/components/settings/BillingSettings.settings-search';
 import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { useProviders } from '@/hooks/useProviders';
 import { ProviderAccountUsageModule } from '@/components/settings/ProviderAccountUsageModule';
@@ -1400,7 +1401,8 @@ export function BillingSettingsSection({
 
           {(creditUsage || balance) && (
             <BillingGroup
-              title={t('billing.usage.title')}
+              titleId={billingSettings.usage.targetId}
+              title={t(billingSettings.usage.titleKey)}
               action={
                 <Button
                   variant="secondary"

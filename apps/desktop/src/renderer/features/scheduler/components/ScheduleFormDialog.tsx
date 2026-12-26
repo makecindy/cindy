@@ -1,5 +1,7 @@
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { imBotSettings } from '@/components/settings/ImBotSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { useNavigate } from 'react-router-dom';
 import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import type { ModelGroupSelection } from '../../../../shared/modelGroups';
@@ -931,11 +933,11 @@ export function ScheduleFormDialog({
   );
   const goConfigFeishuBot = () => {
     onOpenChange(false);
-    navigate('/settings?tab=im-bot&imGroup=personal');
+    navigate(settingPath(imBotSettings.feishu));
   };
   const goConfigWecomGroup = () => {
     onOpenChange(false);
-    navigate('/settings?tab=im-bot&imGroup=personal');
+    navigate(settingPath(imBotSettings.wecomGroupNotify));
   };
 
   const projectOptions = useProjectPickerOptions();

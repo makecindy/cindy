@@ -377,7 +377,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('does not navigate the detached sidebar window to settings from the worker toolbar', () => {
     expect(workerPanelSource).toContain("import { isSidebarWindow } from '@/lib/sidebarWindow';");
     expect(workerPanelSource).toContain('onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}');
-    expect(workerPanelSource).toContain("navigate('/settings?section=collaboration')");
+    expect(workerPanelSource).toContain('navigate(settingPath(collaborationSettings.workerHardLimit))');
     expect(workerPanelSource).not.toContain('settingsEnabled');
     expect(workersTabBodySource).toContain("import { isSidebarWindow } from '@/lib/sidebarWindow';");
     expect(workersTabBodySource).toMatch(

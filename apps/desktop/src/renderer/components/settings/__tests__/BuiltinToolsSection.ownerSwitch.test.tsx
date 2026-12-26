@@ -14,9 +14,6 @@ vi.mock('@/lib/recentWorkdirsStore', () => {
   const entries: never[] = [];
   return { recentWorkdirsStore: { subscribe: () => () => {}, get: () => entries, ensure: async () => {} } };
 });
-vi.mock('../BuiltinToolsSection.settings-search', () => ({
-  builtinToolsSettings: { title: { targetId: 'builtin-tools', titleKey: 'title', descriptionKey: 'description' } },
-}));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../DefaultOverrideControls', () => ({ DefaultOverrideControls: () => null }));
 

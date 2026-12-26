@@ -106,7 +106,7 @@ describe('Cindy file import routing', () => {
     await importCindyFile('/tmp/mist.cindy', { t, openThemes });
     expect(refreshLocalThemes).toHaveBeenCalledOnce();
     expect(toast.success).toHaveBeenCalledWith('cindyFiles.themeInstalled');
-    expect(openThemes).toHaveBeenCalledOnce();
+    expect(openThemes).toHaveBeenCalledExactlyOnceWith('/settings?tab=appearance&section=settings.appearance.localThemes.title');
     expect(install).not.toHaveBeenCalled();
     expect(inspect).not.toHaveBeenCalled();
   });

@@ -152,6 +152,16 @@ afterEach(() => {
 });
 
 describe('WorkspacePrefsEditor 复用标准选择器', () => {
+  it.each(['model', 'permission'] as const)('targets only the requested project %s field', (field) => {
+    render(<>
+      <WorkspacePrefsEditor alias="other" state={stateWith()} target={{ alias: 'cindy', field }} />
+      <WorkspacePrefsEditor alias="cindy" state={stateWith()} target={{ alias: 'cindy', field }} />
+    </>);
+    const fields = document.querySelectorAll('#im-project-linked-field');
+    expect(fields).toHaveLength(1);
+    expect(fields[0].contains(screen.getAllByTestId(`${field}-selector`)[1])).toBe(true);
+  });
+
   it('模型与权限使用标准 field,模型内切 Harness', () => {
     render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
 

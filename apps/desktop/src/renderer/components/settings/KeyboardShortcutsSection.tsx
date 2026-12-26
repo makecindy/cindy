@@ -1,3 +1,5 @@
+import { voiceInputSettings } from './VoiceInputSection.settings-search';
+import { personalizationDetailsSettings } from './PersonalizationDetails.settings-search';
 import { appShortcutSettings, keyboardShortcutsSettings } from './KeyboardShortcutsSection.settings-search';
 import { useSettingsSubpageScroll } from './useSettingsSubpageScroll';
 import { useSettingsSubpageBack } from './useSettingsEscape';
@@ -174,10 +176,8 @@ function getConfiguredCombos(id: AppShortcutId, overrides: AppShortcutOverrides)
 
 export function KeyboardShortcutsSection({
   scrollRef,
-  onSelectTab,
 }: {
   scrollRef?: RefObject<HTMLDivElement | null>;
-  onSelectTab?: (tab: 'general' | 'voice-input') => void;
 }) {
   const { t } = useTranslation();
   const platform = getAppShortcutPlatform();
@@ -227,7 +227,7 @@ export function KeyboardShortcutsSection({
   const recordingId = captureMode?.kind === 'record' ? captureMode.id : null;
   const captureSearch = captureMode?.kind === 'search';
 
-  const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
+  const { entry: searchEntry, activation: searchActivation, openSetting } = useSettingsSearchNavigation();
   useEffect(() => {
     if (searchEntry?.tab !== 'shortcuts') return;
     setHardwarePane('list');
@@ -1558,8 +1558,8 @@ export function KeyboardShortcutsSection({
               )
             }
             chevron
-            disabled={!onSelectTab}
-            onClick={onSelectTab ? () => onSelectTab('voice-input') : undefined}
+            disabled={!openSetting}
+            onClick={openSetting ? () => openSetting(voiceInputSettings.shortcutLabel) : undefined}
           />
           <SettingsRow
             id={keyboardShortcutsSettings.relatedMessageSendShortcut.targetId}
@@ -1569,8 +1569,8 @@ export function KeyboardShortcutsSection({
             hint={t('settings.shortcuts.compatibility.messageSend.description')}
             value={<ShortcutTokenGroups groups={sendShortcutTokenGroups} />}
             chevron
-            disabled={!onSelectTab}
-            onClick={onSelectTab ? () => onSelectTab('general') : undefined}
+            disabled={!openSetting}
+            onClick={openSetting ? () => openSetting(personalizationDetailsSettings.composerSendShortcutLabel) : undefined}
           />
           <SettingsRow
             data-setting-id={keyboardShortcutsSettings.shortcutsAccessoriesTitle.id}
