@@ -187,7 +187,10 @@ export function initAppBadgeService(deps: AppBadgeServiceDeps): void {
         token,
         fromRemote ? { fromRemote: true } : undefined,
       );
-      if (localWindowsRead && confirmed && getActiveAppSession().dataOwnerId !== null) {
+      if (
+        localWindowsRead && confirmed && getActiveAppSession().dataOwnerId !== null &&
+        (intent === 'explicit' || event.sender.isFocused())
+      ) {
         deps.dismissReadCompletions?.(sessionId);
       }
     },

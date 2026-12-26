@@ -258,6 +258,7 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
   );
   useEffect(() => {
     if (!viewedSessionId || !viewingOrdinarySession) return;
+    if (!viewedSessionDeviceId && !document.hasFocus()) return;
     markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
     if (viewedSessionDeviceId) {
       clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
@@ -278,11 +279,14 @@ function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSes
     if (!viewedSessionId || !viewingOrdinarySession) return;
     const handler = () => {
       if (viewedSessionDeviceId) clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
-      else clearSystemSessionAttention(viewedSessionId);
+      else {
+        markAutomationSessionRunsRead(viewedSessionId);
+        clearSystemSessionAttention(viewedSessionId);
+      }
     };
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
-  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession]);
+  }, [viewedSessionId, viewedSessionDeviceId, viewingOrdinarySession, markAutomationSessionRunsRead]);
   const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
   const activeLocalUnreadCompletion =
     activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true

@@ -14,7 +14,7 @@ const onSessionAttentionMarked = vi.fn();
 const onSessionAttentionCleared = vi.fn();
 const webContentsSend = vi.fn();
 const originalPlatform = process.platform;
-const mainWebContents = {};
+const mainWebContents = { isFocused: () => windowFocused };
 let windowReady = true;
 let windowFocused = false;
 const assertTrustedAppRendererEvent = vi.fn();
@@ -714,6 +714,7 @@ it('retires Windows completions only after a trusted local read succeeds', async
   const dismiss = vi.fn();
   const confirm = vi.fn(() => ({ cleared: true }));
   await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  windowFocused = true;
   const channel = 'notification:clear-session-attention';
   const clear = () => registeredHandlers.get(channel)!({ sender: mainWebContents }, 'local', 'passive');
   const { runDeviceLinkInvokeContext } = await import('../device-link/invoke-context.js');
@@ -725,4 +726,17 @@ it('retires Windows completions only after a trusted local read succeeds', async
   expect(dismiss).not.toHaveBeenCalled();
   await clear();
   expect(dismiss).toHaveBeenCalledExactlyOnceWith('local');
+});
+
+it('keeps Windows completions on background passive clears until the sender regains focus', async () => {
+  const dismiss = vi.fn();
+  const confirm = vi.fn(() => ({ cleared: true }));
+  await freshService('win32', { onSessionAttentionCleared: confirm, dismissReadCompletions: dismiss });
+  const clear = registeredHandlers.get('notification:clear-session-attention')!;
+  await clear({ sender: mainWebContents }, 'shown', 'passive');
+  expect(confirm).toHaveBeenCalledWith('shown', 'passive');
+  expect(dismiss).not.toHaveBeenCalled();
+  windowFocused = true;
+  await clear({ sender: mainWebContents }, 'shown', 'passive');
+  expect(dismiss).toHaveBeenCalledExactlyOnceWith('shown');
 });

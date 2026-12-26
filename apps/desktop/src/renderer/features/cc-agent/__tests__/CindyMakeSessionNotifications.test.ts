@@ -138,7 +138,7 @@ function attentionSidebar(viewedSessionDeviceId?: string) {
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
-  return { Component: SidebarAttention, clearAttention, islandActivity };
+  return { Component: SidebarAttention, clearAttention, islandActivity, bindings };
 }
 
 type NotificationSession = {
@@ -316,6 +316,7 @@ describe('bot lane notification dispatch', () => {
 
 describe('sidebar system attention consumers', () => {
   it('clears the viewed task on opening and window focus, replacing and removing its focus listener', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const { Component, clearAttention } = attentionSidebar();
     const view = render(createElement(Component, { viewedSessionId: 'first' }));
     expect(clearAttention.mock.calls).toEqual([['first']]);
@@ -334,8 +335,29 @@ describe('sidebar system attention consumers', () => {
     view.rerender(createElement(Component, { viewedSessionId: 'third' }));
     clearAttention.mockClear();
     view.unmount();
+    hasFocus.mockRestore();
     fireEvent(window, new Event('focus'));
     expect(clearAttention).not.toHaveBeenCalled();
+  });
+
+  it('defers local reads across background schedule refreshes until focus', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { Component, clearAttention, bindings } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'shown' }));
+    clearAttention.mockClear();
+    bindings.markAutomationSessionRunsRead.mockClear();
+    hasFocus.mockReturnValue(false);
+    bindings.scheduleSessionIndex = new Map();
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    bindings.remoteScheduleIndex = new Map();
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+    expect(bindings.markAutomationSessionRunsRead).not.toHaveBeenCalled();
+    hasFocus.mockReturnValue(true);
+    fireEvent(window, new Event('focus'));
+    expect(clearAttention).toHaveBeenCalledExactlyOnceWith('shown');
+    expect(bindings.markAutomationSessionRunsRead).toHaveBeenCalledTimes(1);
+    hasFocus.mockRestore();
   });
 
   it('keeps remote focus receipts scoped to the viewed device', () => {
