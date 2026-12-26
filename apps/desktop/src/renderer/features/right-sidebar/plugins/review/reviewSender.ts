@@ -41,6 +41,7 @@ export function useRegisteredReviewSender(key: string) {
 
 interface ReviewReceipt {
   onRemoteAccepted?: () => void;
+  onRemoteCleared?: (delivered: boolean) => void;
   onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: () => void;
 }
@@ -54,6 +55,7 @@ export async function sendReviewMessage(
   const receipt = new Promise<boolean>(resolve => { settle = resolve; });
   const queued = await dispatch({
     onRemoteAccepted: () => settle(true),
+    onRemoteCleared: settle,
     onRemoteInputRejected: () => settle(false),
     onRemoteOptimisticFailure: () => settle(false),
   });

@@ -963,6 +963,7 @@ interface RemoteOptimisticSendRecord {
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
   onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
+  onRemoteCleared?: SendMessageOpts['onRemoteCleared'];
   onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
   attachmentUrls: string[];
@@ -1507,6 +1508,7 @@ function registerRemoteOptimisticSend(
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
     onRemoteAccepted: opts?.onRemoteAccepted,
+    onRemoteCleared: opts?.onRemoteCleared,
     onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
     attachmentUrls: [
@@ -1714,6 +1716,7 @@ function markRemoteOptimisticSendAccepted(
   if (queued) record.queued = queued;
   remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
   removeRemoteOutboxMessage(sessionId, clientId);
+  record.onRemoteCleared = undefined;
   const onAccepted = record.onRemoteAccepted;
   record.onRemoteAccepted = undefined;
   onAccepted?.();
@@ -1909,7 +1912,7 @@ function settleRemoteOptimisticHistory(sessionId: string, clientId: string, pers
       };
     });
   }
-  clearRemoteOptimisticSend(sessionId, clientId);
+  clearRemoteOptimisticSend(sessionId, clientId, { delivered: persisted.role === 'user' });
   markSessionHasUserMessage(sessionId);
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
@@ -1939,10 +1942,12 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
 function clearRemoteOptimisticSend(
   sessionId: string,
   clientId: string,
-  opts?: { keepPersisted?: boolean; forceRemovePersisted?: boolean },
+  opts?: { keepPersisted?: boolean; forceRemovePersisted?: boolean; delivered?: boolean },
 ): void {
   const records = remoteOptimisticSends.get(sessionId);
+  const record = records?.get(clientId);
   const deleted = records?.delete(clientId) === true;
+  record?.onRemoteCleared?.(opts?.delivered === true);
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
   cancelRemoteOptimisticSettlingRetirement(sessionId, clientId);
   const removed = remoteOptimisticLocallyRemoved.get(sessionId);
@@ -1967,7 +1972,9 @@ function clearRemoteOptimisticSendsForSession(
   sessionId: string,
   opts?: { keepPersisted?: boolean; forceRemovePersisted?: boolean },
 ): void {
+  const records = remoteOptimisticSends.get(sessionId);
   const deleted = remoteOptimisticSends.delete(sessionId);
+  records?.forEach(record => record.onRemoteCleared?.(false));
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
   clearRemoteOptimisticRetryTimer(sessionId);
@@ -5539,6 +5546,10 @@ function applyInputProjection(
         (item) => item.clientId === clientId && item.isPendingEnqueue !== true,
       );
       const confirmed = record.needsDeliveryProof && persistedMessageIds.has(clientId);
+      if (confirmed) {
+        record.onRemoteCleared?.(true);
+        record.onRemoteCleared = undefined;
+      }
       if (record.currentlyQueued || (!record.accepted && !confirmed)) continue;
       const hasPendingMessage = current.messages.some(
         (message) => message.clientId === clientId && message.isPendingPersist,
@@ -9705,6 +9716,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         shouldCheckPreHydrationRemoteOutbox)
     ) {
       clearRemoteOptimisticSend(sessionId, mapped.clientId, {
+        delivered: mapped.role === 'user',
         forceRemovePersisted: shouldCheckPreHydrationRemoteOutbox,
       });
     }
@@ -15997,6 +16009,7 @@ type SendMessageOpts = {
   onLocalInputRejected?: () => void;
   onRemoteOutboxPersistenceFailed?: () => void;
   onRemoteAccepted?: () => void;
+  onRemoteCleared?: (delivered: boolean) => void;
   onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';

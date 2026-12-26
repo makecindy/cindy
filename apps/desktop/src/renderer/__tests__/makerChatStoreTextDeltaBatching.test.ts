@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sendReviewMessage } from '@/features/right-sidebar/plugins/review/reviewSender';
 import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { handleInvoke, type DeviceLinkIpcDeps } from '../../main/device-link/ipc';
 import { persistedLocalAcpSessionId } from '../../main/maker-ipc/sessionBindingLifecycle';
@@ -6095,6 +6096,50 @@ describe('makerChatStore text delta batching', () => {
     const messages = makerChatStore.getSnapshot(SESSION_ID).messages;
     expect(messages.filter((message) => message.clientId === clientId)).toHaveLength(1);
     expect(messages[0]?.isPendingPersist).toBeUndefined();
+  });
+
+  it.each(['echo', 'discard', 'clear'])('settles remote review after %s', async scenario => {
+    remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);
+    let clientId = '';
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    deviceLinkInvoke.mockImplementation(async (_, channel, args) => {
+      if (channel === 'maker:input:clear-session') return projection(SESSION_ID);
+      if (channel === 'maker:close-session') return undefined;
+      if (channel === 'maker:input:get-projection') return projection(SESSION_ID);
+      if (channel === 'maker:input:enqueue') {
+        clientId = (args[1] as AgentInputQueuedMessage).clientId;
+        if (scenario !== 'discard') {
+          await pending;
+          return projection(SESSION_ID);
+        }
+      }
+      throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+    });
+    const settled = vi.fn();
+    let dispatch!: Promise<boolean>;
+    void sendReviewMessage(true, receipt => {
+      dispatch = makerChatStore.sendMessage(
+        SESSION_ID, 'review', MODEL, EFFORT, PERMISSION_MODE, WORKING_DIR, undefined, undefined, receipt,
+      );
+      return dispatch;
+    }).then(settled);
+    expect(await dispatch).toBe(true);
+    await flushPromises();
+    expect(clientId).toBeTruthy();
+    expect(settled).not.toHaveBeenCalled();
+    if (scenario === 'echo') {
+      emitDbMessageCreated({ clientId, role: 'user', content: 'review', createdAt: '2026-10-01T00:00:01Z' });
+    } else if (scenario === 'discard') {
+      const delivery = makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.remoteDelivery;
+      expect(delivery?.state).toBe('unconfirmed');
+      if (delivery?.state === 'unconfirmed') makerChatStore.discardRemotePendingMessage(SESSION_ID, clientId, delivery);
+    } else {
+      await makerChatStore.clearSession(SESSION_ID);
+    }
+    release();
+    await flushPromises();
+    expect(settled).toHaveBeenCalledWith(scenario === 'echo');
   });
 
   it.each(['delete', 'structured miss', 'occupied projection', 'legacy miss', 'v1 retry', 'legacy history'] as const)(

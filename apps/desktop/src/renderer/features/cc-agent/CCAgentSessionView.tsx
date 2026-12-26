@@ -5190,6 +5190,7 @@ function CCAgentSessionContent({
         literalText?: boolean;
         independent?: boolean;
         onRemoteAccepted?: () => void;
+        onRemoteCleared?: (delivered: boolean) => void;
         onRemoteInputRejected?: () => void;
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
@@ -5591,6 +5592,7 @@ function CCAgentSessionContent({
       const sendOptions = {
         ...(replyQuote ? { replyQuote } : {}),
         ...(opts?.onRemoteAccepted ? { onRemoteAccepted: opts.onRemoteAccepted } : {}),
+        ...(opts?.onRemoteCleared ? { onRemoteCleared: opts.onRemoteCleared } : {}),
         ...(opts?.onRemoteInputRejected ? { onRemoteInputRejected: opts.onRemoteInputRejected } : {}),
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;
