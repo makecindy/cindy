@@ -1483,8 +1483,9 @@ var cindyMail = (function () {
           const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
           nextBodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
           if (nextBodyHtml.length > 64000) {
+            const tooLargeRevision = edit.revision;
             const tooLargeError = { ok: false, execution: 'not_executed', message: copy.formatTooLarge || copy.failed };
-            await showMailDraft({ callId: record.callId }, selected, edit.readBack, tooLargeError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === undefined);
+            await showMailDraft({ callId: record.callId }, selected, edit.readBack, tooLargeError.message, key, edit.fields, true, false, undefined, () => liveForAttachment() && edit.error === undefined && edit.revision === tooLargeRevision);
             return tooLargeError;
           }
         }
@@ -1504,6 +1505,8 @@ var cindyMail = (function () {
           undefined,
           () => liveForAttachment() && edit.revision === attachmentRevision,
         );
+        if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };
       }
