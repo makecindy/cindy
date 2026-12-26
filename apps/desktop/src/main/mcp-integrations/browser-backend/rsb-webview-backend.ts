@@ -110,42 +110,119 @@ function mayStartDownload(request: BrowserActRequest): boolean {
     );
 }
 
+function isErrAborted(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const r = err as { code?: unknown; errno?: unknown; message?: unknown };
+  return r.code === 'ERR_ABORTED' || r.errno === -3
+    || (typeof r.message === 'string' && r.message.includes('ERR_ABORTED') && r.message.includes('-3'));
+}
+
+function isMainDocumentStart(args: unknown[]): boolean {
+  const d = args[0] as { isMainFrame?: unknown; isSameDocument?: unknown; isInPlace?: unknown } | undefined;
+  if (d && typeof d === 'object' && typeof d.isMainFrame === 'boolean') {
+    return d.isMainFrame && d.isSameDocument !== true && d.isInPlace !== true && args[2] !== true;
+  }
+  return args[3] === true && args[2] !== true;
+}
+
 async function loadUrlWithTimeout(
   wc: WebContents,
   url: string,
   timeoutMs: number,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<string> {
   if (signal.aborted) throw new Error('embedded browser control generation was replaced');
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const stopNavigation = () => {
-    try {
-      wc.stop();
-    } catch {
-    }
-  };
-  let rejectAbort: ((err: Error) => void) | undefined;
-  const abort = () => {
+  if (wc.isDestroyed?.()) throw new Error('navigation aborted: webContents is already destroyed');
+  let guardError: Error | null = null;
+  let mainNavStarts = 0;
+  let mainAborts = 0;
+  let stopped = false;
+  let committed = false;
+  let lastError: Error | null = null;
+  let settle: { resolve: (u: string) => void; reject: (e: Error) => void } | null = null;
+  const stopNavigation = () => { try { wc.stop(); } catch {} };
+  let rejectGuard!: (err: Error) => void;
+  const guardPromise = new Promise<never>((_resolve, reject) => { rejectGuard = reject; });
+  guardPromise.catch(() => undefined);
+  const failGuard = (err: Error) => { if (!guardError) { guardError = err; rejectGuard(err); } };
+  const onAbort = () => {
     stopNavigation();
-    rejectAbort?.(new Error('embedded browser control generation was replaced'));
+    failGuard(new Error('embedded browser control generation was replaced'));
   };
+  signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => {
+    stopNavigation();
+    failGuard(new Error(`navigation timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  const emitter = wc as unknown as {
+    on?: (ev: string, fn: (...args: unknown[]) => void) => unknown;
+    removeListener?: (ev: string, fn: (...args: unknown[]) => void) => unknown;
+    off?: (ev: string, fn: (...args: unknown[]) => void) => unknown;
+  };
+  const cleanups: Array<() => void> = [];
+  const listen = (ev: string, fn: (...args: unknown[]) => void) => {
+    if (typeof emitter.on !== 'function') return;
+    emitter.on(ev, fn);
+    cleanups.push(() => (emitter.removeListener ?? emitter.off)?.call(emitter, ev, fn));
+  };
+  const currentUrl = () => safeTabMeta(wc).url || url;
+  listen('destroyed', () => failGuard(new Error('navigation aborted: webContents destroyed')));
+  listen('render-process-gone', () => failGuard(new Error('navigation aborted: render process gone')));
+  listen('did-start-navigation', (...args) => {
+    if (!isMainDocumentStart(args)) return;
+    mainNavStarts += 1;
+    stopped = false;
+    lastError = null;
+  });
+  listen('did-navigate', () => { if (mainNavStarts > 0) committed = true; });
+  listen('did-fail-load', (...args) => {
+    if (args[4] !== true) return;
+    const errno = typeof args[1] === 'number' ? args[1] : 0;
+    if (errno === -3 && mainNavStarts < 2 && !committed) return;
+    if (errno === -3 && (++mainAborts < mainNavStarts || mainNavStarts < 2)) return;
+    if (errno !== -3 && mainNavStarts < 2) return;
+    const code = typeof args[2] === 'string' && args[2] ? args[2] : errno === -3 ? 'ERR_ABORTED' : `ERR_${Math.abs(errno)}`;
+    const failedUrl = typeof args[3] === 'string' ? args[3] : '';
+    const err = Object.assign(new Error(`${code} (${errno})${failedUrl ? ` loading ${failedUrl}` : ''}`), { code, errno, url: failedUrl });
+    lastError = err;
+    const waiter = settle;
+    settle = null;
+    waiter?.reject(err);
+  });
+  listen('did-stop-loading', () => {
+    if (mainNavStarts < 2) return;
+    stopped = true;
+    const waiter = settle;
+    settle = null;
+    if (lastError) waiter?.reject(lastError);
+    else waiter?.resolve(currentUrl());
+  });
+
   try {
-    await Promise.race([
-      wc.loadURL(url),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          stopNavigation();
-          reject(new Error(`navigation timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      }),
-      new Promise<never>((_resolve, reject) => {
-        rejectAbort = reject;
-        signal.addEventListener('abort', abort, { once: true });
-      }),
-    ]);
+    const loadPromise = wc.loadURL(url);
+    loadPromise.catch(() => undefined);
+    try {
+      await Promise.race([loadPromise, guardPromise]);
+      return url;
+    } catch (err) {
+      if (guardError || signal.aborted) throw guardError ?? err;
+      if (!isErrAborted(err) || mainNavStarts < 2) throw err;
+      if (lastError) throw lastError;
+      let finalUrl = currentUrl();
+      if (!stopped) {
+        const waitRedirect = new Promise<string>((resolve, reject) => { settle = { resolve, reject }; });
+        waitRedirect.catch(() => undefined);
+        finalUrl = await Promise.race([waitRedirect, guardPromise]);
+      }
+      if (!committed) throw err;
+      return finalUrl;
+    }
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    signal.removeEventListener('abort', abort);
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    settle = null;
+    for (const cleanup of cleanups) cleanup();
   }
 }
 
@@ -720,13 +797,13 @@ export class RsbWebviewBackend implements BrowserBackend {
       this.automation.forgetTab(tabId);
       await this.tryObservePageSignals(resolved.wc, tabId);
       this.assertActive();
-      await loadUrlWithTimeout(
+      const finalUrl = await loadUrlWithTimeout(
         resolved.wc,
         url,
         req.timeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
         this.lifecycleAbort.signal,
       );
-      return actionOk(req.action, { tabId, url });
+      return actionOk(req.action, { tabId, url: finalUrl });
     });
   }
 
