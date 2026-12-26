@@ -28,7 +28,7 @@ describe('user message durable write', () => {
       createDbMessage,
     };
     const write = createUserMessageDurableWrite(ports as never);
-    return { write, calls, labels, createDbMessage };
+    return { write, calls, labels, createDbMessage, enqueue: ports.enqueueDurableWrite };
   }
 
   it('charges every budget for a person\'s message and writes the stamped, anchored row through the FIFO', async () => {
@@ -36,6 +36,7 @@ describe('user message durable write', () => {
     await f.write('s1', { clientId: 'c1', role: 'user', content: 'hi' } as never);
     expect(f.calls).toEqual(['turn', 'silent', 'interrupted', 'usage', 'group']);
     expect(f.labels).toEqual(['user:s1:c1']);
+    expect(f.enqueue).toHaveBeenCalledWith('user:s1:c1', expect.any(Function), undefined, 's1');
     expect(f.createDbMessage).toHaveBeenCalledWith('s1',
       expect.objectContaining({ clientId: 'c1', agentKind: 'codex', agentMeta: { transcriptParentUuid: 'anchor' } }),
       { broadcastOwnerScope: 'owner' });

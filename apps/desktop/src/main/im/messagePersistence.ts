@@ -8,7 +8,7 @@ export const persistUserMessage = createImUserMessagePersistence({
   createMessage: (...args) => createMessage(...args),
   patchMessageAgentMeta: (...args) => patchMessageAgentMeta(...args),
   broadcastMessageAgentMetaUpdate: (...args) => broadcastMessageAgentMetaUpdate(...args),
-  enqueueDurableWrite: (_sessionId, ...args) => enqueueDurableWrite(...args),
+  enqueueDurableWrite: (sessionId, label, write, canStart) => enqueueDurableWrite(label, write, canStart, sessionId),
 });
 
 export async function persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void> {
@@ -22,5 +22,5 @@ export async function persistChannelDeliveryFailure(sessionId: string, text: str
   await enqueueDurableWrite('im-delivery-unconfirmed', async () => {
     await createMessage(sessionId, { clientId: createId(), role: 'assistant', content: text,
       agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } } });
-  });
+  }, undefined, sessionId);
 }

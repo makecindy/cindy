@@ -23,7 +23,8 @@ import { and, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { isHostClientMode } from '../../host-client-mode.js';
 import { getDbClient, tryGetDbClient } from '../client/current';
-import { flushAssistantSamplingMetadata } from '../../messagePersistBroadcaster.desktop.js';
+import { flushAssistantSamplingMetadata, getAssistantSamplingRuntimeId } from '../../messagePersistBroadcaster.desktop.js';
+import { assistantSamplingSettlements } from '../../assistantSamplingSettlement.js';
 import { notifyAgentIslandCompanionChanged } from '../agentIslandSessionPatch.js';
 import {
   botProfileVersions,
@@ -42,7 +43,7 @@ import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBou
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import {
   botInboxSnooze, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
-  readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
+  hasPendingPreviewReply, readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
 } from './botDirectoryCore.js';
 export type { BotInboxSnooze } from './botDirectoryCore.js';
 import {
@@ -291,6 +292,7 @@ async function readProfile(
   client: ReturnType<typeof getDbClient>,
   botId: string,
   lastReadAt: number | null = null,
+  settingsReceipt = false,
 ) {
   const owner = captureBotOperationOwner();
   const db = client.drizzle;
@@ -302,7 +304,21 @@ async function readProfile(
   }
   const canonicalResolution = await reconcileCanonicalLink(botId, client);
   const canonicalSessionId = canonicalResolution.canonicalSessionId;
-  if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
+  if (canonicalSessionId) {
+    if (settingsReceipt) {
+      await flushAssistantSamplingMetadata(canonicalSessionId, undefined, {
+        assertCurrent: owner.assertCurrent,
+        async needsReplay() {
+          const runtimeId = getAssistantSamplingRuntimeId(canonicalSessionId);
+          const pending = await hasPendingPreviewReply(db, canonicalSessionId, runtimeId);
+          owner.assertCurrent();
+          return pending || assistantSamplingSettlements.hasPendingWrite(canonicalSessionId);
+        },
+      });
+    } else {
+      await flushAssistantSamplingMetadata(canonicalSessionId);
+    }
+  }
   owner.assertCurrent();
   const projected = await readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
@@ -1064,7 +1080,8 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
 
   ipcMain.handle('local-db:bots:update', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return updateBotProfile(raw, undefined, validateBotCapabilityAdditions);
+    return updateBotProfile(raw, undefined, validateBotCapabilityAdditions, undefined,
+      (client, id) => readProfile(client, id, null, true));
   });
 
   ipcMain.handle('local-db:bots:retry-invitation', async (event, raw: unknown) => {
