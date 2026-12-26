@@ -168,7 +168,7 @@ describe('sidebar display settings menu', () => {
         ...ownerStamp, projectOrder: 'activity', manualProjectOrder: saved,
       }]);
     }
-    await choose(/^手动/);
+    await choose(/^手动(?!排序)/);
     expect(invoke).toHaveBeenNthCalledWith(4, 'host', SIDEBAR_APPLY_PROJECT_ORDER_CHANNEL, [{
       ...ownerStamp, projectOrder: 'custom', manualProjectOrder: saved.length ? saved : ['local:/A', 'local:c:/repo/b'],
     }]);
@@ -188,7 +188,7 @@ describe('sidebar display settings menu', () => {
     const filter = makeFilter();
     render(<Preview filter={filter} />);
     const submenu = await openSubmenu(/^排序/);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动(?!排序)/ }));
     expect(invoke).toHaveBeenCalledExactlyOnceWith('host', SIDEBAR_GET_PROJECT_ORDER_CHANNEL, []);
     expect(filter.setProjectOrder).not.toHaveBeenCalled();
   });
@@ -277,12 +277,14 @@ describe('sidebar display settings menu', () => {
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
     expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
-      '优先级', '最近活动', '创建时间', '跟随任务', '手动',
+      '优先级', '最近活动', '创建时间', '手动排序', '跟随任务', '手动',
     ]);
     expect(within(submenu).getByRole('menuitem', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
     fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动排序/ }));
+    expect(filter.setSortBy).toHaveBeenCalledWith('manual');
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /拖动项目行/ }));
     expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
   });

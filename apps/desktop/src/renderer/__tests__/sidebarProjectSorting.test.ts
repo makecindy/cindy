@@ -81,6 +81,35 @@ describe('sidebar project sorting', () => {
     expect(sortProjectsForSidebar(projects, 'created', [])[0].displayName).toBe('1');
   });
 
+  it('keeps live recency project ordering under manual task sorting', () => {
+    const idle = project({
+      workingDir: '/idle', displayName: 'idle',
+      sessions: [session({ id: 'idle-1', updatedAt: '2026-01-05T00:00:00Z' })],
+    });
+    const running = project({
+      workingDir: '/running', displayName: 'running',
+      sessions: [session({ id: 'run-1', updatedAt: '2026-01-01T00:00:00Z' })],
+    });
+    const context: MainListPriorityContext = {
+      runningSessionIds: new Set(['run-1']),
+      runningActivityAtByRow: new Map([[':run-1', Date.parse('2030-01-01T00:00:00Z')]]),
+      attentionSessionIds: new Set<string>(),
+    };
+    const sorted = sortProjectsForSidebar([idle, running], 'manual', [], 'activity', '', context, {});
+    expect(sorted.map((entry) => entry.displayName)).toEqual(['running', 'idle']);
+  });
+
+  it('applies the saved manual session order to the rail projection', () => {
+    const a = session({ id: 'a', updatedAt: '2026-01-03T00:00:00Z' });
+    const b = session({ id: 'b', updatedAt: '2026-01-02T00:00:00Z' });
+    const c = session({ id: 'c', updatedAt: '2026-01-01T00:00:00Z' });
+    const node = project({ workingDir: '/repo', displayName: 'repo', sessions: [a, b, c] });
+    const sorted = sortProjectsForSidebar([node], 'manual', [], 'activity', '', undefined, {
+      'local:/repo': [':c', ':a', ':b'],
+    });
+    expect(sorted[0]?.sessions.map((entry) => entry.id)).toEqual(['c', 'a', 'b']);
+  });
+
   it('preserves the zero-time tie break for empty projects, invalid and pre-epoch dates', () => {
     const empty = project({ workingDir: '/empty', displayName: 'empty' });
     const invalid = project({

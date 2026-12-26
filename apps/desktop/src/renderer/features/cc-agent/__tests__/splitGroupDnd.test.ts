@@ -196,6 +196,71 @@ describe('splitGroupDnd', () => {
     }
   });
 
+  it('leaves the native drag to the native sortable list when the row has no split drag', () => {
+    const sortable = document.createElement('div');
+    sortable.setAttribute('data-sortable-native-dnd', 'true');
+    const row = document.createElement('div');
+    sortable.append(row);
+    document.body.append(sortable);
+
+    const sortablePreventDefault = vi.fn();
+    expect(
+      startSessionDrag(
+        {
+          target: row,
+          currentTarget: row,
+          dataTransfer: { effectAllowed: 'none', setData: vi.fn() },
+          preventDefault: sortablePreventDefault,
+        },
+        { sessionId: 'session-a', enabled: false, needsDedicatedHandle: false },
+      ),
+    ).toBe(false);
+    expect(sortablePreventDefault).not.toHaveBeenCalled();
+    sortable.remove();
+
+    const unsortedRow = document.createElement('div');
+    document.body.append(unsortedRow);
+    const unsortedPreventDefault = vi.fn();
+    expect(
+      startSessionDrag(
+        {
+          target: unsortedRow,
+          currentTarget: unsortedRow,
+          dataTransfer: { effectAllowed: 'none', setData: vi.fn() },
+          preventDefault: unsortedPreventDefault,
+        },
+        { sessionId: 'session-a', enabled: false, needsDedicatedHandle: false },
+      ),
+    ).toBe(false);
+    expect(unsortedPreventDefault).toHaveBeenCalledOnce();
+    unsortedRow.remove();
+  });
+
+  it('cancels the native drag inside a native sortable list when it starts on an action button', () => {
+    const sortable = document.createElement('div');
+    sortable.setAttribute('data-sortable-native-dnd', 'true');
+    const row = document.createElement('div');
+    const action = document.createElement('button');
+    row.append(action);
+    sortable.append(row);
+    document.body.append(sortable);
+
+    const preventDefault = vi.fn();
+    expect(
+      startSessionDrag(
+        {
+          target: action,
+          currentTarget: row,
+          dataTransfer: { effectAllowed: 'none', setData: vi.fn() },
+          preventDefault,
+        },
+        { sessionId: 'session-a', enabled: true, needsDedicatedHandle: false },
+      ),
+    ).toBe(false);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    sortable.remove();
+  });
+
   it('按 Escape 取消原生拖拽时不会请求窗口外开窗', () => {
     mockPreviewPalette();
     const row = document.createElement('div');

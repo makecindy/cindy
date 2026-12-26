@@ -8,6 +8,7 @@ import { type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
+import { normalizeProjectKey, projectKeyComparisonKey } from '../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RecentWorkdirRow, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { createLogger } from '@/lib/logger';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
@@ -64,6 +65,7 @@ import {
   SORT_BY_KEY,
   PROJECT_ORDER_KEY,
   MANUAL_PROJECT_ORDER_KEY,
+  MANUAL_PROJECT_SESSION_ORDER_KEY,
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
   PROJECTS_KEY,
@@ -71,6 +73,11 @@ import {
   type PinnedSortBy,
   loadProjectOrder,
   loadManualProjectOrder,
+  loadManualProjectSessionOrders,
+  persistManualProjectSessionOrders,
+  filterManualSessionOrder,
+  retainStoredSessionKeys,
+  resolveManualSessionOrderEntry,
   migrateLegacyManualSort,
   loadManualPinnedOrder,
   finishManualPinnedOrderLegacyMigration,
@@ -122,6 +129,7 @@ export {
   PROJECT_ORDER_KEY,
   TASK_INFO_KEY,
   MANUAL_PROJECT_ORDER_KEY,
+  MANUAL_PROJECT_SESSION_ORDER_KEY,
   MANUAL_PINNED_ORDER_KEY,
 } from './helpers/sidebarFilterCore';
 
@@ -159,6 +167,7 @@ export interface UseSidebarFilterReturn {
   pinnedSortBy: PinnedSortBy;
   projectOrder: FilterProjectOrder;
   manualProjectOrder: readonly string[];
+  manualSessionOrders: Readonly<Record<string, readonly string[]>>;
   manualPinnedOrder: readonly string[];
 
   setStatus: (s: FilterStatus) => void;
@@ -180,6 +189,12 @@ export interface UseSidebarFilterReturn {
   setProjectOrder: (projectOrder: FilterProjectOrder) => void;
   resetContentFilters: () => void;
   setManualProjectOrder: (order: readonly string[], activeWorkingDirs: readonly string[]) => void;
+  setManualSessionOrder: (
+    projectKey: string,
+    visibleSessionOrder: readonly string[],
+    activeSessionKeys: readonly string[],
+    sessionGroupKeys?: ReadonlyMap<string, string>,
+  ) => void;
   setManualPinnedOrder: (
     order: readonly string[],
     activeEntryIds: readonly string[],
@@ -381,6 +396,10 @@ export function useSidebarFilter(
   const [manualProjectOrder, setManualProjectOrderState] = useStoredFilter(
     ownerId ? sidebarOwnerStorageKey(MANUAL_PROJECT_ORDER_KEY, ownerId) : null,
     () => loadManualProjectOrder(ownerId),
+  );
+  const [manualSessionOrders, setManualSessionOrdersState] = useStoredFilter(
+    ownerId ? sidebarOwnerStorageKey(MANUAL_PROJECT_SESSION_ORDER_KEY, ownerId) : null,
+    () => loadManualProjectSessionOrders(ownerId),
   );
   useStorageReload(SORT_BY_KEY, () => setSortByState(loadSortBy()));
   const [manualPinnedOrder, setManualPinnedOrderState] = useState<string[]>(
@@ -654,6 +673,7 @@ export function useSidebarFilter(
   });
 
   const setSortBy = useStableCallback((next: FilterSortBy) => {
+    cancelActiveSortable('[data-sortable-scope="project-sessions"]');
     setSortByState(next);
     persistSortBy(next);
   });
@@ -693,6 +713,40 @@ export function useSidebarFilter(
           return prev;
         persistManualProjectOrder(next, ownerId);
         return next;
+      });
+    },
+  );
+
+  const setManualSessionOrder = useStableCallback(
+    (
+      projectKey: string,
+      visibleSessionOrder: readonly string[],
+      activeSessionKeys: readonly string[],
+      sessionGroupKeys?: ReadonlyMap<string, string>,
+    ) => {
+      const key = normalizeProjectKey(projectKey);
+      if (!key || activeSessionKeys.length === 0) return;
+      setManualSessionOrdersState((prev) => {
+        const entry = resolveManualSessionOrderEntry(prev, key, projectKeyScope);
+        const stored = entry.order;
+        const ordered = filterManualSessionOrder(visibleSessionOrder, activeSessionKeys);
+        const groupKeyOf = sessionGroupKeys
+          ? (key: string) => sessionGroupKeys.get(key) ?? null
+          : undefined;
+        const next =
+          stored.length > 0 ? retainStoredSessionKeys(ordered, stored, groupKeyOf) : ordered;
+        if (sameStringArray(stored, next)) return prev;
+        const updated: Record<string, string[]> = { ...prev };
+        updated[entry.key] = next;
+        const identity = projectKeyComparisonKey(entry.key, projectKeyScope) ?? entry.key;
+        for (const other of Object.keys(updated)) {
+          if (other === entry.key) continue;
+          if ((projectKeyComparisonKey(other, projectKeyScope) ?? other) === identity) {
+            delete updated[other];
+          }
+        }
+        persistManualProjectSessionOrders(updated, ownerId);
+        return updated;
       });
     },
   );
@@ -807,6 +861,7 @@ export function useSidebarFilter(
     pinnedSortBy,
     projectOrder,
     manualProjectOrder,
+    manualSessionOrders,
     manualPinnedOrder,
     setStatus,
     toggleProject,
@@ -827,6 +882,7 @@ export function useSidebarFilter(
     setProjectOrder,
     resetContentFilters,
     setManualProjectOrder,
+    setManualSessionOrder,
     setManualPinnedOrder,
     promotePin,
     removePin,

@@ -124,6 +124,29 @@ function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
 
+it('persists the first project drag even when activity already matches the dropped order', () => {
+  const project = 'local:/repo';
+  const dropped = [':b', ':a', ':c'];
+  const view = renderFilter();
+  expect(view.result.current.manualSessionOrders[project]).toBeUndefined();
+  act(() => view.result.current.setManualSessionOrder(project, dropped, [...dropped]));
+  expect(view.result.current.manualSessionOrders[project]).toEqual(dropped);
+  view.unmount();
+
+  const reopened = renderFilter();
+  const saved = reopened.result.current.manualSessionOrders;
+  expect(saved[project]).toEqual(dropped);
+  act(() => reopened.result.current.setManualSessionOrder(project, dropped, [':c', ':b', ':a']));
+  expect(reopened.result.current.manualSessionOrders).toBe(saved);
+});
+
+it('does not create a manual order if no dragged sessions are still active', () => {
+  const view = renderFilter();
+  const initial = view.result.current.manualSessionOrders;
+  act(() => view.result.current.setManualSessionOrder('local:/repo', [':gone'], [':a', ':b']));
+  expect(view.result.current.manualSessionOrders).toBe(initial);
+});
+
 it('remembers hiding empty projects independently without changing pin order', () => {
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type AriaRole, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type AriaRole, type ReactNode } from 'react';
 import Sortable, { type SortableEvent } from 'sortablejs';
 
 let externalAbortRequested = false;
@@ -42,7 +42,8 @@ export interface SortableListProps<T> {
   getId: (item: T) => string;
   onReorder: (newOrderIds: string[]) => void;
   onReorderMove?: (move: SortableReorderMove) => void;
-  renderItem: (item: T, index: number) => ReactNode;
+  renderItem?: (item: T, index: number) => ReactNode;
+  renderChildren?: (items: readonly T[]) => ReactNode;
   disabled?: boolean;
   sortScope?: string;
   reducedMotion?: boolean;
@@ -61,6 +62,7 @@ export interface SortableListProps<T> {
 const DEFAULT_FILTER = 'button, input, textarea, select, a, [data-no-drag]';
 
 const SORTING_BODY_CLASS = 'xdt-sorting';
+const SORTABLE_CONTENT_CONTAINER_ID = 'sortable-content';
 
 export function SortableList<T>({
   items,
@@ -68,6 +70,7 @@ export function SortableList<T>({
   onReorder,
   onReorderMove,
   renderItem,
+  renderChildren,
   disabled = false,
   sortScope,
   reducedMotion = false,
@@ -97,12 +100,14 @@ export function SortableList<T>({
   onDragActiveChangeRef.current = onDragActiveChange;
 
   const abortNextEndRef = useRef(false);
-  const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
+  const dragStartRef = useRef<{ items: readonly T[]; ids: string[] } | null>(null);
+  const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
+    let nativeDrop: 'pending' | 'internal' | 'external' | null = null;
     const instance = Sortable.create(el, {
       animation: reducedMotion ? 0 : 150,
       disabled,
@@ -125,20 +130,26 @@ export function SortableList<T>({
           Math.min(24, Math.max(0, rect.height / 2)),
         );
       },
-      onStart: () => {
-        nativeDropDispositionRef.current = null;
+      onStart: (event: SortableEvent & { originalEvent?: Event }) => {
+        nativeDrop = event?.originalEvent?.type === 'dragstart' ? 'pending' : null;
+        const items = itemsRef.current;
+        dragStartRef.current = { items, ids: items.map((item) => getIdRef.current(item)) };
+        setDragFrozen(true);
         document.body.classList.add(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(true);
       },
       onEnd: (evt: SortableEvent) => {
+        const dragStart = dragStartRef.current;
+        dragStartRef.current = null;
+        setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
 
         const aborted = abortNextEndRef.current || externalAbortRequested;
         abortNextEndRef.current = false;
-        const dropDisposition = nativeDropDispositionRef.current;
-        nativeDropDispositionRef.current = null;
+        const dropDisposition = nativeDrop;
+        nativeDrop = null;
 
         const oldIndex = evt.oldIndex;
         const newIndex = evt.newIndex;
@@ -150,14 +161,16 @@ export function SortableList<T>({
           parent.insertBefore(evt.item, refNode);
         }
 
-        if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
+        if (aborted || (!forceFallback && dropDisposition !== null && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
-        const currentItems = itemsRef.current;
-        const idOf = getIdRef.current;
-        if (oldIndex >= currentItems.length || newIndex >= currentItems.length) return;
-
-        const nextIds = currentItems.map((it) => idOf(it));
+        const liveIds = itemsRef.current.map((item) => getIdRef.current(item));
+        const nextIds = dragStart?.ids ?? liveIds;
+        if (oldIndex >= nextIds.length || newIndex >= nextIds.length) return;
+        if (dragStart) {
+          const members = new Set(liveIds);
+          if (liveIds.length !== nextIds.length || nextIds.some((id) => !members.has(id))) return;
+        }
         const [moved] = nextIds.splice(oldIndex, 1);
         if (moved == null) return;
         nextIds.splice(newIndex, 0, moved);
@@ -173,7 +186,7 @@ export function SortableList<T>({
     const markDropDisposition = (event: Event) => {
       if (Sortable.active !== instance) return;
       const target = event.target;
-      nativeDropDispositionRef.current =
+      nativeDrop =
         target instanceof Node && el.contains(target) ? 'internal' : 'external';
     };
     document.addEventListener('drop', markDropDisposition, true);
@@ -200,6 +213,8 @@ export function SortableList<T>({
       if (!Sortable.active || Sortable.active === instance) {
         document.body.classList.remove(SORTING_BODY_CLASS);
       }
+      dragStartRef.current = null;
+      setDragFrozen(false);
       onDragActiveChangeRef.current?.(false);
       instance.destroy();
       sortableRef.current = null;
@@ -216,9 +231,11 @@ export function SortableList<T>({
     sortable.option('fallbackTolerance', fallbackTolerance);
   }, [disabled, reducedMotion, handle, filter, fallbackTolerance]);
 
+  const renderedItems = dragFrozen ? dragStartRef.current?.items ?? items : items;
   const children = useMemo(
-    () =>
-      items.map((item, index) => {
+    () => {
+      if (renderChildren) return renderChildren(renderedItems);
+      return renderedItems.map((item, index) => {
         const id = getId(item);
         return (
           <div
@@ -226,17 +243,19 @@ export function SortableList<T>({
             data-sortable-id={id}
             className={rowClassName ? `xdt-sortable-row ${rowClassName}` : 'xdt-sortable-row'}
           >
-            {renderItem(item, index)}
+            {renderItem ? renderItem(item, index) : null}
           </div>
         );
-      }),
-    [items, getId, renderItem, rowClassName],
+      });
+    },
+    [renderedItems, getId, renderItem, renderChildren, rowClassName],
   );
 
   return (
     <div
       ref={containerRef}
       data-sortable-scope={sortScope}
+      data-sortable-id={renderChildren ? SORTABLE_CONTENT_CONTAINER_ID : undefined}
       data-sortable-native-dnd={forceFallback ? undefined : 'true'}
       role={role}
       aria-label={ariaLabel}
