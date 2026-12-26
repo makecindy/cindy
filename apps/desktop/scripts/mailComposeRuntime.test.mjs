@@ -2356,6 +2356,126 @@ test('a send waits for an in-flight attachment pick and includes the file', asyn
   assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /early\.txt/);
 });
 
+test('concurrent attachment picks both complete before a waiting send', async () => {
+  const selections = [];
+  let armed = 2;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armed > 0) {
+        armed--;
+        const gate = Promise.withResolvers();
+        selections.push(gate);
+        await gate.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = filename => f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-' + filename,
+    formValues: f.cardValues(),
+    mailAttachment: { filename, bytes: 5 },
+  });
+  const first = attach('one.txt');
+  while (selections.length < 1) await new Promise(resolve => setImmediate(resolve));
+  const second = attach('two.txt');
+  while (selections.length < 2) await new Promise(resolve => setImmediate(resolve));
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  selections[0].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  selections[1].resolve();
+  await Promise.all([first, second, sending]);
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-one.txt')?.status, 'accepted');
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-two.txt')?.status, 'accepted');
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /one\.txt/);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /two\.txt/);
+});
+
+test('a send waiting for attachment selection can be cancelled by an edit', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cancel-wait',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'wait.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  await f.card('change', { ...f.cardValues(), subject: 'Edited while waiting' });
+  releaseSelect.resolve();
+  await attach;
+  const result = await sending;
+  assert.equal(result.cancelled, true);
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+});
+
+test('a rejected attachment admission fails a waiting send', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let first = true;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (first) {
+        first = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+        return { ok: false, message: '账号暂时不可用' };
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-reject-wait',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseSelect.resolve();
+  await attach;
+  const result = await sending;
+  assert.equal(result.ok, false);
+  assert.equal(result.message, '账号暂时不可用');
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-reject-wait')?.status, 'rejected');
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+});
+
 test('an attachment render does not republish a stale card after a concurrent edit', async () => {
   const held = [];
   let holdAfter = -1;
