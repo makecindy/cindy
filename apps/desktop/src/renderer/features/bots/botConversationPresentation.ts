@@ -352,12 +352,17 @@ function timelineOrderedMessages(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[],
 ): ChatMessage[] {
+  const tailById = new Map<string, ChatMessage>();
+  for (const message of messages) {
+    if (!tailById.has(message.clientId)) tailById.set(message.clientId, message);
+  }
+  const effective = (message: ChatMessage) => tailById.get(message.clientId) ?? message;
   const combined: ChatMessage[] = [];
   const seen = new Set<string>();
   for (const message of [...historyMessages, ...messages]) {
     if (seen.has(message.clientId)) continue;
     seen.add(message.clientId);
-    combined.push(message);
+    combined.push(effective(message));
   }
   const stamps = combined.map((message) => {
     const stamp = Date.parse(message.createdAt ?? '');
@@ -393,9 +398,10 @@ function timelineOrderedMessages(
   const ordered: ChatMessage[] = [];
   const emitted = new Set<string>();
   const emit = (message: ChatMessage) => {
-    if (emitted.has(message.clientId)) return;
-    emitted.add(message.clientId);
-    ordered.push(message);
+    const resolved = effective(message);
+    if (emitted.has(resolved.clientId)) return;
+    emitted.add(resolved.clientId);
+    ordered.push(resolved);
   };
   let historyCursor = 0;
   let tailCursor = 0;

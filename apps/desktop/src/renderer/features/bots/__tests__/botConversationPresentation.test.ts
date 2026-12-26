@@ -1042,6 +1042,26 @@ describe('buddy letter reply capsule targets', () => {
     expect(buddyLetterReplyTargets(collapsed, [collapsed[0]!]).has('reply-1')).toBe(true);
   });
 
+  it('keeps a live user-directed reply when the history snapshot still targets the buddy letter', () => {
+    const letterRow = letter('letter-1', { createdAt: '2026-12-25T10:00:00.000Z' });
+    const steered = raw('steer-1', 'user', { delivery: 'steer', createdAt: '2026-12-25T10:00:01.000Z' });
+    const snapshotReply = reply('reply-1', 'letter-1', { createdAt: '2026-12-25T10:00:02.000Z', isStreaming: true });
+    const liveReply = reply('reply-1', 'steer-1', { createdAt: '2026-12-25T10:00:02.000Z', turnCompleted: true });
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply]).has('reply-1')).toBe(false);
+    expect(buddyLetterReplyTargets(
+      [letterRow, steered, { ...liveReply, isStreaming: true, turnCompleted: false }],
+      [letterRow, snapshotReply],
+    ).has('reply-1')).toBe(false);
+  });
+
+  it('keeps live user-directed attribution without timestamps when the snapshot lags', () => {
+    const letterRow = letter('letter-1');
+    const steered = raw('steer-1', 'user', { delivery: 'steer' });
+    const snapshotReply = reply('reply-1', 'letter-1');
+    const liveReply = reply('reply-1', 'steer-1', { turnCompleted: true });
+    expect(buddyLetterReplyTargets([letterRow, steered, liveReply], [letterRow, snapshotReply]).has('reply-1')).toBe(false);
+  });
+
   it('reuses unchanged reply target objects across streaming deltas', () => {
     const messages = [
       letter('letter-1'),
