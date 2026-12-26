@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_NEW_SESSION_DRAFT,
   buildNewSessionProjectOptions,
+  buildRemoteCreateSessionOptions,
   buildRecentWorkspaceOptions,
   pickNewSessionDefaultDevice,
   resolveWorkspaceForDeviceSwitch,
@@ -64,7 +65,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       attachments: [], deviceId: 'a', deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
     } : null),
     onRestoreCollab: vi.fn(),
-    loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
+    loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false, deferDefaultDevice: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
     onUserWorkspaceChange: vi.fn(),
@@ -72,6 +73,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
   vi.mocked(readNewSessionPreferences).mockImplementation(() => pendingRead);
   vi.mocked(saveNewSessionPreferences).mockClear();
   let current!: WorkspaceState;
+  let closeBrowse!: () => void;
   const commits: Array<{ device: string; kind: NewSessionWorkspaceKind; path: string }> = [];
   function Harness() {
     const [selectedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
@@ -118,6 +120,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     useNewSessionStashedDraft({ ...common, sessionId: bindings.params.editSessionId, deviceId: 'a',
       restoreCreationDraft });
     useNewSessionWorkspacePreferences(common);
+    closeBrowse = () => common.setBrowseOpen(false);
     const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => patchNewSessionDraft({
       ...bindings, firstMessageRef, setDraft,
     }, patch), []);
@@ -152,6 +155,13 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
   act(() => root!.render(createElement(Harness)));
   return {
     bindings, commits, get current() { return current; },
+    setChoosingProject(open: boolean) {
+      bindings.deferDefaultDevice = open;
+      act(() => {
+        if (!open) closeBrowse();
+        root!.render(createElement(Harness));
+      });
+    },
     async resolvePreferences(
       kind: NewSessionWorkspaceKind | null,
       deviceId = 'a',
@@ -246,6 +256,56 @@ describe('new session workspace page effects', () => {
     expect(page.bindings.saveNewSessionPreferences).toHaveBeenCalledWith(kind === 'project'
       ? { workspaceKind: 'project', workingDirForDevice: { deviceId: 'a', workingDir: '/manual/project' } }
       : { workspaceKind: 'dialogue', workspaceKindForDevice: { deviceId: 'a', workspaceKind: 'dialogue' } });
+  });
+
+  it('keeps the selected project on A when the first preference read returns a same-named project on B', async () => {
+    const page = mountWorkspace();
+    const projectA = '/a/reports';
+    const projectB = '/b/reports';
+    act(() => page.current.selectRecentProject(projectA));
+    await page.resolvePreferences('project', 'b', { a: '/older/a', b: projectB });
+    expect(page.commits.some(({ device, path }) => device === 'b' && path === projectA)).toBe(false);
+    expect(page.current.selectedDeviceId).toBe('a');
+    expect(buildRemoteCreateSessionOptions(page.current.draft).workingDir).toBe(projectA);
+    expect(page.bindings.saveNewSessionPreferences).toHaveBeenCalledExactlyOnceWith({
+      workspaceKind: 'project', workingDirForDevice: { deviceId: 'a', workingDir: projectA },
+    });
+    act(() => page.current.switchDevice('b'));
+    expect(buildRemoteCreateSessionOptions(page.current.draft).workingDir).toBe(projectB);
+    act(() => page.current.switchDevice('a'));
+    expect(page.current.draft.workingDir).toBe(projectA);
+  });
+
+  it('discards the old path on a manual device switch before preferences finish loading', async () => {
+    const page = mountWorkspace();
+    act(() => page.current.selectRecentProject('/manual/a'));
+    act(() => page.current.switchDevice('b'));
+    expect(page.current.draft.workingDir).toBe('');
+    await page.resolvePreferences('project', 'a', { a: '/older/a', b: '/projects/b' });
+    expect(page.current.selectedDeviceId).toBe('b');
+    expect(buildRemoteCreateSessionOptions(page.current.draft).workingDir).toBe('/projects/b');
+    expect(page.commits.some(({ device, path }) => device === 'b' && path === '/manual/a')).toBe(false);
+  });
+
+  it.each(['confirm', 'dismiss'])('waits for the project picker to %s before applying a late default', async (action) => {
+    const page = mountWorkspace();
+    page.setChoosingProject(true);
+    act(() => page.current.openProjectBrowse());
+    await page.resolvePreferences('project', 'b', { b: '/projects/b' });
+    expect(page.current.selectedDeviceId).toBe('a');
+    expect(page.bindings.loadBrowsePath).toHaveBeenCalledExactlyOnceWith('~');
+    if (action === 'confirm') act(() => page.current.chooseWorkingDir('/chosen/on-a'));
+    page.setChoosingProject(false);
+    expect(page.current.selectedDeviceId).toBe(action === 'confirm' ? 'a' : 'b');
+    expect(page.current.draft.workingDir).toBe(action === 'confirm' ? '/chosen/on-a' : '/projects/b');
+  });
+
+  it('still applies the remembered computer for dialogue without a project path', async () => {
+    const page = mountWorkspace();
+    act(() => page.current.selectDialogueWorkspace());
+    await page.resolvePreferences('project', 'b', { b: '/projects/b' });
+    expect(page.current.selectedDeviceId).toBe('b');
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
   });
 
   it('keeps an explicitly opened project browser open after a late dialogue preference', async () => {
