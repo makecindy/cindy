@@ -11,6 +11,7 @@ import { startRemoteAgentSession } from '../controller/startRemote';
 import { createRemoteAgentHost } from '../host/runHost';
 import { hostedStartOptions } from '../host/hostedStartOptions';
 import { resolveExecutorShell } from '../executor/shell';
+import '../executor/__tests__/foregroundScopeFixture';
 import { MAX_ANCESTOR_LEVELS } from '../wire';
 import { createApprovalTarget } from './hostedApprovalFixture';
 import { exerciseConnectionPool } from './poolHarness';

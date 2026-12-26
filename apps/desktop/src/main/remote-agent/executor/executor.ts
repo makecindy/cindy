@@ -513,8 +513,13 @@ export class RemoteExecutor {
           } finally {
             this.opts.capture?.noteOpaqueWrite();
           }
+          const diagnostic = [
+            result.signal ? `Terminated by signal ${result.signal}` : '',
+            result.observationUnconfirmed ? 'Could not confirm that the command and its descendants stopped and closed their output' : '',
+          ].filter(Boolean).join('; ');
+          const output = diagnostic ? Buffer.concat([result.output, Buffer.from(`\n[${diagnostic}]`)]) : result.output;
           return {
-            output: (await this.mapOutput(result.output)).toString('base64'),
+            output: (await this.mapOutput(output)).toString('base64'),
             exitCode: result.exitCode,
             ...(result.timedOut ? { timedOut: true } : {}),
             ...(result.aborted ? { aborted: true } : {}),

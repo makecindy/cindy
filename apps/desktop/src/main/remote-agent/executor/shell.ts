@@ -8,6 +8,11 @@ import type { BackgroundTaskSnapshot } from '@cindy/maker-core';
 import { classifyBackgroundCommand } from '@cindy/maker-core/background-command-kind';
 import { createLogger } from '../../logger.js';
 import type { BackgroundJobExitEvent } from '../controller/backgroundJobWakeup';
+import { spawnPosixScopedProcess } from '../../scheduler-host/posix-scoped-process.js';
+import { requirePosixLauncher, requireWindowsJobAddon } from '../../scheduler-host/process-scope-paths.js';
+import type { SchedulerProcessHandle } from '../../scheduler-host/proc-util.js';
+import { spawnWindowsJobProcess } from '../../scheduler-host/windows-background-process.js';
+import { observeChildProcess, ownChildProcess } from '../../utils/process-observation';
 
 export const CC_BASH_DEFAULT_TIMEOUT_MS = 120_000;
 export const CC_BASH_MAX_TIMEOUT_MS = 600_000;
@@ -176,9 +181,13 @@ export interface CleanupWindowsDeps {
   runTool?: (file: string, args: string[], timeoutMs: number) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  isChildRunning?: () => boolean;
 }
 
-export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {}): Promise<boolean> {
+export async function cleanupWindowsMsysGroup(
+  child: { pid?: number | undefined; exitCode?: number | null; signalCode?: NodeJS.Signals | null },
+  file: ScriptFile, shell: ExecutorShell, budgetMs = 1_500, deps: CleanupWindowsDeps = {},
+): Promise<boolean> {
   if (process.platform !== 'win32' || shell.dialect !== 'bash') return false;
   const now = deps.now ?? Date.now;
   const deadline = now() + budgetMs;
@@ -188,6 +197,7 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
   };
   const resolveTool = deps.resolveTool ?? ((name: string) => siblingGitTool(shell.file, name));
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const childRunning = (): boolean => (deps.isChildRunning ? deps.isChildRunning() : child.exitCode === null && child.signalCode === null);
   const remaining = (): number => Math.max(0, deadline - now());
   const childPid = child.pid;
   let pgid: number | undefined;
@@ -199,10 +209,10 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
     } catch {}
   };
   await readPgid();
-  if ((pgid === undefined || bashWinPid === undefined) && child.exitCode === null && child.signalCode === null && remaining() > 0) {
+  if ((pgid === undefined || bashWinPid === undefined) && childRunning() && remaining() > 0) {
     const waitUntil = Math.min(deadline, now() + 300);
     while (pgid === undefined || bashWinPid === undefined) {
-      if (child.exitCode !== null || child.signalCode !== null || now() >= waitUntil || remaining() <= 0) break;
+      if (!childRunning() || now() >= waitUntil || remaining() <= 0) break;
       await sleep(Math.min(30, waitUntil - now(), remaining()));
       await readPgid();
     }
@@ -220,7 +230,7 @@ export async function cleanupWindowsMsysGroup(child: ChildProcess, file: ScriptF
     }
   }
   const pids: number[] = [];
-  if (childPid !== undefined && child.exitCode === null && child.signalCode === null) pids.push(childPid);
+  if (childPid !== undefined && childRunning()) pids.push(childPid);
   if (groupValidated) for (const pid of winPids) if (!pids.includes(pid)) pids.push(pid);
   if (pids.length && remaining() > 0) await runTool('taskkill', ['/T', '/F', ...pids.flatMap((pid) => ['/pid', String(pid)])], remaining());
   const kill = resolveTool('kill.exe');
@@ -233,6 +243,8 @@ export interface RunResult {
   exitCode: number | null;
   timedOut: boolean;
   aborted: boolean;
+  signal?: NodeJS.Signals;
+  observationUnconfirmed?: boolean;
 }
 
 class OutputBuffer {
@@ -309,33 +321,25 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
         resolve({ output: Buffer.alloc(0), exitCode: null, timedOut: false, aborted: true });
         return;
       }
-      let child: ChildProcess;
+      let scope: SchedulerProcessHandle;
       try {
-        child = spawn(shell.file, shell.args, {
-          cwd: file.dir,
-          env: opts.env ?? process.env,
-          stdio: ['ignore', 'pipe', 'pipe'],
-          detached: process.platform !== 'win32',
-          windowsHide: true,
-        });
+        const options = { file: shell.file, cwd: file.dir, env: opts.env ?? process.env };
+        scope = process.platform === 'win32'
+          ? spawnWindowsJobProcess({ ...options, addon: requireWindowsJobAddon(),
+              ...(shell.dialect === 'cmd' ? { shellCommand: '.\\script.cmd' } : { args: shell.args }) })
+          : spawnPosixScopedProcess({ ...options, args: shell.args, launcher: requirePosixLauncher(),
+              stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (error) {
         await file.cleanup();
         reject(error);
         return;
       }
+      const { child } = scope;
+      child.stdin?.end();
       const buffer = new OutputBuffer(RUN_MAX_OUTPUT_BYTES);
       let timedOut = false;
       let aborted = false;
       let settled = false;
-      let stopping = false;
-      let timer: NodeJS.Timeout | undefined;
-      let fallbackTimer: NodeJS.Timeout | undefined;
-      let stopCleanup: Promise<boolean | void> | undefined;
-      let onAbort: () => void;
-      const clearTimers = (): void => {
-        if (timer) clearTimeout(timer);
-        if (fallbackTimer) clearTimeout(fallbackTimer);
-      };
       const onChunk = (chunk: Buffer) => {
         if (settled) return;
         buffer.push(chunk);
@@ -343,67 +347,76 @@ export function runOnce(script: string, opts: RunOptions): Promise<RunResult> {
       };
       child.stdout?.on('data', onChunk);
       child.stderr?.on('data', onChunk);
-      const settle = (code: number | null): void => {
-        if (settled) return;
-        settled = true;
-        clearTimers();
-        opts.signal?.removeEventListener('abort', onAbort);
-        child.stdout?.off('data', onChunk);
-        child.stderr?.off('data', onChunk);
-        void file.cleanup();
-        resolve({ output: buffer.toBuffer(), exitCode: code, timedOut, aborted });
-      };
-      const stopChild = (): void => {
-        if (stopping || settled) return;
-        stopping = true;
+      const cleanup = () => {
         if (timer) clearTimeout(timer);
         opts.signal?.removeEventListener('abort', onAbort);
-        const windowsBash = process.platform === 'win32' && shell.dialect === 'bash';
-        const hardDeadline = Date.now() + KILL_GRACE_MS + 500;
-        if (windowsBash) {
-          stopCleanup = cleanupWindowsMsysGroup(child, file, shell, Math.max(0, hardDeadline - Date.now())).catch(() => false).finally(() => {
-            if (!settled) terminate(child);
-          });
-        } else {
-          terminate(child);
-          stopCleanup = Promise.resolve();
-        }
-        fallbackTimer = setTimeout(() => {
-          if (settled) return;
-          try { killTree(child, 'SIGKILL'); } catch {}
-          try { child.stdout?.destroy(); } catch {}
-          try { child.stderr?.destroy(); } catch {}
-          if (settled) return;
-          settle(child.exitCode);
-        }, KILL_GRACE_MS + 500);
-        fallbackTimer.unref?.();
+        child.stdout?.removeListener('data', onChunk);
+        child.stderr?.removeListener('data', onChunk);
+        observation.cleanupStreams();
+        void file.cleanup();
       };
-      timer = opts.timeoutMs && opts.timeoutMs > 0
-        ? setTimeout(() => {
-            if (stopping || settled) return;
-            timedOut = true;
-            stopChild();
-          }, opts.timeoutMs)
-        : undefined;
-      onAbort = () => {
-        if (stopping || settled) return;
-        aborted = true;
-        stopChild();
-      };
-      opts.signal?.addEventListener('abort', onAbort, { once: true });
-      child.once('error', (error) => {
+      const fail = (error: Error) => {
         if (settled) return;
         settled = true;
-        clearTimers();
-        opts.signal?.removeEventListener('abort', onAbort);
-        child.stdout?.off('data', onChunk);
-        child.stderr?.off('data', onChunk);
-        void file.cleanup();
+        cleanup();
         reject(error);
+      };
+      const hasDeadline = opts.timeoutMs !== undefined && opts.timeoutMs > 0;
+      const completionBudget = KILL_GRACE_MS + 500;
+      let termination: Promise<boolean> | undefined;
+      const windowsMsysBash = process.platform === 'win32' && shell.dialect === 'bash';
+      const releaseScope = () => (termination ??= (async () => {
+        const msys = windowsMsysBash
+          ? cleanupWindowsMsysGroup(child, file, shell, completionBudget, { isChildRunning: () => !observation.exit && !observation.spawnFailed }).catch(() => false)
+          : undefined;
+        const scoped = await observation.terminate(completionBudget);
+        await msys;
+        return scoped;
+      })());
+      const observation = ownChildProcess(child, {
+        scopeEmpty: scope.scopeEmpty,
+        terminate: scope.terminate,
+        onExit: () => {
+          if (!hasDeadline) observation.boundCompletion(completionBudget, () => {});
+        },
+        onError: error => {
+          if (settled || termination) return;
+          void releaseScope();
+          fail(error);
+        },
       });
-      child.once('close', (code) => {
-        if (!stopping) settle(code);
-        else void Promise.resolve(stopCleanup).catch(() => undefined).finally(() => settle(code));
+      const requestTermination = () => {
+        observation.boundCompletion(completionBudget, () => {});
+        void releaseScope();
+      };
+      const timer = hasDeadline
+        ? setTimeout(() => {
+            if (termination || observation.close || observation.spawnFailed) return;
+            timedOut = true;
+            requestTermination();
+          }, opts.timeoutMs)
+        : undefined;
+      const onAbort = () => {
+        if (termination || observation.close || observation.spawnFailed) return;
+        aborted = true;
+        requestTermination();
+      };
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      if (opts.signal?.aborted) onAbort();
+      void observation.completion.then(async result => {
+        if (settled) return;
+        if (result.kind === 'error') return fail(new Error(result.spawnError));
+        settled = true;
+        const exit = result.kind === 'close' ? result : observation.exit;
+        const output = buffer.toBuffer();
+        const released = releaseScope();
+        cleanup();
+        const confirmed = await released;
+        resolve({
+          output, exitCode: exit?.code ?? null, timedOut, aborted,
+          ...(exit?.signal ? { signal: exit.signal } : {}),
+          ...(result.kind === 'kill-timeout' || !confirmed ? { observationUnconfirmed: true } : {}),
+        });
       });
     })();
   });
@@ -570,7 +583,8 @@ export class ShellSession {
     } finally {
       await fsp.rm(cwdFile, { force: true });
     }
-    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, ''));
+    const output = truncateOutput(result.output.toString('utf8').replace(/\s+$/, '')) +
+      (result.observationUnconfirmed ? '\n[Could not confirm that the command and its descendants stopped and closed their output]' : '');
     if (result.aborted) {
       return { text: `${output}\n[Command was interrupted]`.trim(), isError: true };
     }
@@ -578,7 +592,7 @@ export class ShellSession {
       return { text: `${output}\nCommand timed out after ${formatDuration(Date.now() - started)}`.trim(), isError: true };
     }
     if (result.exitCode !== 0) {
-      return { text: `${output}${resetNote}\nExit code ${String(result.exitCode)}`.trim(), isError: true };
+      return { text: `${output}${resetNote}\n${result.signal ? `Terminated by signal ${result.signal}` : result.exitCode === null ? 'Exit result unknown' : `Exit code ${result.exitCode}`}`.trim(), isError: true };
     }
     return { text: `${output}${resetNote}`.trim() || '(No output)', isError: false };
   }
@@ -707,19 +721,21 @@ export class ShellSession {
       }
       emitExit(exitCode, errored);
     };
-    child.once('exit', (code) => {
-      job.exited = true;
-      const finish = (): void => {
-        void job.file.cleanup();
-        finalize(code, false);
-      };
-      if (job.stopCleanup) void job.stopCleanup.finally(finish);
-      else finish();
-    });
-    child.once('error', () => {
-      job.exited = true;
-      void file.cleanup();
-      finalize(null, true);
+    observeChildProcess(child, {
+      onExit: ({ code }) => {
+        job.exited = true;
+        const finish = (): void => {
+          void job.file.cleanup();
+          finalize(code, false);
+        };
+        if (job.stopCleanup) void job.stopCleanup.finally(finish);
+        else finish();
+      },
+      onError: (_error, spawnFailed) => {
+        if (spawnFailed) job.exited = true;
+        void file.cleanup();
+        finalize(null, true);
+      },
     });
     if (workTimeoutMs !== undefined) {
       job.timeoutTimer = setTimeout(() => {
@@ -818,6 +834,10 @@ export class ShellSession {
       if (!job.completedObserved) {
         job.completedObserved = true;
         this.opts.onBackgroundJobObserved?.(id);
+      }
+      if (!job.exited) {
+        terminate(job.child);
+        return { text: `Termination requested for background command ${id} (${job.command})`, isError: false };
       }
       return { text: `Background command ${id} has already finished.`, isError: false };
     }

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteExecutor } from '../executor';
 import { ExecutorGate } from '../gate';
 import { ExecutorWorkspace } from '../workspace';
+import './foregroundScopeFixture.js';
 
 const SYSTEM_PATH = '/usr/bin:/bin';
 const LOCATE_PKILL = 'command -v pkill';
