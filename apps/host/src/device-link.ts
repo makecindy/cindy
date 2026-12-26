@@ -1,6 +1,6 @@
 import { captureTaskCopyReceiver } from './assembly/task-copy-receiver.js';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import { SETUP_SNAPSHOT_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+import { SETUP_SNAPSHOT_CHANNEL, SETUP_TRANSFER_CHANNEL, COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
   COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
 import {
   createDispatchBackedSessionCreateAndEnqueuePorts,
@@ -190,7 +190,6 @@ import {
   getHostComposerDraft,
   listHostComposerDrafts,
   mutateHostComposerDraft,
-  publishHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
 import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
@@ -3740,7 +3739,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   function bindSharedTaskHandler(
@@ -3936,6 +3934,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       online: () => client.getStatus() === 'online',
       onChanged: (listener: () => void) => client.onStatusChange(() => listener()),
     },
+    settings: {
+      inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
+      onDeviceLinkSettingChanged: settings.onDeviceLinkSettingChanged,
+    },
     captureLocalSshAccess: localSshAccess(deps.profileDir, sshAccess, () =>
       hostOwnsSettings() && current() && deps.canRegister()),
     captureSharedTaskTransport,
@@ -4067,7 +4069,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void,
       noResultCache?: boolean, setupWindow?: AbortSignal) {
-      if (channel === SETUP_SNAPSHOT_CHANNEL && setupWindow && assertRequestCurrent) {
+      if ((channel === SETUP_SNAPSHOT_CHANNEL || channel === SETUP_TRANSFER_CHANNEL) && setupWindow && assertRequestCurrent) {
         deps.maintenance?.assertAccepting();
         const generation = access.remoteControlAccessGeneration();
         const check = () => {
@@ -4256,6 +4258,23 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         { preSend: assertOwner, background: true }));
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
+    providerShareRuns: {
+      limitUsage: () => {
+        const host = remoteAgentHost;
+        return host && current() ? host.limitUsage() : null;
+      },
+      activeControllers: (): string[] => (current() ? dispatch.providerShareActiveControllers() : []),
+      async revalidateModelAccess(): Promise<void> {
+        const host = remoteAgentHost;
+        if (host && current()) await host.revalidateModelAccess();
+      },
+    },
+    async abortProviderShareReshare(match: (controller: string) => boolean, reshareKey: string): Promise<void> {
+      assertCurrent();
+      const host = remoteAgentHost;
+      if (!host) return;
+      await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
+    },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
@@ -4675,7 +4694,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();

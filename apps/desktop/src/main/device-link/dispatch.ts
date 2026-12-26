@@ -165,6 +165,7 @@ import {
 } from '@cindy/device-link';
 import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
 import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -6582,6 +6583,35 @@ function isSubscriptionChannel(channel: string): boolean {
   return channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
 }
 
+const DEVICE_LINK_OPERATION_TAG_PREFIX = 'device-link:';
+const MAX_MAIN_LOOP_TAG_LENGTH = 48;
+const DEVICE_LINK_CHANNEL_TAG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/;
+const DEVICE_LINK_CHANNEL_HASH_LENGTH = 8;
+
+function hashDeviceLinkChannel(channel: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < channel.length; i += 1) {
+    hash ^= channel.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(DEVICE_LINK_CHANNEL_HASH_LENGTH, '0');
+}
+
+function formatDeviceLinkOperationTag(channel: string): string {
+  const full = `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel}`;
+  if (full.length <= MAX_MAIN_LOOP_TAG_LENGTH) return full;
+  const suffix = `-${hashDeviceLinkChannel(channel)}`;
+  const channelBudget = MAX_MAIN_LOOP_TAG_LENGTH - DEVICE_LINK_OPERATION_TAG_PREFIX.length - suffix.length;
+  return `${DEVICE_LINK_OPERATION_TAG_PREFIX}${channel.slice(0, channelBudget)}${suffix}`;
+}
+
+function markDeviceLinkInvokeOperation(channel: unknown): void {
+  if (typeof channel !== 'string' || !channel) return;
+  if (!DEVICE_LINK_CHANNEL_TAG_RE.test(channel)) return;
+  if (channel.includes('..') || /^[a-zA-Z]:/.test(channel)) return;
+  markMainLoopOperation(formatDeviceLinkOperationTag(channel));
+}
+
 function dispatchSubscriptionInvoke(
   src: string,
   payload: InvokePayload,
@@ -6662,6 +6692,7 @@ function handleSubscriptionFrame(
     const admissionFailure = admitOrdinaryController(src, client);
     if (admissionFailure) return admissionFailure;
   }
+  if (isSubscriptionChannel(payload.channel)) markDeviceLinkInvokeOperation(payload.channel);
   const arg = (payload.args ?? [])[0];
   const o =
     arg && typeof arg === 'object'
@@ -7435,6 +7466,7 @@ async function runProviderShareInvoke(
     log.warn(`blocked provider-share channel from ${shortId(src)}: ${payload.channel}`);
     return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed for shared providers` } };
   }
+  markDeviceLinkInvokeOperation(payload.channel);
   const args = Array.isArray(payload.args) ? payload.args : [];
   if (payload.channel === PROVIDER_SHARE_INSIGHTS_CHANNEL) {
     if (!providerShareAccess?.insights) return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Provider share insights are not supported' } };
@@ -7565,6 +7597,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     if (!isSameAccountController(src)) {
       return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
     }
+    markDeviceLinkInvokeOperation(payload.channel);
     try {
       return {
         ok: true,
@@ -7582,6 +7615,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     log.warn(`blocked non-allowlisted channel from ${shortId(src)}: ${payload.channel}`);
     return channelNotAllowed(payload.channel);
   }
+  markDeviceLinkInvokeOperation(payload.channel);
 
   if (payload.channel === FILE_PEER_CHANNEL) {
     try { return { ok: true, result: await requestFilePeer(src, payload.args?.[0], (channel, args) => runInvoke(src, { channel, args })) }; }

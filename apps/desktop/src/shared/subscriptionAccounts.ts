@@ -215,6 +215,7 @@ export interface SubscriptionSessionAccountQuery {
   nativeSessionId?: string;
   model?: string;
   legacyProviderId?: string;
+  bindingOnly?: true;
   routeProviderId?: string;
 }
 export interface PluginEngineSessionAccountQuery {

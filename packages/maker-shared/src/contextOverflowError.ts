@@ -49,20 +49,47 @@ export function isInputItemLimitRejection(error: string, provider?: string): boo
   const raw = error.trim();
   const prefix = provider ? provider + ' API error (400):' : '';
   const text = prefix && raw.startsWith(prefix) ? 'OpenAI API error (400):' + raw.slice(prefix.length) : raw;
-  const status = /^(?:HTTP\s+)?(\d{3})(?=[\s:])[\s:]*/.exec(text)
+  const status = /^(?:HTTP\s+|API Error:\s*)?(\d{3})(?=[\s:])[\s:]*/.exec(text)
     ?? /^(?:Azure )?OpenAI API error \((400)\):\s*(?:400\s+|(?=\{))/.exec(text);
   if (status && status[1] !== '400') return false;
-  let detail: unknown = status ? text.slice(status[0].length) : text;
-  if (typeof detail === 'string' && detail.startsWith('{')) {
+  const body = status ? text.slice(status[0].length) : text;
+  const vendorJson = /^[A-Za-z][\w.]*\s*-\s*(\{[\s\S]*\})$/;
+  const readMessage = (value: unknown, depth: number): string | null => {
+    if (depth > 6 || value == null) return null;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      const payload = trimmed.startsWith('{') && trimmed.endsWith('}')
+        ? trimmed
+        : vendorJson.exec(trimmed)?.[1];
+      if (!payload) return trimmed || null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return trimmed || null;
+      }
+      return readMessage(parsed, depth + 1) ?? (trimmed || null);
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (record.error != null) {
+      return typeof record.error === 'object' ? readMessage(record.error, depth + 1) : null;
+    }
+    return readMessage(record.message, depth + 1)
+      ?? readMessage(record.detail, depth + 1);
+  };
+  let detail: string | null;
+  if (body.startsWith('{')) {
     try {
-      const envelope = JSON.parse(detail);
-      detail = (envelope?.error ?? envelope)?.message;
+      detail = readMessage(JSON.parse(body), 0);
     } catch {
       return false;
     }
+  } else {
+    detail = body.trim();
   }
   return typeof detail === 'string' &&
-    /^(?:InvalidParameter:\s*)?(?:The parameter \x60input\x60 specified in the request (?:are|is) not valid:\s*)?Invalid input: Maximum of \d+ items allowed in input(?:\.(?:\s+Request id:\s*\S+)?)?$/.test(detail.trim());
+    /^(?:InvalidParameter:\s*)?(?:The parameter \x60input\x60 specified in the request (?:are|is) not valid:\s*)?Invalid input: Maximum of \d+ items? allowed in input(?:\.(?:\s+Request id:\s*\S+)?)?$/i.test(detail);
 }
 
 export function isContextOverflowErrorMessage(message: string): boolean {

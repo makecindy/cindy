@@ -3631,6 +3631,36 @@ test('open nested Agent history without exposing sibling logs or repeating the p
   assert.ok(!view.messages.some(r=>r.id===log.id));
 });
 
+test('finished work details stay ready when the Host tracks content revisions separately', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#content-revision');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const at = n => new Date(1700000000000+n*1000).toISOString();
+  const detail = { id:'step', clientId:'step', sessionId:'task', role:'thinking', content:{ text:'Read files', durationMs:100 }, createdAt:at(2) };
+  const summary = { key:'work-step', anchorClientId:'step', firstMessageId:'step', lastMessageId:'step',
+    startedAtMs:Date.parse(at(2)), endedAtMs:Date.parse(at(2)), isStreaming:false, messageCount:1, toolCount:0,
+    revision:'step:1:hash:reader-epoch', contentRevision:'stable-content-revision' };
+  let detailReads = 0;
+  ws.openWork.clear(); ws.session={id:'account'}; ws.cache={write:async()=>{}};
+  ws.invoke = async (channel, args) => {
+    if (channel === 'local-db:messages:view') return { version:1, items:[{ type:'work', key:'work-step', summary }], nextCursor:null, hasMore:false };
+    if (channel === 'local-db:messages:view-intent') return;
+    assert.equal(channel, 'local-db:messages:work-details');
+    detailReads += 1;
+    return { version:1, messages:[detail], nextCursor:null, hasMore:false };
+  };
+  ws.show({ device:'host', task:'task' });
+  ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+  await ws.history(ws.version);
+  const workRow = () => view.messages.find(row => row.role === 'work' && row.rangeKeys?.includes('work-step'));
+  ws.toggleWork(workRow().id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(detailReads, 1);
+  assert.equal(workRow().pendingDetails, false);
+  assert.equal(workRow().detailError, false);
+});
+
 test('scope goal limits, worker choices, title suggestions and PR changes to the open task',async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-menu-controls');
@@ -6906,6 +6936,60 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   assert.equal(taskPlugins[0].toolCount, 0);
   assert.equal(taskPlugins[1].id, 'cindy-browser');
   assert.equal(taskPlugins[1].enabled, false);
+});
+
+test('Harmony market plugin installs send the market list attribution source', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#plugin-install-source');
+  const app = new Workspace(() => {});
+  const host = 'mac-plugins-attribution';
+  app.session = { id: 'acct-attribution' };
+  app.directoryReady = true;
+  app.show({
+    account: 'acct-attribution', relay: 'online', linked: true, device: host,
+    devices: [{ id: host, title: 'Mac Attribution', offline: false }],
+  });
+  const marketItem = {
+    pluginId: 'market/demo', ghostId: 'demo', releaseId: 'demo@1', name: 'Demo', version: '1.0.0',
+    description: null, author: null, organizationId: null, scope: 'public', defaultInstall: false,
+    publishedAt: '', installState: 'not-installed', sourceType: 'server', sourceMarketName: null,
+    enabled: null, icon: null,
+  };
+  const detail = { ...marketItem, manifest: { schemaVersion: 3, id: 'demo', name: 'Demo', version: '1.0.0' } };
+  const begins = [];
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel, args }) => {
+      if (channel === 'maker:remote-resources:manifest') {
+        return { ok: true, result: { collections: [{ id: 'plugins', actions: [{ id: 'management:snapshot' }] }] } };
+      }
+      if (channel === 'maker:remote-resources:invoke') {
+        const request = args[0];
+        if (request.actionId === 'management:snapshot') {
+          return { ok: true, result: { result: {
+            version: 1, ghosts: [], installSource: true,
+            market: { items: [marketItem], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] },
+          } } };
+        }
+        if (request.actionId === 'management:market-detail') return { ok: true, result: { result: detail } };
+        if (request.actionId === 'management:begin') {
+          begins.push(request.input);
+          return { ok: true, result: { result: { operationId: request.input.operationId, phase: 'succeeded' } } };
+        }
+      }
+      throw new Error('Unexpected request ' + channel);
+    },
+  };
+  const view = app.management.open('plugins', host);
+  const rows = await view.list();
+  assert.deepEqual(rows.map(row => row.id), ['market:market/demo']);
+  assert.deepEqual(rows[0].actions, ['install']);
+  await view.plugin('install', 'market:market/demo', async () => false);
+  assert.equal(begins.length, 1);
+  assert.equal(begins[0].kind, 'install');
+  assert.equal(begins[0].installSource, 'market_list');
+  view.close();
 });
 
 test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail falls back to manifest permissions', async t => {
