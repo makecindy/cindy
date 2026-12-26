@@ -26942,6 +26942,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isAwaitingBackgroundTasks: (sessionId) =>
       getPendingSessionRuntimeMutation(sessionId) === null &&
       getStableSessionForTurnBoundary(sessionId)?.isAwaitingBackgroundTasks() === true,
+    hasPendingAgentSwitch: (sessionId) => agentSwitchPending.get(sessionId) !== undefined,
     isLiveTurnRunning: (sessionId) => {
       const lookup = lookupStableSessionForTurnBoundary(sessionId);
       if (lookup.status === 'unavailable') return undefined;
