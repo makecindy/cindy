@@ -28,7 +28,7 @@ import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { remoteSessionStore, useRemoteSessionDetail, useRemoteSessionLinkTarget } from './remoteSessionStore';
 import { SessionListDrawer } from './SessionListDrawer';
-import { switchDrawerSessionInPlace, taskListSessionTarget, type SessionRouteParamsNavigation } from './sessionDrawerNavigation';
+import { sessionReturnsToTaskList, switchDrawerSessionInPlace, taskListSessionTarget, type SessionRouteParamsNavigation } from './sessionDrawerNavigation';
 import {
   isSameSessionRemovalTarget,
   pickNextSessionAfterRemoval,
@@ -42,8 +42,8 @@ import type { RemoteSessionListItem } from './sessionList';
 import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
-import { goBackGuarded } from '@/utils/backGuard';
 import { useGuardedBack } from '@/utils/useGuardedBack';
+import { useTaskListBack } from '@/utils/useTaskListBack';
 import { useConfirmedCreationCancellation } from './useConfirmedCreationCancellation';
 
 export interface SessionTaskChrome {
@@ -66,6 +66,7 @@ export function SessionTaskLayout({ children }: {
 }) {
   const params = useLocalSearchParams<{
     sessionId: string;
+    sessionEntry?: string;
     deviceId?: string;
     deviceIdSource?: string;
     deviceName?: string;
@@ -319,6 +320,30 @@ export function SessionTaskLayout({ children }: {
     sessionId,
   ]);
   useEffect(() => {
+    if (companionHomeTarget || heldTarget || pinnedLegacyHistory || !focused || !sessionId || linkedDeviceId || !activeDeviceId) return;
+    const resolvedDeviceName = knownMobileDeviceName(
+      activeDeviceId,
+      activeSession?.deviceLinkDeviceName ?? listedSession?.deviceLinkDeviceName ?? readRouteParam(params.deviceName),
+      remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+    );
+    router.setParams?.({
+      deviceId: activeDeviceId,
+      ...(resolvedDeviceName ? { deviceName: resolvedDeviceName } : {}),
+    });
+  }, [
+    activeDeviceId,
+    activeSession?.deviceLinkDeviceName,
+    companionHomeTarget,
+    focused,
+    heldTarget,
+    linkedDeviceId,
+    listedSession?.deviceLinkDeviceName,
+    params.deviceName,
+    pinnedLegacyHistory,
+    router,
+    sessionId,
+  ]);
+  useEffect(() => {
     if (legacyHistory && deviceId) {
       remoteSessionStore.pinLegacyHistorySession?.(sessionId, deviceId);
       switchDrawerSessionInPlace(navigation, {
@@ -347,7 +372,14 @@ export function SessionTaskLayout({ children }: {
   const beforeSessionSwitchRef = useRef<(() => void) | null>(null);
   const deferSendNavigationRef = useRef<((leave: () => void) => boolean) | null>(null);
   const newSessionActionRef = useRef<(() => void) | null>(null);
-  const goBack = useGuardedBack();
+  const goBackOneLevel = useGuardedBack();
+  const backToTaskList = useTaskListBack();
+  const returnsToTaskList = sessionReturnsToTaskList(
+    params,
+    Boolean(companionHomeTarget || routeResourceKind === 'bot'),
+    Boolean(readRouteParam(params.resourceThreadRootSessionId)),
+  );
+  const goBack = returnsToTaskList ? backToTaskList : goBackOneLevel;
   const persistentRef = useRef(paneLayout.persistent);
   persistentRef.current = paneLayout.persistent;
   const focusedRef = useRef(focused);
@@ -448,8 +480,8 @@ export function SessionTaskLayout({ children }: {
   }, [navigation]);
   const dismissRemovedSidebarTask = useCallback(() => {
     Keyboard.dismiss();
-    goBackGuarded(router);
-  }, [router]);
+    goBack();
+  }, [goBack]);
   sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
     prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
   [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
@@ -502,19 +534,20 @@ export function SessionTaskLayout({ children }: {
           onSelectSession={selectSession}
           runNavigation={runSidebarNavigation}
           persistent={paneLayout.persistent}
-          open={paneLayout.persistent}
+          open={paneLayout.persistent && !paneLayout.sidebarCollapsed}
           width={paneLayout.sidebarWidth}
         />
       }>
       <SideChatTaskBoundary key={boundaryKey} deviceId={activeDeviceId}
         sessionId={activeSessionId} enabled={activeSession?.source === 'side-chat'}
-        isRemovalDeferred={isLocalRemovalPending}>
+        isRemovalDeferred={isLocalRemovalPending} onBack={goBack}>
         {needsCompanionCanonicalLookup && companionHomeTarget && companionLookupScope ? (
           <CompanionHomeEntryResolver
             key={companionLookupScope}
             deviceId={companionHomeTarget.deviceId}
             deviceName={companionTargetDeviceName}
             botId={companionHomeTarget.botId}
+            onBack={goBack}
             onResolved={(canonicalSessionId) => setResolvedCanonical({
               scope: companionLookupScope,
               sessionId: canonicalSessionId,
@@ -523,8 +556,10 @@ export function SessionTaskLayout({ children }: {
         ) : (
           <CindyMakeSessionGate sessionId={activeSessionId} deviceId={activeDeviceId || undefined} ownsSessionSubscription
             preserveMountedCompanion={preserveMountedCompanion}
+            onBack={goBack}
             renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
               <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
+                onBack={goBack} returnsToTaskList={returnsToTaskList}
                 prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
             {children({
               resumeHomeMove: heldTarget || preserveLocalDraftOnRebind ? resumeHomeMove : undefined,

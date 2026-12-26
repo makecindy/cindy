@@ -394,7 +394,7 @@ test('workspace restoration runs through the registered engine and publishes com
       targetMessageClientId: 'q', userMessages: () => [{ clientId: 'q', createdAt: 1 }], assertCurrent: f.live.originalLease.assertCurrent,
     });
     const args = ['source', 'q', { allowFileRestore: true, workspaceRevision: revision }];
-    const run = () => f.page().operation('workerLifecycle', 'maker:rewind:commit')!(args);
+    const run = () => f.page().operation('sessionHistory', 'maker:rewind:commit')!(args);
     const result = await run() as { id: string };
     assert.equal(result.id, 'source');
     assert.deepEqual(await run(), result);

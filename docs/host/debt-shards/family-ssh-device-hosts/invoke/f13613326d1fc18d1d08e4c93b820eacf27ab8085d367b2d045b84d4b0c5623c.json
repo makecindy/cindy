@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ssh-device-hosts:request",
+  "row": "| `ssh-device-hosts:request` | invoke | contract | — | 0 | `ssh-access/ipc.desktop.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

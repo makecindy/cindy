@@ -5,6 +5,8 @@ import { DEVICE_LINK_API_BASE_URL, MOBILE_VISUAL_MOCK_ENABLED } from '@/config/e
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
+import { getHomeDeviceDirectoryScopeKey, removeDeletedHomeDevice } from '@/session/mobileHomeListCache';
+import { clearHomeDeviceSelection } from '@/session/homeViewPreferenceStore';
 import { i18n } from '@/i18n';
 import {
   getMobileAuthOwner,
@@ -68,7 +70,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
   const apiFetch = isVisualMock ? fetchMockManagement : accountFetch;
   const initialCachedDevices = useRef<DeviceView[] | null>(null);
   if (initialCachedDevices.current === null) {
-    const cached = isVisualMock ? null : getCachedDeviceDirectory();
+    const cached = isVisualMock ? null : getCachedDeviceDirectory(Date.now(), view === 'management');
     initialCachedDevices.current = cached ? reconcileListedDevices([...cached], []) : [];
   }
   const [devices, setDevices] = useState<DeviceView[]>(initialCachedDevices.current);
@@ -283,11 +285,14 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
     const target = deleteTarget;
     const lifetime = lifetimeRef.current;
     const owner = lifetime.owner;
-    const isCurrent = () => lifetime.active && isMobileAuthOwnerCurrent(owner);
-    if (!isCurrent() || !target || savingRef.current) return false;
+    if (!lifetime.active || !isMobileAuthOwnerCurrent(owner) || !target || savingRef.current) return false;
     const route = getSelfHostedRelayRouteGeneration();
     const agentNetGeneration = getMobileAgentNetPreferences().generation;
+    const directoryScopeKey = getHomeDeviceDirectoryScopeKey(owner.accountKey);
     const accountDirectory = getActiveSelfHostedRelay() === null && !mobileAgentNetRequiresEncryption();
+    const isScopeCurrent = () => isMobileAuthOwnerCurrent(owner)
+      && getSelfHostedRelayRouteGeneration() === route;
+    const isCurrent = () => lifetime.active && isScopeCurrent();
     savingRef.current = true;
     setDeleteSaving(true);
     setDeleteError(null);
@@ -300,19 +305,25 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
           timeoutMs: DEVICE_TIMEOUT_MS,
         },
       );
-      if (!isCurrent()) return false;
-      if (!result.deleted)
+      if (!isScopeCurrent()) return false;
+      const isAccountDirectoryCurrent = () => accountDirectory && isScopeCurrent()
+        && getMobileAgentNetPreferences().generation === agentNetGeneration;
+      const removeFromAccountDirectory = isAccountDirectoryCurrent();
+      if (!lifetime.active && (!removeFromAccountDirectory || !owner.accountId)) return false;
+      if (result.deleted !== true || result.deviceId !== target.deviceId)
         throw new Error(i18n.t('devices.management.deleteFailed'));
-      setDevices((current) =>
-        current.filter((device) => device.deviceId !== target.deviceId),
-      );
-      if (!isVisualMock) {
-        removeCachedDeviceDirectoryEntry(owner, route, target.deviceId);
+      if (lifetime.active) {
+        setDevices((current) => current.filter((device) => device.deviceId !== target.deviceId));
       }
+      if (!isVisualMock) removeCachedDeviceDirectoryEntry(owner, route, target.deviceId);
       remoteSessionStore.removeDevice(target.deviceId);
-      if (accountDirectory && getSelfHostedRelayRouteGeneration() === route
-        && getMobileAgentNetPreferences().generation === agentNetGeneration) {
+      let clearHome: Promise<unknown> | undefined;
+      if (removeFromAccountDirectory) {
         remoteSessionStore.removeDeviceFromDirectory(target.deviceId);
+        clearHome = Promise.all([
+          removeDeletedHomeDevice(owner.accountId, target.deviceId, directoryScopeKey),
+          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isAccountDirectoryCurrent),
+        ]);
       }
       remoteSessionStore.setDeviceIdentity(
         remoteSessionStore
@@ -321,6 +332,8 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       );
       revokedDevicesStore.clearRevoked(target.deviceId);
       void forgetMobileDeviceCustomIcon(target.deviceId);
+      if (clearHome) await clearHome;
+      if (!isCurrent()) return false;
       setDeleteTarget(null);
       return true;
     } catch (cause) {
@@ -363,7 +376,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       if (isCurrent()) setDeleteError(message);
       return false;
     } finally {
-      if (isCurrent()) {
+      if (lifetime.active && isMobileAuthOwnerCurrent(owner)) {
         savingRef.current = false;
         setDeleteSaving(false);
       }

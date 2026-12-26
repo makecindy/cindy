@@ -94,15 +94,15 @@ export function createHostFeishuCompanionRoutes(p: FeishuCompanionPorts & {
   };
 }
 
-export const HOST_OFFICIAL_COMPANION_PROVIDERS = ['feishu', 'wecom'] as const;
+export const HOST_OFFICIAL_COMPANION_PROVIDERS = ['feishu', 'wecom', 'dingtalk'] as const;
 export type HostOfficialCompanionProvider = (typeof HOST_OFFICIAL_COMPANION_PROVIDERS)[number];
 export function isHostOfficialCompanionProvider(provider: string): provider is HostOfficialCompanionProvider {
   return (HOST_OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(provider);
 }
 
-const WECOM_OFFICIAL_LANE = /^im:wecom:official:[0-9a-f]{64}$/;
+const BIND_CODE_OFFICIAL_LANE = /^im:(?:wecom|dingtalk):official:[0-9a-f]{64}$/;
 export function isHostRunnableCompanionLane(link: { role: string | null; routeKey: string | null }) {
   if (link.role === 'canonical') return true;
   if (link.role !== 'channel' || !link.routeKey) return false;
-  return link.routeKey.startsWith('im:feishu:') || WECOM_OFFICIAL_LANE.test(link.routeKey);
+  return link.routeKey.startsWith('im:feishu:') || BIND_CODE_OFFICIAL_LANE.test(link.routeKey);
 }

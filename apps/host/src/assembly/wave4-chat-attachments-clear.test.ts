@@ -1,3 +1,4 @@
+import { forwardAttachment } from '../../../desktop/src/main/cindy-media/attachmentTransferCore.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -277,6 +278,7 @@ async function createZeroSocketFixture(context: TestContext, initialOwner = 'syn
     canEnterApp: true,
   };
 
+  const posted: string[] = [];
   const inMemoryFetch: typeof fetch = async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const url = new URL(rawUrl);
@@ -284,6 +286,7 @@ async function createZeroSocketFixture(context: TestContext, initialOwner = 'syn
     const sourceHeaders = new Headers(init?.headers);
     sourceHeaders.forEach((value, key) => { headers[key.toLowerCase()] = value; });
     const bodyText = typeof init?.body === 'string' ? init.body : '';
+    posted.push(bodyText);
     const parsedBody = bodyText ? JSON.parse(bodyText) : null;
     const respond = (status: number, body: unknown) => ({
       status,
@@ -378,6 +381,7 @@ async function createZeroSocketFixture(context: TestContext, initialOwner = 'syn
     owner,
     openStream,
     setActiveOwner,
+    posted,
     getActiveStream: () => activeStream,
     setProjectedAuth(next: typeof projectedAuth) { projectedAuth = next; },
     hold() { state.held = true; state.generation += 1; },
@@ -923,4 +927,28 @@ test('stops before unlink/rmdir when hold, lease release, or owner switch occurs
   assert.equal(await fs.readFile(ownerBKeep, 'utf8'), 'b-keep');
   const readFinal = await f2.proxy.invoke(readEntry, [{ url: f2.image.url }], doc3) as { base64: string };
   assert.equal(Buffer.from(readFinal.base64, 'base64').toString('utf8'), 'tiny-png-bytes');
+});
+
+test('attached proxy transports only a bound handover for images above the request body limit', async t => {
+  const f = await createZeroSocketFixture(t);
+  const document = { id: randomUUID(), signal: new AbortController().signal };
+  const channel = 'image-cache:from-buffer';
+  const entry = findHostIpcEntry(channel)!;
+  const buffer = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(1024 * 1024, 1),
+    Buffer.from('0000000049454e44ae426082', 'hex')]);
+  const result = await forwardAttachment(channel, [{ buffer, sessionId: 's', mimeType: 'image/png' }], {
+    document, readOwner: () => f.owner, profileDir: f.businessDir,
+    invoke: payload => f.proxy.invoke(entry, [payload], document),
+  }) as { url: string; filename: string };
+  assert.equal(result.url, 'cindy-media://blobs/' + result.filename);
+  const dest = hostBlobStore.resolveSafe(result.url).absPath;
+  assert.equal((await fs.readFile(dest)).equals(buffer), true);
+  assert.ok(f.posted.some(body => body.includes('"transferId"')));
+  for (const body of f.posted) {
+    assert.ok(Buffer.byteLength(body) < 4096);
+    assert.ok(!body.includes(f.root));
+    assert.ok(!body.includes('"buffer"'));
+  }
+  assert.deepEqual(await fs.readdir(path.join(f.businessDir, 'media-handover')), []);
+  await assert.rejects(fs.stat(path.join(f.clientUserDataDir, 'media-handover')), { code: 'ENOENT' });
 });

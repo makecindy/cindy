@@ -1,4 +1,5 @@
 import {
+  deriveModelList,
   visibleModelUnion,
   type AgentKind,
   type CatalogModel,
@@ -17,6 +18,7 @@ export interface SelectWorkerModelsOptions {
   providersLoading: boolean;
   providersError: string | null;
   providersUnsupported?: boolean;
+  selectedSource?: { providerId: string; modelId: string };
   isVisible?: (providerId: string, model: CatalogModel) => boolean;
   excludeSubscriptionDirect?: boolean;
   excludeChatBridgedCodex?: boolean;
@@ -30,6 +32,7 @@ export function selectWorkerModels({
   providersLoading,
   providersError,
   providersUnsupported,
+  selectedSource,
   isVisible,
   excludeSubscriptionDirect,
   excludeChatBridgedCodex,
@@ -42,11 +45,19 @@ export function selectWorkerModels({
       agent,
       excludeChatBridgedCodex === true,
     );
-    const selectableIds = new Set(
-      visibleModelUnion(routedProviders, agent, isVisible ?? (() => true)).map(
-        (model) => model.id,
+    const localModels = deriveModelList({
+      providers: routedProviders,
+      agent,
+      providerScope: 'connected-for-agent',
+      isVisible,
+      includeHiddenProviders: true,
+      excludeModel: (model, provider) => provider.hidden === true && (
+        provider.id !== selectedSource?.providerId
+        || model.id !== selectedSource.modelId
+        || (isVisible !== undefined && !isVisible(provider.id, model))
       ),
-    );
+    });
+    const selectableIds = new Set(localModels.map((model) => model.id));
     const selectable = models.filter((model) => selectableIds.has(model.id));
     return excludeSubscriptionDirect
       ? selectable.filter((model) => !isSubscriptionDirectModel(model.id))

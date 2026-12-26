@@ -151,8 +151,9 @@ export function ImPersonalBotLayout({ id, receive, toCompanion, defaults, chats,
           {defaults}
         </SettingsSection>
       )}
-      {toCompanion || !chats ? null : (
-        <SettingsSection title={t('settings.imBot.sections.chats')} description={t('settings.imBot.sections.chatsHint')}>
+      {!chats ? null : (
+        <SettingsSection title={t(toCompanion ? 'settings.imBot.chats.kindGroup' : 'settings.imBot.sections.chats')}
+          description={toCompanion ? undefined : t('settings.imBot.sections.chatsHint')}>
           {chats}
         </SettingsSection>
       )}

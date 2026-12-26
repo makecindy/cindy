@@ -81,7 +81,7 @@ async function fixture(t: TestContext, legacy = false) {
     profileDir: profile, log, exclusive: () => state.exclusive ? proof : null,
     holdGeneration: () => state.generation, admission: () => admission,
   };
-  const cloud = createLspSettingsOwner(() => profile, { ...log, info: message => assert.ok(message) }).getLspSettingsStore();
+  const cloud = createLspSettingsOwner(() => profile, { ...log, info: message => assert.ok(message) }, 'host').getLspSettingsStore();
   const write = createLspWriteOwner(ports);
   const read = savedSettingsFamily.bind(testAssemblyContext({
     profileDir: profile, localDbAdmission: {

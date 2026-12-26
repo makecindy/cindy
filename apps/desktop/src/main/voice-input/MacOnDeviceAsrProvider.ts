@@ -35,6 +35,7 @@ export type MacSpeechTranscriptEvent = {
   settled: string;
   pending: string;
   text: string;
+  submissionText?: string;
   isFinal: boolean;
 };
 
@@ -75,6 +76,7 @@ type HelperMessage = {
   settled?: unknown;
   pending?: unknown;
   text?: unknown;
+  submissionText?: unknown;
   isFinal?: unknown;
   reason?: unknown;
 };
@@ -453,6 +455,7 @@ class ChildProcessMacSpeechHelperClient implements MacSpeechHelperTransport {
         settled: typeof payload.settled === 'string' ? payload.settled : '',
         pending: typeof payload.pending === 'string' ? payload.pending : '',
         text: typeof payload.text === 'string' ? payload.text : '',
+        submissionText: typeof payload.submissionText === 'string' ? payload.submissionText : undefined,
         isFinal: payload.isFinal === true,
       });
       return;
@@ -697,6 +700,7 @@ export class MacOnDeviceAsrProvider implements AsrProvider {
           this.emit({
             type: event.isFinal ? 'stable' : 'partial',
             text,
+            ...(!event.isFinal && event.submissionText !== undefined ? { submissionText: event.submissionText } : {}),
             at: Date.now(),
           });
         },

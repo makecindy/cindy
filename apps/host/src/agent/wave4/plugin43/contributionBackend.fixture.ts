@@ -48,7 +48,10 @@ export async function httpDouble(t: TestContext) {
       hits.push({ method: req.method ?? '', path: url.pathname });
       hooks.get(key)?.();
       const body = Buffer.concat(chunks);
-      if (replies.has(key)) return void Promise.resolve(replies.get(key)).then(value => send(res, 200, value));
+      if (replies.has(key)) {
+        const reply = replies.get(key);
+        return void Promise.resolve(typeof reply === 'function' ? reply(url) : reply).then(value => send(res, 200, value));
+      }
       if (key === 'GET /.well-known/openid-configuration') return send(res, 200, { issuer: origin });
       if (key === 'GET /api/plugin-contributions/preflight') {
         return send(res, 200, {

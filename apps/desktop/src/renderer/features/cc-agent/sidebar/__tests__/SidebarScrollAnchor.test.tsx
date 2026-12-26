@@ -164,6 +164,14 @@ describe('sidebar scroll anchoring', () => {
     return list;
   }
 
+  function scrollListAndSettle(top: number): HTMLElement {
+    const list = listElement();
+    list.scrollTop = top;
+    fireEvent.scroll(list);
+    now += 150;
+    return list;
+  }
+
   function visibleKeys(): string[] {
     return [...listElement().querySelectorAll<HTMLElement>('[data-scroll-key]')]
       .filter((row) => {
@@ -175,7 +183,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps the rows in view still when a project below the viewport moves above it', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
     expect(visibleKeys()).toEqual(['t:b1', 't:b2', 'g:gamma']);
 
     page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
@@ -186,7 +194,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps reading the rows that stayed when a visible project moves to the top', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
 
     page.rerender(<Sidebar groups={promote(initialGroups, 'gamma')} />);
 
@@ -197,7 +205,7 @@ describe('sidebar scroll anchoring', () => {
   it('corrects a reorder that only re-renders the section that owns it', () => {
     const sectionRef = { current: null as SectionHandle | null };
     render(<Sidebar groups={initialGroups} sectionRef={sectionRef} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
 
     act(() => sectionRef.current!.setGroups(promote(initialGroups, 'delta')));
 
@@ -213,6 +221,43 @@ describe('sidebar scroll anchoring', () => {
 
     expect(listElement().scrollTop).toBe(0);
     expect(visibleKeys()).toEqual(['g:delta', 't:d1', 't:d2']);
+  });
+
+  it('avoids reading scrollTop during commits while the list remains at the top', () => {
+    let scrollTopReads = 0;
+    const page = render(<Sidebar groups={initialGroups} />);
+    const list = listElement();
+    Object.defineProperty(list, 'scrollTop', {
+      get: () => {
+        scrollTopReads += 1;
+        return scrollTop;
+      },
+      set: (value: number) => {
+        scrollTop = value;
+      },
+      configurable: true,
+    });
+
+    page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
+    page.rerender(<Sidebar groups={initialGroups} />);
+    expect(scrollTopReads).toBe(0);
+
+    scrollTop = 3 * ROW_HEIGHT;
+    fireEvent.scroll(list);
+    now += 150;
+    scrollTopReads = 0;
+
+    page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
+    expect(scrollTop).toBe(6 * ROW_HEIGHT);
+    expect(scrollTopReads).toBeGreaterThan(0);
+
+    scrollTop = 0;
+    fireEvent.scroll(list);
+    now += 150;
+    scrollTopReads = 0;
+
+    page.rerender(<Sidebar groups={initialGroups} />);
+    expect(scrollTopReads).toBe(0);
   });
 
   it('leaves the position alone while the user is scrolling and resumes once scrolling settles', () => {
@@ -234,8 +279,7 @@ describe('sidebar scroll anchoring', () => {
   it('does not mistake its own correction for the user scrolling', () => {
     const sectionRef = { current: null as SectionHandle | null };
     render(<Sidebar groups={initialGroups} sectionRef={sectionRef} />);
-    const list = listElement();
-    list.scrollTop = 3 * ROW_HEIGHT;
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
 
     act(() => sectionRef.current!.setGroups(promote(initialGroups, 'delta')));
     expect(list.scrollTop).toBe(6 * ROW_HEIGHT);
@@ -248,8 +292,7 @@ describe('sidebar scroll anchoring', () => {
   it('keeps the header the user clicked in place when its project expands', () => {
     render(<Sidebar groups={initialGroups} />);
     fireEvent.click(document.querySelector('[data-scroll-key="g:beta"] button')!);
-    const list = listElement();
-    list.scrollTop = 2 * ROW_HEIGHT;
+    const list = scrollListAndSettle(2 * ROW_HEIGHT);
     expect(visibleKeys()).toEqual(['g:beta', 'g:gamma', 't:g1']);
 
     now += 1_000;
@@ -261,8 +304,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps the header the user collapsed in place', () => {
     render(<Sidebar groups={initialGroups} />);
-    const list = listElement();
-    list.scrollTop = 2 * ROW_HEIGHT;
+    const list = scrollListAndSettle(2 * ROW_HEIGHT);
     expect(visibleKeys()).toEqual(['g:beta', 't:b1', 't:b2']);
 
     fireEvent.click(document.querySelector('[data-scroll-key="g:beta"] button')!);
@@ -273,8 +315,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps the row being renamed in place even when most visible rows move elsewhere', () => {
     const page = render(<Sidebar groups={initialGroups} renamingTask="b2" />);
-    const list = listElement();
-    list.scrollTop = 4 * ROW_HEIGHT;
+    const list = scrollListAndSettle(4 * ROW_HEIGHT);
     expect(visibleKeys()).toEqual(['t:b2', 'g:gamma', 't:g1']);
     act(() => document.querySelector<HTMLInputElement>('input[aria-label="rename b2"]')!.focus());
 
@@ -286,7 +327,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('stays out of the way while conversation search replaces the list', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
 
     page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} searchActive />);
 
@@ -297,8 +338,7 @@ describe('sidebar scroll anchoring', () => {
     const header = () => document.querySelector('[data-scroll-key="g:beta"] button')!;
     fireEvent.click(header());
     page.rerender(<Sidebar groups={initialGroups} />);
-    const list = listElement();
-    list.scrollTop = 2 * ROW_HEIGHT;
+    const list = scrollListAndSettle(2 * ROW_HEIGHT);
     now += 1_000;
 
     fireEvent.keyDown(header(), { key: 'Enter' });
@@ -320,8 +360,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('measures the same copy of a task that is listed twice', () => {
     const page = render(<Sidebar groups={initialGroups} sharedTask="b1" />);
-    const list = listElement();
-    list.scrollTop = 4 * ROW_HEIGHT;
+    const list = scrollListAndSettle(4 * ROW_HEIGHT);
     expect(visibleKeys()).toEqual(['t:b1', 't:b2', 'g:gamma']);
     fireEvent.click(document.querySelectorAll('[data-scroll-key="t:b1"]')[1]);
 
@@ -333,8 +372,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('ignores a detached project row even when the same task is still listed elsewhere', () => {
     const page = render(<Sidebar groups={initialGroups} sharedTask="b1" />);
-    const list = listElement();
-    list.scrollTop = 4 * ROW_HEIGHT;
+    const list = scrollListAndSettle(4 * ROW_HEIGHT);
     const projectCopy = list.querySelectorAll('[data-scroll-key="t:b1"]')[1];
     fireEvent.click(projectCopy);
 
@@ -349,8 +387,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('does not count a correction as user scrolling during a following reorder', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    const list = listElement();
-    list.scrollTop = 3 * ROW_HEIGHT;
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
     Object.defineProperty(list, 'scrollTop', {
       get: () => scrollTop,
       set: (value: number) => {
@@ -369,7 +406,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('leaves a drag-and-drop reorder where the user dropped it', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
     sortable.settling = true;
 
     page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
@@ -392,7 +429,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps anchoring while a dialog hides the rest of the app from assistive tech', () => {
     const page = render(<Sidebar groups={initialGroups} />);
-    listElement().scrollTop = 3 * ROW_HEIGHT;
+    scrollListAndSettle(3 * ROW_HEIGHT);
     document.body.setAttribute('aria-hidden', 'true');
 
     page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
@@ -402,8 +439,7 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps the visible rows still while a project above them animates open', () => {
     render(<Sidebar groups={initialGroups} />);
-    const list = listElement();
-    list.scrollTop = 3 * ROW_HEIGHT;
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
     const collapse = document.querySelector('[data-scroll-key="g:alpha"]')!.parentElement!;
     const transition = (type: string) =>
       collapse.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { propertyName: 'grid-template-rows' }));
@@ -425,8 +461,7 @@ describe('sidebar scroll anchoring', () => {
 
   it.each(['wheel input', 'programmatic scroll', 'scrollbar movement'])('discards an animation snapshot after %s', (input) => {
     render(<Sidebar groups={initialGroups} />);
-    const list = listElement();
-    list.scrollTop = 3 * ROW_HEIGHT;
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
     const collapse = list.querySelector('[data-scroll-key="g:alpha"]')!.parentElement!;
     collapse.dispatchEvent(Object.assign(new Event('transitionrun', { bubbles: true }), { propertyName: 'grid-template-rows' }));
     const grown = document.createElement('div');
@@ -444,9 +479,8 @@ describe('sidebar scroll anchoring', () => {
 
   it('keeps reading visible rows when expanding content is still clipped above them', () => {
     render(<Sidebar groups={initialGroups} />);
-    const list = listElement();
     const initialScroll = 3 * ROW_HEIGHT;
-    list.scrollTop = initialScroll;
+    const list = scrollListAndSettle(initialScroll);
     const collapse = list.querySelector('[data-scroll-key="g:alpha"]')!.parentElement!;
     const clip = document.createElement('div');
     clip.setAttribute('data-sidebar-section-clip', '');
@@ -473,5 +507,17 @@ describe('sidebar scroll anchoring', () => {
 
     expect(list.scrollTop).toBe(initialScroll + 16);
     expect(readingRows[0].getBoundingClientRect().top).toBe(0);
+  });
+
+  it('skips post-commit layout measurement when re-rendering without structural or content DOM changes', () => {
+    const page = render(<Sidebar groups={initialGroups} />);
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
+    const rectSpy = vi.spyOn(list, 'getBoundingClientRect');
+    rectSpy.mockClear();
+
+    page.rerender(<Sidebar groups={initialGroups} />);
+
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+    expect(list.scrollTop).toBe(3 * ROW_HEIGHT);
   });
 });

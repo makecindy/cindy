@@ -78,6 +78,19 @@ describe('sequential Hook question cards', () => {
     { id: 'lang', header: '语言', question: `需要哪些语言？${multiHint}`, multiSelect: true, options: [{ label: '中文' }, { label: '英语' }] },
   ] };
 
+  it('keeps the immediate choice hint and literal OK reply for Pi select', async () => {
+    const h = harness();
+    await h.publisher.open({ kind: 'ask_user_question', requestId: 'q', questions: [{
+      question: 'Color?', options: [{ label: 'Red' }], answerConstraints: { required: false },
+    }] }, h.controls);
+    const id = h.cards()[0]!;
+    const card = h.latest(id);
+    expect(card.body).toContain(imText('imBot.text.questions.stepHint', { code: card.questionCode }));
+    expect(card.buttons.map(button => button.label)).toEqual(['Red']);
+    expect(await h.handlers.get(id)!('question:reply', 'OK')).toBe(true);
+    expect(h.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { 'Color?': 'OK' } });
+  });
+
   it('shows one question per card and submits all answers once after the last one', async () => {
     const h = harness();
     await h.publisher.open(request, h.controls);

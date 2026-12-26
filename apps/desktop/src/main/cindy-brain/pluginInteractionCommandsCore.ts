@@ -1,6 +1,7 @@
 import type { PluginViewUsageActivation } from '../../shared/pluginUsage.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import type { CardActionResult } from './cardActionDispatch.js';
 
 export interface PluginInteractionAuthority {
   owner(): string | null;
@@ -78,6 +79,13 @@ export function pingPluginLogic<T>(id: string | null | undefined, requireAvailab
   requireAvailable(id);
   const nativeUiConsumers = consumers(id);
   return { ok: true, id, ...(nativeUiConsumers ? { nativeUiConsumers } : {}) };
+}
+
+export function localCardActionReply(result: CardActionResult) {
+  if (!result.ok && result.reason === 'ghost-unavailable') {
+    throwIpcError('DELIVERY_FAILED', 'Plugin card action was not sent');
+  }
+  return { ok: result.ok };
 }
 
 export function currentPendingSnapshot<T>(current: boolean, tracker?: { snapshot(): T }) {

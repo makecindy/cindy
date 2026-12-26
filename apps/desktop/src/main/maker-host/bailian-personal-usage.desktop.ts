@@ -63,6 +63,7 @@ export function createBailianPersonalUsageAdapter(
   currentOwner: () => string,
   plan: BailianPlan = 'token-plan',
   connectionStamp?: (providerId: string) => string | undefined,
+  quit: typeof onQuit | null = onQuit,
 ) {
   const instanceTag = createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 16);
   const sessionPrefix = plan === 'coding-plan' ? `cindy-bailian-coding-${instanceTag}-` : `cindy-bailian-${instanceTag}-`;
@@ -96,6 +97,6 @@ export function createBailianPersonalUsageAdapter(
     removeProfile: dir => rm(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }),
     runCli,
   });
-  onQuit(plan === 'coding-plan' ? 'bailian-coding-usage' : 'bailian-personal-usage', async () => { await adapter.clear(); }, 'async');
+  quit?.(plan === 'coding-plan' ? 'bailian-coding-usage' : 'bailian-personal-usage', async () => { await adapter.clear(); }, 'async');
   return adapter;
 }

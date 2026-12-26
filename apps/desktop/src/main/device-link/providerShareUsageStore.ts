@@ -6,6 +6,15 @@ import { randomUUID } from 'node:crypto';
 
 import { cleanupStaleTmpFiles, writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage';
+import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
+import {
+  providerShareUsageRangeStart,
+  providerShareUsageWindowStart,
+  providerUsageLocalDay as localDay,
+} from '../usage/providerUsageDates.js';
+
+export type { ProviderShareUsageRange } from '../../shared/providerShare.js';
+export { providerShareUsageRangeStart, providerShareUsageWindowStart, localDay as providerUsageLocalDay };
 
 const FILE_VERSION = 1;
 const DELTA_FILE_VERSION = 1;
@@ -61,6 +70,7 @@ export interface ProviderShareDirectReceiptRoute {
   standbyOnly?: true;
   standbyLimit?: number | null;
   linkedShareAgentNet?: true;
+  delegationSource?: string;
 }
 
 export interface ProviderShareMemberGeneration {
@@ -104,8 +114,6 @@ export interface ProviderShareDirectReceipt {
   samples: readonly GuestUsageSample[];
 }
 
-export type ProviderShareUsageRange = '7d' | 'month' | 'all';
-
 export interface ProviderShareModelUsage extends Counters {
   kind: string;
   providerId: string | null;
@@ -130,26 +138,6 @@ export interface ProviderShareMemberDailyUsage {
 export interface ProviderShareUsageHistoryOptions {
   maxRows?: number;
   memberKeys?: ReadonlySet<string>;
-}
-
-export function providerUsageLocalDay(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-const localDay = providerUsageLocalDay;
-
-export function providerShareUsageWindowStart(days: number, now = Date.now()): string {
-  const date = new Date(now);
-  return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() - (days - 1)).getTime());
-}
-
-export function providerShareUsageRangeStart(range: ProviderShareUsageRange, now = Date.now()): string | null {
-  if (range === 'all') return null;
-  const date = new Date(now);
-  if (range === 'month') return localDay(new Date(date.getFullYear(), date.getMonth(), 1).getTime());
-  return providerShareUsageWindowStart(7, now);
 }
 
 const isCount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -242,6 +230,8 @@ function parseDirectReceiptRoute(value: unknown): ProviderShareDirectReceiptRout
     ...(route.memberJoinedAt !== undefined ? { memberJoinedAt: route.memberJoinedAt as string } : {}),
     ...(route.standbyOnly === true ? { standbyOnly: true as const } : {}),
     ...(route.standbyLimit === null || typeof route.standbyLimit === 'number' ? { standbyLimit: route.standbyLimit } : {}),
+    ...(typeof route.delegationSource === 'string' && /^(private|linked|legacy):[a-f0-9]{64}$/.test(route.delegationSource)
+      ? { delegationSource: route.delegationSource } : {}),
     ...(route.linkedShareAgentNet === true ? { linkedShareAgentNet: true as const } : {}),
   };
 }
@@ -318,6 +308,7 @@ function parseDirectCleanupTarget(value: unknown): ProviderShareDirectCleanupTar
 }
 
 export interface ProviderShareUsageStoreOptions {
+  transactionCheck?: () => void;
   now?: () => number;
   deltaMinBaseEntries?: number;
   maxDeltaEntries?: number;
@@ -542,6 +533,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   }
 
   function ensureStaleTmpCleaned(): Promise<number> {
+    if (options.transactionCheck) return Promise.resolve(0);
     staleTmpCleanupPromise ??= cleanupStaleTmpFiles(filePath, { activeTmpFiles }).catch(() => 0);
     return staleTmpCleanupPromise;
   }
@@ -997,7 +989,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
     try {
       if (candidateDelta && deltaBody !== null) {
-        await writeAtomicJsonFile(deltaPath, deltaBody, { mode: 0o600, activeTmpFiles });
+        await writeAtomicJsonFile(deltaPath, deltaBody, { mode: 0o600, activeTmpFiles, assertWritable: options.transactionCheck });
         deltaState = candidateDelta;
         hadDeltaOnDisk = true;
         staleDeltaOnDisk = false;
@@ -1025,12 +1017,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         memberGenerations: [...memberGenerations.values()],
         ...(incompleteThroughDay ? { incomplete: true, incompleteThroughDay } : {}),
       });
-      await writeAtomicJsonFile(filePath, body, { mode: 0o600, activeTmpFiles });
+      await writeAtomicJsonFile(filePath, body, { mode: 0o600, activeTmpFiles, assertWritable: options.transactionCheck });
       baseSnapshotId = nextSnapshotId;
       deltaState = emptyDeltaState();
       cleanupPersistenceFailed = false;
       migrationNeedsBaseCompaction = false;
       if (hadDeltaOnDisk || staleDeltaOnDisk) {
+        options.transactionCheck?.();
         await fsp.rm(deltaPath, { force: true }).catch(() => undefined);
         hadDeltaOnDisk = false;
         staleDeltaOnDisk = false;
@@ -1050,7 +1043,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   function scheduleFlush(): void {
     dirty = true;
-    if (timer) return;
+    if (options.transactionCheck || timer) return;
     timer = setTimeout(() => {
       timer = null;
       writing = writing.then(() => dirty ? writeChanges() : undefined).catch(() => undefined);

@@ -14,7 +14,9 @@ class FakeChild implements WatcherHostChildLike {
     const req = msg as WatcherHostRequest;
     this.sent.push(req);
     if (this.autoRespondOk) {
-      queueMicrotask(() => this.emit({ kind: 'response', id: req.id, ok: true }));
+      queueMicrotask(() => {
+        if (this.autoRespondOk) this.emit({ kind: 'response', id: req.id, ok: true });
+      });
     }
   }
 
@@ -256,5 +258,23 @@ describe('WatcherHostClient', () => {
     children[0].emitExit(0);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(fork).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent subscriptions share one restart backoff timer and dispose releases waiters', async () => {
+    const { client, children } = setup();
+    const firstSubscribe = client.subscribe('D:/repo', [], vi.fn());
+    children[0].autoRespondOk = false;
+    const firstAssertion = expect(firstSubscribe).rejects.toThrow(/watcher host rpc timeout: subscribe/);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await firstAssertion;
+
+    const pendingSubscriptions = Array.from({ length: 20 }, (_, index) =>
+      client.subscribe('D:/repo-' + index, [], vi.fn()),
+    );
+
+    expect(vi.getTimerCount()).toBe(1);
+    client.dispose();
+    await expect(Promise.all(pendingSubscriptions)).resolves.toHaveLength(20);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

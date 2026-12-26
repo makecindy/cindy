@@ -92,6 +92,7 @@ import {
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import { subscribeVoiceRecordingLevel } from '@/session/voiceRecordingLevel';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 
 class FakeCloudAsr implements AsrProvider {
@@ -244,6 +245,8 @@ describe('mobile hybrid voice modules', () => {
       onLiveTranscript: (update) => liveUpdates.push(update),
     });
 
+    const recordingPillLevels: number[] = [];
+    const unsubscribe = subscribeVoiceRecordingLevel((level) => recordingPillLevels.push(level));
     await session.start();
     const startedSessionId = (hoisted.nativeModule.startPcmTranscription.mock.calls[0] as unknown[] | undefined)?.[0] as string;
     expect(startedSessionId).toBeTruthy();
@@ -251,6 +254,8 @@ describe('mobile hybrid voice modules', () => {
     emitChunk(makeVoicedChunk(0));
     expect(hoisted.appended).toHaveLength(1);
     expect(levels.length).toBeGreaterThan(0);
+    expect(recordingPillLevels).toEqual(levels);
+    unsubscribe();
 
     for (const listener of hoisted.transcriptListeners) {
       listener({

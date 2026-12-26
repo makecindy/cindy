@@ -13,6 +13,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
+import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
@@ -23,7 +24,10 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { holdError } from '../agent/profile-hold.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
-import { createHostMakerLifecycleHooks } from '../agent/runtime.ts';
+import { createHostMakerLifecycleHooks, LOGGER } from '../agent/runtime.ts';
+import {
+  _resetInMemoryBackgroundCheckoutStateForTests, awaitBackgroundCheckout, createWorktree, getForSession,
+} from '../../../desktop/src/main/worktree/WorktreeManager.ts';
 import {
   HOST_FAMILY_ASSEMBLY, HOST_INLINE_REPLY_SCOPES, assembleHostFamilies, createHostReplyScopes,
 } from '../assembly/manifest.ts';
@@ -295,6 +299,27 @@ test('a create waits for the registry lock another process holds under the same 
   assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.meta.generation);
 });
 
+function addLocalLongPathRecovery(profile: string, sessionId: string) {
+  const registry = path.join(profile, 'worktrees.json');
+  const stored = JSON.parse(fs.readFileSync(registry, 'utf8'));
+  const meta = stored.worktrees[sessionId];
+  meta.longPathRecovery = { generation: meta.generation, head: 'a'.repeat(40) };
+  fs.writeFileSync(registry, JSON.stringify(stored));
+}
+
+test('Host keeps local long path recovery out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const request = creation(f.repo);
+  const created = await f.read('create', request);
+  assert.equal(created.ok, true, f.explain(created));
+  const visible = await f.read('get-for-session', request.sessionId);
+  const listed = await f.read('list-all');
+  addLocalLongPathRecovery(f.profile, request.sessionId);
+  assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
+  assert.deepEqual(await f.read('list-all'), listed);
+  assert.deepEqual(await f.read('create', request), created);
+});
+
 test('Host creates one receipt and discards an unclaimed checkout by the original recovery key', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const entry = findHostIpcEntry('worktree:create')!;
@@ -459,10 +484,11 @@ test('A to B to A during guarded lease publication leaves an original-owner rece
   assert.equal(f.db.prepare('SELECT count(*) FROM sessions WHERE id = ?').pluck().get(request.sessionId), 0);
   const hooks = createHostMakerLifecycleHooks(
     { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
-  const turn = (agentKind: string) => hooks.beforeTurn!(
-    { id: request.sessionId, agentKind } as unknown as Parameters<NonNullable<typeof hooks.beforeTurn>>[0]);
-  await assert.rejects(turn('acp'), /did not complete/);
-  await turn('pi');
+  const turn = (agentKind: string, workDir: string) => hooks.beforeTurn!(
+    { id: request.sessionId, agentKind, workDir } as unknown as Parameters<NonNullable<typeof hooks.beforeTurn>>[0]);
+  await assert.rejects(turn('acp', receipt.path), /did not complete/);
+  await assert.rejects(turn('pi', receipt.path), /工作区检出未完成/);
+  await turn('pi', f.repo);
 });
 
 test('hold after the quarantine receipt does not start a Git move, then cancel resumes for the owner', { timeout: 30_000 }, async t => {
@@ -736,6 +762,64 @@ function breakableCheckout(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 
+test('local Codex sends reject an incomplete staged checkout on first send, retry and restart', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  broken.fail();
+  const id = 'local-checkout';
+  const created = await createWorktree({ sessionId: id, baseRepo: f.repo, name: id, sourceBranch: 'main' });
+  assert.ok(created.ok, f.explain(created));
+  await awaitBackgroundCheckout(id);
+  assert.equal(fs.existsSync(broken.invoked), true);
+  assert.equal(fs.statSync(created.meta.path).isDirectory(), true);
+  assert.equal(getForSession(id)?.backgroundCheckoutPending, true);
+  const { beforeTurn } = createHostMakerLifecycleHooks(
+    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
+  const send = t.mock.fn(async () => {});
+  const open = (sessionId: string, workDir: string) => {
+    const stopped = Promise.withResolvers<void>();
+    return new Session({
+      id: sessionId, agentKind: 'codex', workDir, beforeTurn, logger: LOGGER, turnStallMs: 0,
+      capabilities: { sameTurnSteer: { supported: false } } as never,
+      handle: {
+        send, setInteractionResolver() {}, async close() { stopped.resolve(); },
+        async *events() { await stopped.promise; },
+      } as unknown as AgentSessionHandle,
+    });
+  };
+  const session = open(id, created.meta.path);
+  try {
+    const rejected = async () => {
+      await assert.rejects(session.send('inspect files'), (error: Error) => {
+        assert.match(error.message, /工作区检出未完成/);
+        assert.match(error.message, /Git/);
+        assert.doesNotMatch(error.message, /fixture-break|break\.txt|local-checkout|cindy-worktree-life/);
+        return true;
+      });
+      assert.equal(send.mock.callCount(), 0);
+    };
+    await rejected();
+    await rejected();
+    _resetInMemoryBackgroundCheckoutStateForTests();
+    await rejected();
+  } finally {
+    await session.close();
+    _resetInMemoryBackgroundCheckoutStateForTests();
+  }
+  broken.fix();
+  const retry = await createWorktree({ sessionId: 'retry', baseRepo: f.repo, name: 'retry', sourceBranch: 'main' });
+  assert.ok(retry.ok, f.explain(retry));
+  await awaitBackgroundCheckout('retry');
+  assert.equal(checkedOutText(path.join(retry.meta.path, 'break.txt')), 'fixture\n');
+  const ready = open('retry', retry.meta.path);
+  try {
+    assert.equal((await ready.send('inspect files')).accepted, true);
+    assert.equal(send.mock.callCount(), 1);
+  } finally {
+    await ready.close();
+  }
+});
+
 function claimTask(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
   f.db.prepare("INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir) VALUES (?, 'active', 'project', ?, ?)")
     .run(sessionId, f.repo, f.repo);
@@ -951,6 +1035,7 @@ test('an unchanged replay of a kept receipt reads as unknown to released clients
   broken.fail({ strayFile: true });
   const first = await f.read('create', request);
   broken.fix();
+  addLocalLongPathRecovery(f.profile, request.sessionId);
   const second = await f.read('create', request);
   const receipt = await f.read('get-for-session', request.sessionId);
   for (const wire of [first, second]) assertReservationKept(wire, request, receipt, f.explain);

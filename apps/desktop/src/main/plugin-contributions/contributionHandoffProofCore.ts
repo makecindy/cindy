@@ -4,6 +4,8 @@ import path from 'node:path';
 import { z } from 'zod';
 
 const key = z.string().min(1).max(512);
+export const CONTRIBUTION_HANDOFF_REQUIRED = 'Desktop contribution writers have not been handed off';
+
 export const contributionHandoffChallengeSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const digest = z.string().regex(/^(none|[0-9a-f]{64})$/);
 
@@ -35,6 +37,18 @@ export const contributionHandbackAckSchema = z.object({
   drained: z.literal(true),
 }).strict();
 
+export const contributionHostWitnessSchema = z.object({
+  pid: z.number().int().min(2),
+  scope: z.string().regex(/^[0-9a-f]{64}$/),
+}).strict();
+
+export const contributionHandoffMarkerSchema = z.object({
+  version: z.literal(2),
+  receipt: contributionHandoffReceiptSchema,
+  host: contributionHostWitnessSchema.nullable(),
+}).strict();
+
+export type ContributionHostWitness = z.infer<typeof contributionHostWitnessSchema>;
 export type ContributionHandoffBinding = z.infer<typeof contributionHandoffBindingSchema>;
 export type ContributionHandoffReceipt = z.infer<typeof contributionHandoffReceiptSchema>;
 export type ContributionHandbackAck = z.infer<typeof contributionHandbackAckSchema>;
@@ -47,6 +61,10 @@ export function contributionHandoffMessage(receipt: Omit<ContributionHandoffRece
 
 export function contributionAccountDigest(accountKey: string): string {
   return crypto.createHash('sha256').update(accountKey).digest('hex');
+}
+
+export function contributionProfileDigest(ownerDataDir: string): string {
+  return crypto.createHash('sha256').update(path.resolve(ownerDataDir)).digest('hex');
 }
 
 export function contributionJournalDigest(file: string): string {

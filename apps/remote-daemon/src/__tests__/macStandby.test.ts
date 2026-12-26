@@ -257,3 +257,163 @@ it.runIf(process.platform !== 'win32')('restores the original job on registratio
   expect(await migrate()).toBe('retry');
   expect(launch.mock.calls).toEqual([[['bootout', target]]]);
 });
+
+async function legacyPermissionBundle() {
+  const h = await macInstallation();
+  expect(await h.migrate()).toBe('restarted');
+  h.job.program = h.supervisor;
+  h.reserve.mockClear();
+  h.launch.mockClear();
+  const icon = (entry: string) => path.resolve(entry, '../../Resources/RemoteDesktop.icns');
+  await fs.mkdir(path.dirname(icon(h.entry)), { recursive: true });
+  await fs.writeFile(icon(h.entry), 'branded icon');
+  await fs.writeFile(h.entry, 'signed new build');
+  const versionDir = await fs.realpath(path.join(options.daemonRoot, 'current'));
+  const publish = async () => fs.writeFile(path.join(options.daemonRoot, 'state', 'daemon-endpoint.json'), JSON.stringify({
+    instanceId: String(h.job.pid), activeVersionDir: versionDir, url: 'http://127.0.0.1:12345',
+  }));
+  await publish();
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true, daemonVersion: path.basename(versionDir) }));
+  h.launch.mockImplementation(async () => {
+    h.job.pid++;
+    await publish();
+    return ok;
+  });
+  return { ...h, installedIcon: icon(h.supervisor) };
+}
+
+it.runIf(process.platform !== 'win32')('updates the old permission identity once, only while idle, preserving the launch path', async () => {
+  const { reserve, supervisor, migrate, launch, installedIcon } = await legacyPermissionBundle();
+  const plist = await fs.readFile(unitPath, 'utf8');
+  reserve.mockResolvedValueOnce(false);
+  expect(await migrate()).toBe('retry');
+  expect(launch).not.toHaveBeenCalled();
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+  expect(await migrate()).toBe('restarted');
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed new build');
+  expect(await fs.readFile(installedIcon, 'utf8')).toBe('branded icon');
+  expect(await fs.readFile(unitPath, 'utf8')).toBe(plist);
+  expect(await migrate()).toBe('current');
+  expect(launch.mock.calls).toEqual([[['kickstart', '-k', target]]]);
+});
+
+it.runIf(process.platform !== 'win32')('restores the signed bundle when the restart is rejected', async () => {
+  const { migrate, launch, supervisor, installedIcon } = await legacyPermissionBundle();
+  launch.mockRejectedValueOnce(new Error('registration'));
+  await expect(migrate()).rejects.toThrow('registration');
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+  await expect(fs.stat(installedIcon)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(launch).toHaveBeenCalledTimes(1);
+});
+
+it.runIf(process.platform !== 'win32')('rolls back a registered job that exits before serving requests', async () => {
+  const { migrate, launch, supervisor } = await legacyPermissionBundle();
+  const run = runCommand.getMockImplementation()!;
+  launch.mockImplementationOnce(async () => {
+    runCommand.mockImplementation((file, args) => args[0] === 'print'
+      ? Promise.resolve({ ...failed(2, 10), stdout: failed(2, 10).stdout.replace(process.execPath, supervisor) })
+      : run(file, args));
+    return ok;
+  });
+  await expect(migrate()).rejects.toThrow('REMOTE_DAEMON_SUPERVISOR_NOT_READY');
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+  expect(launch.mock.calls).toEqual([[['kickstart', '-k', target]], [['kickstart', '-k', target]]]);
+});
+
+it.runIf(process.platform !== 'win32')('keeps the job registered and avoids another restart when stopping during refresh', async () => {
+  const { migrate, launch, job, supervisor } = await legacyPermissionBundle();
+  launch.mockImplementationOnce(async () => { job.authorized = false; return ok; });
+  expect(await migrate()).toBe('retry');
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+  expect(launch.mock.calls).toEqual([[['kickstart', '-k', target]]]);
+});
+
+it.runIf(process.platform !== 'win32')('does not refresh an unverified or superseded supervisor', async () => {
+  const { migrate, job, reserve, launch, supervisor } = await legacyPermissionBundle();
+  const run = runCommand.getMockImplementation()!;
+  runCommand.mockImplementationOnce(run).mockImplementationOnce(run).mockRejectedValueOnce(new Error('signature mismatch'));
+  await expect(migrate()).rejects.toThrow('signature mismatch');
+  expect(reserve).not.toHaveBeenCalled();
+  reserve.mockImplementationOnce(async () => { job.pid++; return true; });
+  expect(await migrate()).toBe('retry');
+  reserve.mockImplementationOnce(async () => { job.authorized = false; return true; });
+  expect(await migrate()).toBe('retry');
+  expect(launch).not.toHaveBeenCalled();
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+});
+
+it.runIf(process.platform !== 'win32')('leaves the running service alone if the active release changes during reservation', async () => {
+  const { migrate, reserve, launch, supervisor } = await legacyPermissionBundle();
+  const next = path.join(options.daemonRoot, 'versions', '0.1.1');
+  await fs.mkdir(next);
+  reserve.mockImplementationOnce(async () => {
+    const link = path.join(options.daemonRoot, 'current');
+    await fs.unlink(link);
+    await fs.symlink(next, link);
+    return true;
+  });
+  expect(await migrate()).toBe('retry');
+  expect(launch).not.toHaveBeenCalled();
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+});
+
+it('reports fixed standby service state codes without paths or launch details', async () => {
+  const bundleRelative = path.join('CindyRemoteDaemon.app', 'Contents', 'MacOS', 'CindyRemoteDaemon');
+  const bundleEntry = path.join(options.daemonRoot, 'versions', '0.1.0', bundleRelative);
+  await fs.mkdir(path.dirname(bundleEntry), { recursive: true });
+  await fs.writeFile(bundleEntry, 'signed service', { mode: 0o755 });
+  const diagnostics: unknown[] = [];
+  options.appBundleExecutable = path.join(options.daemonRoot, 'current', bundleRelative);
+  options.macStandby = {
+    recovery: new MacStandbyRecovery(diagnostic => diagnostics.push(diagnostic)),
+    authorized: () => true,
+  };
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const supervisor = path.join(options.daemonRoot, 'state', bundleRelative);
+  const program = options.nodeExecutable!;
+  const failedJob = (jobProgram: string, interval: number, runs: number) => ({
+    stdout: [
+      `\tpath = ${unitPath}`, '\tstate = spawn scheduled', `\tprogram = ${jobProgram}`,
+      `\tminimum runtime = ${interval}`, `\truns = ${runs}`, '\tlast terminating signal = Trace/BPT trap: 5',
+    ].join('\n'),
+    stderr: '',
+  });
+  const queue: Array<{ stdout: string; stderr: string } | Error> = [
+    failedJob(program, 2, 2),
+    failedJob(program, 2, 2),
+    failedJob(supervisor, 60, 1),
+    { stdout: failedJob(program + '-other', 2, 1).stdout, stderr: '' },
+    { stdout: ['\tpath = ' + unitPath, `\tprogram = ${program}`, '\tstate = running', '\tpid = 234'].join('\n'), stderr: '' },
+    missing,
+  ];
+  runCommand.mockImplementation(async (file, args) => {
+    if (file.endsWith('/codesign')) return { ...ok, stdout: 'designated => identifier "test"' };
+    if (args[0] === 'print') {
+      const status = queue.shift();
+      if (!status) throw new Error('missing status');
+      if (status instanceof Error) throw status;
+      return status;
+    }
+    return ok;
+  });
+  for (let tick = 0; tick < 6; tick++) {
+    await installPlatformService(options);
+    now += 10000;
+  }
+  expect(diagnostics).toEqual([
+    { stage: 'standby-state', code: 'failed-legacy-node' },
+    { stage: 'standby-state', code: 'failed-supervisor' },
+    { stage: 'standby-state', code: 'unknown' },
+    { stage: 'standby-state', code: 'running' },
+    { stage: 'standby-state', code: 'missing' },
+  ]);
+  const serialized = JSON.stringify(diagnostics);
+  expect(serialized).not.toContain(homeDir);
+  expect(serialized).not.toContain(options.daemonRoot);
+  expect(serialized).not.toContain('runs');
+  expect(serialized).not.toContain('pid');
+  for (const diagnostic of diagnostics) {
+    expect(Object.keys(diagnostic as object).sort()).toEqual(['code', 'stage']);
+  }
+});

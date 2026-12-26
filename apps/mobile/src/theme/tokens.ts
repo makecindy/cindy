@@ -485,6 +485,11 @@ export const palettes: Record<ThemeMode, ThemeColors> = {
   dark: darkColors,
 };
 
+export const androidWallpaperBlurTint: Record<ThemeMode, string> = {
+  light: '#F9F9F9',
+  dark: '#191919',
+};
+
 const accessibleStatusInks = {
   light: { positive: '#00689E', attention: '#865300', error: '#973966', awaiting: '#00685D' },
   dark: { positive: '#56B4E9', attention: '#F0AD49', error: '#EC91BF', awaiting: '#8BD6CA' },

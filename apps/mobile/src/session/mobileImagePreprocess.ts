@@ -5,6 +5,7 @@ import {
   UPLOAD_IMAGE_MIN_SHORT_EDGE,
   planUploadImageResize,
 } from '@cindy/maker-shared/upload-image-resize';
+import { deleteGeneratedImage, MobileImageWorkCancelledError, runMobileImageWork } from './mobileImageWorkQueue';
 
 export interface MobileImagePreprocessInput {
   uri: string;
@@ -90,6 +91,7 @@ export type MobileImageManipulateRunner = (
 ) => Promise<{ uri: string }>;
 
 export interface MobileImagePreprocessDeps {
+  signal?: AbortSignal;
   run?: MobileImageManipulateRunner;
   statSize?: (uri: string) => Promise<number>;
 }
@@ -106,14 +108,15 @@ export async function preprocessMobileImageForUpload(
   };
   const plan = planMobileImageUploadPreprocess(input);
   if (!plan) return original;
+  const signal = process.env.EXPO_OS === 'android' ? deps.signal : undefined;
   let generatedUri: string | undefined;
   try {
     const run = deps.run ?? runManipulateNative;
-    const result = await run(input.uri, plan);
+    const result = await runMobileImageWork(input.uri, signal, () => run(input.uri, plan));
     generatedUri = result.uri;
     const statSize = deps.statSize ?? statSizeNative;
     const size = await statSize(result.uri);
-    if (Number.isFinite(size) && size > 0 && (input.size <= 0 || size < input.size)) {
+    if (!signal?.aborted && Number.isFinite(size) && size > 0 && (input.size <= 0 || size < input.size)) {
       return {
         uri: result.uri,
         name: renameForMobileImagePreprocess(input.name, plan.format),
@@ -121,15 +124,14 @@ export async function preprocessMobileImageForUpload(
         size,
       };
     }
-  } catch {
-  }
-  if (generatedUri?.startsWith('file://') && generatedUri !== input.uri) {
-    try {
-      const { deleteAsync } = await import('expo-file-system/legacy');
-      await deleteAsync(generatedUri, { idempotent: true });
-    } catch {
+  } catch (error) {
+    if (error instanceof MobileImageWorkCancelledError) {
+      await deleteGeneratedImage(generatedUri, input.uri);
+      throw error;
     }
   }
+  await deleteGeneratedImage(generatedUri, input.uri);
+  if (signal?.aborted) throw new MobileImageWorkCancelledError();
   return original;
 }
 

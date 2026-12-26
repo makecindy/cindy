@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
+import { clearRecapCache } from '@/recap/library';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLinkStatus } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
@@ -25,8 +26,10 @@ export function UsageWidgetBridge() {
 
   useEffect(() => {
     if (!initialized) return;
-    if (!isAuthenticated) clearUsageWidgetState();
-    else if (userId) {
+    if (!isAuthenticated) {
+      clearUsageWidgetState();
+      clearRecapCache();
+    } else if (userId) {
       const stored = readUsageWidgetStore();
       if (stored && stored.accountId !== userId) clearUsageWidgetState();
     }

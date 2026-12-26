@@ -45,7 +45,7 @@ import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText'
 import type { ModelGroupDecision } from '../../../shared/modelGroupDecisions';
 import { ProviderOpenerContext, type ProviderOpener } from './ProviderLink';
 import { useStandaloneSharedPluginEngines } from './ModelGroupsAutoRoutes';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
@@ -133,14 +133,16 @@ function unapprovedCreditsAccounts(
     accountsWithOptIn.has(id) || pooledProviders.has(provider) ? [] : [id]));
 }
 
-function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedByPool, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
+function MapNodeButton({ node, left, exhausted, credits, creditsIsolated, creditsUnapproved, creditsManagedByPool, active, off, reason, enterDelayMs, nowMs, onHover, register, providers, paygLabel, fold, onToggleFold }: {
   node: MapNode;
   credits?: CreditsBackup | null;
+  creditsIsolated: boolean;
   creditsUnapproved: boolean;
   creditsManagedByPool: boolean;
   fold?: { collapsed: boolean; count: number };
   onToggleFold(id: string): void;
   left: number | null | undefined;
+  exhausted?: boolean;
   paygLabel: string;
   active: boolean;
   off: boolean;
@@ -154,7 +156,8 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   const { t } = useTranslation();
   const names = node.candidate ? providers(node.candidate) : null;
   const remoteCredits = node.remoteCredits;
-  const backup = remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
+  const backup = creditsIsolated ? null
+    : remoteCredits ?? node.subscriptionQuota?.credits ?? node.credits ?? (left != null && left <= 0 ? credits : null);
   const showCredits = !!backup && node.kind !== 'route';
   const creditsDisabled = showCredits && !remoteCredits && creditsUnapproved && !creditsManagedByPool && !off;
   const creditsHint = creditsDisabled ? t('modelGroups.overview.balance.creditsDisabledHint')
@@ -169,10 +172,10 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   }, [kind]);
   const icon = node.icon ?? (node.kind === 'route' && !node.candidate
     ? <Sparkles size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
-    : node.candidate?.agentKind === 'acp'
+    : node.candidate?.agentKind === 'acp' && !names?.provider
       ? <PluginEngineIcon size={14} iconDataUrl={names?.pluginEngine?.iconDataUrl} className="text-[var(--text-primary)]" />
       : node.candidate
-        ? <ProviderMark providerId={node.candidate.providerId} name={names?.provider?.name} routing={names?.provider?.routing}
+        ? <ProviderMark providerId={names?.provider?.id ?? node.candidate.providerId} name={names?.provider?.name} routing={names?.provider?.routing}
             logoKind={names?.provider?.logoKind} customIcon={names?.provider?.customIcon}
             colorClass="text-[var(--text-primary)]" withMargin={false} dense />
         : null);
@@ -216,7 +219,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
               className={cn(balanceClassName, stackedBalance && 'max-w-full whitespace-normal [overflow-wrap:anywhere]')}>
               {resetReason && <><span className="text-[var(--text-secondary)]">{resetReason}</span>{showCredits && ' · '}</>}
               {(!resetReason || showCredits) && <SourceQuotaBalance left={resetReason ? null : left ?? null} credits={backup ?? null} creditsDisabled={creditsDisabled}
-                usingCredits={showCredits && (node.subscriptionQuota?.exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
+                usingCredits={showCredits && (exhausted ?? left === 0) && !off && !reason && !creditsDisabled} />}
             </span>
           ) : left != null ? (
             <span data-model-group-node-left className={cn(balanceClassName,
@@ -288,7 +291,7 @@ function MapNodeButton({ node, left, credits, creditsUnapproved, creditsManagedB
   );
 }
 
-function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
+function RelationMap({ creditsUnapproved, availability, userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, onOpenRoute, onOpenSourceRoute, providerOpener, namesOf }: {
   creditsUnapproved: ReadonlySet<string>;
   availability?: RelationGraphInput['availability'];
   userRoutes: readonly ModelGroupRoute[];
@@ -296,6 +299,7 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
   standalone: readonly StandaloneProvider[];
   pools: ReadonlyMap<string, SubscriptionPoolView>;
   remotePools: ReadonlyMap<string, SubscriptionPoolView>;
+  remoteGroupQuotaMembers: RelationGraphInput['remoteGroupQuotaMembers'];
   shareQuota: ReadonlyMap<string, ShareQuotaView>;
   providerGroups: Readonly<Record<string, ProviderGroupConfig>>;
   providerName(id: string): string | null;
@@ -314,9 +318,9 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
 
   const [quotaResetRevision, setQuotaResetRevision] = useState(0);
   const { groups: allGroups, accounts: allAccounts, edges: allEdges, nowMs, nextQuotaResetAtMs } = useMemo(() => buildRelationGraph({
-    userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
+    userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo,
     availability, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale,
-  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
+  }), [availability, userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, providerIcon, payAsYouGo, decisions, liveQuota, liveNames, namesOf, onOpenRoute, onOpenSourceRoute, providerOpener, t, locale, quotaResetRevision]);
 
   useEffect(() => {
     if (nextQuotaResetAtMs === null) return;
@@ -349,7 +353,7 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
   };
 
   const folds = useModelGroupMapFolds();
-  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, poolCreditAccounts, foldOf, foldableRoutes } = useMemo(() => {
+  const { groups, accounts, edges, enabledNodes, reasons, creditsAt, poolCreditAccounts, localAccountCreditsUnapproved, foldOf, foldableRoutes } = useMemo(() => {
     const everyNode = [...allGroups.flatMap((group) => [...group.routes, ...group.sources]), ...allAccounts];
     const kindOf = new Map(everyNode.map((node) => [node.id, node.kind]));
     const next = new Map<string, MapEdge[]>();
@@ -367,7 +371,16 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
       }
     };
     for (const group of allGroups) for (const route of group.routes) visitEnabled(route.id);
-    const creditsReach = reachableCredits(allEdges, new Map(everyNode.map((node) => [node.id, node])));
+    const nodesById = new Map(everyNode.map((node) => [node.id, node]));
+    const localAccountCreditsUnapproved = new Map<string, boolean>();
+    for (const edge of allEdges) {
+      if (edge.displayOnly !== 'localAccount' || edge.off || edge.unavailable || !enabledNodes.has(edge.from)) continue;
+      const candidate = nodesById.get(edge.from)?.candidate;
+      const accountId = candidate && creditsAccountNodeId(candidate, pools);
+      if (accountId) localAccountCreditsUnapproved.set(edge.to,
+        (localAccountCreditsUnapproved.get(edge.to) ?? true) && creditsUnapproved.has(accountId));
+    }
+    const creditsReach = reachableCredits(allEdges, nodesById);
     const creditsAt = (id: string): CreditsBackup | null => (enabledNodes.has(id) ? creditsReach(id) : null);
     const behind = (id: string, seen = new Set<string>()): Set<string> => {
       for (const edge of next.get(id) ?? []) {
@@ -404,11 +417,11 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
       groups: allGroups.map((group) => ({ ...group, sources: group.sources.filter(keep), sourcesEmpty: group.sources.length === 0 })),
       accounts: allAccounts.filter(keep),
       edges: shownEdges,
-      enabledNodes, reasons, creditsAt, poolCreditAccounts,
+      enabledNodes, reasons, creditsAt, poolCreditAccounts, localAccountCreditsUnapproved,
       foldOf,
       foldableRoutes: allGroups.flatMap((group) => group.routes).filter((route) => foldOf.has(route.id)).map((route) => route.id),
     };
-  }, [allGroups, allAccounts, allEdges, folds.collapsed]);
+  }, [allGroups, allAccounts, allEdges, folds.collapsed, creditsUnapproved, pools]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodeRefs = useRef(new Map<string, HTMLElement>());
@@ -448,7 +461,13 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
     return createRelationGraphTraversal(edges, nodes);
   }, [edges, groups, accounts]);
   const related = useMemo(() => (hovered ? traversal.related(hovered) : null), [hovered, traversal]);
-  const scoped = useMemo(() => (hovered ? traversal.accountLeft(hovered) : null), [hovered, traversal]);
+  const scoped = useMemo(() => (hovered ? traversal.accountBalance(hovered) : null), [hovered, traversal]);
+  const groupAccounts = new Set<string>();
+  const otherAccounts = new Set<string>();
+  if (related) for (const edge of edges) {
+    if (!related.edges.has(mapEdgeKey(edge)) || !edge.to.startsWith('account:')) continue;
+    (edge.displayOnly === 'remoteGroup' ? groupAccounts : otherAccounts).add(edge.to);
+  }
   const edgeEnabled = (edge: MapEdge) => !edge.off && !edge.unavailable && enabledNodes.has(edge.from);
   const paths = edges
     .map((edge) => {
@@ -489,10 +508,12 @@ function RelationMap({ creditsUnapproved, availability, userRoutes, providerRout
           <MapNodeButton
             key={node.id}
             node={displayNode(node)}
-            left={scoped?.has(node.id) ? scoped.get(node.id) : node.subscriptionQuota?.left ?? node.left}
+            left={scoped?.has(node.id) ? scoped.get(node.id)?.left : node.subscriptionQuota?.left ?? node.left}
+            exhausted={scoped?.get(node.id)?.exhausted ?? node.subscriptionQuota?.exhausted}
             credits={creditsAt(node.id)}
+            creditsIsolated={groupAccounts.has(node.id) && !otherAccounts.has(node.id)}
             creditsManagedByPool={poolCreditAccounts.has(node.id)}
-            creditsUnapproved={node.kind === 'account' ? !!node.credits && creditsUnapproved.has(node.id)
+            creditsUnapproved={node.kind === 'account' ? !!node.credits && (localAccountCreditsUnapproved.get(node.id) ?? creditsUnapproved.has(node.id))
               : node.kind === 'source' && !!node.candidate && !node.candidate.agentDeviceId
                 && creditsUnapproved.has(creditsAccountNodeId(node.candidate, pools) ?? '')}
             active={!!related?.nodes.has(node.id)}
@@ -604,7 +625,11 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
           ? item.why ? modelGroupWhyText({ why: item.why, quota: item.quota ?? null, limitedUntilMs: item.limitedUntilMs, sourceName }, t, locale) : ''
           : t('modelGroups.overview.keptOriginal');
         const effort = item.effort ? t(`effortLevels.${item.effort}`, { defaultValue: item.effort }) : '';
-        const detail = [!privacy && item.agentDeviceId ? names?.sourceLabel : sourceName, picked ? modelGroupHarnessLabel(picked.agentKind) : null, effort].filter(Boolean).join(' · ');
+        const detail = [
+          !privacy && item.agentDeviceId ? names?.sourceLabel : sourceName,
+          picked ? ((!privacy ? names?.harnessName : undefined) ?? modelGroupHarnessLabel(picked.agentKind)) : null,
+          effort,
+        ].filter(Boolean).join(' · ');
         return (
           <SettingsBlock
             key={`${item.at}:${item.groupType}:${item.groupId}`}
@@ -618,10 +643,10 @@ function RecentDecisions({ decisions, namesOf }: { decisions: readonly ModelGrou
             <div className="flex min-w-0 items-center gap-2">
               {routed && item.providerId ? (
                 <>
-                  {privacy ? null : picked?.agentKind === 'acp' ? (
+                  {privacy ? null : picked?.agentKind === 'acp' && !provider ? (
                     <PluginEngineIcon size={14} iconDataUrl={names?.pluginEngine?.iconDataUrl} className="text-[var(--text-primary)]" />
                   ) : (
-                    <ProviderMark providerId={item.providerId} name={provider?.name} routing={provider?.routing} logoKind={provider?.logoKind} customIcon={provider?.customIcon}
+                    <ProviderMark providerId={provider?.id ?? item.providerId} name={provider?.name} routing={provider?.routing} logoKind={provider?.logoKind} customIcon={provider?.customIcon}
                       colorClass="text-[var(--text-primary)]" withMargin={false} dense />
                   )}
                   <div className="flex min-w-0 flex-col">
@@ -679,20 +704,22 @@ export function ModelGroupsOverview({ config, data, availability, onOpenRoute, o
   const { decisions, graph } = data;
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
-    pools, remotePools, shareQuota, standalone, standaloneShown,
+    pools, remotePools, remoteGroupQuotaMembers, shareQuota, standalone, standaloneShown,
   } = graph;
   const creditsUnapproved = useMemo(() => unapprovedCreditsAccounts(config.routes, providerGroups, pools), [config.routes, providerGroups, pools]);
   const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
-    if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
+    const hostId = pluginEngineHostProviderIdFromProviderId(id);
+    if (iconDataUrl || (!hostId && pluginEngineKeyFromProviderId(id))) {
       const engine = engines.find((item) => item.providerId === id);
       return <PluginEngineIcon size={14} iconDataUrl={iconDataUrl ?? engine?.iconDataUrl} className="text-[var(--text-primary)]" />;
     }
-    const provider = providers.find((item) => item.id === id);
+    const provider = providers.find((item) => item.id === (hostId ?? id));
     if (provider) {
       return <ProviderMark providerId={provider.id} name={provider.name} routing={provider.routing} logoKind={provider.logoKind} customIcon={provider.customIcon}
         colorClass="text-[var(--text-primary)]" withMargin={false} dense />;
     }
-    const engine = engines.find((item) => item.providerId === id);
+    const key = pluginEngineKeyFromProviderId(id);
+    const engine = engines.find((item) => item.providerId === id || (key !== null && item.key === key));
     return engine ? <PluginEngineIcon size={14} iconDataUrl={engine.iconDataUrl} className="text-[var(--text-primary)]" /> : null;
   }, [providers, engines]);
 
@@ -700,7 +727,7 @@ export function ModelGroupsOverview({ config, data, availability, onOpenRoute, o
   return (
     <SettingsSection title={t('modelGroups.overview.mapTitle')} description={privacy ? undefined : t('modelGroups.overview.mapDescription')}>
       <SettingsCard>
-        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
+        <RelationMap creditsUnapproved={creditsUnapproved} availability={availability} userRoutes={userRoutes} providerRoutes={providerRoutes} standalone={standalone} pools={pools} remotePools={remotePools} remoteGroupQuotaMembers={remoteGroupQuotaMembers} shareQuota={shareQuota} providerGroups={providerGroups} providerName={providerName}
           providerIcon={providerIcon} payAsYouGo={payAsYouGo}
           decisions={decisions ?? NO_DECISIONS} liveQuota={live.quota} liveNames={live.names}
           onOpenRoute={onOpenRoute} onOpenSourceRoute={onOpenSourceRoute} providerOpener={providerOpener} namesOf={namesOf} />

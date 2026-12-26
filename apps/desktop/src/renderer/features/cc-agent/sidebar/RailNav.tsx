@@ -15,7 +15,7 @@ import { SortableList } from '@/components/sidebar/SortableList';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useSidebarCardMode } from '@/hooks/useSidebarCardMode';
 import { Tip } from '@/components/ui/tooltip';
-import { isOrcaWorkerSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { getSessionDisplayTitle } from '../lib/sessionDisplayTitle';
 import { SessionStatusIcon } from './SessionStatusIcon';
@@ -153,7 +153,7 @@ export function RailNav({
 
   const pinnedSessions = useMemo(() => {
     const base = sessions.filter(
-      (s) => s.pinnedAt != null && s.status !== 'archived' && !isOrcaWorkerSession(s),
+      (s) => s.pinnedAt != null && s.status !== 'archived' && isTaskListSession(s),
     );
     const rank = new Map<string, number>();
     manualPinnedOrder.forEach((id, idx) => rank.set(id, idx));
@@ -173,7 +173,7 @@ export function RailNav({
     () =>
       sessions.filter(
         (s) =>
-          s.workspaceKind === 'dialogue' && s.status !== 'archived' && !isOrcaWorkerSession(s),
+          s.workspaceKind === 'dialogue' && s.status !== 'archived' && isTaskListSession(s),
       ),
     [sessions],
   );
@@ -194,7 +194,7 @@ export function RailNav({
         (s) =>
           s.workspaceKind === 'project' &&
           s.status !== 'archived' &&
-          !isOrcaWorkerSession(s) &&
+          isTaskListSession(s) &&
           projectIdentityKeyForSession(s) != null,
       ),
     [sessions],

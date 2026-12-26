@@ -12,7 +12,14 @@ import {
   registerAgentProcess,
   resolveAgentProcessRegistration,
 } from '../../../desktop/src/main/process-monitor/codex-process-registry.js';
-import { buildPinnedWindowsKillScript, killProcessTree } from '../../../desktop/src/main/claude-orphan-reaper.js';
+import {
+  buildPinnedWindowsKillScript,
+  killPinnedWindowsProcessTree,
+  WINDOWS_PINNED_KILL_FAILED_EXIT_CODE,
+  WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE,
+  WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE,
+  WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE,
+} from '../../../desktop/src/main/claude-orphan-reaper.js';
 import { classifyMonitoredAgentCommandLine, isElectronNodeUtilityCommandLine, scanOsProcessesSync } from '../../../desktop/src/main/process-monitor/agent-scan.js';
 import type { createAgentProcessTermination } from '../../../desktop/src/main/process-monitor/terminateAgentCore.js';
 
@@ -110,10 +117,104 @@ test('Windows pinned termination script checks CIM executable and commandHash wi
   assert.ok(script.includes('CINDY_EXPECTED_COMMAND_HASH'));
   assert.equal(script.includes('MainModule'), false);
   assert.equal(script.includes('$worker.WaitForExit()'), false);
+  assert.ok(script.includes(`exit ${WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE}`));
+  assert.ok(script.includes(`exit ${WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE}`));
+  assert.ok(script.includes(`exit ${WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE}`));
+  assert.ok(script.includes(`exit ${WINDOWS_PINNED_KILL_FAILED_EXIT_CODE}`));
   assert.equal(
     normalizeProcessExecutable('\\\\?\\C:\\Program Files\\NodeJS\\Node.EXE', 'win32'),
     normalizeProcessExecutable('c:\\program files\\nodejs\\node.exe', 'win32'),
   );
+});
+
+test('Windows termination executor distinguishes identity mismatch from timeout and execution failure', async () => {
+  const profile = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'owned-agent-win-')));
+  const child = spawn(process.execPath, ['-e', "process.stdout.write('ready');setInterval(()=>{},10000)", 'apps/codex-bin/m10-fixture'],
+    { cwd: profile, stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = once(child, 'exit');
+  let unregister: (() => void) | undefined;
+  try {
+    await once(child.stdout, 'data');
+    const pid = child.pid!;
+    unregister = registerAgentProcess(pid, 'codex', 'task-host', 'fixture', child);
+    const reg = resolveAgentProcessRegistration(pid)!;
+    assert.ok(reg.osIdentity?.start);
+    const doc = {};
+    const request = { pid, processInstanceId: reg.instanceId };
+
+    for (const [outcome, expectedCode, expectWarn] of [
+      [{ status: 'identity-mismatch' as const, via: 'native' as const }, 'NOT_FOUND', false],
+      [{ status: 'not-found' as const, via: 'native' as const }, 'NOT_FOUND', false],
+      [{ status: 'timeout' as const, via: 'powershell' as const, reason: 'ETIMEDOUT' }, 'INTERNAL', true],
+      [{ status: 'failed' as const, via: 'native' as const, reason: 'terminate-process-failed-5' }, 'INTERNAL', true],
+    ] as const) {
+      const warns: Array<[string, Record<string, unknown>]> = [];
+      const execute = createAgentTerminationExecutor({
+        profileDir: profile,
+        admission: () => ({ profile, assertCurrent() {} }),
+        captureDocument: handle => handle === doc ? () => {} : null,
+      }, {
+        selfPid: process.pid,
+        platform: 'win32',
+        classify: classifyMonitoredAgentCommandLine,
+        isAcpHarnessCmd: isElectronNodeUtilityCommandLine,
+        resolveAgentRegistration: resolveAgentProcessRegistration,
+        ownershipScanSync() {
+          const row = scanOsProcessesSync().rows.find(item => item.pid === pid && item.ppid === process.pid);
+          assert.ok(row);
+          return { rows: [row], childrenByParent: new Map() };
+        },
+        signalProcess() {
+          assert.fail('Windows path must not use POSIX signals');
+        },
+        killTree: () => outcome,
+        log: { info() {}, warn(message, meta) { warns.push([message, meta]); } },
+      });
+      assert.throws(() => execute(doc, request, new AbortController().signal), new RegExp(expectedCode));
+      assert.equal(warns.length, expectWarn ? 1 : 0);
+    }
+  } finally {
+    unregister?.();
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (child.pid) await exited;
+    child.stdout.destroy();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('default agent termination executor terminates a registered child through production wiring', async () => {
+  const profile = realpathSync(await fs.mkdtemp(path.join(os.tmpdir(), 'owned-agent-default-')));
+  const child = spawn(
+    process.execPath,
+    ['-e', "process.stdout.write('ready');setInterval(()=>{},10000)", 'apps/codex-bin/m10-fixture'],
+    { cwd: profile, stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  const exited = once(child, 'exit');
+  let unregister: (() => void) | undefined;
+  try {
+    await once(child.stdout, 'data');
+    const pid = child.pid!;
+    unregister = registerAgentProcess(pid, 'codex', 'task-host', 'fixture', child);
+    const reg = resolveAgentProcessRegistration(pid)!;
+    assert.ok(reg.osIdentity?.start);
+    const doc = {};
+    const execute = createAgentTerminationExecutor({
+      profileDir: profile,
+      admission: () => ({ profile, assertCurrent() {} }),
+      captureDocument: (handle) => (handle === doc ? () => {} : null),
+    });
+    assert.deepEqual(
+      execute(doc, { pid, processInstanceId: reg.instanceId }, new AbortController().signal),
+      { pid, kind: 'codex' },
+    );
+    await exited;
+  } finally {
+    unregister?.();
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (child.pid) await exited;
+    child.stdout.destroy();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
 });
 
 test('Windows pinned termination rejects mismatched creation time or commandHash for a live child', {
@@ -129,10 +230,19 @@ test('Windows pinned termination rejects mismatched creation time or commandHash
     dispose = registerAgentProcess(pid, 'codex', 'task-host', null, child);
     const identity = resolveAgentProcessRegistration(pid)!.osIdentity!;
     assert.ok(identity);
-    assert.equal(killProcessTree(pid, new Map(), { ...identity, start: String(BigInt(identity.start) - 1n) }), false);
-    assert.equal(killProcessTree(pid, new Map(), { ...identity, commandHash: '0'.repeat(64) }), false);
+    assert.deepEqual(
+      killPinnedWindowsProcessTree(pid, { ...identity, start: String(BigInt(identity.start) - 1n) }),
+      { status: 'identity-mismatch', via: 'native' },
+    );
+    assert.deepEqual(
+      killPinnedWindowsProcessTree(pid, { ...identity, commandHash: '0'.repeat(64) }),
+      { status: 'identity-mismatch', via: 'native' },
+    );
     assert.equal(child.exitCode, null);
-    assert.equal(killProcessTree(pid, new Map(), { ...identity, executable: identity.executable.toUpperCase() }), true);
+    assert.deepEqual(
+      killPinnedWindowsProcessTree(pid, { ...identity, executable: identity.executable.toUpperCase() }),
+      { status: 'terminated', via: 'native' },
+    );
     await exited;
   } finally {
     dispose?.();

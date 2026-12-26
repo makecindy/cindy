@@ -557,7 +557,7 @@ test('ordinary Desktop startup stays on its original path without both packaged 
   visit(startDesktop.body);
   assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
   assert.deepEqual(gpuExpressions, [
-    'earlyGpuPolicy = configureGpu(false, linuxTarget ?? source)',
+    'earlyGpuPolicy = configureGpu(false, businessProfile)',
     'earlyGpuPolicy ?? configureGpu(true)',
   ]);
   const attachedStages = [

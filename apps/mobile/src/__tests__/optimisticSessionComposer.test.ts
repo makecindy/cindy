@@ -56,7 +56,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     const stopButton = source.slice(stopButtonStart, stopButtonEnd);
 
     expect(source).toContain('const sessionSettingsLocked = isRemoteSessionMissing(currentSession);');
-    expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
+    expect(source).toContain("const remoteTransportUnavailable = status !== 'online'");
     expect(source).toContain('const canUseRemoteSessionControls = canUseComposer\n    && !sessionSettingsLocked\n    && !remoteRealtimeControlsUnavailable;');
     expect(source).toContain('const [outboxTransportHold, setOutboxTransportHold] = useState<');
     expect(source).toContain(
@@ -72,7 +72,7 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(source).not.toContain('autoRecoveringError: isAutoRecoveringRemoteError(connectionError),');
     expect(queueGate).not.toContain('remoteUnavailableReason');
     expect(queueGate).not.toContain('outboxConnectionDispatchBlocked');
-    expect(source).toContain("const remoteRealtimeControlsUnavailable = status !== 'online'");
+    expect(source).toContain("const remoteTransportUnavailable = status !== 'online'");
     const dispatchPresenceStart = source.indexOf('const targetAvailableForDispatch =');
     const dispatchPresenceEnd = source.indexOf(';', dispatchPresenceStart);
     const dispatchPresence = source.slice(dispatchPresenceStart, dispatchPresenceEnd);
@@ -81,8 +81,11 @@ describe('mobile optimistic composer while session is not ready', () => {
     expect(dispatchPresence).not.toContain('targetAvailableRef');
     expect(source).toContain('canStop: canStopComposer,');
     expect(source).toContain(
-      'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
+      'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
     );
+    expect(source).toContain('const remoteRealtimeControlsUnavailable = remoteTransportUnavailable || !companionEntry.ready;');
+    expect(source).toContain('const remoteStopUnavailable = !canUseComposer || sessionSettingsLocked || remoteTransportUnavailable || !companionEntry.stopReady;');
+    expect(source).toContain('remoteStopUnavailable={remoteStopUnavailable}');
     expect(stopButton).toContain('disabled={composerStopDisabled}');
     expect(stop).toContain('if (remoteStopUnavailable) {');
     expect(stop).toContain("'[DEVICE_OFFLINE]'");
@@ -123,7 +126,7 @@ describe('mobile optimistic composer while session is not ready', () => {
   it('latches every connection recovery edge until authoritative sync succeeds', () => {
     const source = readSource(SCREEN);
     const latchStart = source.indexOf('const activeOutboxTransportError = connectionError === null');
-    const latchEnd = source.indexOf("const remoteRealtimeControlsUnavailable = status !== 'online'", latchStart);
+    const latchEnd = source.indexOf("const remoteTransportUnavailable = status !== 'online'", latchStart);
     expect(latchStart).toBeGreaterThan(-1);
     expect(latchEnd).toBeGreaterThan(latchStart);
     const latch = source.slice(latchStart, latchEnd);
@@ -413,9 +416,9 @@ describe('mobile optimistic composer while session is not ready', () => {
       expect(deps).toContain(dep);
     }
     expect(screen).toContain('settlingBaseline.queue === inputProjection.pendingQueue');
-    expect(screen).toContain('const settlingRetired = useCallback(');
-    expect(screen).toContain('const next = current.filter((item) => !settlingRetired(item.clientId));');
-    expect(screen).toContain('settlingQueueItems.filter((item) => !settlingRetired(item.clientId)),');
+    expect(screen).toContain('() => new Set([...confirmedUserClientIds, ...inputsThatDidNotDispatch]),');
+    expect(screen).toContain('const next = current.filter((item) => !settledClientIds.has(item.clientId));');
+    expect(screen).toContain('settlingQueueItems.filter((item) => !settledClientIds.has(item.clientId)),');
   });
 
   it('never renders the previous session\'s settling bubbles after an in-place switch', () => {

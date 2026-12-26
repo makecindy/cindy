@@ -14,7 +14,7 @@ import { AgentNetClient, submitJoin } from '@cindy/agent-net-relay/client';
 import {
   DeviceLinkClient, FILE_PEER_CHANNEL, FILE_PEER_RUNTIME_SOURCE, PROTOCOL_VERSION, PLUGIN_COLLECTION,
   REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
-  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, uploadPeerAttachment,
+  REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION, parsePeerAttachmentRef, uploadPeerAttachment,
 } from '@cindy/device-link';
 import { chromium } from 'playwright-core';
 import { createHostDeviceLink } from '../device-link.ts';
@@ -31,6 +31,7 @@ import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { createFilePeerCore } from '../../../desktop/src/main/device-link/filePeerCore.ts';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -269,6 +270,99 @@ test('Host serves plugin management to certified controllers and binds package c
   assert.deepEqual(taskRows.map(row => [row.hidden_at, JSON.parse(row.payload).ownershipRevoked ?? false]),
     [[null, true], [1, false]]);
 
+
+  await t.test('Desktop sender keeps plugin installs on the package channel while task-copy attachments land beside it', {
+    skip: !executablePath && chromiumUnavailable,
+  }, async subtest => {
+    const close = lifoCleanup(subtest);
+    const browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true, timeout: 10_000 });
+    close.after(() => browser.close());
+    const page = await browser.newPage();
+    await page.addScriptTag({ content: FILE_PEER_RUNTIME_SOURCE });
+    const bridge = await page.evaluateHandle('CindyFilePeerRuntime.createFilePeerRuntime({})');
+    const unused = async () => { throw new Error('receive path is not part of this sender'); };
+    let core;
+    const contents = {
+      isDestroyed: () => false,
+      send(_channel, id, c) {
+        void (async () => {
+          try {
+            let result;
+            if (c.action === 'offer') result = await bridge.evaluate((r, x) => r.offer(x.connection, x.servers, x.streaming), c);
+            else if (c.action === 'answer') await bridge.evaluate((r, x) => r.answer(x.connection, x.sdp), c);
+            else if (c.action === 'invoke') result = await bridge.evaluate((r, x) => r.invoke(x.connection, x.payload, x.timeoutMs, x.body), c);
+            else if (c.action === 'stats') result = await bridge.evaluate((r, x) => r.stats(x.connection), c);
+            else if (c.action === 'close') await bridge.evaluate((r, x) => r.close(x.connection), c);
+            else throw new Error('unsupported fixture command');
+            core.ipc.reply(id, true, result);
+          } catch { core.ipc.reply(id, false); }
+        })();
+      },
+    };
+    core = createFilePeerCore({
+      tempRoot: () => path.join(profile, 'desktop-sender-tmp'),
+      readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+      resolveAuthorizedMedia: unused,
+      handlePeerAttachment: unused,
+      transport: { contents, start: async () => {}, dispose() {}, loadIceServers: async () => [] },
+    });
+    core.setFilePeerStreamTransport(() => true);
+    const target = hostIdentity.deviceId;
+    const sent = [];
+    const invoke = async (peer, channel, args) => {
+      assert.equal(peer, target);
+      if (channel === FILE_PEER_CHANNEL) sent.push({ ...args[0] });
+      return desk.invoke(channel, args[0]);
+    };
+    const taskInbox = ownerScopedPath(profile, ownerId, 'peer-attachment-inbox');
+    const inboxFiles = () => fs.readdir(taskInbox).catch(error => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
+
+    const phoneCaps = await phone.invoke(FILE_PEER_CHANNEL, { action: 'caps' });
+    assert.equal(phoneCaps.ok, true, JSON.stringify(phoneCaps.error));
+    assert.deepEqual(Object.keys(phoneCaps.result).sort(), ['idleMs', 'maxBytes', 'pluginPackages', 'streaming', 'version']);
+    assert.equal((await phone.invoke(FILE_PEER_CHANNEL, { action: 'stream-open' })).ok, false);
+
+    const taskBytes = Buffer.from(randomUUID().repeat(40_000));
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke), null);
+    assert.deepEqual(sent.map(r => r.action), ['caps']);
+    assert.deepEqual(await inboxFiles(), []);
+
+    sent.length = 0;
+    const taskRef = await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy');
+    const landed = parsePeerAttachmentRef(taskRef);
+    assert.ok(landed, String(taskRef));
+    assert.equal(landed.sha256, createHash('sha256').update(taskBytes).digest('hex'));
+    assert.deepEqual(sent.filter(r => r.action === 'stream-open' || r.action === 'offer'), [{ action: 'stream-open', purpose: 'task-copy' }]);
+    const taskFiles = await inboxFiles();
+    assert.ok(taskFiles.includes(landed.ticket), JSON.stringify(taskFiles));
+
+    await until(() => sent.some(r => r.action === 'close'));
+    const held = [];
+    for (let i = 0; i < 2; i += 1) {
+      const opened = await desk.invoke(FILE_PEER_CHANNEL, { action: 'stream-open', purpose: 'task-copy' });
+      assert.equal(opened.ok, true, JSON.stringify(opened.error));
+      held.push(opened.result.connection);
+    }
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy'), null);
+    for (const connection of held) assert.equal((await desk.invoke(FILE_PEER_CHANNEL, { action: 'close', connection })).ok, true);
+    assert.equal(await core.tryUploadPeerAttachment(target, taskBytes, 'application/octet-stream', invoke, undefined, undefined, 'task-copy'), null);
+    assert.deepEqual(await inboxFiles(), taskFiles);
+
+    sent.length = 0;
+    const archive = await fs.readFile(await writeTestCindyPackage(path.join(profile, 'desktop-sender.cindy'), manifestFor('desktop-sender-file', '1.0.0')));
+    const pluginRef = await core.tryUploadPeerAttachment(target, archive, 'application/octet-stream', invoke, undefined, undefined, 'plugin-package');
+    assert.ok(parsePeerAttachmentRef(pluginRef), String(pluginRef));
+    assert.ok(sent.filter(r => r.action === 'caps').every(r => !('purpose' in r)));
+    assert.deepEqual(sent.filter(r => r.action === 'stream-open' || r.action === 'offer').map(r => [r.action, r.purpose]),
+      [['offer', 'plugin-package']]);
+    assert.deepEqual(await inboxFiles(), taskFiles);
+    const operationId = randomUUID();
+    await read(desk, 'begin', { kind: 'install-file', operationId, attachment: pluginRef });
+    const pending = await until(() => read(desk, 'operation', { operationId }), result => result.phase !== 'running');
+    assert.equal(pending.phase, 'confirmation', JSON.stringify(pending));
+    await read(desk, 'cancel', { operationId });
+    assert.deepEqual(await inboxFiles(), taskFiles);
+  });
 
   await t.test('accepts a real package data channel, rejects another controller’s approval and revokes a pending install', {
     skip: !executablePath && chromiumUnavailable,

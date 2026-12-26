@@ -22,10 +22,13 @@ import {
   subscribeMobileReplayedScheduleReads,
 } from '@/session/remoteReadReplay';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import { HomePopupsDismissedContext } from '@/session/homePopupState';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -50,10 +53,10 @@ vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() }, Platform: { OS: 'ios' },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
 }));
-vi.mock('react-i18next', async (original) => ({
-  ...await original<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key }),
-}));
+vi.mock('react-i18next', async (original) => {
+  const translation = { t: (key: string) => key };
+  return { ...await original<typeof import('react-i18next')>(), useTranslation: () => translation };
+});
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   invoke: mocks.invoke,
   status: 'online',
@@ -208,6 +211,14 @@ describe('fork from the task options sheet', () => {
     },
   );
 
+  it('keeps every row action stable when another task becomes the open one or the link reconnects', () => {
+    render('["host","task-1"]');
+    const { sessionSwipeControls, showSessionOptions } = actions;
+    render('["host","task-2"]');
+    expect(actions.showSessionOptions).toBe(showSessionOptions);
+    expect(actions.sessionSwipeControls).toBe(sessionSwipeControls);
+  });
+
   it('hides unsupported rows and an offline host, and rechecks connectivity at confirmation', async () => {
     for (const fields of [
       { status: 'archived' }, { remoteHostId: 'ssh' }, { source: 'bot' }, { source: 'side-chat' },
@@ -300,6 +311,36 @@ describe('home AI rename', () => {
     expect(actions.aiRenameBusy).toBe(true);
     await act(async () => replies[1]!({ title: 'Latest' }));
     expect(actions.renameSessionDraft).toBe('Latest');
+  });
+  it('closes every task popup and drops its draft when the drawer that owns it closes', async () => {
+    let finish!: (value: { title: string }) => void;
+    mocks.invoke.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    function Probe() {
+      actions = useSessionListActions({});
+      return null;
+    }
+    const show = (dismissed: boolean) => act(() => root.render(
+      createElement(HomePopupsDismissedContext.Provider, { value: dismissed }, createElement(Probe)),
+    ));
+    const popups = () => [actions.actionSheetSession, actions.renameSessionTarget, actions.snoozeSessionTarget].map(item => item?.id ?? null);
+    show(false);
+    choose('rename');
+    act(() => actions.generateAiRename!());
+    act(() => actions.showSessionOptions(row));
+    act(() => actions.handleSessionSheetAction('snooze'));
+    act(() => actions.handleSessionSheetClosed());
+    act(() => actions.showSessionOptions(row));
+    expect(popups()).toEqual([row.id, row.id, row.id]);
+    show(true);
+    expect(popups()).toEqual([null, null, null]);
+    expect(actions.aiRenameBusy).toBe(false);
+    choose('rename');
+    expect(popups()).toEqual([null, null, null]);
+    await act(async () => finish({ title: 'Late draft' }));
+    show(false);
+    expect(popups()).toEqual([null, null, null]);
+    choose('rename');
+    expect(actions.renameSessionDraft).toBe(row.title);
   });
   it('writes the menu result to its host even while an unrelated task is edited', async () => {
     let finish!: (value: { title: string }) => void;
@@ -1151,21 +1192,23 @@ it.each([
   const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
   const original = { ...task, id: 'cold-row', status: 'active', createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
   const sibling = { ...original, id: 'untouched' };
-  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling]);
-  await cacheHomeListSnapshot('second-owner', [original]);
-  expect((await getCachedHomeListSnapshot('owner'))[0].sessions.map(row => row.id)).toContain(original.id);
+  setMobileAuthOwner('owner');
+  const ownerScope = getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  const secondOwnerScope = getHomeDeviceDirectoryScopeKey('global:second-owner');
+  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling], ownerScope);
+  await cacheHomeListSnapshot('second-owner', [original], secondOwnerScope);
+  expect((await getCachedHomeListSnapshot('owner', ownerScope))[0].sessions.map(row => row.id)).toContain(original.id);
   remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
   vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
   mocks.invoke.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
-  setMobileAuthOwner('owner');
   mount();
   await act(async () => { await actions.patchSession(original, { status }); });
   remoteSessionStore.clear();
-  for (const device of await getCachedHomeListSnapshot('owner')) {
+  for (const device of await getCachedHomeListSnapshot('owner', ownerScope)) {
     remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
   }
   expect(remoteSessionStore.getSessions().map(row => row.id)).toEqual(lastRow ? [] : [sibling.id]);
-  expect((await getCachedHomeListSnapshot('second-owner'))[0].sessions[0].id).toBe(original.id);
+  expect((await getCachedHomeListSnapshot('second-owner', secondOwnerScope))[0].sessions[0].id).toBe(original.id);
 });
 
 it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
@@ -1488,6 +1531,65 @@ describe('swipe action dispatch haptics', () => {
     expect(mocks.playHaptic).not.toHaveBeenCalled();
   });
 
+  it('plays selection haptic on pin dispatch success from swipe and sheet, never on failure', async () => {
+    const active = { ...task, id: 'pin-haptic', status: 'active' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', active);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    let resolvePatch: ((value: RemoteSession) => void) | undefined;
+    let triggerWritten: (() => void) | undefined;
+    mocks.invoke.mockImplementation((
+      _host,
+      channel,
+      _args,
+      options?: { preSend?: () => void; onRequestWritten?: () => void },
+    ) => {
+      if (channel === 'local-db:sessions:patch-meta') {
+        return new Promise<RemoteSession>((resolve) => {
+          triggerWritten = () => {
+            options?.preSend?.();
+            options?.onRequestWritten?.();
+          };
+          resolvePatch = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    mount();
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(active); });
+    await vi.waitFor(() => expect(triggerWritten).toBeDefined());
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+    act(() => triggerWritten!());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
+    await act(async () => { resolvePatch!({ ...active, pinnedAt: '2026-12-20T00:00:00.000Z' }); });
+    expect(mocks.playHaptic).toHaveBeenCalledTimes(1);
+
+    mocks.playHaptic.mockClear();
+    const failing = { ...task, id: 'pin-fail', status: 'active', pinnedAt: '2026-12-20T00:00:00.000Z' } as RemoteSession;
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', failing);
+    mocks.invoke.mockImplementation(async (_host, channel) => {
+      if (channel === 'local-db:sessions:patch-meta') throw new Error('CHANNEL_NOT_ALLOWED');
+      return [];
+    });
+    await act(async () => { actions.sessionSwipeControls.onTogglePin(failing); });
+    await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('devices.list.alert.actionFailed', 'CHANNEL_NOT_ALLOWED'));
+    expect(mocks.playHaptic).not.toHaveBeenCalled();
+
+    mocks.playHaptic.mockClear();
+    mocks.invoke.mockImplementation(async (
+      _host,
+      channel,
+      _args,
+      options?: { onRequestWritten?: () => void },
+    ) => {
+      options?.onRequestWritten?.();
+      return channel === 'local-db:sessions:patch-meta' ? { ...active, pinnedAt: '2026-12-20T00:00:00.000Z' } : [];
+    });
+    await act(async () => { actions.showSessionOptions(active); });
+    await act(async () => { actions.handleSessionSheetAction('pin'); });
+    await vi.waitFor(() => expect(mocks.playHaptic).toHaveBeenCalled());
+    expect(mocks.playHaptic.mock.calls).toEqual([['selection']]);
+  });
+
   it('plays commit haptic once on inbox swipe-complete dispatch across online, offline, pinned/automation, and failure paths', async () => {
     const onlineTask = { ...task, id: 'inbox-ok', status: 'active' } as RemoteSession;
     const pinnedTask = { ...task, id: 'inbox-pin', status: 'active', pinnedAt: '2026-12-01T00:00:00Z' } as RemoteSession;
@@ -1641,6 +1743,145 @@ describe('swipe action dispatch haptics', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('delete confirmation for a collaboration lead', () => {
+  const row = { id: 'lead-delete', deviceLinkDeviceId: 'lead-shard', title: 'Lead', status: 'active' as const, deviceLinkDeviceName: 'Mac' } as RemoteSession;
+  const plain = 'devices.list.alert.deleteMessage';
+  const hinted = `${plain}\n\nsession.menu.deleteCollabHint`;
+  const seed = (orcaRole?: string | null) => remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [{ ...row, orcaRole }]);
+  function ask(source: RemoteSession, between?: () => void) {
+    act(() => actions.showSessionOptions(source));
+    act(() => actions.handleSessionSheetAction('delete'));
+    between?.();
+    act(() => actions.handleSessionSheetClosed());
+    return vi.mocked(Alert.alert).mock.lastCall!;
+  }
+
+  it('is backed by a store row', () => {
+    seed('lead');
+    expect(remoteSessionStore.getSessions().map(item => item.id)).toContain(row.id);
+  });
+
+  it.each([['lead', hinted], ['worker', plain], [null, plain], [undefined, plain]] as const)(
+    'mentions collaboration only for an explicit lead (%s)', (orcaRole, message) => {
+      seed(orcaRole);
+      mount();
+      const [title, body, buttons] = ask({ ...row, orcaRole });
+      expect([title, body]).toEqual(['devices.list.alert.deleteTitle', message]);
+      expect(buttons!.map(button => [button.style, button.text])).toEqual([
+        ['cancel', 'devices.common.cancel'], ['destructive', 'devices.common.delete'],
+      ]);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+    });
+
+  it.each([[null, 'lead', hinted], ['lead', null, plain]] as const)(
+    'follows the role when it changes from %s to %s while the options are open', (before, after, message) => {
+      seed(before);
+      mount();
+      const [, body] = ask({ ...row, orcaRole: before }, () => act(() => {
+        remoteSessionStore.applySessionPatch('lead-shard', row.id, { orcaRole: after });
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the row has left the store', () => {
+    mount();
+    expect(ask({ ...row, orcaRole: 'lead' })[1]).toBe(hinted);
+  });
+
+  it.each([[null, 'lead', plain], ['lead', null, hinted]] as const)(
+    'ignores a newer peer row sharing the same session id (%s vs %s)', (targetRole, peerRole, message) => {
+      const targetRow = { ...row, orcaRole: targetRole, updatedAt: '2026-12-20T00:00:00.000Z' };
+      const peerRow = {
+        ...row,
+        deviceLinkDeviceId: 'peer-shard',
+        deviceLinkDeviceName: 'Mini',
+        orcaRole: peerRole,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      };
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+      remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+      expect(remoteSessionStore.getSessions().find(item => item.id === row.id)?.deviceLinkDeviceId).toBe('peer-shard');
+      mount();
+      const [, body] = ask(targetRow, () => act(() => {
+        remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+          ...peerRow,
+          orcaRole: peerRole,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        }]);
+      }));
+      expect(body).toBe(message);
+    });
+
+  it('keeps the captured role when the target row leaves while a peer row remains', () => {
+    const targetRow = { ...row, orcaRole: null, updatedAt: '2026-12-20T00:00:00.000Z' };
+    const peerRow = {
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    };
+    remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', [targetRow]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [peerRow]);
+    mount();
+    const [, body] = ask(targetRow, () => act(() => {
+      remoteSessionStore.setDeviceSessions('lead-shard', 'Mac', []);
+    }));
+    expect(body).toBe(plain);
+  });
+
+  it('uses preferredRpcDeviceId when resolving the live row for the write target', () => {
+    remoteSessionStore.setDeviceSessions('preferred-shard', 'Preferred', [{
+      ...row,
+      deviceLinkDeviceId: 'preferred-shard',
+      deviceLinkDeviceName: 'Preferred',
+      orcaRole: null,
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount('preferred-shard');
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      canonicalDeviceId: 'peer-shard',
+      orcaRole: 'lead',
+    });
+    expect(body).toBe(plain);
+  });
+
+  it('resolves a retired shard alias mapped to the canonical write target', () => {
+    remoteSessionStore.setDeviceDirectory([{ deviceId: 'canonical-mac', name: 'Studio', online: true }], true);
+    remoteSessionStore.setDeviceSessions('retired-mac', 'Studio', [{
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      deviceLinkDeviceName: 'Studio',
+      orcaRole: 'lead',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+    }]);
+    remoteSessionStore.setDeviceSessions('peer-shard', 'Mini', [{
+      ...row,
+      deviceLinkDeviceId: 'peer-shard',
+      deviceLinkDeviceName: 'Mini',
+      orcaRole: null,
+      updatedAt: '2026-12-21T00:00:00.000Z',
+    }]);
+    mount();
+    const [, body] = ask({
+      ...row,
+      deviceLinkDeviceId: 'retired-mac',
+      canonicalDeviceId: 'canonical-mac',
+      orcaRole: null,
+    });
+    expect(body).toBe(hinted);
   });
 });
 
@@ -2376,4 +2617,31 @@ describe('inbox Done in-place removal (no bounce-back)', () => {
     expect(remoteSessionStore.isManualUnreadHeld('unread-cold', 'host')).toBe(false);
     unregisterViewed();
   });
+});
+
+it('does not keep earlier renders of the list alive through the actions it returns', async () => {
+  const renders: WeakRef<object>[] = [];
+  let currentTask = '';
+  let animateListChange = (apply: () => void) => apply();
+  function List({ turn }: { turn: number }) {
+    const list = { turn };
+    renders.push(new WeakRef(list));
+    const listActions: ReturnType<typeof useSessionListActions> = useSessionListActions({
+      animateListChange,
+      forkNavigation: { scope: currentTask, open: () => undefined },
+      hasActiveAutomation: () => list.turn < 0 && listActions !== null,
+    });
+    actions = listActions;
+    return null;
+  }
+  const refreshOneInput = [
+    (turn: number) => { currentTask = `task-${turn}`; },
+    () => { animateListChange = (apply) => apply(); },
+  ];
+  for (let turn = 0; turn < 12; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    act(() => root.render(createElement(List, { turn })));
+  }
+  await collectGarbage();
+  expect(countAlive(renders)).toBeLessThanOrEqual(3);
 });

@@ -61,6 +61,12 @@ describe('unclosedSvgFenceBodies', () => {
     expect(unclosedSvgFenceBodies('```svg\n<svg>\n   ```')).toEqual([]);
   });
 
+  it('keeps nested, spaced and entity-encoded SVG fence languages eligible for parsing', () => {
+    expect(unclosedSvgFenceBodies('> ~~~~ \tSvG title\n> <svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('```s&#118;g\n<svg>')).toEqual(['<svg>']);
+    expect(unclosedSvgFenceBodies('```typescript\nconst icon = "preview.svg"')).toEqual([]);
+  });
+
   it('does not hold back a complete svg because an unclosed copy of it appears elsewhere', () => {
     expect(unclosedSvgFenceBodies('> ```svg\n> <svg></svg>\n\n```svg\n<svg></svg>\n```')).toEqual([]);
   });

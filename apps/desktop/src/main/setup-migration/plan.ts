@@ -28,6 +28,7 @@ import type {
   SetupMigrationSshHostItem,
 } from '../../shared/setupMigration.js';
 import { SETUP_MIGRATION_SECRETS_KEY, isPortableRendererPrefKey } from '../../shared/setupMigration.js';
+import type { TargetSkillFact } from './setupLocalSkillPortsCore.js';
 
 export const SETUP_LOCAL_PERMISSION_TOOL_IDS: ReadonlySet<string> = new Set(['computer', 'android']);
 
@@ -62,7 +63,7 @@ export interface SetupPlanInputs {
   ghosts: TargetGhostFact[];
   catalog: ReadonlyMap<string, TargetCatalogFact>;
   marketNames: ReadonlySet<string>;
-  localSkills: ReadonlyMap<string, { enabled: boolean }>;
+  localSkills: ReadonlyMap<string, TargetSkillFact> | null;
   settings: TargetSettingsFact[];
   mcpIds: ReadonlySet<string>;
   providerIds: ReadonlySet<string>;
@@ -153,7 +154,9 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       catalogScope: skill.catalogScope,
       enabledOnSource: skill.enabled,
     };
+    if (!input.localSkills) return { ...base, state: 'unavailable' as const, reason: 'invalid' as const };
     const local = input.localSkills.get(skill.name);
+    if (local?.conflict) return { ...base, state: 'kept' as const };
     if (local) return { ...base, state: local.enabled === skill.enabled ? ('present' as const) : ('ready' as const) };
     if (skill.origin !== 'installed' && skill.origin !== 'published') {
       if (skillsTransferable) {

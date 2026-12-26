@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { BYOK_PLUGIN_ENGINES_CAPABILITY } from '@cindy/model-providers';
+import { BYOK_MEDIA_PASSTHROUGH_CAPABILITY, BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY } from '@cindy/model-providers';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
@@ -21,7 +21,7 @@ import type { ByokStatus } from '../../../desktop/src/shared/modelAccess.js';
 import { modelAccessByokFamily } from '../assembly/model-access-byok.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
-import { createHostByokCoordinator, type HostByokSyncExecutor } from './byokSyncCore.js';
+import { createHostByokCoordinator, HOST_BYOK_DIRECTORY_CAPABILITIES, type HostByokSyncExecutor } from './byokSyncCore.js';
 
 const OWNER_ID = 'member-a';
 const ORG_A = 'org-a';
@@ -165,7 +165,7 @@ function buildIpcHarness(opts: {
     captureReplyScope: () => modelAccessByokFamily.replyScope(ctx as never),
   });
   const call = async (
-    channel: 'model-access:byok-status' | 'model-access:byok-retry',
+    channel: 'model-access:byok-status' | 'model-access:byok-retry' | 'model-access:byok-group-quota',
     args: unknown[],
     signal?: AbortSignal,
   ) => {
@@ -221,6 +221,9 @@ test('BYOK-FS-1: shared profile, missing-executor exclusive profile, and held pr
     ok: true,
     result: { state: 'idle', providers: [] },
   });
+  const quota = await sharedHost.call('model-access:byok-group-quota', []);
+  assert.equal(quota.status, 200);
+  assert.deepEqual(quota.body, { ok: true, result: null });
   const sharedRetry = await sharedHost.call('model-access:byok-retry', []);
   assert.equal(sharedRetry.status, 409);
   assert.equal(sharedRetry.body.ok, false);
@@ -306,7 +309,15 @@ test('BYOK-FS-3: zero-arg sync with injected test executor persists existing cac
   const executor: HostByokSyncExecutor = {
     cache: diskCache.cache,
     fetch: async (path) => {
-      if (path.includes('/providers')) return syntheticProvidersV3(ORG_A, 'rev-1', ['byok-alpha']);
+      if (path.includes('/providers')) {
+        const catalog = syntheticProvidersV3(ORG_A, 'rev-1', ['byok-alpha']);
+        return { ...catalog, capabilities: [...catalog.capabilities, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY],
+          providers: catalog.providers.map(provider => ({ ...provider,
+            upstreamAccess: { state: 'requires_application', reason: 'not_listed' },
+            upstreamGuide: { hint: 'Complete the application' },
+          })),
+        };
+      }
       return syntheticCredentials(ORG_A, [{ providerId: 'byok-alpha', status: 'ready' }]);
     },
   };
@@ -353,6 +364,10 @@ test('BYOK-FS-3: zero-arg sync with injected test executor persists existing cac
   assert.equal(sharedDisplay.length, 1);
   assert.equal(sharedDisplay[0]?.id, 'byok-alpha');
   assert.equal(sharedDisplay[0]?.connected, false);
+  const cacheScope = JSON.stringify([OWNER_ID, REALM, ORG_A]);
+  assert.deepEqual(diskCache.cache.load({ scope: cacheScope, cacheScope, organizationId: ORG_A })?.catalog.providers[0]?.upstreamGuide,
+    { hint: 'Complete the application' });
+  assert.equal(Object.hasOwn(sharedDisplay[0]!, 'upstreamGuide'), false);
   await assert.rejects(shared.sync(), /exclusive profile/);
 });
 
@@ -734,4 +749,52 @@ test('BYOK-FS-5: write-authority loss and account switch mid-sync never publish 
   assert.equal(diskCache3.writeCount, writesBeforeSilentHold);
   assert.equal(statuses3.length, statusesBeforeSilentHold);
   assert.equal(await readFile(snapshotFile, 'utf8'), sentinelDisk);
+});
+
+test('BYOK-FS-6: exclusive sync negotiates enterprise media and hands ready media connections to the Host media runtime', async (t) => {
+  const root = await createIsolatedRoot('cindy-byok-core-fs6-', t);
+  const diskCache = createDiskCache(root, OWNER_ID);
+  const store = await createCredentialStore({
+    userDataDir: root,
+    codec: {
+      decrypt: (v: string) => Buffer.from(v, 'base64').toString('utf8'),
+      encrypt: () => assert.fail('shared projection must never write'),
+    },
+  });
+  const requested: string[] = [];
+  const media = { id: 'byok-alpha/tts', name: 'Speech', mode: 'audio_speech', agents: [], perAgent: {},
+    nativeApi: 'tokenhub-minimax-tts', modalities: { input: ['text'], output: ['audio'] } };
+  const executor: HostByokSyncExecutor = {
+    cache: diskCache.cache,
+    fetch: async (path, init) => {
+      if (path.includes('/providers')) {
+        requested.push(String((init?.headers as Record<string, string> | undefined)?.['X-Cindy-Model-Capabilities']));
+        const catalog = syntheticProvidersV3(ORG_A, 'rev-media', ['byok-alpha']);
+        return { ...catalog, capabilities: [...catalog.capabilities, BYOK_MEDIA_PASSTHROUGH_CAPABILITY],
+          providers: catalog.providers.map(provider => ({ ...provider, models: [...provider.models, media] })) };
+      }
+      return syntheticCredentials(ORG_A, [{ providerId: 'byok-alpha', status: 'ready' }]);
+    },
+  };
+  const exclusive = createHostByokCoordinator({ ownerId: OWNER_ID, store, profileMode: 'exclusive', executor });
+  t.after(() => exclusive.close());
+  assert.equal(exclusive.readMedia(), null);
+  exclusive.setOwner(OWNER_ID, REALM, ORG_A, 1);
+  assert.equal(await exclusive.sync(), true);
+  assert.deepEqual(requested, [HOST_BYOK_DIRECTORY_CAPABILITIES.join(',')]);
+  assert.deepEqual(exclusive.readMedia()?.connections.map(entry => entry.provider.mediaModels?.map(model => model.id)), [[media.id]]);
+  assert.equal(exclusive.readMedia()?.organizationId, ORG_A);
+  assert.deepEqual((await exclusive.getDisplayProviders())[0]?.byokMediaModels?.map(model => model.id), [media.id]);
+  await exclusive.refreshMedia();
+  assert.equal(requested.length, 2);
+
+  const shared = createHostByokCoordinator({ ownerId: OWNER_ID, store, profileMode: 'shared' });
+  t.after(() => shared.close());
+  shared.setOwner(OWNER_ID, REALM, ORG_A, 1);
+  await shared.getStatus();
+  assert.deepEqual(shared.readMedia()?.connections.map(entry => entry.provider.id), ['byok-alpha']);
+  exclusive.setOwner(OWNER_ID, REALM, ORG_B, 1);
+  assert.equal(exclusive.readMedia(), null);
+  shared.close();
+  assert.equal(shared.readMedia(), null);
 });

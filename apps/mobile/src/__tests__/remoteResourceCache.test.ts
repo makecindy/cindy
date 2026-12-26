@@ -208,8 +208,9 @@ it('resolves cached localized row previews in the current language without fetch
   await i18n.changeLanguage('zh-CN');
   try {
     const room: ChatSnapshot['room'] = { id: 'group', name: 'Group', kind: 'group', archived: false,
-      created_at: '2026-10-01', updated_at: '2026-10-02', revision: 1, response_mode: 'all', speaking_mode: 'auto' };
-    const row = chatRoomRow(room, { room, members: [], cursor: '1', messages: [{
+      created_at: '2026-10-01', updated_at: '2026-10-02', revision: 1, response_mode: 'all', speaking_mode: 'auto',
+      default_notification_scope: 'mentions' };
+    const row = chatRoomRow(room, { room, members: [], cursor: '1', reads: [{ thread_key: 'main', read_seq: '0' }], messages: [{
       id: 'm1', seq: '1', authorId: 'self', author: { kind: 'human', name: 'Taylor' },
       createdAt: '2026-10-02', deleted: false, threadRootId: null, origin: 'human',
       content: [{ type: 'text', text: 'Hi' }],
@@ -218,6 +219,7 @@ it('resolves cached localized row previews in the current language without fetch
     const saved = disk.get('cindy.remoteResources.v1.alice')!;
     await clearRemoteResourceCache(); disk.set('cindy.remoteResources.v1.alice', saved);
     const restored = (await readCachedChatRoster('alice', 'global'))!.items[0];
+    expect(restored.notificationMode).toBe('mentions');
     expect(i18n.hasResourceBundle('ja', 'common')).toBe(false);
     expect(i18n.hasResourceBundle('ko', 'common')).toBe(false);
     for (const [locale, expected] of [

@@ -100,6 +100,50 @@ export function buildMobileSystemCardData(
   });
 }
 
+export interface MobilePluginModelRouteView {
+  kind: 'model-group' | 'plugin' | 'kept';
+  summaryPrefix: string;
+  summaryHighlight: string;
+  fullTitle: string;
+  reason?: string;
+}
+
+export function formatMobilePluginModelRouteCard(
+  data: Record<string, unknown> | undefined,
+): MobilePluginModelRouteView | null {
+  const plugin = typeof data?.pluginName === 'string' ? data.pluginName.trim() : '';
+  const modelName = typeof data?.modelName === 'string' ? data.modelName.trim() : '';
+  if (!plugin || !modelName) return null;
+  const effort = typeof data?.effort === 'string' && data.effort.trim() ? data.effort.trim() : '';
+  const model = effort
+    ? `${modelName} · ${i18n.t(`models.options.effortLevels.${effort}`, { defaultValue: effort })}`
+    : modelName;
+  const routed = data?.outcome === 'routed';
+  const why = data?.why === 'failed' || data?.why === 'unavailable-route' ? data.why : 'no-opinion';
+  const fullTitle = routed
+    ? i18n.t('message.systemCard.pluginModelRoute.routed', { plugin, model })
+    : i18n.t(`message.systemCard.pluginModelRoute.kept.${why}`, { plugin, model });
+  const reason = routed && typeof data?.reason === 'string' && data.reason.trim()
+    ? data.reason.trim()
+    : undefined;
+  const kind: MobilePluginModelRouteView['kind'] = !routed
+    ? 'kept'
+    : data?.source === 'model-group'
+      ? 'model-group'
+      : 'plugin';
+  const segments = model.split(' · ').map((part) => part.trim().toLowerCase());
+  const pluginRedundant = routed && segments.includes(plugin.toLowerCase());
+  const summaryPrefix = !routed || pluginRedundant ? '' : `${plugin} · `;
+  const summaryHighlight = routed ? model : fullTitle;
+  return {
+    kind,
+    summaryPrefix,
+    summaryHighlight,
+    fullTitle,
+    ...(reason ? { reason } : {}),
+  };
+}
+
 export function formatMobileSystemCard(
   type: MobileSystemCardType,
   data: Record<string, unknown> | undefined,
@@ -109,16 +153,11 @@ export function formatMobileSystemCard(
   if (type === 'task-move') return formatTaskMoveCard(data);
   if (type === 'goal-complete') return formatGoalCompleteCard(data);
   if (type === 'plugin-model-route') {
-    const plugin = typeof data?.pluginName === 'string' ? data.pluginName : '';
-    const modelName = typeof data?.modelName === 'string' ? data.modelName : '';
-    const effort = typeof data?.effort === 'string' && data.effort ? data.effort : '';
-    const model = effort ? `${modelName} · ${i18n.t(`models.options.effortLevels.${effort}`, { defaultValue: effort })}` : modelName;
-    const why = data?.why === 'failed' || data?.why === 'unavailable-route' ? data.why : 'no-opinion';
+    const view = formatMobilePluginModelRouteCard(data);
+    if (!view) return { title: '', rows: [] };
     return {
-      title: data?.outcome === 'routed'
-        ? i18n.t('message.systemCard.pluginModelRoute.routed', { plugin, model })
-        : i18n.t(`message.systemCard.pluginModelRoute.kept.${why}`, { plugin, model }),
-      ...(data?.outcome === 'routed' && typeof data.reason === 'string' && data.reason ? { body: data.reason } : {}),
+      title: view.fullTitle,
+      ...(view.reason ? { body: view.reason } : {}),
       rows: [],
     };
   }

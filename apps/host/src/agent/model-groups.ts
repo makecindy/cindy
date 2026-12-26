@@ -1,3 +1,4 @@
+import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
@@ -42,19 +43,23 @@ import {
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
+import { resolveModelGroupWithRemoteRecheck } from '../../../desktop/src/main/model-groups/remoteRecheckCore.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
   bindModelGroupSession,
+  isModelGroupSessionBound,
   peekModelGroupSessionBinding,
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readModelGroupSessionBindingRevision,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
 import { createModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { recordRouteSourceFailure } from '../../../desktop/src/main/model-groups/sourceCooldown.js';
 import { registerModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import {
@@ -70,6 +75,8 @@ import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-mode
 import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { bindSessionPluginEngineAccount, readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
+import { pluginEngineKeyFromProviderId } from '../../../desktop/src/shared/pluginEngines.js';
 import { readClaudeSubscriptionUsageSnapshot, readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
 
@@ -136,6 +143,16 @@ async function readLocalSubscriptionQuota(
     ?? choices.reduce((earliest, choice) =>
       (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
   return wholePool ? { ...quota, credits: false } : quota;
+}
+
+export function readHostModelGroupTaskAccount(
+  sessionId: string,
+  providerId: string,
+  nativeSessionId?: string | null,
+): string | undefined {
+  return pluginEngineKeyFromProviderId(providerId)
+    ? readSessionBoundPluginEngineAccount(sessionId, providerId, nativeSessionId)
+    : readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId);
 }
 
 export interface HostModelGroupsPorts extends ModelGroupAccountRecovery {
@@ -243,6 +260,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
   });
 
   const runtime = createModelGroupRuntime({
+    readSourceDisableOverrides: () => readModelDisableOverrides(),
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
@@ -261,7 +279,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     onDispose: () => autoUsageProfileStore.dispose(),
     pricing: () => ports.readPricing(),
     readSession: readSwitchOfferSessionRow,
-    taskAccount: readSessionBoundSubscriptionAccount,
+    taskAccount: readHostModelGroupTaskAccount,
     isShared: () => false,
     hasGoal: async () => false,
   });
@@ -309,19 +327,23 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       });
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
-      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
+    readTaskAccount: readHostModelGroupTaskAccount,
     hasLiveSession: id => ports.hasLiveSession(id),
     rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
-    pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
-      accountId && options.replace ? bindSessionSubscriptionAccount(sessionId, providerId, accountId, options) : false,
+    pinLocalSource: (sessionId, { providerId, accountId, ...options }) => {
+      if (!accountId || !options.replace) return false;
+      const bind = pluginEngineKeyFromProviderId(providerId) ? bindSessionPluginEngineAccount : bindSessionSubscriptionAccount;
+      return bind(sessionId, providerId, accountId, options);
+    },
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
   });
 
   const sessionStart = createModelGroupSessionStart({
-    resolve: (request) => runtime.resolver.resolve(request),
+    resolve: (request, limits) => runtime.resolver.resolve(request, limits),
+    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
+    discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {
         runtime.resolver.commit(decisionId);
@@ -330,6 +352,20 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       }
     },
     bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
+    isBound: (...args) => isModelGroupSessionBound(...args),
+    bindingRevision: sessionId => readModelGroupSessionBindingRevision(sessionId),
+    recordFailure: (target, options) => {
+      const scope = activeOwnerScopeKey();
+      if (options?.unavailableDeviceId) {
+        recordRouteSourceFailure(scope, { agentDeviceId: options.unavailableDeviceId }, 'device');
+      } else if (options?.connectionUnreachable) {
+        recordRouteSourceFailure(scope, target, 'connection', { providerWide: true });
+      } else if (options?.accountUnavailable) {
+        recordRouteSourceFailure(scope, target, 'connection');
+      } else {
+        recordRouteSourceFailure(scope, target, 'model');
+      }
+    },
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -359,6 +395,10 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     commit: (decisionId) => runtime.resolver.commit(decisionId),
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     prepare: sessionStart.prepare,
+    discard: sessionStart.discard,
+    retrySharedAcp: sessionStart.retrySharedAcp,
+    retryNext: sessionStart.retryNext,
+    isBound: sessionStart.isBound,
     attach: sessionStart.attach,
     dispatched: sessionStart.dispatched,
   });
@@ -369,7 +409,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   function projectBinding(
     sessionId: string,
-    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null },
+    target: { agentKind?: string | null; providerId?: string | null; model?: string | null; agentDeviceId?: string | null; sdkSessionId?: string | null },
   ): ModelGroupSessionBindingView | null {
     try {
       const binding = peekModelGroupSessionBinding(sessionId);
@@ -379,7 +419,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         config: readModelGroupsConfigForSelected(),
         current: target,
         includeAlignment: !isDeviceLinkInvoke(),
-        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readHostModelGroupTaskAccount(sessionId, providerId, target.sdkSessionId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -413,7 +453,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
-        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+        readTaskAccount: (providerId) => readHostModelGroupTaskAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
       let projected = project();
@@ -450,14 +490,24 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       ...recovery,
       ...('fromScheduledBaseline' in binding ? { overrideSelection: binding.selection } : {}),
       recordUnavailable: (candidate) => {
-        if (candidate.agentKind === 'acp') return;
-        recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
-          ...current,
-          agentKind: dbToMakerEngineKind(candidate.agentKind),
-          providerId: candidate.providerId,
-          model: candidate.model,
-          agentDeviceId: candidate.agentDeviceId ?? null,
-        });
+        if (candidate.agentKind !== 'acp') {
+          recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
+            ...current,
+            agentKind: dbToMakerEngineKind(candidate.agentKind),
+            providerId: candidate.providerId,
+            model: candidate.model,
+            agentDeviceId: candidate.agentDeviceId ?? null,
+          });
+        }
+        if (recovery.manual || recovery.excludeCurrentModel) return;
+        const scope = activeOwnerScopeKey();
+        if (recovery.connectionUnreachable) {
+          recordRouteSourceFailure(scope, candidate, 'connection', { providerWide: true });
+        } else if (recovery.accountUnavailable) {
+          recordRouteSourceFailure(scope, candidate, 'connection');
+        } else {
+          recordRouteSourceFailure(scope, candidate, 'model');
+        }
       },
       current: {
         agentKind: makerToDbEngineKind(current.agentKind),
@@ -539,12 +589,21 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readAutoSwitchMode,
     readFallbackCandidate,
     readBeforeSendSessionRow,
+    async isChannelBoundSourceDisabled(sessionId: string): Promise<boolean> {
+      const row = await readBeforeSendSessionRow(sessionId);
+      if (!row || row.scheduledModelBaseline || !row.providerId || !row.model
+        || (row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && row.agentKind !== 'acp')) return false;
+      return runtime.isBoundSourceDisabled(sessionId, {
+        ...row, agentKind: row.agentKind, providerId: row.providerId, model: row.model,
+      });
+    },
     evaluateTurnRouting: runtime.evaluateTurnRouting,
     resolveBoundScheduleModelGroup,
     pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     commitTurnRoutePick,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
+    localRouteCandidatesInPickOrder: (routeId: string) => auxRefs.localRouteCandidatesInPickOrder(routeId),
     subagentRouteMembers: (routeId: string) =>
       auxRefs.localRouteCandidatesInPickOrder(routeId)
         .filter((candidate) => candidate.agentKind === 'cc')

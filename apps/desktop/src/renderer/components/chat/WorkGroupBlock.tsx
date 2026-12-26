@@ -14,6 +14,7 @@ import {
   type WorkTimelineNode,
 } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { narrationHeadline } from './workPhaseHeadline';
 
 import { CHAT_CHEVRON_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from './chatChrome';
@@ -69,6 +70,7 @@ export type WorkGroupChild =
       key: string;
       toolCalls: ChatMessage[];
       resultMap: Map<string, string>;
+      resultIsErrorMap?: Map<string, boolean>;
       settledIds: Set<string>;
     }
   | { kind: 'thinking'; key: string; message: ChatMessage }
@@ -483,7 +485,7 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     return () => releases.forEach(release => release?.());
   }, [loaderKey, expanded]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
-  const loadingDetails = flattened.loaders.some(loader => loader.loading);
+  const loadingDetails = flattened.loaders.some(isFirstHistoryDetailLoad);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
@@ -1181,7 +1183,7 @@ function ActivityWorkGroupBlock({
                   />
                 </Fragment>
               ))}
-            {deferred?.loading && <Spinner size={14} />}
+            {isFirstHistoryDetailLoad(deferred) && <Spinner size={14} />}
             {deferred?.failed && (
               <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
                 {t('chat.errorBanner.retry')}

@@ -11,4 +11,5 @@ export interface MessageTurnCostPayload {
   userTurnCostUsd?: number;
   userTurnCostIsEstimate?: boolean;
   turnUsageDetails?: TurnUsageDetails;
+  mediaValueEstimates?: RegionalMoney[];
 }

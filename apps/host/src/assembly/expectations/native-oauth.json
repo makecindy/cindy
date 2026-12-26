@@ -1,0 +1,10 @@
+{
+  "replyChannels": [
+    "maker:claude-oauth:cancel",
+    "maker:claude-oauth:login",
+    "maker:claude-oauth:logout",
+    "maker:xai-oauth:cancel",
+    "maker:xai-oauth:login",
+    "maker:xai-oauth:logout"
+  ]
+}

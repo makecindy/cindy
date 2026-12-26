@@ -1,6 +1,7 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
-import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
+import { duplicateSubscriptionProviders, isLoopbackProviderUrl, listedSourceFolds, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
 import { useRoutingReturn } from './useRoutingReturn';
@@ -25,7 +26,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
 import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
+import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
 import {
   ArrowLeft,
   Copy,
@@ -75,9 +76,10 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
 
 import {
@@ -91,7 +93,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money';
+import { BILLING_CURRENCY, formatBillingAmount, formatOutstandingDebt } from '@/features/billing/money';
 import { canAccessBillingSettings } from './billingVisibility';
 import { resolveXdAssetModuleState } from './providerAssetModule';
 import { OpenSmartRoutingContext } from './RouteStrategyControl';
@@ -176,6 +178,7 @@ import { isBuiltinRefreshableProviderId } from '../../../shared/providerModelRef
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
+import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
 import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
@@ -202,6 +205,7 @@ function providerHasModels(provider: ProviderView): boolean {
   return (
     provider.agents.some((a) => (provider.models[a]?.length ?? 0) > 0) ||
     (provider.source === 'organization' && !!provider.byokPluginEngine && Boolean(provider.byokPluginModels?.length)) ||
+    (provider.byokMediaModels?.some(model => !model.paused) ?? false) ||
     (provider.imageModels?.length ?? 0) > 0 ||
     (provider.videoModels?.length ?? 0) > 0 ||
     (provider.audioModels?.length ?? 0) > 0 ||
@@ -396,7 +400,7 @@ function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
     provider.source === 'builtin' &&
     provider.id !== 'xd' &&
     !provider.subscriptionPool &&
-    (['openai', 'anthropic', 'xai'].includes(provider.id) ||
+    (['openai', 'anthropic', 'xai', PI_GOOGLE_AI_ULTRA_PROVIDER].includes(provider.id) ||
       (provider.auth.method === 'oauth' && !!provider.auth.oauth) ||
       (provider.auth.method === 'apiKey' && isBuiltinApiKeyProviderId(provider.id)))
   );
@@ -578,7 +582,7 @@ function ManagedProviderHeader({
   const alive = useRef(true);
   const byok = can('byok');
   const [state, setState] = useState<'ready' | 'pending' | 'unavailable'>(
-    provider.agents.length ? 'ready' : 'pending',
+    provider.agents.length || provider.availableMediaModelIds?.length ? 'ready' : 'pending',
   );
   useEffect(() => {
     if (!byok) return;
@@ -930,6 +934,7 @@ function DetailHeader({
             defaultUsage={usageCard}
             dashboard={dashboard ?? undefined}
             expectAccounts={provider?.connected === true}
+            localHost={target.kind === 'local'}
             openAiAccounts={openAiGroup.accounts}
           />
         )}
@@ -1253,7 +1258,7 @@ function OpenAiHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target } = useProvidersPageSource();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const {
@@ -1375,7 +1380,7 @@ function OpenAiHeader({
           : t('settings.providers.openai.subtitle')
       }
       status={status}
-      primaryAction={(connected ? can('disconnect') : can('setup')) ? primaryAction : undefined}
+      primaryAction={(connected ? can('disconnect') : can('setup') || (target.kind === 'local' && isHostWeb() && !(reconnectRequired && credentialScope === 'system-shared'))) ? primaryAction : undefined}
       provider={provider}
       detail={recoveryDetail}
     />
@@ -1565,7 +1570,7 @@ function GenericOAuthHeader({
   const xaiDeviceFlow = provider.auth.native === 'xai';
   const { deviceCode, browserUrl, clearDeviceCode, beginOwnedLogin, cancelOwnedLogin } =
     pageHooks.useProviderOAuthDeviceCode(provider.id, {
-      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex',
+      observeProgress: deviceFlow || xaiDeviceFlow || provider.auth.native === 'codex' || provider.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
     });
 
   const handleLogin = useCallback(async (method: 'browser' | 'device' = 'browser') => {
@@ -1868,7 +1873,7 @@ function XdGatewayHeader({
   provider?: ProviderView;
   onChanged: () => void;
 }) {
-  const { api: pageApi, hooks: pageHooks, can, DeviceCredit } = useProvidersPageSource();
+  const { api: pageApi, hooks: pageHooks, can, target, DeviceCredit } = useProvidersPageSource();
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { confirm } = useConfirmDialog();
@@ -1884,6 +1889,7 @@ function XdGatewayHeader({
     membershipKind: user?.membershipKind ?? null,
   });
   const credit = pageHooks.useModelAccessCreditUsageResult(cindyCredit && billingAccessible);
+  const debt = formatOutstandingDebt(credit.usage, i18n.resolvedLanguage ?? i18n.language);
   const quotaAccessible =
     (connected || hasSavedKey) &&
     (mode === 'local' || (mode === 'cloud' && user?.membershipKind === 'org'));
@@ -1992,7 +1998,7 @@ function XdGatewayHeader({
           {t('settings.providers.xd.sync.refresh')}
         </DropdownMenuItem>
       )}
-      {serverManaged && (
+      {serverManaged && !(target.kind === 'local' && isHostWeb()) && (
         <DropdownMenuItem disabled={rotating} onClick={() => void handleRotate()}>
           <KeyRound size={14} className="mr-2.5 text-[var(--text-tertiary)]" />
           {rotating
@@ -2130,7 +2136,7 @@ function XdGatewayHeader({
                 className="mt-1.5 text-20 font-medium leading-[1.3] tracking-[-0.02em] tabular-nums"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {formatBillingAmount(
+                {debt ?? formatBillingAmount(
                   assetState.available,
                   BILLING_CURRENCY,
                   i18n.resolvedLanguage ?? i18n.language,
@@ -2410,7 +2416,7 @@ function ListRow({
   sortable: boolean;
   stateNote?: boolean;
 }) {
-  const { hooks: pageHooks } = useProvidersPageSource();
+  const { hooks: pageHooks, can } = useProvidersPageSource();
   const { t } = useTranslation();
   const management = useProviderManagement(provider);
   const { borrowed, borrowedCatalog } = pageHooks.useProviderBorrow(provider);
@@ -2457,7 +2463,7 @@ function ListRow({
       <Tip text={title} side="right" contentClassName="max-w-[360px] break-words">
         <ProviderListEntry data-settings-search-action="Select the provider whose details are displayed"
           title={title} icon={providerIcon(provider, 14)} selected={selected} onSelect={onSelect}
-          onDoubleClick={provider.id === 'xd' ? undefined : () => void management.rename()}
+          onDoubleClick={!can('rename') || provider.id === 'xd' ? undefined : () => void management.rename()}
           muted={provider.suspended}
           annotation={<>
           {reconnectRequired ? (
@@ -2869,6 +2875,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   const persistVisibleProviderOrder = useCallback(
     (reorderedVisibleIds: string[]): void => {
+      if (!can('order')) return;
       const currentIds = listProviders.map((provider) => provider.id);
       if (reorderedVisibleIds.every((id, index) => id === currentIds[index])) return;
       if (ownerGeneration === null) return;
@@ -2901,7 +2908,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.error(t('settings.providers.order.saveFailed'));
         });
     },
-    [dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
+    [can, dataOwnerId, listProviders, ownerGeneration, refetch, selectedId, t],
   );
 
   const moveProviderWithKeyboard = useCallback(
@@ -3028,16 +3035,23 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       if (!entry) return null;
       open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
     } else {
-      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
-      if (!entry) return null;
-      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      const direct = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      const owner = direct ? undefined : taskGroups.memberOf.get(remoteProviderEntryKey(source.agentDeviceId, source.providerId));
+      if (owner?.deviceId === null) {
+        if (!byId.has(owner.providerId)) return null;
+        open = () => { selectProvider(owner.providerId); return `${owner.providerId}\n\n\n`; };
+      } else {
+        const entry = direct ?? (owner && ownRemoteProviders.find((item) => item.deviceId === owner.deviceId && item.provider.id === owner.providerId));
+        if (!entry) return null;
+        open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+      }
     }
     return () => {
       setFocusedModel(null);
       beginRoutingReturn(open());
       onRoutingChange(false);
     };
-  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId, taskGroups.memberOf]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);
@@ -3217,7 +3231,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
         const refreshedAgents = new Set<AgentKind>();
-        let catalogsComplete = p.auth.method === 'apiKey';
+        const loopbackNoAuth = p.auth.method === 'none' && p.agents.length > 0 && p.agents.every((agent) => {
+          const routing = p.routing[agent];
+          return !!routing
+            && isLoopbackProviderUrl(routing.upstream)
+            && (routing.modelsUrl === undefined || isLoopbackProviderUrl(routing.modelsUrl));
+        });
+        let catalogsComplete = p.auth.method === 'apiKey' || loopbackNoAuth;
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
@@ -3240,6 +3260,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             savedProviderId: p.id,
             ...((isGlmApiBase(rt.baseUrl) || isGlmPresetRoute(rt.baseUrl, rt.catalogPresetId)) && { refreshBatch }),
           });
+          if (r.detail === MODEL_DISCOVERY_CONTEXT_CHANGED) {
+            toast.error(t('settings.providers.models.refreshFailed'));
+            refetch();
+            return;
+          }
           if (r.glmFlashProbe === 'unavailable' && rt.models.some(hasGlmFlashDiscovery)) {
             rt.models = rt.models.map(clearGlmFlashDiscovery);
             flashAccessRevoked = true;
@@ -3256,9 +3281,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
-          const openRouterCatalog = /^https:\/\/openrouter\.ai\/api(?:\/v1)?\/?$/.test(rt.baseUrl)
-            ? (rt.modelsUrl ?? 'https://openrouter.ai/api/v1/models')
-            : undefined;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
           const merged = appendDiscoveredCustomProviderModels(
             rt.models,
             r.models,
@@ -3963,6 +3986,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
               {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
             </div>
+            {(can('setup') || can('fileImport') || can('localAppImport')) && (
             <div id={providersSettings.addProvider.targetId}
               className="flex flex-col gap-2 border-t p-2"
               style={{ borderColor: 'var(--settings-theme-card-border)' }}
@@ -3985,7 +4009,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 onImported={setProviderImportId}
               />}
               {can('localAppImport') && <LocalProviderImportButton key={`local:${dataOwnerId}:${ownerGeneration}`} onImported={setProviderImportId} />}
-            </div>
+            </div>)}
           </div>
 
           </>}

@@ -360,7 +360,7 @@ describe('buildAgentIslandRemoteSessionInputs', () => {
       expect(cardIds()).toEqual(['a-1', 'a-2']);
 
       remoteProjectsStore.applyPatch(deviceId, 'a-1', { status: 'archived' });
-      expect(getRemoteSessionActivity('a-1', deviceId)?.phase).toBe('error');
+      expect(getRemoteSessionActivity('a-1', deviceId)).toBeUndefined();
       sync();
       expect(cardIds()).toEqual(['a-2']);
 

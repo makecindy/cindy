@@ -1,3 +1,4 @@
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -92,7 +93,7 @@ export function CindyMakeTestCard({
     let disposed = false;
     let reading = false;
     const refresh = async () => {
-      if (disposed || reading || !current() || document.visibilityState === 'hidden') return;
+      if (disposed || reading || !current() || !isWindowShown()) return;
       reading = true;
       const request = ++buildRequest.current;
       try {
@@ -111,16 +112,19 @@ export function CindyMakeTestCard({
           else setSharedBuild(undefined);
         }
       } catch {
+        return;
       } finally {
         reading = false;
       }
     };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
+    const stopPolling = startVisibleInterval(refresh, 5000, {
+      immediate: true,
+      triggerOnResume: true,
+    });
     window.addEventListener('focus', refresh);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      stopPolling();
       window.removeEventListener('focus', refresh);
     };
   }, [sessionId, completionId, owner.dataOwnerId, owner.generation]);

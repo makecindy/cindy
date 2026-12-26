@@ -92,6 +92,7 @@ export interface RunMigrationReplayOptions {
   drizzleDir: string;
   currentVersion?: number;
   pending?: MigrationFile[];
+  sqlByFileName?: ReadonlyMap<string, string>;
   scriptLoader?: (scriptPath: string) => unknown;
   onMigrationStart?: (migration: MigrationFile) => void;
   onMigrationApplied?: (migration: MigrationFile, durationMs: number) => void;
@@ -874,12 +875,14 @@ export function runMigrationReplay(
 ): MigrationReplayResult {
   const currentVersion = options.currentVersion ?? readSchemaVersion(db);
   const pending = options.pending ?? listPendingMigrations(options.drizzleDir, currentVersion);
-  const scriptLoader = options.scriptLoader ?? loadScriptWithRequire;
+  const scriptLoader = options.scriptLoader ?? loadMigrationScriptWithRequire;
 
   for (const migration of pending) {
     options.onMigrationStart?.(migration);
     const startedAt = Date.now();
-    const sql = fs.readFileSync(migration.sqlPath, 'utf-8');
+    const sql =
+      options.sqlByFileName?.get(migration.fileName) ??
+      fs.readFileSync(migration.sqlPath, 'utf-8');
     const contentHash = hashMigrationContent(sql);
     const tx = db.transaction(() => {
       if (!FROZEN_REPLAY_DEFECT_GUARDS[migration.fileName]?.(db)) {
@@ -914,8 +917,16 @@ export function runMigrationReplay(
   };
 }
 
-function loadScriptWithRequire(scriptPath: string): unknown {
-  return createRequire(import.meta.url)(scriptPath);
+export function loadMigrationScriptWithRequire(
+  scriptPath: string,
+  options: { bypassCache?: boolean } = {},
+): unknown {
+  const req = createRequire(import.meta.url);
+  if (options.bypassCache) {
+    const resolved = req.resolve(scriptPath);
+    delete req.cache[resolved];
+  }
+  return req(scriptPath);
 }
 
 function writeSchemaVersion(db: Database.Database, seq: number): void {

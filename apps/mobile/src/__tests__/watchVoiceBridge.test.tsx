@@ -474,6 +474,130 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     },
   );
 
+  it('finishes an accepted dispatch when the watch becomes unreachable while reading defaults', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const defaults = Promise.withResolvers<{ model: string }>();
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return defaults.promise;
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        return { id: args[0], agentKind: 'cc', workingDir: '/repo', model: 'host-default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:get-new-maker-defaults')).toHaveLength(1);
+    await act(async () => {
+      bus.setLinkState({ reachable: false });
+      defaults.resolve({ model: 'host-default' });
+    });
+    expect(receipts).toEqual([]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    await act(async () => {
+      bus.setLinkState({ reachable: true });
+      bus.sendCommandFromWatch(check);
+    });
+    expect(receipts).toEqual([
+      expect.objectContaining({ ok: true, clientRequestId: id, session: expect.objectContaining({ id, deviceId: 'pc' }) }),
+    ]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'maker:get-new-maker-defaults')).toHaveLength(1);
+  });
+
+  it('finishes enqueueing the first message when the watch becomes unreachable during the session lookup', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const lookup = Promise.withResolvers<void>();
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return { model: 'host-default' };
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'local-db:sessions:get') {
+        await lookup.promise;
+        return { id: args[0], agentKind: 'cc', workingDir: '/repo', model: 'host-default' };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([id]);
+    expect(h.invoke.mock.calls.some(([, channel]) => channel === 'local-db:sessions:get')).toBe(true);
+    await act(async () => {
+      bus.setLinkState({ reachable: false });
+      lookup.resolve();
+    });
+    expect(receipts.filter((receipt) => receipt.ok === false)).toEqual([]);
+    expect(writes).toEqual([id, 'watch-init-' + id]);
+    await act(async () => {
+      bus.setLinkState({ reachable: true });
+      bus.sendCommandFromWatch(check);
+    });
+    expect(receipts).toEqual([
+      expect.objectContaining({ ok: true, clientRequestId: id, session: expect.objectContaining({ id, deviceId: 'pc' }) }),
+    ]);
+    expect(writes.filter((written) => written === 'watch-init-' + id)).toHaveLength(1);
+  });
+
+  it('keeps a missing-model dispatch failure terminal', async () => {
+    const bus = new MockWatchConnectivityBus();
+    const id = 'watch-11111111-2222-4333-8444-555555555555';
+    const create = { type: 'create_session', deviceId: 'pc', clientRequestId: id, initialMessage: 'Inspect build' } as const;
+    const check = { type: 'check_dispatch', deviceId: 'pc', clientRequestId: id } as const;
+    const receipts: Array<Record<string, unknown>> = [];
+    bus.onWatchEvent((event) => { if (event.type === 'session_created') receipts.push(event); });
+    const writes: string[] = [];
+    h.invoke.mockImplementation(async (_device, channel, args) => {
+      if (channel === 'maker:get-new-maker-defaults') return {};
+      if (channel === 'maker:create-session') {
+        writes.push(args[0].id);
+        return { id: args[0].id };
+      }
+      if (channel === 'maker:input:enqueue') {
+        writes.push(args[1].clientId);
+        return { accepted: true };
+      }
+      return {};
+    });
+    render(<WatchVoiceBridge nativeModule={bus.phoneNativeModule} />);
+    await act(async () => {});
+    await act(async () => { bus.sendCommandFromWatch(create); });
+    expect(writes).toEqual([]);
+    expect(receipts).toMatchObject([{ ok: false, error: 'create_failed' }]);
+    await act(async () => { bus.sendCommandFromWatch(check); });
+    expect(receipts).toMatchObject([
+      { ok: false, error: 'create_failed' },
+      { ok: false, error: 'create_failed' },
+    ]);
+    expect(writes).toEqual([]);
+  });
+
   it.each(['hangup', 'timeout'] as const)('settles a pending Watch dial on %s and ignores late work', async (outcome) => {
     const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
     const profile = { id: 'cindy', status: 'active', canonicalSessionId: 'sess-cindy' };
@@ -690,6 +814,65 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     ).toBe(true);
     expect(mobileVoiceCallStore.getState().target).toBeNull();
     expect(h.holdReleases.every((release) => release.mock.calls.length === 1)).toBe(true);
+    watch.dispose();
+  });
+
+  it('keeps streaming watch call_state level updates for level-only store changes', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} unreachableGraceMs={12_000} />
+      </>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const watch = new SimulatedAppleWatchVoiceClient(bus, {
+      chunkerOptions: { route: 'watch_speaker', frameMs: 80, attackMs: 120 },
+      jitterBufferOptions: { prebufferMs: 80 },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+
+    const callState = mobileVoiceCallStore.getState();
+    expect(callState.target?.origin).toBe('watch');
+
+    const sendEventSpy = vi.spyOn(bus.phoneNativeModule, 'sendEvent');
+    const generalListener = vi.fn();
+    const unsubGeneral = mobileVoiceCallStore.subscribe(generalListener);
+
+    await act(async () => {
+      mobileVoiceCallStore.setTargetAndSnapshot(callState.target, {
+        ...callState.snapshot,
+        level: 0.83,
+      });
+      await Promise.resolve();
+    });
+
+    expect(generalListener).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(watch.getState().level).toBe(0.83));
+    const levelCallStates = sendEventSpy.mock.calls.filter(
+      ([payload]) => (payload as { type?: string } | undefined)?.type === 'call_state',
+    );
+    expect(levelCallStates.length).toBeGreaterThanOrEqual(1);
+    expect(
+      (levelCallStates.at(-1)?.[0] as { call: { level: number } }).call.level,
+    ).toBe(0.83);
+    unsubGeneral();
+    sendEventSpy.mockRestore();
     watch.dispose();
   });
 
@@ -1265,5 +1448,77 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
       pathname: '/sessions/[sessionId]', params: { sessionId: 'sess-ask', deviceId: 'pc' },
     });
     h.devices = devices;
+  });
+
+  it('skips rebuilding the watch transcript when a store emit changes only the level', async () => {
+    const bus = new MockWatchConnectivityBus({ paired: true, watchAppInstalled: true, reachable: true });
+    const events: PhoneToWatchEvent[] = [];
+    bus.onWatchEvent((event) => { events.push(event); });
+    render(
+      <>
+        <MobileVoiceCallHost />
+        <WatchVoiceBridge nativeModule={bus.phoneNativeModule} />
+      </>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const watch = new SimulatedAppleWatchVoiceClient(bus);
+    await act(async () => {
+      watch.startCall({ audioMode: 'watch_audio' });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(watch.getState().phase).toBe('listening'));
+    const callId = lastStartedCallId();
+    expect(callId).toBeTruthy();
+    const transcriptEvents = () =>
+      events.filter((event): event is Extract<PhoneToWatchEvent, { type: 'transcript' }> => event.type === 'transcript');
+
+    await emitDesktopPush('pc', {
+      callId,
+      event: {
+        type: 'call-record',
+        record: {
+          callId,
+          startedAt: 1_000,
+          turns: [
+            { id: 'turn-user-1', role: 'user', text: 'Hello from the watch', at: 1_000 },
+            { id: 'turn-assistant-1', role: 'assistant', text: 'Hi, how can I help?', at: 2_000 },
+          ],
+          handoffs: [],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(transcriptEvents().at(-1)).toMatchObject({
+        callId,
+        liveDraft: '',
+        items: [
+          { id: 'turn-assistant-1', kind: 'assistant', text: 'Hi, how can I help?' },
+          { id: 'turn-user-1', kind: 'user', text: 'Hello from the watch' },
+        ],
+      }),
+    );
+    const transcriptCountAfterPush = transcriptEvents().length;
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    stringifySpy.mockClear();
+    const { target, snapshot } = mobileVoiceCallStore.getState();
+    const nextLevel = snapshot.level + 0.5;
+    await act(async () => {
+      mobileVoiceCallStore.setTargetAndSnapshot(target, { ...snapshot, level: nextLevel });
+      await Promise.resolve();
+    });
+    const transcriptSigStringifies = stringifySpy.mock.calls.filter(
+      ([value]) =>
+        Boolean(value) && typeof value === 'object' && 'liveDraft' in (value as object) && 'items' in (value as object),
+    ).length;
+    stringifySpy.mockRestore();
+    expect(transcriptSigStringifies).toBe(0);
+    expect(transcriptEvents().length).toBe(transcriptCountAfterPush);
+    expect(events.filter((event) => event.type === 'call_state').at(-1)).toMatchObject({
+      call: { callId, level: nextLevel },
+    });
+    watch.dispose();
   });
 });

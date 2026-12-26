@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, mergeWithBundled, parseCatalog, providerPresetOAuth, providerPresetOAuthRuntimes, type CustomProviderConfig } from '@cindy/model-providers';
 import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 import {
@@ -17,6 +17,164 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('reports published MiniMax plan limits to the harness and restores the offline fallback', async () => {
+    const previous = getBaseOfficialCatalog();
+    const preset = BUNDLED_CATALOG.presets!.find(entry => entry.id === 'minimax-cn')!;
+    const modelId = 'MiniMax-M2.7';
+    const agent = 'claude-code';
+    const provider: CustomProviderConfig = {
+      id: 'test-minimax-plan', name: 'MiniMax',
+      auth: { method: 'oauth', oauth: providerPresetOAuth(preset.id)! },
+      runtimes: { [agent]: {
+        ...providerPresetOAuthRuntimes(preset)[agent]!,
+        models: [{ id: modelId, name: modelId }],
+      } },
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [{ ...preset, runtimes: { [agent]: {
+      ...preset.runtimes[agent]!,
+      models: [{ id: modelId, name: modelId, maxOutputTokens: 131_072 }],
+    } } }] };
+    const resolve = (
+      config = provider, protocol: 'anthropic-messages' | 'openai-responses' = 'anthropic-messages',
+    ) => resolveHostModelProxyRoute({
+      hostProviderId: config.id, modelId, supportedProtocols: [protocol],
+    }, {
+      isXaiSubscriptionProviderId: () => false, hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '', getCustomProvider: async () => config,
+      readCustomProviderKey: () => undefined,
+    });
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const nextRegistryRevision = (offset: number) => new Date(Date.parse(registry.updatedAt) + offset).toISOString();
+      const registryOnly = {
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: { ...registry, updatedAt: nextRegistryRevision(1), interfaceProfiles: registry.interfaceProfiles!.map(profile =>
+          profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072 } }
+            : profile,
+        ) },
+      };
+      setActiveCatalog(mergeWithBundled(registryOnly), { authorityCatalog: registryOnly });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      const responsesPreferred = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile => {
+            if (profile.id === 'minimax-cn-anthropic-messages') return { ...profile, defaultFor: [] };
+            if (profile.id === 'minimax-cn-openai-responses') return {
+              ...profile, defaultFor: ['claude-code' as const],
+              defaults: { ...profile.defaults, maxOutputTokens: 65_536 },
+            };
+            return profile;
+          }),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(responsesPreferred), { authorityCatalog: responsesPreferred });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://api.minimaxi.com/anthropic',
+        maxOutputTokens: 131_072,
+      });
+      const codex = providerPresetOAuthRuntimes(preset).codex!;
+      expect(codex.models.find(model => model.id === modelId)?.api).toBe('anthropic-messages');
+      await expect(resolve({ ...provider, runtimes: { codex } }, 'openai-responses'))
+        .resolves.toMatchObject({
+          protocol: 'openai-responses', upstreamBaseUrl: 'https://api.minimaxi.com/v1',
+          maxOutputTokens: 65_536,
+        });
+      const legacySeeded = {
+        ...provider,
+        runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+          id: modelId, name: modelId, api: 'anthropic-messages' as const,
+          contextWindow: 204_800, supportsImageInput: false,
+        }] } },
+      };
+      await expect(resolve(legacySeeded)).resolves.toMatchObject({
+        protocol: 'anthropic-messages', contextWindow: 1_000_000, maxOutputTokens: 131_072,
+      });
+      for (const extra of [{}, { interfaceId: 'auto' }] as const) {
+        const manual = {
+          ...provider,
+          runtimes: { [agent]: { ...provider.runtimes[agent]!, models: [{
+            id: modelId, name: modelId, contextWindow: 204_800, supportsImageInput: false, ...extra,
+          }] } },
+        };
+        await expect(resolve(manual)).resolves.toMatchObject({
+          protocol: 'anthropic-messages', contextWindow: 204_800, maxOutputTokens: 131_072,
+        });
+      }
+      const explicitDefaultPath = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(2),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, baseUrl: 'https://api.minimaxi.com/anthropic/', requestPath: '/v1/messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(explicitDefaultPath), { authorityCatalog: explicitDefaultPath });
+      const liveRoute = await resolve();
+      expect(liveRoute.requestPath).toBeUndefined();
+      expect(liveRoute.maxOutputTokens).toBe(131_072);
+      const differentRoute = {
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(3),
+          interfaceProfiles: registryOnly.modelRegistry.interfaceProfiles.map(profile =>
+            profile.id === 'minimax-cn-anthropic-messages'
+              ? { ...profile, requestPath: '/v1/alternate-messages' }
+              : profile,
+          ),
+        },
+      };
+      setActiveCatalog(mergeWithBundled(differentRoute), { authorityCatalog: differentRoute });
+      expect(getBaseOfficialCatalog().modelRegistry?.interfaceProfiles?.find(
+        profile => profile.id === 'minimax-cn-anthropic-messages',
+      )?.requestPath).toBe('/v1/alternate-messages');
+      const existingRoute = await resolve();
+      expect(existingRoute).toMatchObject({
+        protocol: liveRoute.protocol,
+        upstreamBaseUrl: liveRoute.upstreamBaseUrl,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
+      });
+      expect(existingRoute.requestPath).toBe(liveRoute.requestPath);
+      await expect(liveRoute.assertAuthorized?.()).resolves.toBeUndefined();
+      const entryLimits = parseCatalog({
+        ...registryOnly,
+        modelRegistry: {
+          ...registryOnly.modelRegistry,
+          updatedAt: nextRegistryRevision(4),
+          models: registry.models.map(entry =>
+            entry.routes.some(route => route.providerId === 'minimax-cn' && route.modelId === modelId)
+              ? { ...entry, maxOutputTokens: 262_144 }
+              : entry,
+          ),
+          interfaceProfiles: registry.interfaceProfiles,
+        },
+      });
+      setActiveCatalog(mergeWithBundled(entryLimits), { authorityCatalog: entryLimits });
+      await expect(resolve()).resolves.toMatchObject({
+        protocol: 'anthropic-messages', maxOutputTokens: 262_144,
+      });
+      setActiveCatalog(BUNDLED_CATALOG);
+      await expect(resolve()).resolves.toMatchObject({ contextWindow: 1_000_000, maxOutputTokens: 524_288 });
+    } finally {
+      setActiveCatalog(previous);
+    }
+  });
+
   it.each([
     { basePath: 'api', apiVersion: 'v1' },
     { basePath: 'api/v1beta', apiVersion: 'v1beta' },

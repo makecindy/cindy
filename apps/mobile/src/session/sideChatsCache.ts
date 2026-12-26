@@ -31,7 +31,6 @@ export interface CachedSideChatsEntry {
 }
 
 const MAX_SIDE_CHAT_ENTRIES = 64;
-const SIDE_CHAT_CACHE_TTL_MS = 10 * 60 * 1000;
 
 type StoredEntry = CachedSideChatsEntry & { deviceId: string };
 const cache = new Map<string, StoredEntry>();
@@ -123,7 +122,6 @@ function setBounded(key: string, entry: StoredEntry): void {
 function readEntry(
   deviceId: string | null | undefined,
   parentSessionId: string | null | undefined,
-  now = Date.now(),
 ): { key: string; entry: CachedSideChatsEntry } | null {
   const normalizedDevice = deviceId?.trim() ?? '';
   const scope = captureSideChatsCacheScope(normalizedDevice);
@@ -132,10 +130,6 @@ function readEntry(
   const key = entryKey(scope, normalizedDevice, normalizedParent);
   const existing = cache.get(key);
   if (!existing) return null;
-  if (now - existing.updatedAt > SIDE_CHAT_CACHE_TTL_MS) {
-    cache.delete(key);
-    return null;
-  }
   cache.delete(key);
   cache.set(key, existing);
   return { key, entry: existing };
@@ -176,7 +170,7 @@ export function getCachedSideChats(
   parentSessionId: string | null | undefined,
   now = Date.now(),
 ): CachedSideChatsEntry | null {
-  const found = readEntry(deviceId, parentSessionId, now);
+  const found = readEntry(deviceId, parentSessionId);
   if (found) {
     const rows = [...found.entry.rows];
     if (rows.some(row => row.pendingLocalCreation)) {

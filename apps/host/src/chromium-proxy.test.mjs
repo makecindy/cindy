@@ -312,6 +312,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, resolveAccountUser,
+    unattended: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {

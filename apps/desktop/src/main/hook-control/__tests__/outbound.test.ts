@@ -106,8 +106,23 @@ describe('buildHookPromptNote', () => {
     expect(buildHookPromptNote('discord')).not.toContain('[企业微信回复格式]');
   });
 
+  it('官方钉钉说明点名渠道、卡片格式与不可修改, 且不把个人钉钉机器人当作当前对话的出口', () => {
+    const dingtalk = buildHookPromptNote('dingtalk');
+    expect(dingtalk).toContain('本会话来自 钉钉。');
+    expect(dingtalk).toContain('作为 钉钉 附件发回');
+    expect(dingtalk).toContain('[钉钉回复格式]');
+    expect(dingtalk).toContain('已发出的内容不能再修改');
+    expect(dingtalk).toContain('回复会自动发回当前钉钉对话');
+    expect(dingtalk).toContain('不要用 cindy_im 的个人钉钉机器人(channel=dingtalk、transport=personal)发送或读取这条对话');
+    expect(dingtalk).toContain('官方钉钉组织机器人暂不支持主动外发');
+    expect(dingtalk).not.toContain('本会话来自 Slack');
+    expect(dingtalk).not.toContain('[企业微信回复格式]');
+    expect(buildHookPromptNote('slack')).not.toContain('钉钉');
+    expect(buildHookPromptNote('wecom')).not.toContain('[钉钉回复格式]');
+  });
+
   it('所有平台都在开头声明「不是用户消息」,防止模型把渠道说明当成用户请求(2026-07 实踩)', () => {
-    for (const im of ['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom'] as const) {
+    for (const im of ['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
       const note = buildHookPromptNote(im);
       expect(note).toContain('不是用户发来的消息');
       expect(note).toContain('不要把它当作用户的请求');
@@ -728,5 +743,20 @@ describe('Telegram video attachments', () => {
     expect(result.text).toContain('大视频 (over 20 MB)');
     expect(result.text).toContain('资料 (over 10 MB)');
     expect(result.text).not.toContain('cindy-media://');
+  });
+
+  it('does not stall scanning an oversized caption with an unclosed markdown bracket', async () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const prefix = '[' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
+    const link = '[clip](cindy-media://blobs/clip.mp4)';
+    const started = process.threadCpuUsage();
+    const result = await collectOutboundAttachments(
+      `${prefix}\n${link}`, [],
+      { ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }), provider: 'x' },
+    );
+    const cpu = process.threadCpuUsage(started);
+    expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_500);
+    expect(result.attachments).toHaveLength(1);
+    expect(result.text).toBe(`${prefix}\nclip`);
   });
 });

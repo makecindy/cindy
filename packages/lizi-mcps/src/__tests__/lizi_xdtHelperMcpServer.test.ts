@@ -8,6 +8,34 @@ import type { LiziMcpSessionContext } from '../types.js';
 
 const TARGET_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
+it('discovers private topics through MCP only for an authorized buddy input', async () => {
+  const run = vi.fn(async () => ({ ok: true as const, rootSessionId: 'canonical', threads: [] }));
+  const canUse = vi.fn(async () => true);
+  const server = createXdtHelperMcpServer({
+    resolveSurface: async () => 'bot-main',
+    botDmThreads: { run, canUse },
+  }, { agentKind: 'codex', workingDir: '/fixture', sessionId: 'private', sessionInstanceId: 'turn' });
+  const client = new Client({ name: 'private-topics', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const discover = async () => parsePayload(await client.callTool({ name: 'list_tools', arguments: { category: 'bots' } }));
+    const call = async (name: string, args: object) =>
+      parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    expect(await discover()).toMatchObject({ tools: expect.arrayContaining([
+      expect.objectContaining({ name: 'ensure_dm_thread' }), expect.objectContaining({ name: 'list_dm_threads' }),
+    ]) });
+    expect(await call('ensure_dm_thread', { summary: 'Plan', idempotency_key: 'one', bot_id: 'foreign' }))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(run).not.toHaveBeenCalled();
+    expect(await call('list_dm_threads', {})).toMatchObject({ ok: true, root_session_id: 'canonical', threads: [] });
+    canUse.mockResolvedValue(false);
+    expect(JSON.stringify(await discover())).not.toContain('list_dm_threads');
+    expect(await call('list_dm_threads', {})).toMatchObject({ ok: false });
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally { await client.close(); await server.close(); }
+});
+
 it('discovers local workspace relocation and validates its caller and action arguments', async () => {
   const run = vi.fn(async () => ({ phase: 'pending', scope: 'local' }));
   const context: LiziMcpSessionContext = { agentKind: 'codex', workingDir: '/project', sessionId: 'task', sessionInstanceId: 'instance' };
@@ -222,6 +250,8 @@ it('discovers same-account Host devices under discovery with caller and error gu
       { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' as const },
     ],
     crossDeviceAvailable: true,
+    stale: true,
+    partial: true,
   }));
   const hostCaller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
   const pluginServer = createXdtHelperMcpServer(
@@ -233,6 +263,8 @@ it('discovers same-account Host devices under discovery with caller and error gu
     expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({
       ok: true,
       crossDeviceAvailable: true,
+      stale: true,
+      partial: true,
       devices: [
         { deviceId: 'local', local: true, online: true, available: true },
         { deviceId: 'studio-1', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' },
@@ -2143,10 +2175,17 @@ it('discovers native app settings in all three harnesses and rejects invalid or 
       const guideTarget = { providerId: 'relay', agent: 'pi', modelId: 'new-image' };
       await call('manage_media_guide', { target: guideTarget, change: { action: 'get' } });
       expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: { action: 'get' } }, expect.any(AbortSignal));
+      for (const expectedRevision of [null, '']) {
+        expect((await call('manage_media_guide', { target: guideTarget, change: { action: 'clear', expectedRevision } })).isError).toBe(true);
+      }
+      const clearChange = { action: 'clear', expectedRevision: 'revision-1' };
+      expect((await call('manage_media_guide', { target: guideTarget, change: clearChange })).isError).not.toBe(true);
+      expect(models).toHaveBeenLastCalledWith({ callerSessionId: 'settings-owner', operation: 'mediaGuide', target: guideTarget, change: clearChange }, expect.any(AbortSignal));
       restricted = true;
       expect(parsePayload(await call('configure_model_connection', { change: { action: 'presets' } })).ok).toBe(false);
       expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: { action: 'save', guide: {}, expectedRevision: null } })).ok).toBe(false);
-      expect(models).toHaveBeenCalledTimes(3);
+      expect(parsePayload(await call('manage_media_guide', { target: guideTarget, change: clearChange })).ok).toBe(false);
+      expect(models).toHaveBeenCalledTimes(4);
       expect(parsePayload(await call('update_app_settings', { section: 'appearance', patch: { uiSize: 17 } })).ok).toBe(false);
       expect(settings).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
@@ -2738,6 +2777,10 @@ describe('cindy_helper groups progressive tools', () => {
           idempotencyKey: 'idem-send-0001',
         },
       });
+      const followed = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '选 A 还是 B？', follow_replies: true });
+      expect(followed).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: '选 A 还是 B？', followReplies: true } });
+      const plain = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '普通消息', follow_replies: false });
+      expect((plain as { echoed: Record<string, unknown> }).echoed).not.toHaveProperty('followReplies');
       expect(
         await call('reply_group_thread', {
           target_message_id: SAMPLE_MSG_ID,

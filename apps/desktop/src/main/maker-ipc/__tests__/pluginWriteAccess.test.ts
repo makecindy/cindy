@@ -595,7 +595,9 @@ describe('new user input waits outside execution fences',()=>{
  const sendJs=ts.transpileModule(`return {${sendText}}.sendToAgentAccepted;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const enqueueStart=source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
  const enqueueText=source.slice(source.indexOf('      const sid = requireSessionId(sessionId);',enqueueStart),source.indexOf('      if (parsed.durableDelivery)',enqueueStart));
- const enqueueJs=ts.transpileModule(`return async function(event,sessionId,item){${enqueueText}};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const enqueueJs=ts.transpileModule(`
+const assertBotDmThreadInputAllowed = async () => {};
+return async function(event,sessionId,item){${enqueueText}};`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  it.each(['send','enqueue'].flatMap(entry=>[false,true].map(switchOwner=>({entry,switchOwner}))))('$entry waits for permission and rejects changed owner=$switchOwner',async({entry,switchOwner})=>{
   const f=fixture();let release!:()=>void;
   const prior=withSessionPermissionChange('task',()=>new Promise<void>(r=>{release=r;}));

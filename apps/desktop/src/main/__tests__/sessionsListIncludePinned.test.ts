@@ -334,6 +334,52 @@ describe('local-db:sessions:list includePinned', () => {
     expect(h.logDebug).toHaveBeenCalledTimes(1);
   });
 
+  it('reports separate queryElapsedMs and mapElapsedMs in localDb.sessions.list.done telemetry', async () => {
+    let clockMs = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clockMs);
+    let release!: () => void;
+    h.queryHold.pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.queryHold.remaining = 1;
+    h.queryResults.push([listRow('slow-map-row', { agentKind: 'cc', model: 'sonnet' })]);
+    registerSessionIpc(() => 'session-list-timing-owner', {
+      resolveContextWindow: () => {
+        clockMs += 70;
+        return null;
+      },
+    });
+    const handler = h.ipcHandle.mock.calls.find(([channel]) => channel === 'local-db:sessions:list')![1] as (
+      event: unknown,
+      limit?: unknown,
+      status?: unknown,
+    ) => Promise<unknown[]>;
+
+    try {
+      const pending = handler({}, 20, 'active');
+      await vi.waitFor(() => expect(h.listQuery).toHaveBeenCalledTimes(1));
+      clockMs += 30;
+      release();
+      await pending;
+    } finally {
+      now.mockRestore();
+    }
+
+    const raw = h.logInfo.mock.calls[0]?.[0] as string;
+    const payload = JSON.parse(raw) as {
+      event: string;
+      queryElapsedMs: number;
+      mapElapsedMs: number;
+      elapsedMs: number;
+    };
+    expect(payload).toMatchObject({
+      event: 'localDb.sessions.list.done',
+      queryElapsedMs: 30,
+      mapElapsedMs: 70,
+      elapsedMs: 100,
+    });
+  });
+
   it('does not let a fresh list join an in-flight matching query', async () => {
     const handler = sessionsListHandler();
     let release!: () => void;

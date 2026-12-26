@@ -40,6 +40,7 @@ import {
   isOwnerBoundaryPendingError,
 } from './owner-boundary-error.js';
 import { describeErrorChain } from '../utils/errorChain.js';
+import { commitRenewedCodexLogin } from './codexRenewedLoginCore.js';
 
 export interface AnthropicResponsesBridgeHostPorts {
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
@@ -173,22 +174,8 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
         id_token: tok.id_token ?? fresh.tokens?.id_token,
       },
     };
-    const beforeWrite = await readAuthFile(authPath);
-    if (beforeWrite === null) {
-      result = fresh;
-      return;
-    }
-    if (beforeWrite.tokens?.refresh_token !== refreshToken) {
-      result = beforeWrite;
-      return;
-    }
-    try {
-      await fsp.writeFile(authPath, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
-      try { await fsp.chmod(authPath, 0o600); } catch { }
-    } catch (err) {
-      log.warn('刷新后写回 auth.json 失败(本次仍用新 token,内存生效)', { err: err instanceof Error ? err.message : String(err) });
-    }
-    result = next;
+    result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
+    return;
   });
   const settled = run.catch(() => undefined);
   refreshChains.set(authPath, settled);
@@ -391,6 +378,10 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
   }
   if (providerId !== 'openai' && providerId !== 'xai') {
     if (!isOpenAiSubscriptionProviderId(providerId)) return null;
+    const poolOnly = getActiveCatalog().providers.some(
+      (provider) => provider.id === providerId && provider.auth?.method === 'oauth' && provider.subscriptionPool === 'openai',
+    );
+    if (poolOnly) return null;
     return createResponsesHandler({ providers: [codexProviderConfig(providerId), xaiProviderConfig()], logger: log, fetchImpl: outboundFetch });
   }
   if (_initialized) return _handler;

@@ -12,6 +12,7 @@ function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unkn
   const acts: PeerInboxAction[] = [];
   const operationIds: Array<string | undefined> = [];
   const queries: string[] = [];
+  const historyCalls: Array<{ peerId: string; limit?: number; before?: string }> = [];
   let available = options.available ?? true;
   let syncs = 0;
   const inbox = {
@@ -24,6 +25,41 @@ function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unkn
         { id: KAI, name: 'Kai', receiving: false },
       ];
     },
+    history: async (peerId: string, opts?: { limit?: number; before?: string }) => {
+      historyCalls.push({ peerId, limit: opts?.limit, before: opts?.before });
+      if (options.fail) throw options.fail;
+      return {
+        messages: [
+          {
+            id: '10000000-0000-4000-8000-000000000010',
+            seq: '20',
+            threadId: '10000000-0000-4000-8000-000000000009',
+            fromId: LIN,
+            toId: '00000000-0000-4000-8000-000000000001',
+            replyToId: '10000000-0000-4000-8000-000000000009',
+            text: 'Shipped on Friday.',
+            createdAt: '2026-12-21T08:00:00.000Z',
+            recalled: false,
+          },
+          {
+            id: '10000000-0000-4000-8000-000000000009',
+            seq: '19',
+            threadId: '10000000-0000-4000-8000-000000000009',
+            fromId: '00000000-0000-4000-8000-000000000001',
+            toId: LIN,
+            replyToId: null,
+            text: null,
+            createdAt: '2026-12-21T07:55:00.000Z',
+            recalled: true,
+          },
+        ],
+        people: {
+          [LIN]: { id: LIN, name: 'Lin', enterpriseName: 'Lin Chen' },
+          '00000000-0000-4000-8000-000000000001': { id: '00000000-0000-4000-8000-000000000001', name: 'Me' },
+        },
+        nextBefore: '19',
+      };
+    },
     act: async (action: PeerInboxAction, sendOptions?: { operationId?: string }) => {
       acts.push(action);
       operationIds.push(sendOptions?.operationId);
@@ -31,7 +67,7 @@ function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unkn
       return { id: 'message-1' };
     },
   } as unknown as PeerInbox;
-  return { inbox, acts, operationIds, queries, syncs: () => syncs, goOnline: () => { available = true; } };
+  return { inbox, acts, operationIds, queries, historyCalls, syncs: () => syncs, goOnline: () => { available = true; } };
 }
 
 describe('Cindy message outbound channel', () => {
@@ -42,9 +78,10 @@ describe('Cindy message outbound channel', () => {
     expect(list.targets).toEqual([expect.objectContaining({
       target_id: `cindy:${LIN}`, channel: 'cindy', transport: 'personal', kind: 'dm', name: 'Lin Chen',
       scope_name: 'Platform · Studio', can_send_text: true, can_send_file: false,
+      capabilities: expect.objectContaining({ sendText: true, replyMessage: true, readMessages: true }),
     })]);
     expect(list.channel).toMatchObject({ channel: 'cindy', available: true });
-    expect(list.channel.formatting.guidance).toContain("other person's Cindy");
+    expect(list.channel.formatting.guidance).toContain('read_messages');
   });
 
   it('reports the channel as unavailable without an inbox or while it cannot be reached', async () => {
@@ -59,14 +96,49 @@ describe('Cindy message outbound channel', () => {
 
   it('sends from the asking task and says where the reply will land', async () => {
     const here = stub();
-    const sent = await createPeerOutbound(() => here.inbox).send({ targetId: `cindy:${LIN}`, text: 'when is the release?', sessionId: 'task-1' }, assertCurrent);
-    expect(here.acts).toEqual([{ kind: 'send', to: LIN, text: 'when is the release?', sessionId: 'task-1' }]);
+    const replyId = '10000000-0000-4000-8000-000000000010';
+    const sent = await createPeerOutbound(() => here.inbox).send(
+      { targetId: `cindy:${LIN}`, text: 'when is the release?', sessionId: 'task-1', replyToMessageId: replyId },
+      assertCurrent,
+    );
+    expect(here.acts).toEqual([{ kind: 'send', to: LIN, text: 'when is the release?', replyToId: replyId, sessionId: 'task-1' }]);
     expect(sent).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'message-1', target_id: `cindy:${LIN}`, channel: 'cindy' });
-    expect(sent.ok && sent.note).toContain('comes back into this session');
+    expect(sent.ok && sent.note).toContain('return to this session');
 
     const elsewhere = stub({ handlesHere: false });
     const other = await createPeerOutbound(() => elsewhere.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent);
     expect(other.ok && other.note).toContain('under Messages');
+  });
+
+  it('reads paginated conversation history for a cindy target', async () => {
+    const h = stub();
+    const port = createPeerOutbound(() => h.inbox);
+    const result = await port.readMessages({ targetId: `cindy:${LIN}`, limit: 10, cursor: '25' }, assertCurrent);
+    expect(h.historyCalls).toEqual([{ peerId: LIN, limit: 10, before: '25' }]);
+    expect(result).toMatchObject({
+      ok: true,
+      source: 'live_api',
+      nextCursor: '19',
+      target_id: `cindy:${LIN}`,
+      channel: 'cindy',
+      transport: 'personal',
+      messages: [
+        expect.objectContaining({
+          messageId: '10000000-0000-4000-8000-000000000010',
+          senderId: LIN,
+          senderName: 'Lin Chen',
+          text: 'Shipped on Friday.',
+          replyToMessageId: '10000000-0000-4000-8000-000000000009',
+        }),
+        expect.objectContaining({
+          messageId: '10000000-0000-4000-8000-000000000009',
+          senderName: 'Me',
+          text: '[Message recalled]',
+        }),
+      ],
+    });
+    expect(await port.readMessages({ targetId: `cindy:${LIN}`, limit: 10, cursor: 'bad-cursor' }, assertCurrent))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
 
   it('derives a stable server-compatible operation ID per asking task and key', async () => {

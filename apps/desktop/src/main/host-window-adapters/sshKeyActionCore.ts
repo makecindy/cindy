@@ -74,6 +74,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     try { return ports.captureSessionIdentity?.() ?? null; } catch { return null; }
   })();
   const agent = ports.captureAgent();
+  const hasVerifiedAgent = passes(agent);
   const operations = ports.createOperations({ ...ports.keys, captureAgent: () => agent, async generate(input, admitted, directory) {
     const made = await ports.keys.generate(input, admitted, directory);
     generated.add(input);
@@ -127,7 +128,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
     sender(event);
     sessionCurrent();
     ports.assertWritable();
-    agentCurrent();
+    if (action === 'load' || hasVerifiedAgent) agentCurrent();
     return take(tickets, grant?.ticket, grant?.requestId, action);
   }
   function acknowledgement(requestId: string, action: SshKeyAction) {
@@ -174,7 +175,7 @@ export function createSshKeyActionCore(window: KeyWindow, ports: SshKeyActionPor
         sessionCurrent();
         if (generated.has(request)) return;
         ports.assertWritable();
-        agentCurrent();
+        if (hasVerifiedAgent) agentCurrent();
       };
       let receipt: Awaited<ReturnType<typeof operations.generate>>;
       try { receipt = await operations.generate(selections, request, check, assertCurrent); }

@@ -7,8 +7,11 @@ import {
   pushSessionDrillDown,
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
+  sessionReturnsToTaskList,
   sessionSwipeReturnsToSource,
+  stackBackMatchesTaskListReturn,
   switchDrawerSessionInPlace,
+  switchSideChatInPlace,
 } from '@/session/sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
@@ -117,6 +120,81 @@ it.each(['index', 'devices/index', 'devices/[deviceId]'])('opens the list after 
   expect(sessionSwipeReturnsToSource(state, 'home')).toBe(false);
 });
 
+it('treats sidebar task entries pushed over a group chat as task-list peers instead of group drill-downs', () => {
+  const state = { routes: [
+    { key: 'home', name: 'index' },
+    { key: 'group', name: 'companions/groups/[groupId]', params: { groupId: 'g1' } },
+    { key: 'task', name: 'sessions/[sessionId]', params: { sessionId: 's1', deviceId: 'mac', taskListEntry: 'sidebar' } },
+  ] };
+  expect(sessionSwipeReturnsToSource(state, 'task')).toBe(false);
+  expect(sessionReturnsToTaskList(state.routes[2].params, false, false)).toBe(true);
+  expect(sessionReturnsToTaskList({ sessionEntry: 'taskList' }, false, false)).toBe(true);
+  expect(sessionReturnsToTaskList({}, true, false)).toBe(true);
+  expect(sessionReturnsToTaskList({}, true, true)).toBe(false);
+  expect(sessionReturnsToTaskList({ sessionEntry: 'drillDown', taskListEntry: 'sidebar' }, true, false)).toBe(false);
+  expect(sessionReturnsToTaskList({}, false, false)).toBe(false);
+  expect(stackBackMatchesTaskListReturn({ routes: [{ key: 'home', name: 'index' }, { key: 'group', name: 'companions/groups/[groupId]' }] }, 'group')).toBe(true);
+  expect(stackBackMatchesTaskListReturn(state, 'task')).toBe(false);
+  expect(stackBackMatchesTaskListReturn({ routes: [{ key: 'cold', name: 'companions/groups/[groupId]' }] }, 'cold')).toBe(false);
+});
+
+it('collapses stacked group and cloud peer routes when creating a new session from a group chat', () => {
+  const dispatch = vi.fn();
+  const replace = vi.fn();
+  const state = {
+    type: 'stack',
+    key: 'stack-group-new',
+    index: 3,
+    routes: [
+      { key: 'home', name: 'index' },
+      { key: 'task-1', name: 'sessions/[sessionId]', params: { sessionId: 's1' } },
+      { key: 'group-1', name: 'companions/groups/[groupId]', params: { groupId: 'g1' } },
+      { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+    ],
+  };
+  replaceCreatedSessionRoute(
+    { getState: () => state, dispatch },
+    { replace },
+    { sessionId: 's-new', deviceId: 'mac', deviceName: 'Mac' },
+  );
+  expect(replace).not.toHaveBeenCalled();
+  expect(dispatch).toHaveBeenCalledOnce();
+  const payload = dispatch.mock.calls[0][0].payload as { index: number; routes: Array<{ key: string; name: string; params?: object }> };
+  expect(payload.index).toBe(1);
+  expect(payload.routes.map(route => route.name)).toEqual(['index', 'sessions/[sessionId]']);
+  expect(payload.routes[1].params).toEqual({
+    sessionId: 's-new',
+    deviceId: 'mac',
+    deviceName: 'Mac',
+    sessionEntry: 'taskList',
+  });
+  expect(sessionSwipeReturnsToSource(payload, payload.routes[1].key)).toBe(false);
+});
+
+it('does not collapse a group thread route underneath a newly created session', () => {
+  const dispatch = vi.fn();
+  const replace = vi.fn();
+  const state = {
+    type: 'stack',
+    index: 2,
+    routes: [
+      { key: 'home', name: 'index' },
+      { key: 'thread-1', name: 'companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'm1' } },
+      { key: 'new-1', name: 'sessions/new', params: { deviceId: 'mac' } },
+    ],
+  };
+  replaceCreatedSessionRoute(
+    { getState: () => state, dispatch },
+    { replace },
+    { sessionId: 's-new', deviceId: 'mac', deviceName: 'Mac' },
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(replace).toHaveBeenCalledWith({
+    pathname: '/sessions/[sessionId]',
+    params: { sessionId: 's-new', deviceId: 'mac', deviceName: 'Mac' },
+  });
+});
+
 it('keeps legacy history normalization separate from selecting a task from the list', () => {
   const replaceParams = vi.fn();
   switchDrawerSessionInPlace({ replaceParams }, { deviceId: 'pc', deviceName: 'Mac', sessionId: 'history' }, false);
@@ -124,6 +202,24 @@ it('keeps legacy history normalization separate from selecting a task from the l
     { key: 'source', name: 'sessions/[sessionId]' },
     { key: 'history', name: 'sessions/[sessionId]', params: replaceParams.mock.calls[0][0] },
   ] }, 'history')).toBe(true);
+});
+
+it.each([
+  [{ sessionEntry: 'drillDown' }, false],
+  [{ sessionEntry: 'taskList' }, true],
+  [{ taskListEntry: 'sidebar' }, true],
+  [{}, false],
+])('switches between side chats without adding a level or changing where back leads: %j', (current, returnsToList) => {
+  const replaceParams = vi.fn();
+  switchSideChatInPlace({ replaceParams }, { ...current, focusClientId: 'old-message' } as typeof current, {
+    deviceId: 'pc', deviceName: 'Mac', sessionId: 'second', focusComposerRequestKey: 'second',
+  });
+  const next = replaceParams.mock.calls[0][0];
+  expect(next).toEqual({ ...current, deviceId: 'pc', deviceName: 'Mac', sessionId: 'second', focusComposerRequestKey: 'second' });
+  expect(sessionReturnsToTaskList(next, false, false)).toBe(returnsToList);
+  expect(sessionSwipeReturnsToSource({ routes: [
+    { key: 'main', name: 'sessions/[sessionId]' }, { key: 'side', name: 'sessions/[sessionId]', params: next },
+  ] }, 'side')).toBe(!returnsToList);
 });
 
 describe('new session handoff stack collapsing', () => {
@@ -181,6 +277,35 @@ describe('new session handoff stack collapsing', () => {
       pathname: '/sessions/[sessionId]',
       params: { sessionId: 's3', deviceId: 'mac', deviceName: 'Mac', sessionEntry: 'taskList' },
     });
+  });
+
+  it('returns a newly created project task to the project in both creation handoffs', () => {
+    const state = {
+      type: 'stack',
+      index: 2,
+      routes: [
+        { key: 'home', name: 'index' },
+        { key: 'project', name: 'devices/[deviceId]', params: { deviceId: 'mac', workingDir: '/project' } },
+        { key: 'editor', name: 'sessions/new', params: { deviceId: 'mac', workingDir: '/project' } },
+      ],
+    };
+    const destination = { sessionId: 'created', deviceId: 'mac', deviceName: 'Mac' };
+    const replace = vi.fn();
+    const dispatch = vi.fn();
+    replaceCreatedSessionRoute({ getState: () => state, dispatch }, { replace }, destination);
+    expect(dispatch).not.toHaveBeenCalled();
+    const params = { ...destination, sessionEntry: 'drillDown' };
+    expect(replace).toHaveBeenCalledExactlyOnceWith({ pathname: '/sessions/[sessionId]', params });
+    expect(sessionReturnsToTaskList(params, false, false)).toBe(false);
+
+    const attachmentParams = createdSessionRouteParams(state, destination);
+    expect(attachmentParams).toEqual(params);
+    const released = releaseCreatedSessionEditorState({
+      ...state,
+      index: 3,
+      routes: [...state.routes, { key: 'created', name: 'sessions/[sessionId]', params: attachmentParams }],
+    }, 'editor');
+    expect(released?.routes.map(route => route.key)).toEqual(['home', 'project', 'created']);
   });
 
   it('keeps the diagnostic source through handoff, failure and retry', () => {

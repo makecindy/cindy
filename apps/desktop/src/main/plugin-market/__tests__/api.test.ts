@@ -124,18 +124,52 @@ it('uses the golden lifecycle endpoint and drops any context outside the event w
   expect(fetcher.mock.calls[0]?.[0]).toBe('/api/plugins/usage/operations');
 });
 
+it('sends only the attributed install fields on the wire contract', async () => {
+  const event = { eventId: '11111111-1111-4111-8111-111111111111', pluginId: PLUGIN_A, releaseId: 'release-1',
+    day: '2026-12-04', kind: 'install', installAttribution: {
+      channel: 'agent_recommendation', behavior: 'new_install', initiator: 'unknown', agentSource: 'agent_proactive',
+    } } as const;
+  const fetcher = vi.fn().mockImplementation(async (path, options) => {
+    expect(path).toBe('/api/plugins/usage/operations');
+    expect(options.bodyFactory()).toEqual({ format: 'usage-operations-v1', events: [event] });
+    return { format: 'usage-operations-v1', accepted: [event.eventId], duplicate: [], rejected: [] };
+  });
+  const api = new PluginMarketApi(fetcher);
+  const context = { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} };
+  const dirtyEvent = { ...event, installAttribution: { ...event.installAttribution, sessionId: 'synthetic' }, deviceId: 'synthetic' };
+  await api.reportUsageOperations([dirtyEvent], context);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it('probes once per owner and leaves old servers on legacy usage', async () => {
   const { supported, oldServer } = usageFixture.handshake;
   const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
     .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: oldServer.status }));
   const api = new PluginMarketApi(fetcher);
   const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  const { authorUsageSchemaVersion, ...legacy } = supported.body;
+  expect(authorUsageSchemaVersion).toBe(1);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
   await expect(api.usageCapabilities({ ...context, ownerScope: 'different-account' })).resolves.toBeUndefined();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
     '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
+});
+
+it('skips a withdrawn author capability and distinguishes a cached 404 from a temporary error', async () => {
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
+  const fetcher = vi.fn().mockResolvedValueOnce({ schemaVersion: 1, operationsSchemaVersion: 1 })
+    .mockResolvedValueOnce(opsFixture.capabilities)
+    .mockRejectedValueOnce(Object.assign(new Error('withdrawn'), { statusCode: 404 }))
+    .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: 503 }));
+  const api = new PluginMarketApi(fetcher);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await api.usageCapabilities(context, true);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  await expect(api.authorUsage(PLUGIN_A, context)).rejects.toThrow('unavailable');
 });
 
 it.each([

@@ -1,3 +1,4 @@
+import { runMobileImageWork } from './mobileImageWorkQueue';
 import { i18n } from '@/i18n';
 import { extractRemoteFileExt } from '@/session/attachments';
 import type { MobileAttachmentUploadCandidate } from '@/session/mobileAttachmentUpload';
@@ -19,7 +20,7 @@ export type MobileImageAttachmentCandidate = MobileAttachmentUploadCandidate & {
   uri: string;
   width?: number | null;
   height?: number | null;
-  resolve?: () => Promise<{
+  resolve?: (signal?: AbortSignal) => Promise<{
     uri: string;
     name: string;
     mimeType: string;
@@ -68,8 +69,8 @@ export function buildMobileImageAttachmentCandidate(
   const resize = planMobileImageLongEdgeResize(asset.width, asset.height);
   return {
     ...candidate,
-    resolve: async () => ({
-      uri: resize ? await convert(uri, { resize }) : await convert(uri),
+    resolve: async (signal) => ({
+      uri: await runMobileImageWork(uri, signal, () => resize ? convert(uri, { resize }) : convert(uri)),
       name: replaceImageFileExt(name, 'jpg'),
       mimeType: 'image/jpeg',
       size: 0,

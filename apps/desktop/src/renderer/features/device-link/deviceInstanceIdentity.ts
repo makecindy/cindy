@@ -3,6 +3,8 @@ import { isCindyApp, isMobilePlatform } from '@cindy/maker-shared/device-list';
 type DeviceInstance = Pick<DeviceLinkDeviceView, 'deviceId' | 'name'> &
   Partial<Pick<DeviceLinkDeviceView, 'appVersion' | 'app' | 'platform'>>;
 
+const MAX_ID_SUFFIX_LENGTH = 8;
+
 function versionOf(device: DeviceInstance): string {
   return device.appVersion?.trim().replace(/^v/i, '') ?? '';
 }
@@ -40,12 +42,17 @@ export function deviceInstanceSuffixes(devices: readonly DeviceInstance[]): Read
         continue;
       }
       let length = 6;
-      while (length < device.deviceId.length && peers.some((peer) =>
+      while (length <= MAX_ID_SUFFIX_LENGTH && peers.some((peer) =>
         peer.deviceId !== device.deviceId && peer.deviceId.slice(-length) === device.deviceId.slice(-length),
       )) {
         length++;
       }
-      suffixes.set(device.deviceId, `…${device.deviceId.slice(-length)}`);
+      if (length > MAX_ID_SUFFIX_LENGTH) {
+        const position = peers.filter((peer) => peer.deviceId < device.deviceId).length + 1;
+        suffixes.set(device.deviceId, `(${position})`);
+      } else {
+        suffixes.set(device.deviceId, `…${device.deviceId.slice(-length)}`);
+      }
     }
   }
   return suffixes;

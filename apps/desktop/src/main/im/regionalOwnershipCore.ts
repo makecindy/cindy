@@ -115,6 +115,47 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     if (fileKey(anchor, 2n) !== k || (liveJournal && liveJournal !== k)) refuse();
     return k;
   }
+  function validReceipt(row: unknown): row is RegionalReceipt {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+    const r = row as Record<string, unknown>;
+    const keys = Object.keys(r);
+    if (keys.length !== 8) return false;
+    if (typeof r.operationId !== 'string' || !r.operationId || r.operationId !== r.operationId.trim() || r.operationId.length > 512) return false;
+    if (typeof r.epoch !== 'number' || !Number.isSafeInteger(r.epoch) || r.epoch < 1) return false;
+    if (r.phase !== 'prepare' && r.phase !== 'drained' && r.phase !== 'take' && r.phase !== 'active' && r.phase !== 'abort') return false;
+    if (typeof r.generation !== 'number' || !Number.isSafeInteger(r.generation) || r.generation < 0) return false;
+    if (typeof r.source !== 'string' || !r.source || r.source !== r.source.trim() || r.source.length > 512) return false;
+    if (typeof r.target !== 'string' || !r.target || r.target !== r.target.trim() || r.target.length > 512 || r.source === r.target) return false;
+    if (r.holder !== 'desktop' && r.holder !== 'host') return false;
+    if (typeof r.connection !== 'string' || !/^[a-f0-9]{64}$/.test(r.connection)) return false;
+    return true;
+  }
+  function assertLedgerStep(prev: RegionalReceipt | undefined, row: RegionalReceipt, seenOps: Map<string, RegionalReceipt>) {
+    if (!prev) {
+      if (row.epoch !== 1 || row.phase !== 'take' || row.holder !== 'desktop') refuse();
+      return;
+    }
+    if (row.operationId === prev.operationId) {
+      if (row.epoch !== prev.epoch || row.generation !== prev.generation ||
+          row.source !== prev.source || row.target !== prev.target || row.connection !== prev.connection) refuse();
+      if (prev.phase === 'prepare' && (row.phase === 'drained' || row.phase === 'abort') && row.holder === prev.holder) return;
+      if (prev.phase === 'drained' && row.phase === 'take' && row.holder !== prev.holder) return;
+      if (prev.phase === 'drained' && row.phase === 'abort' && row.holder === prev.holder) return;
+      if (prev.phase === 'take' && (row.phase === 'active' || row.phase === 'abort') && row.holder === prev.holder) return;
+      if (prev.phase === 'active' && row.phase === 'abort' && row.holder === prev.holder) return;
+      refuse();
+    }
+    if (seenOps.has(row.operationId) || row.epoch !== prev.epoch + 1) refuse();
+    if (row.phase === 'prepare') {
+      if (prev.phase !== 'active' || row.holder !== prev.holder || row.generation !== prev.generation) refuse();
+      return;
+    }
+    if (row.phase === 'take') {
+      if (prev.phase !== 'abort' && prev.phase !== 'active' && prev.phase !== 'take') refuse();
+      return;
+    }
+    refuse();
+  }
   function readLedger(fd: number): Ledger {
     const k = journalKey();
     if (key(fs.fstatSync(fd, { bigint: true })) !== k) refuse();
@@ -122,8 +163,12 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     const complete = buf.lastIndexOf(10) + 1;
     const ledger: Ledger = { rows: new Map(), checksum: digest(partition, physical, fileKey(lockFile), k), bytes: buf.length, complete };
     for (const line of buf.subarray(0, complete).toString('utf8').split('\n').slice(0, -1)) {
-      const [row, checksum]: [RegionalReceipt, string] = JSON.parse(line);
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { refuse(); }
+      if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[1] !== 'string' || !validReceipt(parsed[0])) refuse();
+      const [row, checksum] = parsed as [RegionalReceipt, string];
       if (checksum !== digest(ledger.checksum, JSON.stringify(row))) refuse();
+      assertLedgerStep(ledger.last, row, ledger.rows);
       ledger.checksum = checksum; ledger.last = Object.freeze(row); ledger.rows.set(row.operationId, row);
     }
     journalKey(); return ledger;
@@ -350,11 +395,161 @@ export function createRegionalOwnership(side: DomesticProcess, original: Regiona
     });
     release(); return reply(control, row);
   }
+  function inspectRecovery(control: RegionalControl): { epoch: number; previous: Readonly<RegionalReceipt> | null } {
+    request(control);
+    id(control.connectionId);
+    if (id(control.peerInstance) === identity.instance) refuse();
+    if (held || writing) refuse();
+    sync(evidence.preflight());
+    if (!inspectEntry(journal)) {
+      if (inspectEntry(anchor) || inspectEntry(lockFile) || side !== 'desktop') refuse();
+      sync(evidence.assertRecovery(null));
+      request(control);
+      return { epoch: 0, previous: null };
+    }
+    const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    let ledger: Ledger;
+    try { ledger = readLedger(fd); } finally { fs.closeSync(fd); }
+    if (ledger.bytes === 0) {
+      if (side !== 'desktop') refuse();
+      sync(evidence.assertRecovery(null));
+      request(control);
+      return { epoch: 0, previous: null };
+    }
+    if (!ledger.last) refuse();
+    sync(evidence.assertRecovery(ledger.last));
+    request(control);
+    return { epoch: ledger.last.epoch, previous: ledger.last };
+  }
+  function appendRetiredAbort(
+    lock: ReturnType<typeof exclusive>,
+    expected: Readonly<RegionalReceipt>,
+    requireExactMatch: boolean,
+  ): Readonly<RegionalReceipt> | null {
+    const checkLock = () => { physicalCurrent(); lock.current(); journalKey(); };
+    if (writing) refuse();
+    checkLock();
+    const fd = fs.openSync(journal, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
+    writing = true;
+    try {
+      const ledger = readLedger(fd);
+      const r = ledger.last;
+      if (!r) {
+        if (requireExactMatch) return null;
+        refuse();
+      }
+      const sameIdentity = r.operationId === expected.operationId
+        && r.epoch === expected.epoch
+        && r.generation === identity.ownerGeneration
+        && r.holder === side
+        && r.source === expected.source
+        && r.target === expected.target
+        && r.connection === expected.connection
+        && (r.phase === 'prepare' ? r.source : r.target) === identity.instance;
+      if (!sameIdentity) {
+        if (requireExactMatch) return null;
+        refuse();
+      }
+      if (r.phase === 'abort') return Object.freeze(r);
+      if (requireExactMatch ? r.phase !== expected.phase : !['prepare', 'take', 'active'].includes(r.phase)) {
+        if (requireExactMatch) return null;
+        refuse();
+      }
+      term?.abort();
+      sync(evidence.assertDrained(r));
+      if (claims.size) refuse();
+      const row: RegionalReceipt = { ...r, phase: 'abort', holder: side };
+      checkLock();
+      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
+      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
+      if (ledger.bytes !== ledger.complete) { checkLock(); fs.ftruncateSync(fd, ledger.complete); }
+      checkLock();
+      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
+      fs.fsyncSync(fd);
+      return Object.freeze(row);
+    } finally { writing = false; fs.closeSync(fd); }
+  }
+  function retireCleanly(previous?: Readonly<RegionalReceipt>): Readonly<RegionalReceipt> | null {
+    if (writing) refuse();
+    if (local) {
+      if (!held) refuse();
+      term?.abort();
+      sync(evidence.assertDrained(local));
+      if (claims.size) refuse();
+      const row = appendRetiredAbort(held, local, false);
+      release();
+      return row;
+    }
+    if (held || !previous || previous.holder !== side || previous.target !== identity.instance ||
+        previous.generation !== identity.ownerGeneration || !['take', 'active'].includes(previous.phase)) {
+      return null;
+    }
+    physicalCurrent();
+    if (!inspectEntry(journal) || !inspectEntry(lockFile)) return null;
+    sync(evidence.assertDrained(previous));
+    if (claims.size) refuse();
+    let lock: ReturnType<typeof exclusive>;
+    try { lock = exclusive(lockFile, physicalCurrent); }
+    catch (error) {
+      if (error instanceof Occupied) return null;
+      throw error;
+    }
+    try {
+      return appendRetiredAbort(lock, previous, true);
+    } finally {
+      lock.release();
+    }
+  }
+  function tail(): Readonly<RegionalReceipt> | null {
+    physicalCurrent();
+    if (!inspectEntry(journal)) {
+      if (inspectEntry(anchor) || inspectEntry(lockFile)) refuse();
+      return null;
+    }
+    const fd = fs.openSync(journal, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try { return readLedger(fd).last ?? null; } finally { fs.closeSync(fd); }
+  }
+  function abortDrained(op: string, epoch: number): Readonly<RegionalReceipt> | null {
+    if (writing || held || local) refuse();
+    physicalCurrent();
+    if (!inspectEntry(journal) || !inspectEntry(lockFile)) refuse();
+    let lock: ReturnType<typeof exclusive>;
+    try { lock = exclusive(lockFile, physicalCurrent); }
+    catch (error) {
+      if (error instanceof Occupied) return null;
+      throw error;
+    }
+    const checkLock = () => { physicalCurrent(); lock.current(); journalKey(); };
+    writing = true;
+    let fd: number | undefined;
+    try {
+      checkLock();
+      fd = fs.openSync(journal, fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW ?? 0));
+      const ledger = readLedger(fd);
+      const r = ledger.last;
+      if (!r || r.operationId !== id(op) || r.epoch !== epoch || r.generation !== identity.ownerGeneration) return null;
+      if (r.phase === 'abort') return Object.freeze(r);
+      if (r.phase !== 'drained' || r.holder !== side) return null;
+      const row: RegionalReceipt = { ...r, phase: 'abort', holder: side };
+      checkLock();
+      if (fs.fstatSync(fd, { bigint: true }).size !== BigInt(ledger.bytes)) refuse();
+      const frame = Buffer.from(JSON.stringify([row, digest(ledger.checksum, JSON.stringify(row))]) + '\n');
+      if (ledger.bytes !== ledger.complete) { checkLock(); fs.ftruncateSync(fd, ledger.complete); }
+      checkLock();
+      if (fs.writeSync(fd, frame, 0, frame.length, ledger.complete) !== frame.length) refuse();
+      fs.fsyncSync(fd);
+      return Object.freeze(row);
+    } finally {
+      writing = false;
+      if (fd !== undefined) fs.closeSync(fd);
+      lock.release();
+    }
+  }
   function releaseRetired() {
     if (writing) refuse();
     if (!local) return;
     term?.abort(); sync(evidence.assertDrained(local)); if (claims.size) refuse();
     release();
   }
-  return { prepare, drained, take, active, query, recover, abort, releaseRetired };
+  return { prepare, drained, take, active, query, recover, abort, inspectRecovery, retireCleanly, releaseRetired, tail, abortDrained };
 }

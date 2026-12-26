@@ -77,7 +77,7 @@ describe('Windows remote-desktop input dev build', () => {
       await fs.writeFile(path.join(nativeRoot, '.cargo', 'config.toml'), '');
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.toml'), '[package]\n');
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.lock'), '');
-      for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'selection.rs']) {
+      for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'display_modes.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'scroll.rs', 'selection.rs', 'shortcuts.rs']) {
         await fs.writeFile(path.join(nativeRoot, 'windows-input', 'src', file), '');
       }
 
@@ -134,7 +134,7 @@ describe('Windows remote-desktop input dev build', () => {
     await fs.writeFile(path.join(nativeRoot, '.cargo', 'config.toml'), '');
     await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.toml'), '[package]\n');
     await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.lock'), '');
-    for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'selection.rs']) {
+    for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'display_modes.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'scroll.rs', 'selection.rs', 'shortcuts.rs']) {
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'src', file), '');
     }
 
@@ -202,5 +202,10 @@ describe('Windows remote-desktop input dev build', () => {
     const cached = await resolveDesktopInputBinary();
     expect(cached).toBe(binary);
     expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+
+    await fs.writeFile(path.join(nativeRoot, 'windows-input', 'src', 'scroll.rs'), 'changed');
+    const rebuilt = await resolveDesktopInputBinary();
+    expect(rebuilt).not.toBe(binary);
+    expect(mocks.execFileAsync).toHaveBeenCalledTimes(2);
   });
 });

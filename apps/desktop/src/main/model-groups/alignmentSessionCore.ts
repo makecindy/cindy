@@ -6,6 +6,7 @@ import {
   type ModelGroupAlignmentActivityWindow, type ModelGroupAlignmentDetails, type ModelGroupAlignmentStayReason, type ModelGroupAlignmentTaskView,
   type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig,
 } from '../../shared/modelGroups.js';
+import { modelGroupAlignmentRevision } from '../../shared/modelGroupAlignmentRevision.js';
 import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { dbToMakerEngineKind, normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
@@ -247,7 +248,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const otherComputers = rowsForRoute.filter(row => !!row.remoteHostId && lastUsedAt(row) > since).length;
     const rows = rowsForRoute.filter(row => !row.remoteHostId);
     const live = ports.running();
-    const effectiveRoutes = new Map<string, ModelGroupRoute>();
+    const effectiveRouteRevisions = new Map<string, string>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
       const { binding, pendingTarget, choice, baselineRoute, noopBaseline } = row;
@@ -268,7 +269,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       let reading = factsByRoute.get(resolved.route.id);
       if (!reading) {
         const route = resolved.route;
-        effectiveRoutes.set(route.id, route);
+        effectiveRouteRevisions.set(route.id, modelGroupAlignmentRevision(route));
         reading = ports.candidateFacts(route, { cachedQuota: true }).then(facts => ({ route, facts }));
         factsByRoute.set(resolved.route.id, reading);
       }
@@ -325,7 +326,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const plan = planModelGroupAlignment(route.sources, recentTasks, route.strategy, now, activityWindow);
     const views = new Map(rows.map(row => [row.id, row.title]));
     const planId = createHash('sha256').update(JSON.stringify([
-      scope, routeId, route.strategy, route.sources, [...effectiveRoutes].sort(([a], [b]) => a.localeCompare(b)),
+      scope, routeId, route.strategy, route.sources, [...effectiveRouteRevisions].sort(([a], [b]) => a.localeCompare(b)),
       plan, plan.moves.map(move => selected.get(move.sessionId)),
       ...(activityWindow === '1' ? [] : [activityWindow]),
     ])).digest('hex');

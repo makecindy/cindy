@@ -23,6 +23,7 @@ import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferen
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 
 import type {
   AgentKind,
@@ -238,6 +239,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'slack':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return value;
     default:
       return null;
@@ -250,14 +252,29 @@ function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin
     case 'feishu':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return { kind: 'hook', source: value };
     case 'slack':
     case 'wechat':
-    case 'dingtalk':
       return { kind: 'im', channel: value as MainOwnedImChannel };
     default:
       return value ? { kind: 'hook', source: value } : null;
   }
+}
+
+const SHARED_ACP_START_FAILURE_CODES = {
+  'read-session': 'SESSION_SNAPSHOT_FAILED',
+  'resolve-route': 'ROUTE_RESOLUTION_FAILED',
+} as const;
+const SHARED_ACP_START_WARNING_INTERVAL_MS = 60_000;
+
+function isSharedAcpStartRejection(error: unknown): boolean {
+  if (!(error instanceof Error) || ('dispatched' in error && error.dispatched !== false)
+    || ('accepted' in error && error.accepted !== false)) return false;
+  if ('phase' in error) {
+    return error.phase === 'start' && (error.name === 'AgentStartupStoppedError' || error.name === 'AgentNotAuthenticatedError');
+  }
+  return error.name === 'Error' && subscriptionAccountErrorNotice(error) !== null;
 }
 
 function routeReselectHint(): string {
@@ -274,10 +291,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
+const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -287,13 +305,14 @@ function hookSessionSource(
       return DISCORD_HOOK_SESSION_SOURCE;
     case 'wecom':
       return WECOM_HOOK_SESSION_SOURCE;
+    case 'dingtalk':
+      return DINGTALK_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
 }
 
-function hookDefaultInputs(
-  overrides: HookDispatchOverrides,
+function hookWorkspacePreferences(
   sourceIm: string | null | undefined,
   workspaceCtx: HookWorkspaceCtx | undefined,
   sharedProject = false,
@@ -303,28 +322,33 @@ function hookDefaultInputs(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
-  const localPref =
+  const key: Parameters<typeof getWorkspacePref> | null =
     readsPrefs && workspaceAlias
       ? shared || prefsChannel === null
-        ? getWorkspacePref(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspacePref(prefsChannel, workspaceCtx.teamId, workspaceAlias)
+        ? [SHARED_PREFS_CHANNEL, null, workspaceAlias]
+        : [prefsChannel, workspaceCtx.teamId, workspaceAlias]
       : null;
+  return { prefsChannel, sharedOnly, key };
+}
+
+function hookDefaultInputs(
+  overrides: HookDispatchOverrides,
+  sourceIm: string | null | undefined,
+  workspaceCtx: HookWorkspaceCtx | undefined,
+  sharedProject = false,
+) {
+  const { prefsChannel, sharedOnly, key } = hookWorkspacePreferences(sourceIm, workspaceCtx, sharedProject);
   const mergedOverrides = resolveWorkspacePrefOverrides(
-    localPref,
+    key ? getWorkspacePref(...key) : null,
     overrides,
     sharedOnly ||
-      (prefsChannel !== null && workspaceAlias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
+      (prefsChannel !== null && workspaceCtx?.alias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
   );
-  const workdirRoute =
-    readsPrefs && workspaceAlias
-      ? shared || prefsChannel === null
-        ? getWorkspaceProviderRoute(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspaceProviderRoute(prefsChannel, workspaceCtx.teamId, workspaceAlias)
-      : null;
+  const workdirRoute = key ? getWorkspaceProviderRoute(...key) : null;
   const workdirProviderId = workdirRoute?.providerId ?? null;
   const imDefaults = readImRuntimePorts().readDefaults();
   return { channel: prefsChannel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults };
@@ -368,7 +392,12 @@ async function resolveNewSessionConfig(
   providerSnapshot?: ProviderView[],
   sharedProject = false,
   options?: ImDefaultResolutionOptions,
-): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
+): Promise<ResolvedHookSessionConfig & {
+  fingerprint: string;
+  modelGroup?: string;
+  modelGroupStart?: string;
+  inheritedEffort?: string;
+}> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
   let providers: ProviderView[] | null = null;
@@ -429,6 +458,7 @@ async function resolveNewSessionConfig(
           fingerprint,
           modelGroup: activeModelGroupId,
           ...(preparedToken ? { modelGroupStart: preparedToken } : {}),
+          ...(options?.newTask && mergedOverrides.effort !== null ? { inheritedEffort: mergedOverrides.effort } : {}),
         };
       }
       const agentKind: 'claude-code' | 'codex' | 'pi' = route.agentKind === 'cc' ? 'claude-code' : route.agentKind;
@@ -880,6 +910,7 @@ function createAttachmentWriteReceipts() {
     imageUrls: new Map<number, string>(),
     mediaFileUrls: new Map<number, string>(),
     plainFilePaths: new Map<number, string>(),
+    downloadPaths: new Map<number, string>(),
   };
 }
 
@@ -895,16 +926,47 @@ async function recordAttachmentWrite(
   return result;
 }
 
+async function readableAttachmentDirs(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot'>,
+  sessionId: string,
+  log: { warn(msg: string): void },
+): Promise<string[]> {
+  try {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) throw new Error('INVALID_ATTACHMENT_DIR');
+    await fs.mkdir(attachDir, { recursive: true });
+    if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+    return [attachDir];
+  } catch (err) {
+    log.warn(
+      `hook attachment dir unavailable to read-only task (sessionId=${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return [];
+  }
+}
+
+const MANAGED_BLOB_FILE_NAME = /^[0-9a-f]{64}\.[a-z0-9]+$/;
+
+function withManagedImageUrl(block: UserContentBlock): UserContentBlock {
+  if (block.type !== 'image') return block;
+  const fileName = path.basename(block.path);
+  return MANAGED_BLOB_FILE_NAME.test(fileName)
+    ? { ...block, managedUrl: `cindy-media://blobs/${fileName}` }
+    : block;
+}
+
 async function prepareInboundAttachments(
   ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
   sessionId: string,
   attachments: HookRunRequest['attachments'],
   log: { warn(msg: string): void },
   writes = createAttachmentWriteReceipts(),
+  transfer?: Pick<HookRunRequest, 'telegramDownload' | 'onProgress' | 'cancelSignal'>,
 ) {
   const decoded =
     attachments && attachments.length > 0
-      ? decodeAttachments(attachments, log)
+      ? decodeAttachments(attachments.filter(a => !a.telegramDownload), log)
       : { images: [], files: [], skipped: 0 };
   let inboundAttachmentFailures = decoded.skipped;
   const readOnlyAttachmentPaths: string[] = [];
@@ -964,16 +1026,39 @@ async function prepareInboundAttachments(
       );
     }
   }
-  if (plainFiles.length > 0) {
+  const downloads = attachments?.filter(a => a.telegramDownload) ?? [];
+  if (plainFiles.length > 0 || downloads.length > 0) {
     const attachRoot = ports.attachmentRoot();
     const attachDir = path.join(attachRoot, sessionId);
     if (!attachDir.startsWith(attachRoot + path.sep)) {
-      inboundAttachmentFailures += plainFiles.length;
+      inboundAttachmentFailures += plainFiles.length + downloads.length;
       log.warn(
         `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
       );
     } else {
       let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, item] of downloads.entries()) {
+        const ref = item.telegramDownload;
+        const source = transfer?.telegramDownload;
+        const name = sanitizeAttachmentName(item.name);
+        try {
+          if (!source || !ref) throw new Error('TELEGRAM_DOWNLOAD_UNAVAILABLE');
+          const target = await recordAttachmentWrite(writes.downloadPaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+            const dest = path.join(attachDir, randomUUID() + '-' + name);
+            await source.read(source.requestId, ref, dest, transfer.cancelSignal, transfer.onProgress);
+            return dest;
+          });
+          fileBlocks.push({ type: 'file', path: target, mimeType: item.mimeType });
+          readOnlyAttachmentPaths.push(target);
+          fileRefs.push({ name, path: target, mimeType: item.mimeType });
+        } catch {
+          transfer?.cancelSignal?.throwIfAborted();
+          inboundAttachmentFailures++;
+          log.warn('Telegram attachment download failed');
+        }
+      }
       for (const [index, file] of plainFiles.entries()) {
         const safeName = sanitizeAttachmentName(file.name);
         try {
@@ -1002,6 +1087,15 @@ export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const lastStartupWarning = new Map<keyof typeof SHARED_ACP_START_FAILURE_CODES, number>();
+  const warnStartupFailure = (stage: keyof typeof SHARED_ACP_START_FAILURE_CODES, error: unknown) => {
+    if ((error instanceof Error && error.name === 'AbortError') || isImAccountScopeClosedError(error)) return;
+    const now = performance.now();
+    const last = lastStartupWarning.get(stage);
+    if (last !== undefined && now - last < SHARED_ACP_START_WARNING_INTERVAL_MS) return;
+    lastStartupWarning.set(stage, now);
+    log.warn(`hook shared ACP startup fallback failed stage=${stage} code=${SHARED_ACP_START_FAILURE_CODES[stage]}`);
+  };
   const attachmentWriteReceipts = new WeakMap<object, {
     sessionId: string;
     attachments: HookRunRequest['attachments'];
@@ -1027,7 +1121,7 @@ export function createMakerHookSessionRunner(
         ? imText('imBot.text.hook.run.telegramOfficialBot')
         : req.origin.connectionName,
       surface: 'official',
-      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'slack'].includes(req.source?.im ?? ''),
+      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'dingtalk', 'slack'].includes(req.source?.im ?? ''),
     };
     return terminalErrorText(errData, options);
   };
@@ -1046,7 +1140,11 @@ export function createMakerHookSessionRunner(
       const storedDir = meta?.workDir ?? row?.workingDir ?? null;
       const root = queryRoot(sessionId, row);
       return { workingDir: root ?? storedDir, usable, companionOwned: row?.source === 'bot',
-        ...(root ? { requiresProjectAccess: true } : {}) };
+        ...(root
+          ? { requiresProjectAccess: true }
+          : row && !row.projectDir && !row.worktreePath && row.workspaceKind !== 'dialogue'
+            ? { directWorkspace: true }
+            : {}) };
     },
 
     async run(
@@ -1076,7 +1174,7 @@ export function createMakerHookSessionRunner(
           assertAccount?.();
         }
         const created = await runtime.createSession(options);
-        if (req.projectAccess && (created.workDir !== options.workingDir ||
+        if (req.projectAccess && (!workingDirEquals(created.workDir, options.workingDir) ||
           Boolean(created.imProjectQuery) !== Boolean(options.imProjectQuery))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
         }
@@ -1110,7 +1208,7 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
@@ -1124,8 +1222,11 @@ export function createMakerHookSessionRunner(
       let effectiveAgentKind: EngineKind = resolved?.agentKind ?? 'claude-code';
       let permissionMode: PermissionMode = (resolved?.permissionMode ??
         'bypassPermissions') as PermissionMode;
+      let taskFullAccess = resolved?.permissionMode === 'bypassPermissions';
 
       let rowProviderId: string | null = null;
+      let persistedWorkingDir: string | null = null;
+      let persistedProjectDir: string | null = null;
       let agentDeviceId = resolved?.agentDeviceId ?? null;
       if (!req.isNew) {
         const [meta, row] = await Promise.all([
@@ -1133,9 +1234,13 @@ export function createMakerHookSessionRunner(
           getSessionRowSnapshot(req.sessionId),
         ]);
         if (req.projectAccess && (!row || !meta || row.status !== 'active' || row.worktreePath ||
-          row.remoteHostId || row.workingDir !== meta.workDir ||
-          (queryRoot(req.sessionId, row) ?? row.workingDir) !== req.projectAccess.root)) {
+          row.remoteHostId || !workingDirEquals(row.workingDir, meta.workDir) ||
+          !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, req.projectAccess.root))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+        }
+        if (row) {
+          persistedWorkingDir = row.workingDir;
+          persistedProjectDir = row.projectDir ?? null;
         }
         if (meta) {
           workingDir = meta.workDir;
@@ -1150,6 +1255,7 @@ export function createMakerHookSessionRunner(
           setSessionFastMode(req.sessionId, companionFastMode ?? false);
         }
         permissionMode = meta?.permissionMode ?? 'bypassPermissions';
+        taskFullAccess = meta?.permissionMode === 'bypassPermissions' && row?.permissionMode === 'bypassPermissions' && !row.planModeEnabled;
         rowProviderId = row?.providerId ?? null;
         agentDeviceId = row?.agentDeviceId ?? meta?.agentDeviceId ?? null;
       }
@@ -1168,7 +1274,7 @@ export function createMakerHookSessionRunner(
 
       const isOfficialGroupTurn =
         (req.source?.im === 'telegram' || req.source?.im === 'feishu' || req.source?.im === 'discord' ||
-          req.source?.im === 'wecom') &&
+          req.source?.im === 'wecom' || req.source?.im === 'dingtalk') &&
         req.laneKind === 'group';
       let releaseTelegramGroupTurnLease: (() => void) | null = null;
       let releaseGroupHistoryAccess: (() => void) | null = null;
@@ -1197,8 +1303,15 @@ export function createMakerHookSessionRunner(
 
       const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
-      const projectQuery = access && !req.worktreeContinuation && !agentDeviceId &&
-        effectiveAgentKind !== 'acp'
+      const slackGroup = req.source?.im === 'slack' &&
+        /^(?:(?:team-)?slack:)?(?:T[A-Z0-9]*:)?[CG][A-Z0-9]*:\d+(?:\.\d+)?$/.test(req.origin.externalKey);
+      const hasGroupProjectAccess = () => {
+        const { key } = hookWorkspacePreferences(req.source?.im, { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null });
+        return key !== null && getWorkspacePref(...key)?.permissionMode === 'bypassPermissions';
+      };
+      const canStartReadOnly = access && !req.worktreeContinuation && effectiveAgentKind !== 'acp';
+      const checkoutForGroup = canStartReadOnly && (isOfficialGroupTurn || slackGroup) && taskFullAccess && hasGroupProjectAccess();
+      const projectQuery = canStartReadOnly && !checkoutForGroup
         ? queryTurn(access.root, {
             allowGroupHistory: Boolean(req.groupHistoryAccess),
             imLazyWorktree: true,
@@ -1264,12 +1377,26 @@ export function createMakerHookSessionRunner(
               }
               check();
             }
+            if (checkoutForGroup) {
+              const row = req.isNew ? null : await getSessionRowSnapshotStrict(req.sessionId);
+              check();
+              if (!hasGroupProjectAccess() || (!req.isNew && (row?.permissionMode !== 'bypassPermissions' || row.planModeEnabled))) {
+                throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
+              }
+            }
             if (!req.isNew) {
-              await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
+              await bindHookWorktree(
+                req.sessionId,
+                persistedWorkingDir ?? workingDir,
+                persistedProjectDir ?? access.root,
+                prepared.path,
+                check,
+              );
               bound = true;
               check();
-              ports.updateQueuedWorkingDir?.(req.sessionId, prepared.path);
-              runtime.sessionPatched(req.sessionId, { workingDir: prepared.path, worktreePath: prepared.path, sdkSessionId: null });
+              const storedPath = normalizeWorkingDirForStorage(prepared.path) ?? prepared.path;
+              ports.updateQueuedWorkingDir?.(req.sessionId, storedPath);
+              runtime.sessionPatched(req.sessionId, { workingDir: storedPath, worktreePath: storedPath, sdkSessionId: null });
             }
             access.activated(prepared.path);
             workingDir = prepared.path;
@@ -1287,7 +1414,8 @@ export function createMakerHookSessionRunner(
         agentKind: effectiveAgentKind,
         workingDir,
         ...(projectQuery && access ? {
-          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root, extraDirs: [access.root],
+          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root,
+          extraDirs: [access.root, ...await readableAttachmentDirs(ports, req.sessionId, log)],
         } : {}),
         model: effectiveModel,
         ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -1313,7 +1441,9 @@ export function createMakerHookSessionRunner(
                           ? DISCORD_HOOK_SESSION_SOURCE
                           : req.source?.im === 'wecom'
                             ? WECOM_HOOK_SESSION_SOURCE
-                            : 'slack-hook',
+                            : req.source?.im === 'dingtalk'
+                              ? DINGTALK_HOOK_SESSION_SOURCE
+                              : 'slack-hook',
               },
             }
           : {}),
@@ -1527,6 +1657,69 @@ export function createMakerHookSessionRunner(
           }
         }
       };
+      const startNewSession = async () => {
+        const token = resolved?.modelGroupStart;
+        const bridge = token ? getModelGroupStartBridge() : null;
+        const shared = token && bridge && effectiveAgentKind === 'acp' && isProviderShareAgentDeviceId(agentDeviceId);
+        let lastRejection: unknown;
+        const attempted = new Set<string>();
+        const current = () => !req.cancelSignal?.aborted && !req.isCancelRequested?.() && accountStillCurrent();
+        const canRetry = async () => {
+          if (!current() || initialSessionCreated) return false;
+          const absent = await getSessionRowSnapshotStrict(req.sessionId).then(row => row === null, error => {
+            warnStartupFailure('read-session', error);
+            return false;
+          });
+          return absent && current() && !maker.getSession(req.sessionId) && !runtime.sessionControl.isSessionInTurn(req.sessionId);
+        };
+        try {
+          while (true) {
+            const result = await openChannelSession(req.sessionId, newSessionRoute, async admitted => {
+              sessionProviderId = admitted.providerId;
+              createOpts.model = admitted.model;
+              if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
+              if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
+              if (token && bridge && !shared && accountStillCurrent()) bridge.attach(req.sessionId, token);
+              if (attempted.size && !await canRetry()) throw lastRejection;
+              try {
+                return { session: await startSession({ ...createOpts }) };
+              } catch (error) {
+                if (!shared || !isSharedAcpStartRejection(error)) throw error;
+                return { error };
+              }
+            }, assertAccount);
+            if (result.session) {
+              if (token && bridge && shared && accountStillCurrent()) bridge.attach(req.sessionId, token);
+              return result.session;
+            }
+            const { error } = result;
+            if (!shared || !agentDeviceId || !current()) throw error;
+            lastRejection = error;
+            const recovery = decideChannelFallbackRecovery({
+              errorData: error, sameSourceAttempt: 0, totalAttempt: startupFallbackAttempts, hasOutput: false,
+              hadInTurnOverloadRetry: false, canSwitchAccount: false, modelGroupAutoSwitch: true, fromStartupFailure: true,
+            });
+            if (recovery.action !== 'switch-model-group' || !recovery.accountUnavailable || !await canRetry()) throw error;
+            attempted.add(agentDeviceId);
+            const next = await bridge.retrySharedAcp(token, attempted, hookReqHasImages).catch(routeError => {
+              warnStartupFailure('resolve-route', routeError);
+              return null;
+            });
+            if (!next?.route.agentDeviceId || !current()) throw error;
+            startupFallbackAttempts += 1;
+            startupSourceSwitchState.current = { cause: recovery.cause };
+            agentDeviceId = next.route.agentDeviceId;
+            const route = {
+              agentDeviceId, providerId: next.route.providerId,
+              effort: (next.route.effort ?? resolved?.inheritedEffort) as Effort | undefined,
+            };
+            Object.assign(newSessionRoute, route);
+            Object.assign(createOpts, route);
+          }
+        } finally {
+          if (token && shared) bridge?.discard(token);
+        }
+      };
       if (req.createOnly) {
         if (!req.isNew) return fail('create-only requires a new task');
         try {
@@ -1614,21 +1807,7 @@ export function createMakerHookSessionRunner(
           createOpts.providerId = rowProviderId;
         }
         session = req.isNew
-          ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
-              sessionProviderId = admitted.providerId;
-              createOpts.model = admitted.model;
-              if (admitted.providerId !== null) createOpts.providerId = admitted.providerId;
-              if (admitted.effort !== undefined) createOpts.effort = admitted.effort || undefined;
-              if (resolved?.modelGroupStart && accountStillCurrent()) {
-                getModelGroupStartBridge()?.attach(req.sessionId, resolved.modelGroupStart);
-              }
-              return startSession({
-                ...createOpts,
-                model: admitted.model,
-                ...(admitted.providerId !== null ? { providerId: admitted.providerId } : {}),
-                ...(admitted.effort ? { effort: admitted.effort } : {}),
-              });
-            }, assertAccount)
+          ? await startNewSession()
           : await startReusedSessionWithFallback();
       } catch (err) {
         if (req.isNew && ports.getWorktree(req.sessionId)) {
@@ -1878,7 +2057,7 @@ export function createMakerHookSessionRunner(
         attachmentWriteReceipts.set(attachmentKey, preparation);
       }
       const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
-        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes, req);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
@@ -1887,7 +2066,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment, req.uploadAttachment?.maxBytes)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {
@@ -1966,9 +2145,9 @@ export function createMakerHookSessionRunner(
         imageBlocks.length > 0 || fileBlocks.length > 0 || contextImageBlocks.length > 0
           ? [
               { type: 'text' as const, text: promptWithNote },
-              ...imageBlocks,
+              ...(projectQuery ? imageBlocks.map(withManagedImageUrl) : imageBlocks),
               ...fileBlocks,
-              ...contextImageBlocks,
+              ...(projectQuery ? contextImageBlocks.map(withManagedImageUrl) : contextImageBlocks),
             ]
           : promptWithNote;
       const originalContent = replacementHandoff
@@ -2032,6 +2211,10 @@ export function createMakerHookSessionRunner(
           activeHookTurnScope = {
             channel: 'hook',
             hookSource: ownerHookSource,
+            ...(req.feishuPlacementRequestId && req.source?.feishuGroup ? {
+              feishuPlacementRequestId: req.feishuPlacementRequestId,
+              feishuPlacementChatId: req.source.feishuGroup.chatId,
+            } : {}),
             botId: req.origin.connectionId,
             laneUserId: req.origin.externalKey,
             chatId: req.origin.externalKey,

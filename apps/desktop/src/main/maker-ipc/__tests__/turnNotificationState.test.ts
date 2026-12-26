@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
   buildSilentTurnWireNote,
   createTurnNotificationRegistry,
@@ -226,6 +227,16 @@ describe('quiet archive deferred by Orca collaboration', () => {
     queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
   } as const;
   const policy = { startedAtMs: 1000, createdForSilentDispatch: true };
+  type Queued = Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin' | 'orcaReportDelivery'>;
+  const trustedReport = {
+    clientId: 'report-1',
+    origin: { kind: 'orca', senderLabel: 'worker', senderSessionId: 'worker-session' },
+    orcaReportDelivery: { workerId: 'worker' },
+  } satisfies Queued;
+  const workerReportInput = {
+    origin: trustedReport.origin,
+    orcaReportDelivery: trustedReport.orcaReportDelivery,
+  };
 
   it('reuses the original clock after a Worker report and successive ordinary handoffs', () => {
     const registry = createTurnNotificationRegistry();
@@ -289,6 +300,74 @@ describe('quiet archive deferred by Orca collaboration', () => {
     expect(secondAttempt.afterCollaboration).toBe(true);
     registry.clearSession(lead, { preserveDeferredQuietArchive: true });
     expect(secondAttempt.isCurrent()).toBe(false);
+  });
+
+  it('keeps the deferral when a trusted Worker report is already queued at the first silent settle', () => {
+    const queue: Queued[] = [trustedReport];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    const first = registry.settleTurn(lead, 'done');
+    expect(first.quietArchive).toBeUndefined();
+    expect(first.quietArchiveAttempt).toBeUndefined();
+
+    queue.length = 0;
+    const report = registry.beginTurn(lead, { mode: 'notify', queuedInput: workerReportInput });
+    expect(report.quietArchive).toBeUndefined();
+    expect(registry.settleTurn(lead, 'done').quietArchiveAttempt).toBeUndefined();
+
+    registry.beginTurn(lead, silentHandoff);
+    const deferred = registry.settleTurn(lead, 'done');
+    expect(deferred.quietArchive).toEqual(policy);
+    expect(deferred.quietArchiveAttempt?.afterCollaboration).toBe(true);
+    deferred.quietArchiveAttempt!.finish();
+
+    registry.beginTurn(lead, silentHandoff);
+    const archived = registry.settleTurn(lead, 'done');
+    expect(archived.quietArchive).toEqual(policy);
+    archived.quietArchiveAttempt!.finish('archived');
+    expect(registry.beginTurn(lead, silentHandoff).quietArchive).toBeUndefined();
+  });
+
+  it('preserves the original user-action baseline when a trusted Worker report is queued', () => {
+    const baseline = () => true;
+    const guardedPolicy = { ...policy, userActionsUnchanged: baseline };
+    const queue: Queued[] = [trustedReport];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: guardedPolicy });
+    expect(registry.settleTurn(lead, 'done').quietArchive).toBeUndefined();
+
+    queue.length = 0;
+    registry.beginTurn(lead, { mode: 'notify', queuedInput: workerReportInput });
+    registry.settleTurn(lead, 'done');
+    registry.beginTurn(lead, silentHandoff);
+    const deferred = registry.settleTurn(lead, 'done');
+    expect(deferred.quietArchive).toEqual(guardedPolicy);
+    expect(deferred.quietArchiveAttempt?.userActionsUnchanged).toBe(baseline);
+  });
+
+  it.each([
+    ['an Orca message without Worker report delivery', {
+      clientId: 'orca-other',
+      origin: { kind: 'orca', senderLabel: 'lead', senderSessionId: 'other-session' },
+    } satisfies Queued],
+    ['a Worker report without sender session', {
+      clientId: 'report-no-sender',
+      origin: { kind: 'orca', senderLabel: 'worker' },
+      orcaReportDelivery: { workerId: 'worker' },
+    } satisfies Queued],
+    ['a mixed queue with an ordinary message', {
+      clientId: 'user-follow-up',
+    } satisfies Queued],
+  ])('does not carry the deferral when the first queue holds %s', (_label, queued) => {
+    const queue: Queued[] = [trustedReport, queued];
+    const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+    registry.beginTurn(lead, { ...silentHandoff, quietArchive: policy });
+    expect(registry.settleTurn(lead, 'done').quietArchive).toBeUndefined();
+    queue.length = 0;
+    registry.beginTurn(lead, silentHandoff);
+    const settled = registry.settleTurn(lead, 'done');
+    expect(settled.quietArchive).toBeUndefined();
+    expect(settled.quietArchiveAttempt).toBeUndefined();
   });
 
   it('requires confirmation on the original turn and never reconstructs it from a restored input', () => {

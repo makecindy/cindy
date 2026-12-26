@@ -24,7 +24,10 @@ vi.mock('react-native', async () => {
     View: host('div'),
     ScrollView: host('section'),
     Text: host('span'),
-    Pressable: ({ children, onPress, disabled, testID }: any) => React.createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, style, accessibilityRole }: any) => React.createElement('button', {
+      onClick: onPress, onContextMenu: onLongPress, disabled, 'data-testid': testID,
+      'data-role': accessibilityRole, 'data-style': JSON.stringify(flat(typeof style === 'function' ? style({ pressed: false }) : style)),
+    }, children),
     Switch: () => null,
     Modal: ({ children }: any) => React.createElement('div', {}, children),
     Alert: { alert: () => undefined },
@@ -125,6 +128,18 @@ it('opens HTTP(S) links in rich group bodies while local and task links stay ine
     expect(styleOf(label).textDecorationLine).toBeUndefined();
   }
   expect(actions.open).toHaveBeenCalledTimes(2);
+});
+
+it('opens a group external link once while the first open is still pending', async () => {
+  let settle!: () => void;
+  actions.open.mockImplementationOnce(() => new Promise<undefined>((resolve) => { settle = () => resolve(undefined); }));
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { richContent: true, content: '[网页](https://example.com/a)' })));
+  const span = [...node.querySelectorAll('span')].filter(el => el.textContent === '网页').at(-1)!;
+  await act(async () => { span.click(); span.click(); });
+  expect(actions.open).toHaveBeenCalledTimes(1);
+  await act(async () => { settle(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => span.click());
+  expect(actions.open.mock.calls.map(call => call[0])).toEqual(['https://example.com/a', 'https://example.com/a']);
 });
 
 it('shows bare GitHub links as chip-filled short references in rich group bodies', async () => {
@@ -499,11 +514,28 @@ it.each(['light', 'dark'] as const)('layers mixed mention runs without changing 
 
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     authorKind: 'user',
-    content: [content, '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
+    content: [content, '@**' + self.name + '**', '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
     mentionContext: context,
     selectable: false,
   })));
-  expect(coloredRuns().map(run => run.text)).toEqual(['@所有人', mention]);
+  const coloredBadges = Array.from(node.querySelectorAll('div[data-style], button[data-style]'), el => ({
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('data-role'),
+    text: el.textContent,
+    style: JSON.parse(el.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+  expect(coloredBadges.map(run => ({
+    tag: run.tag,
+    role: run.role,
+    text: run.text,
+    backgroundColor: run.style.backgroundColor,
+    borderRadius: run.style.borderRadius,
+    paddingHorizontal: run.style.paddingHorizontal,
+  }))).toEqual([
+    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 4, paddingHorizontal: 5 },
+    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 4, paddingHorizontal: 5 },
+  ]);
+  expect(coloredRuns().filter(run => run.style.backgroundColor !== 'transparent')).toEqual([]);
   expect(node.querySelector('[data-uitextview]')).toBeNull();
 
   const spanishLabels = ['Todos', 'Todos los amigos', self.name];
@@ -650,4 +682,24 @@ it.each([
       labels: members.map(member => member.name), serverBacked: true, onPress: vi.fn() },
   })));
   expect([...node.querySelectorAll('[data-role="link"]')].map(link => link.textContent)).toEqual(expected);
+});
+
+it('opens matching inline cindy-attachment links and leaves unknown attachment ids non-interactive', async () => {
+  const onOpenInlineAttachment = vi.fn();
+  const validId = '60000000-0000-4000-8000-000000000001';
+  const missingId = '60000000-0000-4000-8000-999999999999';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, {
+    content: `[查看](cindy-attachment://${validId}) · [无效](cindy-attachment://${missingId})`,
+    authorKind: 'bot',
+    richContent: true,
+    inlineAttachmentIds: new Set([validId]),
+    onOpenInlineAttachment,
+  })));
+  const buttons = [...node.querySelectorAll('[data-role="button"]')];
+  expect(buttons.map(el => el.textContent)).toEqual(['查看']);
+  await act(async () => {
+    buttons[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(onOpenInlineAttachment).toHaveBeenCalledWith(validId);
+  expect(node.textContent).toContain('无效');
 });

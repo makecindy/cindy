@@ -6,10 +6,15 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import {
-  getActiveDataOwnerPushStamp, isAppSessionBoundaryPending,
+  getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated,
 } from '../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -24,13 +29,17 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
-import { batchTwoSources } from './wiring/services.js';
+import { batchTwoSources, createSessionControlAdmission } from './wiring/services.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 
 const family = 'wave4-credentials';
 const channel = 'maker:llamacpp:files';
 const repo = 'fixture/model';
 const entries = HOST_IPC_FAMILIES[family];
+const lsp = 'maker:lsp-mode:set';
+const getLsp = 'maker:lsp-mode:get';
+const readEntry = HOST_IPC_FAMILIES['saved-settings'].find(e => e.channel === getLsp)!;
+const contracts = [...entries, readEntry];
 const [entry] = entries;
 const expected = [{ name: 'mini.gguf', size: 25 }];
 
@@ -48,7 +57,7 @@ async function fixture(context: TestContext) {
   });
   await fs.promises.mkdir(profile, { recursive: true });
   await fs.promises.mkdir(importSource);
-  const state = { held: false, generation: 0, live: true };
+  const state = { commits: 0, held: false, generation: 0, live: true };
   const occupancy = await admitHostProfile(profile, root, {
     target: profile, importSource,
     assertCurrent() { assert.ok(state.live); },
@@ -79,12 +88,18 @@ async function fixture(context: TestContext) {
   const confirmations = owners.bindConfirmations(createHostConfirmations({ current: () => state.live }));
   const unused = () => assert.fail('Unexpected service call');
   const eventHub = createEventHub();
+  const sessionControlAdmission = createSessionControlAdmission(real,
+    () => isAppSessionBoundaryPending() ? null : readSessionOwnerStamp(), onAppSessionInvalidated);
+  t.after(() => sessionControlAdmission?.dispose());
   const services = {
+    sessionControlAdmission,
     eventHub, taskWriteAdmission, captureWave4: owners.capture, profileDir: profile, admission: real, readSessionOwnerStamp,
     assertHostIpcWritable: writable.assertWritable, hostWriteRefusal: writable.reason,
     runtime: { state: 'ready', get owner() { return readSessionOwnerStamp().dataOwnerId; } },
     inputQueue: { profileHoldGeneration: taskWriteAdmission.profileHoldGeneration }, profileHolds: createProfileHoldNotifier(),
-    hostLog: { warn: unused }, ownerBoundary: { onStop: unused }, generatedImages: { retry: unused },
+    hostLog: { warn: unused, info(event: string) {
+      if (event === 'lsp mode setting written') state.commits++;
+    } }, ownerBoundary: { onStop: unused }, generatedImages: { retry: unused },
     interactionBroker: { pending: unused }, hostSessionStop: { ipc: unused }, hostAuxiliaryModels: { ipc: unused },
   };
   const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
@@ -119,13 +134,14 @@ async function fixture(context: TestContext) {
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.deepEqual(Object.keys(bindings), [channel]);
+  assert.deepEqual(Object.keys(bindings), [channel, lsp]);
+  const reads = assembleHostFamilies(HOST_FAMILY_ASSEMBLY.filter(item => item.family === 'saved-settings'), assembly)['saved-settings'];
   const token = randomUUID();
   const mismatches: string[] = [];
   t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({
     log(event: { outcome: string }) { if (event.outcome === 'result_mismatch') mismatches.push(event.outcome); },
-    entries, bindings, instanceId, readOwnerStamp: getActiveDataOwnerPushStamp,
+    entries: contracts, bindings: { ...bindings, [getLsp]: reads[getLsp] }, instanceId, assertWritable: writable.assertWritable, readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
   });
   let beforeSend: (() => void | Promise<void>) | undefined;
@@ -141,7 +157,7 @@ async function fixture(context: TestContext) {
     },
     ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
       const response = await route.handle(request);
-      if (request.channel !== channel || !response.prepareReply) return response;
+      if ((request.channel !== channel && request.channel !== lsp) || !response.prepareReply) return response;
       const finalize = await response.prepareReply();
       return { ...response, prepareReply: async () => {
         const perturb = beforeSend;
@@ -166,7 +182,7 @@ async function fixture(context: TestContext) {
       'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const post = async (name: string, body: object, doc = document, extra = {}, signal?: AbortSignal) => fetch(url + '/api/ipc/' + encodeURIComponent(name), {
       method: 'POST', signal, headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: doc,
-        'x-cindy-ipc-contract': hostIpcFingerprint(entry), ...extra }, body: JSON.stringify({ ...body, owner }),
+        'x-cindy-ipc-contract': hostIpcFingerprint(contracts.find(e => e.channel === name) ?? entry), ...extra }, body: JSON.stringify({ ...body, owner }),
     });
     assert.equal((await post(channel, { args: [repo] })).status, 403);
     const ready = Promise.withResolvers<void>();
@@ -182,6 +198,8 @@ async function fixture(context: TestContext) {
     assert.ok(route.authenticatedDocument(connection, document, owner));
     return {
       document, ticket,
+      set: (enabled: unknown, documentTicket = ticket) => post(lsp, { args: [enabled], documentTicket }),
+      get: () => post(getLsp, { args: [] }),
       list: (doc = document, documentTicket = ticket, extra = {}, signal?: AbortSignal) => post(channel, { args: [repo], documentTicket }, doc, extra, signal),
       async retire() {
         assert.equal((await post('internal:document-lifetime', { operation: 'retire', ticket })).status, 200);
@@ -189,6 +207,15 @@ async function fixture(context: TestContext) {
     };
   }
   return {
+    endSession: () => sessionControlAdmission?.dispose(),
+    openDatabase() {
+      const db = new Database(path.join(profile, 'owner.sqlite'));
+      const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+      setCurrentDbClient(client, 'owner-a');
+      t.after(() => { clearCurrentDbClient(client); db.close(); });
+      return () => { clearCurrentDbClient(client); setCurrentDbClient(client, 'owner-a'); };
+    },
+    file: path.join(profile, 'lsp-mode-settings.json'),
     state, openWindow, release: occupancy.release, switchOwner, hits: () => hits,
     beforeReply(hook: () => void | Promise<void>) { beforeSend = hook; },
     pauseUpstream() {
@@ -213,7 +240,7 @@ async function listed(response: Response) {
 }
 
 test('only a live native document can list model files, with independent tickets for sibling windows', async t => {
-  assert.deepEqual(entries.map(item => item.channel), [channel]);
+  assert.deepEqual(entries.map(item => item.channel), [channel, lsp]);
   assert.equal(entry.nativeOnly, true);
   assert.equal(entry.documentScope, 'connection');
   const f = await fixture(t);
@@ -290,5 +317,78 @@ for (const mode of ['abort', 'navigate'] as const) {
     if (rejected) await rejected;
     else await denied(await pending);
     assert.equal(f.hits(), 1);
+  });
+}
+
+async function nextSession(response: Response) {
+  assert.deepEqual([response.status, await response.json()], [200, { ok: true, result: { effective: 'next-session' } }]);
+}
+
+test('LSP host writer requires its own document and database, and both windows read the same file', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow(), b = await f.openWindow();
+  await denied(await a.set(true));
+  f.openDatabase();
+  await denied(await a.set('true'));
+  await denied(await a.set(true, b.ticket));
+  f.state.held = true;
+  await denied(await a.set(true));
+  assert.equal(fs.existsSync(f.file), false);
+  f.state.held = false;
+  await nextSession(await a.set(true));
+  assert.deepEqual(await (await b.get()).json(), { ok: true, result: { enabled: true } });
+  await a.retire();
+  await denied(await a.set(false));
+  await nextSession(await b.set(false));
+  assert.deepEqual(await (await b.get()).json(), { ok: true, result: { enabled: false } });
+  assert.equal(f.state.commits, 2);
+  assert.equal(f.hits(), 0);
+});
+
+for (const mode of ['hold', 'return', 'database', 'retire', 'release', 'session'] as const) {
+  test('LSP host delivery after publication on ' + mode, async t => {
+    const f = await fixture(t);
+    const replaceDatabase = f.openDatabase();
+    const w = await f.openWindow();
+    f.beforeReply(() => {
+      if (mode === 'hold') { f.state.generation++; f.state.held = true; return; }
+      if (mode === 'retire') return w.retire();
+      if (mode === 'database') return replaceDatabase();
+      if (mode === 'session') return f.endSession();
+      if (mode === 'release') return f.release();
+      f.switchOwner('other');
+      f.switchOwner('owner-a');
+    });
+    const response = await w.set(true);
+    if (mode === 'hold') await nextSession(response);
+    else await denied(response);
+    assert.equal(f.state.commits, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')), { enabled: true });
+  });
+}
+
+for (const mode of ['generation', 'session', 'database'] as const) {
+  test('LSP host rechecks ' + mode + ' after staging and before rename', async t => {
+    const f = await fixture(t);
+    const replaceDatabase = f.openDatabase();
+    const w = await f.openWindow();
+    fs.writeFileSync(f.file, '{"enabled":false}');
+    const sync = fs.fsyncSync;
+    let changed = false;
+    t.mock.method(fs, 'fsyncSync', (fd: number) => {
+      sync(fd);
+      if (changed || !fs.readdirSync(path.dirname(f.file)).some(name =>
+        name.startsWith('lsp-mode-settings.json.') && name.endsWith('.tmp'))) return;
+      changed = true;
+      if (mode === 'generation') f.state.generation++;
+      if (mode === 'session') f.endSession();
+      if (mode === 'database') replaceDatabase();
+    });
+    await denied(await w.set(true));
+    assert.equal(changed, true);
+    assert.equal(f.state.commits, 0);
+    assert.equal(fs.readFileSync(f.file, 'utf8'), '{"enabled":false}');
+    assert.deepEqual(fs.readdirSync(path.dirname(f.file)).filter(name => name.startsWith('lsp-mode-settings.json.')), []);
+    if (mode !== 'session') await nextSession(await w.set(true));
   });
 }

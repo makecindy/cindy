@@ -11,7 +11,7 @@ export type ImportRuntime = Pick<typeof desktop, 'resolveRoute' | 'sendProgress'
     'readProjectlessThreadIds' | 'readSessionIndex' | 'normalizeThreadRow'>>;
 };
 export interface DirectoryPorts {
-  scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[] };
+  scanPaths(): { homeDir?: string; userData: string | null; appData: string | null; dialogues: string[]; readsHostHistory?: boolean };
   startProbe(): {
     on(event: 'message', listener: (...args: any[]) => void): unknown;
     once(event: 'exit' | 'error', listener: () => void): unknown;

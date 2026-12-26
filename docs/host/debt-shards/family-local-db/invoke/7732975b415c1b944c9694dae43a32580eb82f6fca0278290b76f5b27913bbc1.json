@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:history:query",
+  "row": "| `local-db:history:query` | invoke | C-设备互联（两半已接通）（仅接受同账号非共享设备经设备互联查询，本机窗口不按此名称调用；Host 在设备路由核对当前对端后交给原始账号的记录执行器。 见 apps/desktop/src/main/localDb/ipc/historyQuery.ts:15、apps/mobile/src/session/readTeammateTasks.ts:54、apps/desktop/src/preload/remoteReadBridge.ts:9、apps/host/src/device-link.ts:2524、apps/host/src/agent/wave4/productionOwnerPorts.ts:98。） | — | 0 | `localDb/ipc/historyQuery.ts` |",
+  "retiredDebt": true
+}

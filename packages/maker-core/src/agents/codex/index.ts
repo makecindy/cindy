@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -18,12 +19,13 @@ import {
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { hasLinkedCodexSessions } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
   canonicalMcpFingerprint,
   diffMcpFingerprints,
@@ -37,6 +39,7 @@ import {
   REVIEW_LIVE_DELIVERY,
   ASYNC_QUESTION_ANSWER,
   MAIN_OWNED_SEND_CONTEXT,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   INHERITED_CAPABILITY_SELECTION,
   PINNED_SKILL_INVOCATION,
@@ -55,9 +58,11 @@ import {
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
   type CodexExtraSpawnConfig,
+  type ModelCompactionPolicy,
   type StartSessionOptions,
   type OneShotOptions,
   type PinnedSkillInvocation,
+  type LocalModelRefreshPhaseObserver,
   type RefreshLocalModelsOptions,
   assertModelRefreshCurrent,
   assertModelRefreshDeliveryCurrent,
@@ -66,7 +71,7 @@ import {
   botRuntimeSkillPolicy,
   isolatedBotProfile,
 } from '../base-agent.js';
-import { skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
+import { canonicalSkillPathAsync, skillEntryPath, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -175,7 +180,7 @@ import {
 } from './capability-routing.js';
 import { scanCodexCustomizations } from './customization-scanner.js';
 import { commandExecutionDisplayInput } from './command-display.js';
-import { asyncUserInputQuestions } from './async-user-input.js';
+import { asyncUserInputQuestions, isOrcaQuestionPolicyEcho, orcaQuestionPolicyFeedback } from './async-user-input.js';
 import {
   codexUserAgentAtLeast,
   supportsCodexThreadRollback,
@@ -219,6 +224,7 @@ import {
   isAuthRelatedErrorMessage,
   isCodexAccessRejectedError,
   classifyCodexError,
+  codexErrorHttpStatus,
   translateErrorNotification,
   translateItemNotification,
   translateOmittedItem,
@@ -246,6 +252,7 @@ import {
   readCodexSubagentSpawnRegistration,
   type CodexRuntimeState,
 } from './translator.js';
+import { createRolloutPlanPoller } from './rollout-plan-poller.js';
 import {
   createSubagentLiveCardTracker,
   type SubagentLiveCardUpdate,
@@ -272,6 +279,7 @@ import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } fro
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -515,6 +523,10 @@ export function codexLocalAuthHostIdentity(key: string, policy?: 'isolated' | 'l
   return policy === 'isolated' ? `${key}:external-auth` : key;
 }
 
+function codexContextProviderId(providerId: string | null | undefined, account?: NativeSubscriptionAccount) {
+  return providerId === 'openai' ? account?.sharedProviderId ?? account?.contextProviderId ?? providerId : providerId;
+}
+
 function localSessionHostIdentity(input: {
   sessionId: string;
   remoteHostId?: string;
@@ -755,7 +767,7 @@ const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
 const IM_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+  description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -1048,6 +1060,119 @@ const CODEX_TOOL_ITEM_TYPES: ReadonlySet<string> = new Set([
   'imageView',
   'fileChange',
 ]);
+
+function stableCodexToolSignatureValue(value: unknown): string | null {
+  if (value === undefined) return '';
+  try {
+    const text = JSON.stringify(value, (_key, val: unknown) => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        return Object.fromEntries(
+          Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        );
+      }
+      return val;
+    });
+    if (typeof text !== 'string') return null;
+    return text.length > 4096
+      ? `sha256:${createHash('sha256').update(text).digest('hex')}`
+      : text;
+  } catch {
+    return null;
+  }
+}
+
+function codexCompletedToolSignature(item: unknown): string | null {
+  if (!item || typeof item !== 'object') return null;
+  const rec = item as Record<string, unknown>;
+  const status = typeof rec.status === 'string' ? rec.status : null;
+  if (status !== null && status !== 'completed') return null;
+  const requiredString = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() ? value : null;
+  switch (rec.type) {
+    case 'commandExecution': {
+      const command = requiredString(rec.command);
+      if (!command) return null;
+      const cwd = typeof rec.cwd === 'string' ? rec.cwd : '';
+      return `commandExecution:${cwd}\n${command}`;
+    }
+    case 'mcpToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const server = typeof rec.server === 'string' ? rec.server : '';
+      return `mcpToolCall:${server}:${tool}:${args}`;
+    }
+    case 'dynamicToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const args = stableCodexToolSignatureValue(rec.arguments);
+      if (args === null) return null;
+      const namespace = typeof rec.namespace === 'string' ? rec.namespace : '';
+      return `dynamicToolCall:${namespace}:${tool}:${args}`;
+    }
+    case 'collabAgentToolCall': {
+      const tool = requiredString(rec.tool);
+      if (!tool) return null;
+      const receivers = Array.isArray(rec.receiverThreadIds)
+        ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
+        : '';
+      const model = typeof rec.model === 'string' ? rec.model : '';
+      const prompt = typeof rec.prompt === 'string' ? rec.prompt : '';
+      const reasoningEffort = typeof rec.reasoningEffort === 'string' ? rec.reasoningEffort : '';
+      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt, reasoningEffort });
+      return payload ? `collabAgentToolCall:${payload}` : null;
+    }
+    case 'webSearch': {
+      const query = requiredString(rec.query) ?? '';
+      if (!query && (rec.action === undefined || rec.action === null)) return null;
+      const payload = stableCodexToolSignatureValue({ query, action: rec.action ?? null });
+      return payload ? `webSearch:${payload}` : null;
+    }
+    case 'imageGeneration': {
+      const savedPath = requiredString(rec.savedPath);
+      const revisedPrompt = requiredString(rec.revisedPrompt);
+      const result = requiredString(rec.result);
+      if (!savedPath && !revisedPrompt && !result) return null;
+      const payload = stableCodexToolSignatureValue({
+        savedPath: savedPath ?? '',
+        revisedPrompt: revisedPrompt ?? '',
+        result: result ?? '',
+      });
+      return payload ? `imageGeneration:${payload}` : null;
+    }
+    case 'imageView': {
+      const path = requiredString(rec.path);
+      return path ? `imageView:${path}` : null;
+    }
+    case 'fileChange': {
+      if (!Array.isArray(rec.changes)) return null;
+      const changes: Array<{ path: string; kind: string; movePath?: string; diff?: string }> = [];
+      for (const change of rec.changes) {
+        if (!change || typeof change !== 'object') continue;
+        const entry = change as Record<string, unknown>;
+        const path = requiredString(entry.path);
+        if (!path) continue;
+        const kindRecord = entry.kind && typeof entry.kind === 'object'
+          ? entry.kind as Record<string, unknown>
+          : null;
+        const kind = kindRecord?.type;
+        const movePath = requiredString(kindRecord?.move_path) ?? requiredString(kindRecord?.movePath);
+        changes.push({
+          path,
+          kind: typeof kind === 'string' ? kind : 'update',
+          ...(movePath ? { movePath } : {}),
+          ...(typeof entry.diff === 'string' ? { diff: entry.diff } : {}),
+        });
+      }
+      if (changes.length === 0) return null;
+      const payload = stableCodexToolSignatureValue(changes);
+      return payload ? `fileChange:${payload}` : null;
+    }
+    default:
+      return null;
+  }
+}
 
 function codexPermissionStrictnessRank(mode: PermissionMode): number {
   switch (mode) {
@@ -2070,6 +2195,7 @@ export class CodexAgent extends BaseAgent {
   private hostEffectiveCredentialModes = new Map<string, AgentCredentialMode | undefined>();
 
   private hostGenerations = new Map<string, number>();
+  private hostGuestLeaseAccounts = new Map<string, NativeSubscriptionAccount>();
 
   private createHostSeqByKey = new Map<string, number>();
 
@@ -2155,6 +2281,7 @@ export class CodexAgent extends BaseAgent {
       discoverySignal.throwIfAborted();
       const host = new AppServerHost({
         createTransport: () => createStdioTransport({
+          exclusiveReader: true,
           binaryPath: this.deps.binaryPath,
           env: useCodexHistoryHome(env, env.CODEX_HOME ?? path.join(os.homedir(), '.codex')),
           extraArgs: [
@@ -2660,6 +2787,7 @@ export class CodexAgent extends BaseAgent {
     this.cancelIdleHostRetirement(key);
     const retirement = this.beginHostRetirement(key, host, 'CodexAgent credential mode changed');
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);
     this.memoryOverridePushedByHost.delete(key);
@@ -2793,6 +2921,16 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
+        if (opts.deviceHostedGuestProviderId
+          && this.hostGuestLeaseAccounts.get(key) !== opts.nativeSubscriptionAccount) {
+          await this.retireHostKey(key, 'Codex guest lease changed', {
+            failIfActive: false,
+            logPrefix: 'codex guest lease host cleanup',
+            expectedHost: existing,
+            expectedGeneration: this.hostGenerations.get(key) ?? 0,
+          });
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           this.scheduleIdleHostRetirement(key, existing);
           return existing;
@@ -2832,6 +2970,11 @@ assertRouteCurrent();
 
       const inflight = this.hostPromises.get(key);
       if (inflight) {
+        if (opts.deviceHostedGuestProviderId
+          && inflight.nativeSubscriptionAccount !== opts.nativeSubscriptionAccount) {
+          await inflight.promise.catch(() => undefined);
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           await inflight.promise;
           continue;
@@ -3109,21 +3252,22 @@ assertRouteCurrent();
           credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
         )
       : hostKey();
+    const observe: LocalModelRefreshPhaseObserver = options?.observePhases?.() ?? ((_phase, work) => work());
     return this.withHostOperation(async () => ({
       key,
       host: credentialMode
-        ? await this.getHost(undefined, credentialMode, {
+        ? await observe('codex-host-acquire', () => this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
           nativeSubscriptionAccount,
           ...(credentialMode === 'gateway-key' || credentialMode === 'provider-oauth'
             ? { localAuthPolicy: 'isolated' as const } : {}),
           keyOverride: key,
           hostPurpose: 'control-plane',
-        })
+        }))
         : (await this.getUtilityHost()).host,
     }), async (host) => {
       assertModelRefreshCurrent(options);
-      const init = await host.ensureStarted();
+      const init = await observe('codex-host-start', () => host.ensureStarted());
       assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
@@ -3133,15 +3277,17 @@ assertRouteCurrent();
       try {
         do {
           assertModelRefreshCurrent(options);
-          const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
-            Method.ModelList,
-            {
-              cursor,
-              limit: 100,
-              includeHidden: false,
-            },
-            { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
-          );
+          const pageCursor: string | null = cursor;
+          const page: CodexModelListResponse = await observe('codex-model-list', () =>
+            host.request<CodexModelListResponse>(
+              Method.ModelList,
+              {
+                cursor: pageCursor,
+                limit: 100,
+                includeHidden: false,
+              },
+              { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
+            ));
           models.push(...(Array.isArray(page.data) ? page.data : []));
           const next: string | null = typeof page.nextCursor === 'string' && page.nextCursor.length > 0
             ? page.nextCursor
@@ -3164,10 +3310,12 @@ assertRouteCurrent();
 
       assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
-      if (options?.onModelsListed) await options.onModelsListed(models);
-      else if (!this.deps.onCodexLocalModelsListed) return false;
-      else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
-      else await this.deps.onCodexLocalModelsListed(models);
+      if (!options?.onModelsListed && !this.deps.onCodexLocalModelsListed) return false;
+      await observe('codex-models-apply', () => {
+        if (options?.onModelsListed) return options.onModelsListed(models);
+        if (options?.providerId) return this.deps.onCodexLocalModelsListed?.(models, options.providerId);
+        return this.deps.onCodexLocalModelsListed?.(models);
+      });
       assertModelRefreshDeliveryCurrent(options);
       return true;
     });
@@ -3508,7 +3656,12 @@ assertRouteCurrent();
     } else {
       const binaryPath = this.deps.binaryPath;
       localBinaryPath = binaryPath;
+      if (hostPurpose !== 'control-plane') {
+        env = { ...env };
+        applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
+      }
       createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
+        exclusiveReader: true,
         binaryPath,
         env,
         extraArgs: modelProvider
@@ -3606,6 +3759,8 @@ assertRouteCurrent();
       generation,
     });
     this.hosts.set(key, host);
+    if (deviceHostedGuestProviderId && nativeSubscriptionAccount) this.hostGuestLeaseAccounts.set(key, nativeSubscriptionAccount);
+    else this.hostGuestLeaseAccounts.delete(key);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     this.hostCredentialModes.set(key, spawnCredentialMode);
     this.hostEffectiveCredentialModes.set(key, effectiveMode);
@@ -3614,6 +3769,11 @@ assertRouteCurrent();
 
   async oneShot(prompt: string, opts?: OneShotOptions): Promise<string> {
     const log = this.deps.logger.child('codex/oneShot');
+    let cancellation: DOMException | undefined;
+    const abort = (): never => {
+      cancellation = new DOMException('aborted', 'AbortError');
+      throw cancellation;
+    };
     const timeoutMs = opts?.timeoutMs ?? 30_000;
     const developerInstructions = [opts?.systemPrompt, opts?.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -3748,7 +3908,7 @@ assertRouteCurrent();
         resolve({ kind: 'error', message: '__ABORTED__' });
         interrupt();
       };
-      if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (opts?.signal?.aborted) abort();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
       const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
@@ -3773,9 +3933,7 @@ assertRouteCurrent();
       if (r.message === '__TIMEOUT__') {
         throw new OneShotError('timeout', `Codex oneShot timed out after ${timeoutMs}ms`);
       }
-      if (r.message === '__ABORTED__') {
-        throw new DOMException('aborted', 'AbortError');
-      }
+      if (r.message === '__ABORTED__') abort();
       throw new OneShotError('malformed', `Codex error: ${r.message}`);
     } catch (err) {
       if (err instanceof OneShotError) {
@@ -3783,7 +3941,8 @@ assertRouteCurrent();
         throw err;
       }
       log.error('oneShot failed', { error: String(err) });
-      throw new OneShotError('network', err instanceof Error ? err.message : String(err));
+      throw new OneShotError('network', err instanceof Error ? err.message : String(err),
+        cancellation && err === cancellation ? { cause: cancellation } : undefined);
     } finally {
       if (timer) clearTimeout(timer);
       if (onAbort) opts?.signal?.removeEventListener('abort', onAbort);
@@ -4072,10 +4231,24 @@ assertRouteCurrent();
         reliable: speed !== undefined,
       });
     };
+    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+    const contextProviderFor = (providerId: string | null | undefined) =>
+      codexContextProviderId(providerId, nativeSubscriptionAccount);
+    const initialContextProvider = contextProviderFor(opts.providerId);
+    let mutableCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
+    const resolveEffectiveCompactionPct = (
+      providerId: string | null | undefined,
+      modelId: string,
+      policy: ModelCompactionPolicy | null | undefined = mutableCompactionPolicy,
+    ): number | null => {
+      if (policy?.mode === 'native') return null;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(contextProviderFor(providerId), modelId) ?? null;
+    };
     let activeTurnModel: string | undefined = opts.model;
     let activeTurnWireModel: string | undefined = opts.model;
-    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(opts.providerId, opts.model) ?? null;
-    let activeTurnCompactionPct = this.deps.resolveModelCompactionPct?.(opts.providerId, opts.model) ?? 90;
+    let activeTurnContextLimit = this.deps.resolveModelContextLimit?.(initialContextProvider, opts.model) ?? null;
+    let activeTurnCompactionPct = resolveEffectiveCompactionPct(opts.providerId, opts.model) ?? 90;
     let mutableContextWindowBudget: number | null =
       typeof opts.contextWindowBudget === 'number' && Number.isSafeInteger(opts.contextWindowBudget)
       && opts.contextWindowBudget > 0
@@ -4094,7 +4267,7 @@ assertRouteCurrent();
       const configured = activeTurnContextLimit;
       if (configured && Number.isFinite(configured) && configured > 0) return configured;
       const verified = activeTurnModel
-        ? (this.deps.resolveVerifiedContextWindow?.(activeTurnProviderId, activeTurnModel) ?? null)
+        ? (this.deps.resolveVerifiedContextWindow?.(contextProviderFor(activeTurnProviderId), activeTurnModel) ?? null)
         : null;
       return verified !== null && Number.isFinite(verified) && verified > 0 ? verified : null;
     };
@@ -4844,11 +5017,15 @@ assertRouteCurrent();
     const observedRequestBudgetExceeded = (
       errorThread: string, turnId: string, error: Parameters<typeof classifyCodexError>[0],
     ): boolean => {
+      if (opts.remoteHostId || errorThread !== threadId || !turnId) return false;
       const info = error?.codexErrorInfo;
-      if (opts.remoteHostId || errorThread !== threadId || !turnId || !info || typeof info !== 'object'
+      if (codexErrorInfoTag(info) === 'usageLimitExceeded') {
+        return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.normalized === true;
+      }
+      if (!info || typeof info !== 'object'
         || !('responseTooManyFailedAttempts' in info) || info.responseTooManyFailedAttempts?.httpStatusCode !== 429) return false;
       const requestId = /, request id: ([A-Za-z0-9_.:-]{1,128})$/.exec(error?.message ?? '')?.[1];
-      return !!requestId && this.deps.getCodexBudgetRequestId?.(sid, errorThread, turnId) === requestId;
+      return this.deps.getCodexBudgetResponse?.(sid, errorThread, turnId)?.requestId === (requestId ?? null);
     };
 
     const previousCompactionModelRejection = (errorThread: string, turnId: string): CodexDownshiftModelRejection | undefined => {
@@ -5228,7 +5405,6 @@ assertRouteCurrent();
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
-    const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     nativeSubscriptionAccount?.assertCurrent();
     const accountSessionHost = !opts.remoteHostId && (nativeSubscriptionAccount !== undefined || accountProviderId !== undefined || this.deps.isolateCodexAccountSessions === true);
     if (opts.remoteHostId && accountProviderId) throw new Error('This Codex account belongs to the local device');
@@ -5247,9 +5423,10 @@ assertRouteCurrent();
     let credentialMode = requestedCredentialMode
       ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
     const resolveCodexThreadContextWindow = this.deps.resolveCodexThreadContextWindow;
-    let initialCustomContextWindow = !reviewMode
-      ? mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null
-      : null;
+    const resolveInitialContextWindow = async () => reviewMode
+      ? null
+      : mutableContextWindowBudget ?? await resolveCodexThreadContextWindow?.(initialContextProvider, opts.model) ?? null;
+    let initialCustomContextWindow = await resolveInitialContextWindow();
     const customContextCatalogIdentity = (
       providerId: string | null | undefined,
       model: string,
@@ -5262,7 +5439,7 @@ assertRouteCurrent();
         ])
         : null;
     let initialCustomContextCatalogIdentity = customContextCatalogIdentity(
-      opts.providerId,
+      initialContextProvider,
       opts.model,
       initialCustomContextWindow,
     );
@@ -5271,9 +5448,9 @@ assertRouteCurrent();
       newModel: string,
       setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
     ): Promise<string | null> => {
-      const providerId = setOpts && Object.hasOwn(setOpts, 'providerId')
+      const providerId = contextProviderFor(setOpts && Object.hasOwn(setOpts, 'providerId')
         ? setOpts.providerId
-        : mutableProviderId;
+        : mutableProviderId);
       const nextBudget = setOpts?.contextWindowBudget !== undefined
         ? setOpts.contextWindowBudget
         : mutableContextWindowBudget;
@@ -5387,7 +5564,7 @@ assertRouteCurrent();
                 hostPurpose: 'custom-context' as const,
                 customContextModel: opts.model,
                 customContextWindow: initialCustomContextWindow ?? undefined,
-                customContextProviderId: opts.providerId,
+                customContextProviderId: initialContextProvider,
               }
             : {}),
       });
@@ -5406,9 +5583,8 @@ assertRouteCurrent();
           routeSelection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
           localAuthPolicy = routeSelection.policy;
           credentialMode = requestedCredentialMode ?? (localAuthPolicy === 'isolated' ? 'provider-oauth' : undefined);
-          initialCustomContextWindow = !reviewMode
-            ? await resolveCodexThreadContextWindow?.(opts.providerId, opts.model) ?? null : null;
-          initialCustomContextCatalogIdentity = customContextCatalogIdentity(opts.providerId, opts.model, initialCustomContextWindow);
+          initialCustomContextWindow = await resolveInitialContextWindow();
+          initialCustomContextCatalogIdentity = customContextCatalogIdentity(initialContextProvider, opts.model, initialCustomContextWindow);
           usesCustomContextHost = initialCustomContextCatalogIdentity !== null;
           currentHostKey = resolveSessionHostKey();
         }
@@ -5746,6 +5922,8 @@ assertRouteCurrent();
     }
     let hostedLocalMcpNames: string[] = [];
     let hostedGuestFeatureConfig: Record<string, false> = {};
+    const HOSTED_MCP_TIMEOUT_SEC = 10 * 60;
+    const HOSTED_MCP_HELPER_TOOL_TIMEOUT_SEC = 62 * 60;
     const readHostedMcpConfig = (): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const name of hostedLocalMcpNames) {
@@ -5754,7 +5932,12 @@ assertRouteCurrent();
       const base = `${stripTrailingSlashes(hosted!.tunnelUrl)}/t/${encodeURIComponent(hosted!.tunnelToken)}/mcp/`;
       for (const name of hosted!.mcpServers) {
         out[`mcp_servers.${name}.url`] = `${base}${encodeURIComponent(name)}`;
+        out[`mcp_servers.${name}.http_headers`] = { Authorization: `Bearer ${hosted!.tunnelToken}` };
         out[`mcp_servers.${name}.enabled`] = true;
+        out[`mcp_servers.${name}.startup_timeout_sec`] = HOSTED_MCP_TIMEOUT_SEC;
+        out[`mcp_servers.${name}.tool_timeout_sec`] = name === 'cindy_helper'
+          ? HOSTED_MCP_HELPER_TOOL_TIMEOUT_SEC
+          : HOSTED_MCP_TIMEOUT_SEC;
       }
       return out;
     };
@@ -6107,7 +6290,10 @@ assertRouteCurrent();
                 (method, params, requestOpts) => host.request(method, params, requestOpts),
                 threadId, 'cindy', 1_000,
               );
-              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+              return report.state === 'connected' && (
+                report.tools.some(tool => tool.name === 'ghost_call')
+                || ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name))
+              );
             },
           });
         }
@@ -6456,6 +6642,7 @@ assertRouteCurrent();
                   : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                     ? 'priority'
                     : 'standard');
+              const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
               const childSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
                 id: nextCodexUsageReceiptId('codex-child'),
                 ...seg,
@@ -6465,6 +6652,9 @@ assertRouteCurrent();
                 } : {}),
                 ...(childModel ? { model: childModel } : {}),
                 ...(requestModel ? { requestModel } : {}),
+                ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                  ? { requestedAt: observedRequestedAt }
+                  : {}),
                 modelConfirmed: childModelConfirmed,
                 priceVariant,
               }));
@@ -6711,12 +6901,12 @@ assertRouteCurrent();
       return JSON.stringify({ profile, writableDirs: mutableWritableDirs });
     }
 
-    const currentCompactionPct = () => this.deps.resolveModelCompactionPct?.(
+    const currentCompactionPct = () => resolveEffectiveCompactionPct(
       mutableProviderId, mutableCatalogModel ?? mutableModel,
-    ) ?? null;
+    );
     const currentContextLimit = (): number | null => {
       if (mutableContextWindowBudget !== null) return mutableContextWindowBudget;
-      const limit = this.deps.resolveModelContextLimit?.(mutableProviderId, mutableCatalogModel ?? mutableModel);
+      const limit = this.deps.resolveModelContextLimit?.(contextProviderFor(mutableProviderId), mutableCatalogModel ?? mutableModel);
       return typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     };
     const effectiveThreadContextWindow = (contextLimit: number | null): number | null => {
@@ -6891,7 +7081,13 @@ assertRouteCurrent();
           ? { 'mcp_servers.cindy_memory.enabled': false }
           : {}),
         ...(typeof threadContextWindow === 'number' && threadContextWindow > 0
-          && (useTargetBudget || !usesCustomContextHost || localToolCatalog || threadContextWindow !== initialCustomContextWindow)
+          && (
+            useTargetBudget
+            || !usesCustomContextHost
+            || localToolCatalog
+            || threadContextWindow !== initialCustomContextWindow
+            || mutableCompactionPolicy !== undefined
+          )
           ? {
               model_context_window: Math.floor(threadContextWindow),
               model_auto_compact_token_limit: Math.max(
@@ -7002,8 +7198,9 @@ assertRouteCurrent();
 
     const toTurnInput = async (
       content: UserMessage['content'],
+      action: 'send' | 'steer',
+      sendOpts?: SendOptions,
       pinnedSkill?: PinnedSkillInvocation,
-      sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
       const inputOptions: ToAppServerInputOptions = {
         supportsLocalAudio: supportsLocalAudioInput(),
@@ -7031,10 +7228,10 @@ assertRouteCurrent();
         return toAppServerInput(content, opts.workingDir, inputOptions);
       }
 
-      const slash = parseLeadingSlashToken(
-        (pinnedSkill && typeof sourceContent === 'string' ? sourceContent : content).trim(),
-      );
+      const sourceContent = sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT];
+      const wireSlash = parseLeadingSlashToken(content.trim());
       if (pinnedSkill) {
+        const slash = typeof sourceContent === 'string' ? parseLeadingSlashToken(sourceContent.trim()) : wireSlash;
         const normalizedSlashName = slash?.name.toLowerCase();
         const normalizedSkillName = pinnedSkill.name.toLowerCase();
         if (
@@ -7049,33 +7246,60 @@ assertRouteCurrent();
           name: pinnedSkill.name,
           path: pinnedSkill.path,
         }];
-        const wireSlash = parseLeadingSlashToken(content.trim());
         const prompt = (wireSlash?.name.toLowerCase() === normalizedSlashName
           ? wireSlash.rest
           : content).trim();
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       }
+
+      const context = sendOpts?.[MAIN_OWNED_SEND_CONTEXT];
+      const localSource = context?.origin.kind === 'desktop'
+        && !opts.remoteHostId && !hosted && !isolatedBotProfile(opts.botRuntimeProfile)
+        && (!sendOpts?.origin || sendOpts.origin.kind === 'user' && !sendOpts.origin.surface)
+        && !sendOpts?.[ASYNC_QUESTION_ANSWER] && !sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]
+        ? context.rawChannelText
+        : undefined;
+      const slash = localSource === undefined ? wireSlash : parseLeadingSlashToken(localSource.trim());
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
+      const timeout = localSource === undefined ? undefined : new AbortController();
+      const lookupSignal = timeout && sendOpts?.signal
+        ? AbortSignal.any([timeout.signal, sendOpts.signal])
+        : timeout?.signal;
+      const timer = timeout && setTimeout(() => timeout.abort(), CRITICAL_THREAD_RPC_TIMEOUT_MS);
       try {
-        const { skills } = await listSessionSkills();
+        rejectIfCancelled(sendOpts, action);
+        const { skills } = localSource === undefined
+          ? await listSessionSkills()
+          : await awaitCodexRouteSelection(listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS), lookupSignal);
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
           slash.name,
         );
         if (!skill) return toAppServerInput(content, opts.workingDir);
+        if (localSource !== undefined && disabledSkillSnapshot.length > 0) {
+          rejectIfCancelled(sendOpts, action);
+          const identity = await awaitCodexRouteSelection(canonicalSkillPathAsync(skill.path), lookupSignal);
+          if (disabledSkillSnapshot.includes(identity)) return toAppServerInput(content, opts.workingDir);
+        }
 
         const inputs: UserInput[] = [{ type: 'skill', name: skill.name, path: skill.path }];
-        const prompt = slash.rest.trim() || skill.interface?.defaultPrompt?.trim() || '';
+        const defaultPrompt = skill.interface?.defaultPrompt?.trim();
+        const prompt = wireSlash?.name.toLowerCase() === slash.name.toLowerCase()
+          ? wireSlash.rest.trim() || defaultPrompt
+          : content;
         if (prompt) inputs.push({ type: 'text', text: prompt });
         return inputs;
       } catch (err) {
+        rejectIfCancelled(sendOpts, action);
         log.warn('failed to resolve leading slash as Codex skill, sending literal text', {
           name: slash.name,
           error: String(err),
         });
         return toAppServerInput(content, opts.workingDir);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     };
 
@@ -7312,6 +7536,7 @@ assertRouteCurrent();
         });
     };
     const useProxyChannel = isCodexProxyChannelReady();
+    const proxyDeveloperInstructions = useProxyChannel ? developerInstructions : '';
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
     const recordNativeThreadLocation = async (thread: { id: string; [key: string]: unknown }): Promise<void> => {
@@ -7487,7 +7712,7 @@ assertRouteCurrent();
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
       if (hostUsesCodexProxy) {
-        registerCodexDeveloperInstructions(threadId, developerInstructions);
+        registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
       }
       if (useProxyChannel) {
         codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -7632,9 +7857,7 @@ assertRouteCurrent();
           ? { developerInstructions }
           : {}),
       };
-      try {
-        acquireHostBindingLeaseIfNeeded();
-        assertCurrentHost('thread/resume');
+      const resumeAndBind = async () => {
         let providerHistoryFork = false;
         const matchesImportedHistory = async (file: unknown, id: string, provider: string | undefined) =>
           !hosted && !reviewMode && !localClient && !!sid && !!mutableProviderId && !!sessionCodexHome
@@ -7643,7 +7866,7 @@ assertRouteCurrent();
             sessionId: sid, threadId: params.threadId, providerId: mutableProviderId, rolloutPath: file,
           })
           && await readCodexRolloutModelProvider(file, id) === provider;
-        const resume = () => withMcpDiscoveryContext(async () => {
+        const requestResume = async () => {
           assertCurrentHost('thread/resume dispatch');
           const requestOptions = {
             ...criticalThreadRpcOptions(),
@@ -7676,23 +7899,8 @@ assertRouteCurrent();
             providerHistoryFork = true;
             return fork;
           }
-        });
-        let resp: ThreadResumeResponse;
-        try {
-          resp = await resume();
-        } catch (error) {
-          if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
-          startup.threadDispatched = false;
-          assertCurrentHost('thread/unarchive');
-          const restoredPath = await syncCodexArchiveState(
-            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
-            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
-          );
-          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
-          preparedResumePath = restoredPath;
-          params.path = restoredPath;
-          resp = await resume();
-        }
+        };
+        const resp = await requestResume();
         assertCurrentHost('thread/resume');
         if (Object.hasOwn(resp, 'serviceTier')) {
           serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7721,7 +7929,7 @@ assertRouteCurrent();
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -7748,12 +7956,33 @@ assertRouteCurrent();
         }
         threadTouchedPlanMode = true;
         planModeDefaultMarkerNeeded = true;
+        assertCurrentHost('thread/resume MCP registration');
+        registerRootCodexMcpContext();
         log.info('thread/resume ok', {
           threadId,
           model: resp.model,
           modelProvider: codexThreadModelProviderId ?? null,
           serviceTier: serviceTierState.value ?? null,
         });
+      };
+      try {
+        acquireHostBindingLeaseIfNeeded();
+        assertCurrentHost('thread/resume');
+        try {
+          await withMcpDiscoveryContext(resumeAndBind);
+        } catch (error) {
+          if (threadId || indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
+          startup.threadDispatched = false;
+          assertCurrentHost('thread/unarchive');
+          const restoredPath = await syncCodexArchiveState(
+            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
+            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
+          );
+          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
+          preparedResumePath = restoredPath;
+          params.path = restoredPath;
+          await withMcpDiscoveryContext(resumeAndBind);
+        }
       } catch (e) {
         if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
         let freshThreadStarted = false;
@@ -7930,6 +8159,7 @@ assertRouteCurrent();
       signal?: AbortSignal,
       retainHistory = false,
       beforeDispatch?: () => void,
+      reportMcpReadiness = true,
     ): Promise<void> => {
       const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
         if (beforeDispatch) Object.assign(options, { beforeDispatch });
@@ -8028,7 +8258,7 @@ assertRouteCurrent();
           }
         }
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -8042,7 +8272,7 @@ assertRouteCurrent();
           ? replacementProfileFingerprint
           : null;
         threadMayHaveRollout = retainHistory;
-        await reportExpectedRuntimeMcpAvailability();
+        if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
         log.debug('thread replaced with workspace permission profile', {
           previousThreadId,
           threadId,
@@ -8128,7 +8358,7 @@ assertRouteCurrent();
       return (async () => {
         if (signal?.aborted || closed) throw new Error('Codex context settings update cancelled');
         if (!threadMayHaveRollout) {
-          await replaceThreadWithCurrentProfile(signal);
+          await replaceThreadWithCurrentProfile(signal, false, undefined, reportMcpReadiness);
         } else {
           const released = await releaseCurrentThreadSubscription('context settings refresh', { retireHostOnFailure: false });
           if (!released) throw new Error('Codex context settings update could not release the thread');
@@ -8183,19 +8413,20 @@ assertRouteCurrent();
 
     const ensureExpectedMcpForNextTurn = (signal?: AbortSignal): Promise<void> | null => {
       if (mcpRecoveryPending) return mcpRecoveryPending;
-      if (!expectedMcpNeedsRecheck || !threadMayHaveRollout || mcpRecoveryAttempts >= 2
+      if (!expectedMcpNeedsRecheck || mcpRecoveryAttempts >= 2
         || Date.now() < mcpRecoveryNotBefore || !expectedRuntimeMcpConfig()) return null;
       const pending = (async () => {
         const abort = new AbortController();
         mcpRecoveryAbort = abort;
         const recoverySignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-        const recoveringThread = threadId;
+        const replacesFreshThread = !threadMayHaveRollout;
+        let recoveryThreadId = threadId;
         const mcpConfig = JSON.stringify(expectedRuntimeMcpConfig());
         const assertRecoveryCurrent = () => {
           recoverySignal.throwIfAborted();
           assertCurrentHost('MCP recovery');
           nativeSubscriptionAccount?.assertCurrent();
-          if (closed || threadId !== recoveringThread || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
+          if (closed || threadId !== recoveryThreadId || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
             throw new Error('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
@@ -8225,6 +8456,7 @@ assertRouteCurrent();
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
             await ensureContextLimitForNextTurn(recoverySignal, true, false);
+            if (replacesFreshThread) recoveryThreadId = threadId;
           });
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
@@ -8349,6 +8581,8 @@ assertRouteCurrent();
       pendingInteraction: PendingUserInputInteraction;
     }>();
     const liveAskUserByRequestId = new Map<string, LiveAskUserRequest>();
+    let orcaQuestionPolicyGeneration = 0;
+    const blockedAsyncQuestionItemsByTurn = new Map<string, { items: Set<string>; reported: boolean }>();
     const asyncQuestionItemsByTurn = new Map<string, Set<string>>();
     if (registeredRootCodexThreadId !== threadId) registerRootCodexMcpContext();
     let mcpElicitationSeq = 0;
@@ -9109,7 +9343,11 @@ assertRouteCurrent();
       const id = typeof rec.id === 'string' ? rec.id : null;
       if (!type || !id || !CODEX_TOOL_ITEM_TYPES.has(type)) return;
       if (phase === 'started') pendingToolItemIds.add(id);
-      else pendingToolItemIds.delete(id);
+      else {
+        pendingToolItemIds.delete(id);
+        const signature = codexCompletedToolSignature(item);
+        if (signature) compactionStormTracker.noteToolCompletion(signature);
+      }
       armUpstreamIdle();
     }
 
@@ -9824,6 +10062,15 @@ assertRouteCurrent();
 
     function mcpInnerToolName(params: McpServerElicitationRequestParams): string | undefined {
       const context = mcpToolApprovalContext(params);
+      if (
+        (context.serverName === 'cindy' || context.serverName === 'cindy_orca')
+        && (context.toolName === 'call_tool' || !context.toolName)
+      ) {
+        const unwrapped = context.serverName === 'cindy'
+          ? unwrapCindyCallToolEnvelope(context.toolParams)
+          : unwrapOrcaCallToolEnvelope(context.toolParams);
+        return unwrapped?.name;
+      }
       return stringFromMeta(recordFromUnknown(context.toolParams), 'name');
     }
 
@@ -9876,7 +10123,10 @@ assertRouteCurrent();
       const classifier = this.deps.getMcpToolApprovalPolicy;
       if (!classifier) return 'prompt' as const;
       try {
-        const policy = classifier(context);
+        const policy = classifier({
+          ...context,
+          ...(context.sessionId ? {} : opts.sessionId ? { sessionId: opts.sessionId } : {}),
+        });
         if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
           return policy;
         }
@@ -9911,6 +10161,7 @@ assertRouteCurrent();
         const requestId = serverInteractionId(rawId);
         if (resolvedWhileBufferedRequestIds.delete(String(rawId))) return cancelledElicitation();
         const form = params.mode === 'form' ? parseMcpElicitationForm(params.requestedSchema, params.message) : undefined;
+        if (form && isOrcaWorkerVendorOptions(vo)) return { action: 'decline', content: null, _meta: null };
         const url = params.mode === 'url' ? mcpElicitationUrl(params.url) : undefined;
         if (!form && !url) {
           eventQueue.push({ type: 'error', data: {
@@ -10004,6 +10255,11 @@ assertRouteCurrent();
       const toolTitle = stringFromMeta(meta, 'tool_title');
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
+      const approvalContext = mcpToolApprovalContext(params);
+      const isMultiplexedCall = (approvalContext.serverName === 'cindy' || approvalContext.serverName === 'cindy_orca') && (
+        approvalContext.toolName === 'call_tool'
+        || !approvalContext.toolName
+      );
       const requestId = rpc ? serverInteractionId(rpc.requestId) : `mcp-elicitation:${params.serverName}:${params.turnId ?? params.threadId}:${++mcpElicitationSeq}`;
       if (rpc && resolvedWhileBufferedRequestIds.delete(String(rpc.requestId))) return { action: 'cancel', content: null, _meta: null };
       const decision = await awaitApprovalDecision(
@@ -10020,7 +10276,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10040,7 +10296,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return approvalPolicy === 'prompt-each-time'
+        return isMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }
@@ -10207,7 +10463,7 @@ assertRouteCurrent();
       if (!ctx) return 'ask_user_question';
       if (ctx.type === 'mcpToolCall' || ctx.type === 'fileChange') return 'permission';
       if (ctx.type === 'dynamicToolCall') {
-        return isAskUserDynamicTool({ namespace: ctx.namespace ?? '', tool: ctx.tool ?? '' })
+        return isAskUserDynamicTool({ namespace: ctx.namespace ?? null, tool: ctx.tool ?? '' })
           ? 'ask_user_question'
           : 'permission';
       }
@@ -10384,9 +10640,63 @@ assertRouteCurrent();
       params: { threadId: string; turnId: string; item: ItemEnvelope },
       phase: 'started' | 'updated' | 'completed',
     ): boolean {
+      if (params.item.type !== 'agentMessage' || params.item.delivery !== 'async' || !params.item.id?.trim()) return false;
       const rawQuestions = asyncUserInputQuestions(params.item);
-      if (!rawQuestions) return false;
-      if (phase !== 'completed' || reviewMode || params.threadId !== threadId) return true;
+      const worker = isOrcaWorkerVendorOptions(vo);
+      const ownsThread = params.threadId === threadId && !completedTurnIds.has(params.turnId);
+      if (!ownsThread) return rawQuestions !== null;
+      let blocked = blockedAsyncQuestionItemsByTurn.get(params.turnId);
+      if (phase !== 'completed' && worker) {
+        if (!blocked) {
+          blocked = { items: new Set(), reported: false };
+          blockedAsyncQuestionItemsByTurn.set(params.turnId, blocked);
+        }
+        blocked.items.add(params.item.id);
+      }
+      if (!rawQuestions) {
+        if (phase === 'completed') blocked?.items.delete(params.item.id);
+        return false;
+      }
+      if (worker || blocked?.items.has(params.item.id)) {
+        if (!blocked) {
+          blocked = { items: new Set(), reported: false };
+          blockedAsyncQuestionItemsByTurn.set(params.turnId, blocked);
+        }
+        blocked.items.add(params.item.id);
+        if (phase === 'completed' && !blocked.reported && !reviewMode) {
+          const policyGeneration = orcaQuestionPolicyGeneration;
+          const ownsFeedback = () => !closed && params.threadId === threadId && isTurnInFlight
+            && currentTurnId === params.turnId && !completedTurnIds.has(params.turnId)
+            && policyGeneration === orcaQuestionPolicyGeneration
+            && isOrcaWorkerVendorOptions(vo) === worker;
+          const feedback = orcaQuestionPolicyFeedback(params.turnId, params.threadId, worker);
+          const diagnose = () => {
+            if (!ownsFeedback()) return;
+            try { assertCurrentHost('Orca question policy feedback'); } catch { return; }
+            eventQueue.push({ type: 'error', source: 'codex', data: {
+              message: worker ? ORCA_WORKER_USER_QUESTION_DENIAL : 'The question was not delivered.', isTerminal: false,
+            } });
+          };
+          if (ownsFeedback()) {
+            blocked.reported = true;
+            try {
+              const admission = subscriptionDispatch();
+              void host.request(Method.TurnSteer, feedback, {
+                timeoutMs: STEER_ACK_TIMEOUT_MS,
+                beforeDispatch: () => {
+                  assertCurrentHost('Orca question policy feedback');
+                  admission?.beforeDispatch();
+                  if (!ownsFeedback()) throw new Error('Codex question feedback is no longer current');
+                },
+              }).catch(diagnose);
+            } catch {
+              diagnose();
+            }
+          }
+        }
+        return true;
+      }
+      if (phase !== 'completed' || reviewMode) return true;
       let seen = asyncQuestionItemsByTurn.get(params.turnId);
       if (seen?.has(params.item.id)) return true;
       if (!seen) asyncQuestionItemsByTurn.set(params.turnId, seen = new Set());
@@ -10462,6 +10772,9 @@ assertRouteCurrent();
           itemId: params.itemId,
         });
         return rejectedUserInputResponse(questions, CODEX_SUBAGENT_NATIVE_USER_INPUT_DENIAL_MESSAGE);
+      }
+      if (kind === 'ask_user_question' && isOrcaWorkerVendorOptions(vo)) {
+        return rejectedUserInputResponse(questions, ORCA_WORKER_USER_QUESTION_DENIAL);
       }
       const hasToolGenerationBoundary =
         activeToolContext?.type === 'mcpToolCall'
@@ -10544,14 +10857,16 @@ assertRouteCurrent();
         if (!readIsActive() || params.namespace) return reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
-          const text = await runProjectQuery(params.arguments, {
+          const result = await runProjectQuery(params.arguments, {
             query: imQuery, deps: this.deps, policy, resolve: dispatchInteraction,
             isCurrent: () => readIsActive() && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
             context: { agentKind: 'codex', workingDir: opts.workingDir, vendorOptions: vo,
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
-          return text ? { success: true, contentItems: [{ type: 'inputText', text }] } : reviewReadDenied();
+          if (!result) return reviewReadDenied();
+          const success = typeof result === 'string';
+          return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
           if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
@@ -10580,6 +10895,9 @@ assertRouteCurrent();
             contentItems: [{ type: 'inputText', text: 'Request was resolved before user input was submitted.' }],
             success: false,
           };
+        }
+        if (isOrcaWorkerVendorOptions(vo)) {
+          return { success: false, contentItems: [{ type: 'inputText', text: ORCA_WORKER_USER_QUESTION_DENIAL }] };
         }
         const questions = normalizeDynamicAskUserQuestions(params.arguments);
         if (questions.length === 0) {
@@ -10910,83 +11228,56 @@ assertRouteCurrent();
       stopActiveRolloutPlanFallback();
       seenRolloutPlanCallIds.clear();
 
-      let stopped = false;
       let timer: ReturnType<typeof setInterval> | null = null;
-      let rolloutPath = '';
-      let offset = 0;
-      let remainder = '';
 
-      const scanText = (text: string, allowFallbackTurnId: boolean): void => {
-        const lines = `${remainder}${text}`.split(/\r?\n/);
-        remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let entry: unknown;
-          try {
-            entry = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          const parsed = extractRolloutUpdatePlanFunctionCallEvent(
-            entry,
-            allowFallbackTurnId ? turnId : undefined,
-            { requireTurnId: true },
-          );
-          if (!parsed) continue;
-          if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) continue;
-          if (parsed.turnId && parsed.turnId !== turnId) continue;
-          if (parsed.callId) {
-            if (seenRolloutPlanCallIds.has(parsed.callId)) {
-              continue;
-            }
-            seenRolloutPlanCallIds.add(parsed.callId);
-          }
-          const input = parsed.event.data as { input?: { plan?: unknown } };
-          if (parsed.turnId && Array.isArray(input.input?.plan)) {
-            latestPlanByTurn.set(
-              parsed.turnId,
-              input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
-            );
-          }
-          eventQueue.push(parsed.event);
-        }
-      };
-
-      const poll = async (allowFallbackTurnId: boolean): Promise<void> => {
-        if (stopped || !rolloutPath) return;
-        let stat: Awaited<ReturnType<typeof fs.stat>>;
+      const handleRolloutLine = (line: string, allowFallbackTurnId: boolean): void => {
+        let entry: unknown;
         try {
-          stat = await fs.stat(rolloutPath);
+          entry = JSON.parse(line);
         } catch {
           return;
         }
-        if (stat.size < offset) {
-          offset = 0;
-          remainder = '';
+        const parsed = extractRolloutUpdatePlanFunctionCallEvent(
+          entry,
+          allowFallbackTurnId ? turnId : undefined,
+          { requireTurnId: true },
+        );
+        if (!parsed) return;
+        if (parsed.turnId && shouldIgnoreStaleTurnEvent(parsed.turnId)) return;
+        if (parsed.turnId && parsed.turnId !== turnId) return;
+        if (parsed.callId) {
+          if (seenRolloutPlanCallIds.has(parsed.callId)) {
+            return;
+          }
+          seenRolloutPlanCallIds.add(parsed.callId);
         }
-        if (stat.size === offset) return;
-
-        const length = stat.size - offset;
-        const buffer = Buffer.alloc(length);
-        let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
-        try {
-          handle = await fs.open(rolloutPath, 'r');
-          const read = await handle.read(buffer, 0, length, offset);
-          offset += read.bytesRead;
-          scanText(buffer.subarray(0, read.bytesRead).toString('utf8'), allowFallbackTurnId);
-        } catch (e) {
-          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
-        } finally {
-          try { await handle?.close(); } catch { }
+        const input = parsed.event.data as { input?: { plan?: unknown } };
+        if (parsed.turnId && Array.isArray(input.input?.plan)) {
+          latestPlanByTurn.set(
+            parsed.turnId,
+            input.input.plan as TurnPlanUpdatedNotification['params']['plan'],
+          );
         }
+        eventQueue.push(parsed.event);
       };
 
+      const poller = createRolloutPlanPoller({
+        onLine: handleRolloutLine,
+        onError: (e) => {
+          log.debug('rollout plan fallback poll failed', { error: String(e), threadId, turnId });
+        },
+      });
+
       stopRolloutPlanFallback = () => {
-        if (timer) clearInterval(timer);
-        stopped = true;
+        if (timer) {
+          clearInterval(timer);
+          timer = null;
+        }
+        poller.stop();
       };
 
       void (async () => {
+        let rolloutPath: string;
         try {
           rolloutPath = await this.findRolloutPath(threadId, sessionRolloutPath, sessionCodexHome ?? undefined);
         } catch (e) {
@@ -10997,10 +11288,11 @@ assertRouteCurrent();
           });
           return;
         }
-        if (stopped) return;
-        await poll(false);
-        if (stopped) return;
-        timer = setInterval(() => void poll(true), 500);
+        if (poller.isStopped()) return;
+        poller.setPath(rolloutPath);
+        await poller.poll(false);
+        if (poller.isStopped()) return;
+        timer = setInterval(() => void poller.poll(true), 500);
       })();
     };
 
@@ -11422,6 +11714,7 @@ assertRouteCurrent();
       if (completedTurnIds.has(turn.id)) return;
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
+      blockedAsyncQuestionItemsByTurn.delete(turn.id);
       compactingTurnIds.delete(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
@@ -11594,7 +11887,8 @@ assertRouteCurrent();
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
-            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error));
+            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
+            turn.status === 'failed');
           eventQueue.push({
             type: 'error',
             data: {
@@ -12481,11 +12775,15 @@ assertRouteCurrent();
                 : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                   ? 'priority'
                   : 'standard');
+            const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
             const lateSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
               id: nextCodexUsageReceiptId('codex'),
               ...seg,
               ...(resolvedModel ? { model: resolvedModel } : {}),
               ...(requestModel ? { requestModel } : {}),
+              ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+                ? { requestedAt: observedRequestedAt }
+                : {}),
               modelConfirmed,
               priceVariant,
             }));
@@ -12526,7 +12824,9 @@ assertRouteCurrent();
           usageTracker.setContextTokensAfterCompact(last.totalTokens);
         }
         const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+        let lastUsageBoundaryAccepted = false;
         if (reconciled.segments.length > 0 && reconciled.nextCursor) {
+          lastUsageBoundaryAccepted = reconciled.segments.some((seg) => !seg.requestBoundaryUnknown);
           const turnOrigin = turnOriginByTurnId.get(params.turnId);
           const turnServiceTier = turnOrigin?.serviceTier;
           acceptedUsageTotalByThread.set(params.threadId, {
@@ -12549,12 +12849,16 @@ assertRouteCurrent();
               : fastModeFromServiceTier(turnServiceTier !== undefined ? turnServiceTier : serviceTierState.value)
                 ? 'priority'
                 : 'standard');
+          const observedRequestedAt = typeof observed === 'object' ? observed.requestedAt : undefined;
           const acceptedSegments: UsageSegment[] = reconciled.segments.map((seg) => ({
             [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId: params.threadId, turnId: params.turnId },
             id: nextCodexUsageReceiptId('codex'),
             ...seg,
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(requestModel ? { requestModel } : {}),
+            ...(observedRequestedAt !== undefined && !seg.requestBoundaryUnknown
+              ? { requestedAt: observedRequestedAt }
+              : {}),
             modelConfirmed,
             priceVariant,
           }));
@@ -12591,8 +12895,13 @@ assertRouteCurrent();
             previousTotal: previousTotal?.totalTokens ?? null,
             cumulativeTotal: cumulativeTotal.totalTokens,
           });
+          if (totalInput > 0) return;
         }
-        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now());
+        if (totalInput > 0 && !lastUsageBoundaryAccepted) return;
+        const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now(), {
+          reportedContextWindow: reportedWindow,
+          outputTokens: last.outputTokens ?? 0,
+        });
         if (stormDecision?.escalate) {
           const { reason, message } = buildCompactionStormTerminalError({
             ineffectiveCount: stormDecision.ineffectiveCount,
@@ -12767,6 +13076,8 @@ assertRouteCurrent();
           return;
         }
         if (collabTerminalKey) handledCollabTerminalItemIds.add(collabTerminalKey);
+        if (params.item.type === 'userMessage' && blockedAsyncQuestionItemsByTurn.get(params.turnId)?.reported
+          && isOrcaQuestionPolicyEcho(params.item.content)) return;
         if (params.item.type === 'userMessage') reviewEvent?.(params.threadId, params.turnId, 'input', params.item.content);
         if (params.item.type === 'userMessage' && params.turnId === currentTurnId && overloadRetry
           && turnOriginByTurnId.get(params.turnId)?.sendGen === overloadRetry.sendGen) {
@@ -13054,6 +13365,7 @@ assertRouteCurrent();
           interruptTurnForProviderFailure({
             reason: rejection.reason,
             message: rejection.message,
+            errorStatus: rejection.errorStatus,
             logLabel: 'Codex provider rejected model access — interrupting current turn',
             ignorePendingTools: true,
             modelRejectionError: params.error,
@@ -13100,6 +13412,7 @@ assertRouteCurrent();
             armReconnectStall(reconnectTurnId);
             if (params.turnId && reconnectStallTurnId === params.turnId) {
               reconnectStallSawServerError ||= observedUpstreamServerError(params.threadId, params.turnId);
+              if (codexErrorHttpStatus(params.error?.codexErrorInfo) === 524) reconnectStallErrorStatus = 524;
             }
           }
         }
@@ -13567,19 +13880,20 @@ assertRouteCurrent();
         try {
           turnInput = await toTurnInput(
             withLibraryNativeReadContext(message.content, mutableLibraryRoot, mutableExtraDirs),
+            'send',
+            sendOpts,
             sendOpts?.[PINNED_SKILL_INVOCATION],
-            sendOpts?.[AUTO_REVIEW_SOURCE_CONTENT],
           );
+          if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
+            isTurnStartPending = false;
+            abandonBufferedTurns('send cancelled after input preparation');
+            flushDeferredTerminalTurnCompletionsIfIdle();
+            return;
+          }
         } catch (e) {
           isTurnStartPending = false;
           flushDeferredTerminalTurnCompletionsIfIdle();
           throw e;
-        }
-        if (rejectClosedOrCancelledSend(sendOpts, 'after input preparation')) {
-          isTurnStartPending = false;
-          abandonBufferedTurns('send cancelled after input preparation');
-          flushDeferredTerminalTurnCompletionsIfIdle();
-          return;
         }
         const autoReviewIntent = (sendOpts as CodexInternalSendOptions | undefined)?.[
           CODEX_AUTO_REVIEW_INTENT
@@ -14091,7 +14405,7 @@ assertRouteCurrent();
           yieldCapacityBackoffToDesktopSteer(sendOpts);
           throw new Error('No active Codex turn to steer');
         }
-        const input = await toTurnInput(message.content);
+        const input = await toTurnInput(message.content, 'steer', sendOpts);
         rejectIfCancelled(sendOpts, 'steer');
         if (closed) {
           throw new Error('No active Codex turn to steer: session is closed');
@@ -14511,12 +14825,15 @@ assertRouteCurrent();
 
       async setModel(
         newModel: string,
-        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null },
+        setOpts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
       ) {
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (reviewMode) return;
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
+        }
+        if (setOpts?.compactionPolicy !== undefined) {
+          mutableCompactionPolicy = setOpts.compactionPolicy ?? undefined;
         }
         invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);
@@ -14710,6 +15027,9 @@ assertRouteCurrent();
 
       async setVendorOptions(patch: Record<string, unknown>) {
         if (patch.orcaRole === 'lead' && vo.orcaRole !== 'lead') expectedMcpNeedsRecheck = true;
+        if (['orcaRole', 'orcaRemoteWorker', 'orcaRemoteLead'].some(key => key in patch && vo[key] !== patch[key])) {
+          orcaQuestionPolicyGeneration++;
+        }
         Object.assign(vo, patch);
         registerRootCodexMcpContext();
         for (const descendantThreadId of descendantMcpThreadIds) {
@@ -14864,7 +15184,9 @@ assertRouteCurrent();
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          if (hostUsesCodexProxy) {
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          }
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
           await reportExpectedRuntimeMcpAvailability();
         } else {
@@ -15065,10 +15387,10 @@ assertRouteCurrent();
       await settleRetirements();
       if (!registryCurrent()) continue;
       const selection = await this.resolveLocalAuthSelection(opts.providerId, opts.model);
-      const contextWindow = opts.reviewMode ? null
-        : await this.deps.resolveCodexThreadContextWindow?.(opts.providerId, opts.model);
-      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
+      const contextWindow = opts.reviewMode ? null
+        : await this.deps.resolveCodexThreadContextWindow?.(codexContextProviderId(opts.providerId, subscriptionAccount), opts.model);
+      const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
       const storage = await this.deps.resolveCodexThreadStorage?.(
         opts.threadId, subscriptionAccount?.historyDir ? { skipLegacyDiscovery: true } : undefined,
       );
@@ -15606,6 +15928,7 @@ assertRouteCurrent();
       this.hostGenerations.set(key, (this.hostGenerations.get(key) ?? 0) + 1);
     }
     this.hosts.clear();
+    this.hostGuestLeaseAccounts.clear();
     this.hostPromises.clear();
     this.hostCredentialModes.clear();
     this.hostEffectiveCredentialModes.clear();
@@ -15810,6 +16133,7 @@ assertRouteCurrent();
     this.cancelIdleHostRetirement(key);
     const retirement = host ? this.beginHostRetirement(key, host, reason) : undefined;
     this.hosts.delete(key);
+    this.hostGuestLeaseAccounts.delete(key);
     this.hostPromises.delete(key);
     this.hostCredentialModes.delete(key);
     this.hostEffectiveCredentialModes.delete(key);

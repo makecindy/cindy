@@ -3,6 +3,7 @@ import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
+  t: vi.fn<(key: string, options?: Record<string, unknown>) => string>((key) => key),
   invoke: vi.fn(),
   openLink: vi.fn(),
   push: vi.fn(),
@@ -13,12 +14,19 @@ const h = vi.hoisted(() => ({
   epoch: 1,
   routeDevice: 'home',
   listeners: new Set<any>(),
+  appState: 'active',
+  appStateListeners: new Set<(state: string) => void>(),
 }));
 vi.mock('react-native', () => ({
   Linking: { openURL: h.openURL },
   AppState: {
-    currentState: 'active',
-    addEventListener: () => ({ remove() {} }),
+    get currentState() {
+      return h.appState;
+    },
+    addEventListener: (_type: string, listener: (state: string) => void) => {
+      h.appStateListeners.add(listener);
+      return { remove: () => { h.appStateListeners.delete(listener); } };
+    },
   },
   View: ({ children, onLayout }: any) => {
     useEffect(() => {
@@ -56,7 +64,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
 }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children }: any) => createElement('span', {}, children),
@@ -148,6 +156,9 @@ beforeEach(() => {
   document.body.append(node);
   root = createRoot(node);
   h.listeners.clear();
+  h.t.mockClear();
+  h.appState = 'active';
+  h.appStateListeners.clear();
   h.accountGeneration = 1;
   h.epoch = 1;
   h.status = 'online';
@@ -1095,4 +1106,119 @@ it.each([
   expect([...node.querySelectorAll('button')].some((button) => button.textContent === label)).toBe(
     true,
   );
+});
+
+const T0 = Date.UTC(2026, 11, 22);
+const MINUTES = 'devices.companions.duration.minutes';
+const SECONDS = 'devices.companions.duration.seconds';
+const durationCalls = (key: string) => h.t.mock.calls.filter(([called]) => called === key).length;
+const lastDurationArgs = (key: string) => h.t.mock.calls.filter(([called]) => called === key).at(-1)?.[1];
+const renderRunning = async (ageMs: number) => {
+  remoteSessionStore.setDeviceSessions('home', 'Mac', [{ id: 'child', title: 'Own task', status: 'active' } as RemoteSession]);
+  remoteSessionStore.setSessionRunning('child', true);
+  h.invoke.mockResolvedValue({ ok: true, delegations: [
+    { id: 'job', status: 'running', childSessionId: 'child', createdAt: Date.now() - ageMs },
+  ] });
+  await render();
+  expect(node.textContent).toContain('devices.companions.status.running');
+};
+const advance = async (...steps: number[]) => {
+  for (const step of steps) await act(async () => { await vi.advanceTimersByTimeAsync(step); });
+};
+const eachSecond = (seconds: number) => Array.from({ length: seconds }, () => 1000);
+const setAppState = async (state: string) => {
+  await act(async () => {
+    h.appState = state;
+    for (const listener of [...h.appStateListeners]) listener(state);
+  });
+};
+
+it('re-renders only the duration label while a task runs, and only when its displayed value changes', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  await renderRunning(61_000);
+  expect(node.textContent).toContain(`· ${MINUTES}`);
+  const minutes = durationCalls(MINUTES);
+  const calls = h.t.mock.calls.length;
+  await advance(...eachSecond(30));
+  expect(durationCalls(MINUTES) - minutes).toBe(0);
+  expect(h.t.mock.calls.length).toBe(calls);
+  await advance(...eachSecond(30));
+  expect(durationCalls(MINUTES) - minutes).toBe(1);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 2 });
+  expect(h.t.mock.calls.length).toBe(calls + 1);
+});
+
+it('keeps the per-second label within the first minute aligned to the second boundary', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  await renderRunning(1_400);
+  expect(lastDurationArgs(SECONDS)).toEqual({ n: 1 });
+  const seconds = durationCalls(SECONDS);
+  await advance(600);
+  expect(lastDurationArgs(SECONDS)).toEqual({ n: 2 });
+  await advance(1000);
+  expect(lastDurationArgs(SECONDS)).toEqual({ n: 3 });
+  expect(durationCalls(SECONDS) - seconds).toBe(2);
+  const minutes = durationCalls(MINUTES);
+  await advance(...eachSecond(56), 999);
+  expect(durationCalls(MINUTES) - minutes).toBe(0);
+  await advance(1);
+  expect(durationCalls(MINUTES) - minutes).toBe(1);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 1 });
+});
+
+it('owns exactly one timer while the task runs and none once it ends', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  remoteSessionStore.setDeviceSessions('home', 'Mac', [{ id: 'child', title: 'Own task', status: 'active' } as RemoteSession]);
+  h.invoke.mockResolvedValue({ ok: true, delegations: [
+    { id: 'job', status: 'running', childSessionId: 'child', createdAt: T0 - 61_000 },
+  ] });
+  await render();
+  expect(node.textContent).not.toContain(`· ${MINUTES}`);
+  const idle = vi.getTimerCount();
+  await act(async () => remoteSessionStore.setSessionRunning('child', true));
+  expect(node.textContent).toContain(`· ${MINUTES}`);
+  expect(vi.getTimerCount()).toBe(idle + 1);
+  await advance(...eachSecond(30));
+  expect(vi.getTimerCount()).toBe(idle + 1);
+  h.invoke.mockResolvedValue({ ok: true, delegations: [
+    { id: 'job', status: 'completed', childSessionId: 'child', createdAt: T0 - 61_000, completedAt: T0 + 20_000 },
+  ] });
+  await act(async () => {
+    remoteSessionStore.setSessionRunning('child', false);
+    h.changed('home', 'maker:bot-delegation:changed', { parentSessionId: 'parent' });
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(node.textContent).toContain('devices.companions.status.completed');
+  expect(node.textContent).toContain(`· ${MINUTES}`);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 1 });
+  expect(vi.getTimerCount()).toBe(idle);
+  await advance(...eachSecond(120));
+  expect(vi.getTimerCount()).toBe(idle);
+});
+
+it('keeps no duration timer in the background and catches up from the clock on return', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  await renderRunning(61_000);
+  const active = vi.getTimerCount();
+  await setAppState('background');
+  expect(vi.getTimerCount()).toBe(active - 1);
+  const minutes = durationCalls(MINUTES);
+  await advance(...eachSecond(30));
+  expect(durationCalls(MINUTES)).toBe(minutes);
+  await advance(70_000);
+  expect(durationCalls(MINUTES)).toBe(minutes);
+  expect(vi.getTimerCount()).toBe(active - 1);
+  await setAppState('active');
+  expect(durationCalls(MINUTES)).toBe(minutes + 1);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 2 });
+  expect(vi.getTimerCount()).toBe(active);
+  await advance(18_999);
+  expect(durationCalls(MINUTES)).toBe(minutes + 1);
+  await advance(1);
+  expect(durationCalls(MINUTES)).toBe(minutes + 2);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 3 });
 });

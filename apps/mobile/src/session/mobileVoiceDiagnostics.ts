@@ -52,6 +52,8 @@ const FAILURE_PATTERNS: Array<[RegExp, string]> = [
   [/^Realtime voice input was interrupted by the system\.$/, 'system_interruption'],
   [/^Failed to resume realtime voice input after interruption:/, 'system_resume_failed'],
   [/^empty_transcript$/, 'empty_transcript'],
+  [/^Refinement deadline exceeded$/, 'refine_deadline_exceeded'],
+  [/^Refinement stopped producing text$/, 'refine_idle_timeout'],
   [/不可优化|次数已用完/, 'refine_quota_exhausted'],
   [/rate.?limit|too many|频繁|\b429\b/i, 'rate_limited'],
   [/timed? ?out|timeout|超时/i, 'timeout'],
@@ -76,6 +78,39 @@ export function classifyMobileVoiceFailure(error: unknown): string {
   const status = /\bstatus (\d{3})\b/i.exec(message)?.[1];
   if (status) return `http_${status}`;
   return FAILURE_PATTERNS.find(([pattern]) => pattern.test(message))?.[1] ?? 'other';
+}
+
+const VOICE_CALL_AUDIO_FAILURES = [
+  'engine_configuration_changed',
+  'input_route_lost',
+  'system_interruption',
+  'system_resume_failed',
+  'capture_overflow',
+  'capture_interrupted',
+  'playback_failed',
+  'audio_session_failed',
+  'audio_engine_failed',
+  'permission',
+  'watch_unavailable',
+  'other',
+] as const;
+
+export type VoiceCallAudioFailure = (typeof VOICE_CALL_AUDIO_FAILURES)[number];
+
+const VOICE_CALL_AUDIO_PATTERNS: ReadonlyArray<[RegExp, VoiceCallAudioFailure]> = [
+  [/^Realtime audio playback failed\.$/, 'playback_failed'],
+  [/^Realtime microphone capture was interrupted\.$/, 'capture_interrupted'],
+  [/Failed to configure audio session:/, 'audio_session_failed'],
+  [/Failed to start realtime audio engine:/, 'audio_engine_failed'],
+  [/^watch_(?:transport_unbound|unreachable)$/, 'watch_unavailable'],
+];
+
+export function classifyVoiceCallAudioFailure(error: unknown): VoiceCallAudioFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  const specific = VOICE_CALL_AUDIO_PATTERNS.find(([pattern]) => pattern.test(message))?.[1];
+  if (specific) return specific;
+  const general = classifyMobileVoiceFailure(error);
+  return VOICE_CALL_AUDIO_FAILURES.find((value) => value === general) ?? 'other';
 }
 
 export function shortRunId(runId: string): string {

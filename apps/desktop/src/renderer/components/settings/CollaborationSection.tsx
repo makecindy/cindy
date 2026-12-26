@@ -1,10 +1,11 @@
 import { collaborationSettings } from './CollaborationSection.settings-search';
 
-import { useState, useEffect, useId, useRef } from 'react';
+import { useState, useEffect, useId, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { DEFAULT_ORCA_COLLABORATION_SETTINGS, type OrcaCollaborationSettings, type OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import { RemoteWorkerModelField } from './RemoteWorkerModelField';
 import { toast } from '@/lib/toast';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
@@ -68,41 +69,106 @@ function WorkerLimitInput({ id, setting, settings, persist, resetControls }: {
 
 export function CollaborationSection() {
   const { t } = useTranslation();
+  const translate = useRef(t);
+  translate.current = t;
   const [settings, setSettings] = useState<CollaborationSettings | null>(null);
   const revision = useRef(0);
+  const mounted = useRef(false);
+  const latestKeyRequest = useRef<Partial<Record<CollaborationSettingKey | 'remoteWorkerModel', number>>>({});
+  const lastResetRequest = useRef(0);
+  const lastFailedRequest = useRef(0);
+  const unreportedFailures = useRef(new Set<number>());
+  const confirmed = useRef<{ request: number; settings: CollaborationSettings } | null>(null);
+  const unconfirmed = useRef<number | null>(null);
+
+  const confirm = useCallback((request: number, next: CollaborationSettings) => {
+    if (confirmed.current && request < confirmed.current.request) return;
+    confirmed.current = { request, settings: next };
+    if (request === revision.current) {
+      unconfirmed.current = null;
+      setSettings(next);
+    } else if (unconfirmed.current === revision.current) {
+      setSettings(next);
+    }
+    const hasUnreported = request > lastResetRequest.current
+      && [...unreportedFailures.current].some((failed) => failed < request && failed > lastResetRequest.current);
+    if (hasUnreported) {
+      unreportedFailures.current.clear();
+      if (mounted.current) toast.error(translate.current('localAgent.saveFailed'));
+    }
+  }, []);
+
+  const recover = useCallback(async (
+    request: number,
+    owner: ReturnType<typeof getDataOwnerGeneration>,
+    errorKey: 'localAgent.saveFailed' | 'settings.defaults.restoreFailed',
+  ) => {
+    const current = () => request === revision.current && isDataOwnerGenerationCurrent(owner);
+    if (!current()) return;
+    lastFailedRequest.current = request;
+    unreportedFailures.current.clear();
+    toast.error(translate.current(errorKey));
+    try {
+      const saved = await window.electronAPI.localDb.orcaWorkflows.getCollaborationSettings();
+      if (current()) confirm(request, saved as CollaborationSettings);
+    } catch {
+      if (!current()) return;
+      unconfirmed.current = request;
+      setSettings(confirmed.current?.settings ?? DEFAULT_ORCA_COLLABORATION_SETTINGS);
+    }
+  }, [confirm]);
 
   useEffect(() => {
-    let current = true;
+    mounted.current = true;
+    const owner = getDataOwnerGeneration();
+    const request = revision.current;
+    const current = () => request === revision.current && isDataOwnerGenerationCurrent(owner);
     void window.electronAPI.localDb.orcaWorkflows
       .getCollaborationSettings?.()
       .then((s) => {
         const c = s as CollaborationSettings;
-        if (current && c && typeof c.workerSoftLimit === 'number') setSettings(c);
+        if (current() && c && typeof c.workerSoftLimit === 'number') confirm(request, c);
       })
       .catch(() => {
-        if (current) setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
+        if (current()) setSettings({ ...DEFAULT_ORCA_COLLABORATION_SETTINGS });
       });
     return () => {
-      current = false;
+      mounted.current = false;
       revision.current++;
     };
-  }, []);
+  }, [confirm]);
+
+  const beginSave = (key: CollaborationSettingKey | 'remoteWorkerModel') => {
+    const previous = latestKeyRequest.current[key];
+    if (previous !== undefined) unreportedFailures.current.delete(previous);
+    const request = ++revision.current;
+    latestKeyRequest.current[key] = request;
+    const owner = getDataOwnerGeneration();
+    const fail = async () => {
+      if (!mounted.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (request === revision.current) {
+        await recover(request, owner, 'localAgent.saveFailed');
+        return;
+      }
+      if (request !== latestKeyRequest.current[key] || request <= lastResetRequest.current || request <= lastFailedRequest.current) return;
+      if (confirmed.current && confirmed.current.request > request) {
+        toast.error(translate.current('localAgent.saveFailed'));
+      } else {
+        unreportedFailures.current.add(request);
+      }
+    };
+    return { request, owner, fail };
+  };
 
   const persist = (key: CollaborationSettingKey, value: number) => {
-    const request = ++revision.current;
+    const { request, owner, fail } = beginSave(key);
     setSettings((prev) => (prev ? { ...prev, [key]: value, isCustomized: true } : prev));
     void window.electronAPI.localDb.orcaWorkflows
       .setCollaborationSetting?.(key, value)
       .then((next) => {
-        if (request === revision.current) setSettings(next as CollaborationSettings);
+        if (isDataOwnerGenerationCurrent(owner)) confirm(request, next as CollaborationSettings);
       })
-      .catch(async () => {
-        if (request !== revision.current) return;
-        toast.error(t('localAgent.saveFailed'));
-        const saved = await window.electronAPI.localDb.orcaWorkflows.getCollaborationSettings()
-          .catch(() => settings);
-        if (request === revision.current) setSettings(saved as CollaborationSettings);
-      });
+      .catch(fail);
   };
 
   if (!settings) {
@@ -121,13 +187,13 @@ export function CollaborationSection() {
         <RemoteWorkerModelField
           value={settings.remoteWorkerModel}
           onChange={async (choice: OrcaRemoteWorkerDefault | null) => {
-            const request = ++revision.current;
+            const { request, owner, fail } = beginSave('remoteWorkerModel');
             try {
               const next = await window.electronAPI.localDb.orcaWorkflows.setCollaborationSetting('remoteWorkerModel', choice);
-              if (request === revision.current) setSettings(next as CollaborationSettings);
+              if (isDataOwnerGenerationCurrent(owner)) confirm(request, next as CollaborationSettings);
               return true;
             } catch {
-              toast.error(t('localAgent.saveFailed'));
+              await fail();
               return false;
             }
           }}
@@ -135,14 +201,25 @@ export function CollaborationSection() {
       }
       reset={() => {
         const request = ++revision.current;
+        lastResetRequest.current = request;
+        unreportedFailures.current.clear();
+        const owner = getDataOwnerGeneration();
         void window.electronAPI.localDb.orcaWorkflows
           .resetCollaborationSettings?.()
           .then((next) => {
+            if (!isDataOwnerGenerationCurrent(owner)) return;
+            confirm(request, next as CollaborationSettings);
             if (request !== revision.current) return;
-            setSettings(next as CollaborationSettings);
             toast.success(t('settings.defaults.restored'));
           })
-          .catch(() => toast.error(t('settings.defaults.restoreFailed')));
+          .catch(() => {
+            if (!mounted.current || !isDataOwnerGenerationCurrent(owner) || request !== lastResetRequest.current) return;
+            if (request !== revision.current) {
+              toast.error(translate.current('settings.defaults.restoreFailed'));
+              return;
+            }
+            void recover(request, owner, 'settings.defaults.restoreFailed');
+          });
       }}
     />
   );

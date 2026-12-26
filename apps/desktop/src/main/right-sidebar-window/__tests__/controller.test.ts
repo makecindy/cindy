@@ -1439,6 +1439,54 @@ describe('setContext / routeCommand', () => {
     ]);
   });
 
+  it.each([false, true])('routes previews to the surviving host after a prepared return, canceled=%s', async (cancel) => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.open();
+    markReady(h.controller, h.windows[0]);
+    h.sends.length = 0;
+    const preview = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://localhost/latest',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    h.controller.setReturning(true);
+    await expect(h.controller.routeCommand({ command: preview, allowOpen: true })).resolves.toBe('queued');
+    expect(h.sends.filter(({ channel }) => channel === 'cmd-channel')).toEqual([]);
+    if (cancel) h.controller.setReturning(false);
+    else h.controller.setDetached(false);
+    expect(h.sends.filter(({ channel }) => channel === 'cmd-channel')).toEqual([
+      { channel: 'cmd-channel', payload: preview },
+    ]);
+    expect(h.controller.getState().detached).toBe(cancel);
+  });
+
+  it('delivers all deferred local previews on return without replaying them on later focus changes', async () => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.setContext({ ...ctx, sessionId: 's2' });
+    h.controller.open({ sessionId: 's1' });
+    markReady(h.controller, h.windows[0]);
+    h.controller.setReturning(true);
+    const preview = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://localhost/first',
+      pluginPreview: { instanceId: 'play', slot: 'studio', ownerStamp: { dataOwnerId: 'user', ownerGeneration: 1 } },
+    };
+    const later = { ...preview, url: 'http://localhost/later' };
+    const otherPreview = { ...preview, sessionId: 's3' };
+    const otherCommand = { type: 'open-terminal' as const, sessionId: 's3' };
+    for (const command of [preview, later, otherCommand, otherPreview]) {
+      await expect(h.controller.routeCommand({ command, allowOpen: false })).resolves.toBe('queued');
+    }
+    const delivered = () => h.sends.filter(({ channel }) => channel === 'cmd-channel').map(({ payload }) => payload);
+    expect(delivered()).toEqual([]);
+
+    h.controller.setDetached(false);
+    expect(delivered()).toEqual([preview, later, otherPreview]);
+    h.controller.setContext(ctx);
+    h.controller.setContext({ ...ctx, sessionId: 's3' });
+    expect(delivered()).toEqual([preview, later, otherPreview, otherCommand]);
+  });
+
   it('reuses a previously reported host context instead of forging a local one', async () => {
     const h = makeHarness({ detached: true });
     h.controller.setContext({

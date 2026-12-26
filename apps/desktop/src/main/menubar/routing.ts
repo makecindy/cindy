@@ -12,7 +12,7 @@ import {
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -295,6 +295,7 @@ export interface MenubarRoutingHost {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
+    sharedPoolMembers?: QuotaPoolMemberInput[];
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
     detailGroupId?: string;
   };
@@ -391,17 +392,7 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 }
 
 function isGoogleGeminiModel(id: string, displayName?: string | null): boolean {
-  const normalized = id.trim();
-  if (normalized) {
-    if (
-      normalized.toLowerCase() === 'gemini'
-      || /^gemini(?:-|$)/i.test(normalized)
-      || modelBrand({ id: normalized })?.key === 'google'
-    ) {
-      return true;
-    }
-  }
-  return Boolean(displayName && /\bgemini\b/i.test(displayName));
+  return isGeminiModel({ id, displayName });
 }
 
 function isGeminiMenubarRoute(
@@ -478,6 +469,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       backed,
       shortWindowBlocked,
       poolMember,
+      sharedPoolMembers,
       cycleExpiring,
       detailGroupId: readDetailGroupId,
     } = host.read(source, models);
@@ -539,8 +531,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
-    const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    const poolMembers = poolMember ? [poolMember] : [];
+    const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
+      ?? (value !== null && source.kind === 'subscription' ? [source.id] : []));
+    const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };

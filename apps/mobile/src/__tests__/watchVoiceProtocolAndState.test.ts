@@ -1,8 +1,9 @@
+import { Buffer } from 'node:buffer';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WatchAudioChunker } from '@/watch-voice/audioChunker';
 import {
   decodeImaAdpcmPacket,
@@ -12,7 +13,9 @@ import {
   samplesToPcm16Bytes,
 } from '@/watch-voice/codec';
 import {
+  decodeBase64ToBytes,
   decodeWatchAudioFrame,
+  encodeBytesToBase64,
   encodeWatchAudioFrame,
   parsePhoneToWatchEvent,
   parseWatchToPhoneCommand,
@@ -880,5 +883,137 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     client.disconnect();
     auth.revoke('user-1');
     expect(await client.connect()).toBe(false);
+  });
+});
+
+const LEGACY_BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function legacyEncodeBytesToBase64(bytes: Uint8Array): string {
+  const table = LEGACY_BASE64_ALPHABET;
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += table[(triple >> 18) & 63];
+    out += table[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? table[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? table[triple & 63] : '=';
+  }
+  return out;
+}
+
+function legacyDecodeBase64ToBytes(base64: string): Uint8Array {
+  const alphabet = LEGACY_BASE64_ALPHABET;
+  const clean = base64.replace(/[\r\n\s]+/g, '').replace(/=+$/, '');
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let buffer = 0;
+  let bits = 0;
+  let offset = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    const value = alphabet.indexOf(clean[i]!);
+    if (value < 0) continue;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[offset++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return offset === out.length ? out : out.subarray(0, offset);
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
+}
+
+function makePseudoRandomBytes(length: number, seed: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  let state = seed >>> 0;
+  for (let i = 0; i < length; i += 1) {
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    bytes[i] = (state >>> 16) & 0xff;
+  }
+  return bytes;
+}
+
+function wrapBase64WithLineBreaks(base64: string, every: number): string {
+  let out = '';
+  for (let i = 0; i < base64.length; i += every) {
+    out += base64.slice(i, i + every) + '\n';
+  }
+  return out;
+}
+
+describe('Watch voice base64 codec fast path and legacy equivalence', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('matches the verbatim legacy oracle on RFC 4648 vectors, padding, unpadded, whitespace, and invalid-character inputs', () => {
+    const vectors: Array<[string, string]> = [
+      ['', ''],
+      ['f', 'Zg=='],
+      ['fo', 'Zm8='],
+      ['foo', 'Zm9v'],
+      ['foob', 'Zm9vYg=='],
+      ['fooba', 'Zm9vYmE='],
+      ['foobar', 'Zm9vYmFy'],
+    ];
+    for (const [text, expected] of vectors) {
+      const bytes = new TextEncoder().encode(text);
+      expect(encodeBytesToBase64(bytes)).toBe(expected);
+      expect(encodeBytesToBase64(bytes)).toBe(legacyEncodeBytesToBase64(bytes));
+      expect(bytesEqual(decodeBase64ToBytes(expected), bytes)).toBe(true);
+      expect(bytesEqual(decodeBase64ToBytes(expected), legacyDecodeBase64ToBytes(expected))).toBe(true);
+    }
+    expect(bytesEqual(decodeBase64ToBytes('Zm9vYg'), legacyDecodeBase64ToBytes('Zm9vYg'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('Zm9vYg'), new TextEncoder().encode('foob'))).toBe(true);
+    const wrapped = wrapBase64WithLineBreaks('Zm9vYmFy', 4);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), legacyDecodeBase64ToBytes(wrapped))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), new TextEncoder().encode('foobar'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('Zm!9v'), legacyDecodeBase64ToBytes('Zm!9v'))).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes('AB==CD'), legacyDecodeBase64ToBytes('AB==CD'))).toBe(true);
+  });
+
+  it('round-trips every byte value 0-255 through encode then decode identical to the legacy oracle', () => {
+    for (let value = 0; value <= 255; value += 1) {
+      const bytes = new Uint8Array([value]);
+      const encoded = encodeBytesToBase64(bytes);
+      expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+      const decoded = decodeBase64ToBytes(encoded);
+      expect(decoded.length).toBe(1);
+      expect(decoded[0]).toBe(value);
+    }
+    const all = new Uint8Array(256);
+    for (let i = 0; i < 256; i += 1) all[i] = i;
+    expect(encodeBytesToBase64(all)).toBe(legacyEncodeBytesToBase64(all));
+    expect(bytesEqual(decodeBase64ToBytes(encodeBytesToBase64(all)), all)).toBe(true);
+  });
+
+  it('decodes and encodes canonical payloads through the atob and btoa fast path', () => {
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const btoaSpy = vi.spyOn(globalThis, 'btoa');
+    const bytes = makePseudoRandomBytes(4_096, 7);
+    const encoded = encodeBytesToBase64(bytes);
+    expect(btoaSpy).toHaveBeenCalled();
+    expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+    const decoded = decodeBase64ToBytes(encoded);
+    expect(atobSpy).toHaveBeenCalled();
+    expect(bytesEqual(decoded, bytes)).toBe(true);
+  });
+
+  it('round-trips buffers above the 64 KB chunk boundary and whitespace-wrapped chunks identical to the legacy oracle', () => {
+    for (const length of [65_536, 65_537, 70_003]) {
+      const bytes = makePseudoRandomBytes(length, length);
+      const encoded = encodeBytesToBase64(bytes);
+      expect(encoded).toBe(legacyEncodeBytesToBase64(bytes));
+      expect(bytesEqual(decodeBase64ToBytes(encoded), bytes)).toBe(true);
+    }
+    const chunk = makePseudoRandomBytes(32_768, 99);
+    const wrapped = wrapBase64WithLineBreaks(legacyEncodeBytesToBase64(chunk), 76);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), chunk)).toBe(true);
+    expect(bytesEqual(decodeBase64ToBytes(wrapped), legacyDecodeBase64ToBytes(wrapped))).toBe(true);
   });
 });

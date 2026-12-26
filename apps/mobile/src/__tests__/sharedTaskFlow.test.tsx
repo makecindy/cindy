@@ -12,6 +12,7 @@ import { compositeFill, contrastRatio } from './wallpaperContrast';
 import { wallpaperReadingFill, type WallpaperChoice } from '@/theme/wallpaper';
 import { Platform } from 'react-native';
 import { clearSharedTaskInvitationIntent, receiveSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
+import { onSharedTaskMembershipChanged } from '@/device-link/sharedTaskMembershipSignal';
 import SharedSessionScreen from '../../app/shared-session';
 
 const h = vi.hoisted(() => ({
@@ -19,7 +20,7 @@ const h = vi.hoisted(() => ({
   params: {} as { sessionId?: string; deviceId?: string; sharedTaskId?: string; expectedOwnedSharedTaskId?: string; mode?: string }, generation: 1,
   router: { replace: vi.fn(), push: vi.fn() }, alert: vi.fn(), revoked: vi.fn(),
   link: { sharedTaskAvailable: true, invoke: vi.fn(), openLink: vi.fn(), closeLink: vi.fn(), readDeviceList: vi.fn() },
-  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
+  api: { list: vi.fn(), get: vi.fn(), join: vi.fn(), leave: vi.fn(), close: vi.fn(), isPrivateOwner: vi.fn(), noteHostClosed: vi.fn(), transportBlockReason: vi.fn(), transportPolicy: vi.fn() },
   store: { getSessions: vi.fn(), removeDevice: vi.fn(), setDeviceSessions: vi.fn(), upsertDeviceSession: vi.fn() },
   t: (key: string, options?: { title?: string; link?: string }) => key === 'sharedTask.invitationMessage' ? `Join “${options?.title}”\n${options?.link}\nOpen the link, or paste it into Join Shared Task in Cindy.` : options?.title ? key + ':' + options.title : key,
 }));
@@ -539,6 +540,34 @@ it.each([false, true])('closes only confirmed owned tasks and retains failures f
   expect(element.textContent).toContain('sharedTask.closeFailedToast');
   expect(element.textContent).toContain('two'); expect(element.textContent).not.toContain('one');
 });
+it('falls back to host-device close when ordinary close requires host membership and keeps failures when host is offline', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const onlineOtherOrigin = { ...owned('other-origin-online'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const offlineOtherOrigin = { ...owned('other-origin-offline'), hostDeviceId: 'desktop-offline', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([onlineOtherOrigin, offlineOtherOrigin]);
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  h.link.openLink.mockImplementation(async (device: string) => {
+    if (device === 'desktop-offline') throw new Error('DEVICE_OFFLINE');
+  });
+  h.link.invoke.mockImplementation(async (device: string, _channel: string, [command]: [{ action: string }]) =>
+    device === 'desktop-online' && command.action === 'close' ? { ok: true } : { available: true, detail: null });
+  h.api.list.mockResolvedValue([offlineOtherOrigin]);
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([onlineOtherOrigin.sharedTaskId, offlineOtherOrigin.sharedTaskId]);
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-online');
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: onlineOtherOrigin.sharedTaskId }]);
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+    sharedTaskId: onlineOtherOrigin.sharedTaskId,
+    hostDeviceId: onlineOtherOrigin.hostDeviceId,
+    sessionId: onlineOtherOrigin.sessionId,
+  });
+  expect(h.link.openLink).toHaveBeenCalledWith('desktop-offline');
+  expect(element.textContent).toContain('sharedTask.closeFailedToast');
+  expect(element.textContent).toContain('other-origin-offline');
+  expect(element.textContent).not.toContain('other-origin-online');
+});
 it('does not start the next batch close after the page account generation changes', async () => {
   h.params = { sessionId: 'task', deviceId: 'host' };
   h.api.list.mockResolvedValue([owned('one'), owned('two')]);
@@ -599,6 +628,301 @@ it('ignores an old poll after switching away from and back to the current task',
   await act(async () => finishOld({ available: true, detail: null }));
   expect(element.textContent).toContain('Design review');
   expect(element.textContent).toContain('sharedTask.closeCurrent');
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+const findButton = (label: string) => [...element.querySelectorAll('button')]
+  .find((button) => button.textContent === label || button.getAttribute('aria-label') === label);
+
+it('unlocks after opening sharing without inventing guest state while refresh hangs or fails', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const postOpenState = deferred<unknown>();
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'state') {
+      stateCalls++;
+      return stateCalls === 1 ? Promise.resolve({ available: true, detail: null }) : postOpenState.promise;
+    }
+    if (command.action === 'open') return Promise.resolve({ sharedTaskId: 'opened-1' });
+    if (command.action === 'invite') return Promise.resolve({ invitation: 'A'.repeat(43) });
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await click('sharedTask.open');
+  expect(findButton('sharedTask.open')).toBeUndefined();
+  expect(findButton('sharedTask.invite')?.disabled).toBe(false);
+  expect(findButton('sharedTask.closeCurrent')?.disabled).toBe(false);
+  expect(element.textContent).toContain('shared.syncing');
+  expect(element.textContent).not.toContain('sharedTask.members');
+  await click('sharedTask.invite');
+  expect(h.link.invoke).toHaveBeenCalledWith('host', 'maker:shared-task', [{ action: 'invite', sharedTaskId: 'opened-1' }]);
+  expect(writeClipboardText).toHaveBeenCalledTimes(1);
+
+  await act(async () => postOpenState.reject(new Error('offline')));
+  expect(findButton('sharedTask.open')).toBeUndefined();
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
+  expect(element.textContent).toContain('sharedTask.invitationCopied');
+  expect(element.textContent).not.toContain('shared.syncing');
+  expect(element.textContent).not.toContain('sharedTask.members');
+
+  h.link.invoke.mockResolvedValue({ available: true, detail: { ...detail, sharedTaskId: 'opened-1' } });
+  await click('sharedTask.retryAction');
+  expect(findButton('sharedTask.retryAction')).toBeUndefined();
+  expect(element.textContent).toContain('sharedTask.members');
+  expect(element.textContent).toContain('Guest');
+});
+
+it('keeps write failure notice when opening sharing itself fails', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) =>
+    command.action === 'open' ? Promise.reject(new Error('offline')) : Promise.resolve({ available: true, detail: null }));
+  await render();
+  await click('sharedTask.open');
+  expect(findButton('sharedTask.open')).toBeDefined();
+  expect(findButton('sharedTask.retryAction')).toBeUndefined();
+  expect(element.textContent).toContain('sharedTask.retry');
+});
+
+it('unlocks immediately on guest removal and ignores an earlier poll that still lists the removed guest', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const twoGuests = {
+    ...detail,
+    memberLabels: [
+      { memberId: 'departing', displayName: 'Departing Guest' },
+      { memberId: 'staying', displayName: 'Remaining Guest' },
+    ],
+  };
+  const stalePoll = deferred<unknown>();
+  const postRemove = deferred<unknown>();
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'state') {
+      stateCalls++;
+      if (stateCalls === 1) return Promise.resolve({ available: true, detail: twoGuests });
+      if (stateCalls === 2) return stalePoll.promise;
+      return postRemove.promise;
+    }
+    if (command.action === 'remove') return Promise.resolve({ ok: true });
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  expect(stateCalls).toBe(2);
+
+  await click('sharedTask.removeShort');
+  await act(async () => confirmation()[1].onPress!());
+  expect(findButton('sharedTask.closeCurrent')?.disabled).toBe(false);
+  expect(element.textContent).not.toContain('Departing Guest');
+  expect(element.textContent).toContain('Remaining Guest');
+  expect(findButton('sharedTask.retryAction')).toBeUndefined();
+
+  await act(async () => stalePoll.resolve({ available: true, detail: twoGuests }));
+  expect(element.textContent).not.toContain('Departing Guest');
+  expect(element.textContent).toContain('Remaining Guest');
+
+  await act(async () => postRemove.reject(new Error('offline')));
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
+  expect(element.textContent).not.toContain('Departing Guest');
+  expect(element.textContent).toContain('Remaining Guest');
+  const retryErrors = [...element.querySelectorAll('span')].filter((node) => node.textContent === 'sharedTask.retry');
+  expect(retryErrors).toHaveLength(1);
+});
+
+it('unlocks after closing all owned tasks and preserves the closed toast when background refresh fails', async () => {
+  h.params = { mode: 'manage' };
+  const initialOwned = [owned('one'), owned('two')];
+  const stalePoll = deferred<unknown[]>();
+  const postClose = deferred<unknown[]>();
+  h.api.list.mockResolvedValue(initialOwned);
+  h.api.close.mockResolvedValue(undefined);
+  await render();
+  expect(findButton('sharedTask.closeAllLabel')).toBeDefined();
+
+  h.api.list.mockImplementationOnce(() => stalePoll.promise).mockImplementationOnce(() => postClose.promise);
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+
+  await click('sharedTask.closeAllLabel');
+  await act(async () => confirmation()[1].onPress!());
+  expect(findButton('sharedTask.join')?.disabled).toBe(false);
+  expect(findButton('sharedTask.closeAllLabel')).toBeUndefined();
+  expect(element.textContent).toContain('sharedTask.ownedEmptyTitle');
+  expect(element.textContent).toContain('sharedTask.closedToast');
+
+  await act(async () => stalePoll.resolve(initialOwned));
+  expect(element.textContent).toContain('sharedTask.ownedEmptyTitle');
+
+  await act(async () => postClose.reject(new Error('offline')));
+  expect(element.textContent).toContain('sharedTask.closedToast');
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
+});
+
+it('unlocks after a host-side close fallback while the refresh hangs', async () => {
+  h.params = { mode: 'manage' };
+  const task = owned('other-origin');
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([task]);
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  h.link.invoke.mockResolvedValue({ ok: true });
+  await render();
+  h.api.list.mockImplementation(() => new Promise(() => {}));
+  await click('sharedTask.closeAllLabel');
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+    sharedTaskId: task.sharedTaskId, hostDeviceId: task.hostDeviceId, sessionId: task.sessionId,
+  });
+  expect(element.textContent).toContain('sharedTask.closedToast');
+  expect(element.textContent).toContain('sharedTask.ownedEmptyTitle');
+  expect(findButton('sharedTask.join')?.disabled).toBe(false);
+});
+
+it('unlocks after leaving from management even when background refresh hangs or fails', async () => {
+  h.params = { mode: 'manage' };
+  const initialList = [{ ...owned('guest-task'), ownerAccountId: 'someone' }, owned('My task')];
+  const stalePoll = deferred<unknown[]>();
+  const postLeave = deferred<unknown[]>();
+  h.api.list.mockResolvedValue(initialList);
+  h.api.leave.mockResolvedValue(undefined);
+  await render();
+  await click('sharedTask.joinedTab');
+  expect(findButton('sharedTask.leaveShort')).toBeDefined();
+
+  h.api.list.mockImplementationOnce(() => stalePoll.promise).mockImplementationOnce(() => postLeave.promise);
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+
+  await click('sharedTask.leaveShort');
+  await act(async () => confirmation()[1].onPress!());
+  expect(findButton('sharedTask.join')?.disabled).toBe(false);
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+
+  await act(async () => stalePoll.resolve(initialList));
+  expect(element.textContent).toContain('sharedTask.joinedEmptyTitle');
+
+  await act(async () => postLeave.reject(new Error('offline')));
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
+  const retryErrors = [...element.querySelectorAll('span')].filter((node) => node.textContent === 'sharedTask.retry');
+  expect(retryErrors).toHaveLength(1);
+});
+
+it('unlocks after closing the current task without allowing a duplicate close while refresh hangs', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const postClose = deferred<unknown>();
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'state') {
+      stateCalls++;
+      return stateCalls === 1 ? Promise.resolve({ available: true, detail }) : postClose.promise;
+    }
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await click('sharedTask.closeCurrent');
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+    sharedTaskId: detail.sharedTaskId, hostDeviceId: detail.hostDeviceId, sessionId: detail.sessionId,
+  });
+  expect(findButton('sharedTask.closeCurrent')).toBeUndefined();
+  expect(findButton('sharedTask.open')?.disabled).toBe(false);
+});
+
+it('ignores a late post-mutation refresh after switching accounts', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const postOpen = deferred<unknown>();
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'state') {
+      stateCalls++;
+      if (stateCalls === 1) return Promise.resolve({ available: true, detail: null });
+      if (stateCalls === 2) return postOpen.promise;
+      return Promise.resolve({ available: true, detail: null });
+    }
+    if (command.action === 'open') return Promise.resolve({ sharedTaskId: 'opened-1' });
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await click('sharedTask.open');
+  expect(findButton('sharedTask.invite')).toBeDefined();
+
+  setMobileAuthOwner('other');
+  h.generation++;
+  await render();
+  expect(findButton('sharedTask.open')).toBeDefined();
+
+  await act(async () => postOpen.reject(new Error('offline')));
+  expect(findButton('sharedTask.retryAction')).toBeUndefined();
+  expect(findButton('sharedTask.open')).toBeDefined();
+});
+
+it('ignores a late post-mutation refresh after switching to another task page and allows closing a freshly opened share', async () => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const postOpen = deferred<unknown>();
+  const postClose = deferred<unknown>();
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'state') {
+      stateCalls++;
+      if (stateCalls === 1) return Promise.resolve({ available: true, detail: null });
+      if (stateCalls === 2) return postOpen.promise;
+      if (stateCalls === 3) return postClose.promise;
+      return Promise.resolve({ available: true, detail: null });
+    }
+    if (command.action === 'open') return Promise.resolve({ sharedTaskId: 'opened-1' });
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await click('sharedTask.open');
+  expect(findButton('sharedTask.closeCurrent')?.disabled).toBe(false);
+  await click('sharedTask.closeCurrent');
+  await act(async () => confirmation()[1].onPress!());
+  expect(h.link.invoke).toHaveBeenCalledWith('host', 'maker:shared-task', [{ action: 'close', sharedTaskId: 'opened-1' }]);
+  expect(h.api.noteHostClosed).toHaveBeenCalledWith({ sharedTaskId: 'opened-1', hostDeviceId: 'host', sessionId: 'task' });
+  expect(findButton('sharedTask.closeCurrent')).toBeUndefined();
+  expect(findButton('sharedTask.open')?.disabled).toBe(false);
+
+  await act(async () => postOpen.resolve({ available: true, detail: { ...detail, sharedTaskId: 'opened-1' } }));
+  expect(findButton('sharedTask.closeCurrent')).toBeUndefined();
+
+  h.params = { sessionId: 'other-task', deviceId: 'host' };
+  await render();
+  await act(async () => postClose.reject(new Error('offline')));
+  expect(findButton('sharedTask.retryAction')).toBeUndefined();
+});
+
+it('keeps join notice when an earlier poll settles and does not revert to open when re-entering while reads still fail', async () => {
+  h.params = {};
+  const staleList = deferred<unknown[]>();
+  h.api.list.mockResolvedValueOnce([]).mockImplementationOnce(() => staleList.promise);
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(5_000));
+  await fill('sharedTask.invitation', 'not-a-valid-invitation');
+  await click('sharedTask.join');
+  expect(element.textContent).toContain('sharedTask.invalid');
+  await act(async () => staleList.resolve([owned('one')]));
+  expect(element.textContent).toContain('sharedTask.invalid');
+
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  let stateCalls = 0;
+  h.link.invoke.mockImplementation((_peer, _channel, [command]) => {
+    if (command.action === 'open') return Promise.resolve({ sharedTaskId: 'opened-1' });
+    if (command.action === 'state') {
+      stateCalls++;
+      return stateCalls === 1 ? Promise.resolve({ available: true, detail: null }) : Promise.reject(new Error('offline'));
+    }
+    return Promise.resolve({ ok: true });
+  });
+  await render();
+  await click('sharedTask.open');
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
+  await act(async () => root.unmount());
+  root = createRoot(element);
+  await render();
+  expect(findButton('sharedTask.open')).toBeUndefined();
+  expect(findButton('sharedTask.retryAction')).toBeDefined();
 });
 
 it('keeps manual admission available on empty management and accepts a legacy code with the account nickname', async () => {
@@ -789,4 +1113,51 @@ it('still leaves and reports invitationUnavailable when joining a hidden cindy-m
   expect(h.api.leave).toHaveBeenCalledWith('shared');
   expect(element.textContent).toContain('sharedTask.invitationUnavailable');
   expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+});
+
+it.each(['blur', 'owner-change'] as const)('handles confirmed host-close fallback after %s while stopping further batch work', async (transition) => {
+  h.params = { sessionId: 'task', deviceId: 'host' };
+  const first = { ...owned('first-origin'), hostDeviceId: 'desktop-online', sessionSource: 'desktop' };
+  const second = { ...owned('second-origin'), hostDeviceId: 'desktop-other', sessionSource: 'desktop' };
+  h.api.isPrivateOwner.mockReturnValue(false);
+  h.api.list.mockResolvedValue([first, second]);
+  h.api.close.mockRejectedValue(new Error('AGENT_NET_SHARING_HOST_REQUIRED'));
+  let finishInvoke!: (result: { ok: boolean }) => void;
+  h.link.invoke.mockImplementation((_peer: string, _channel: string, [command]: [{ action: string }]) => {
+    if (command.action === 'close') {
+      return new Promise<{ ok: boolean }>((resolve) => { finishInvoke = resolve; });
+    }
+    return Promise.resolve({ available: true, detail: null });
+  });
+  const membershipNotifications = vi.fn();
+  const unsubscribe = onSharedTaskMembershipChanged(membershipNotifications);
+  onTestFinished(unsubscribe);
+
+  await render(); await click('sharedTask.tabOwned'); await click('sharedTask.closeAll');
+  const closeRun = confirmation()[1].onPress!();
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(h.link.invoke).toHaveBeenCalledWith('desktop-online', 'maker:shared-task', [{ action: 'close', sharedTaskId: first.sharedTaskId }]);
+
+  if (transition === 'owner-change') {
+    setMobileAuthOwner('other');
+    h.generation++;
+  }
+  await act(async () => root.unmount());
+  await act(async () => {
+    finishInvoke({ ok: true });
+    await closeRun;
+  });
+
+  expect(h.api.close.mock.calls.map(([id]) => id)).toEqual([first.sharedTaskId]);
+  if (transition === 'blur') {
+    expect(h.api.noteHostClosed).toHaveBeenCalledWith({
+      sharedTaskId: first.sharedTaskId,
+      hostDeviceId: first.hostDeviceId,
+      sessionId: first.sessionId,
+    });
+    expect(membershipNotifications).toHaveBeenCalledTimes(1);
+  } else {
+    expect(h.api.noteHostClosed).not.toHaveBeenCalled();
+    expect(membershipNotifications).not.toHaveBeenCalled();
+  }
 });

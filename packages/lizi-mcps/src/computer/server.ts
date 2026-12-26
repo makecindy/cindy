@@ -11,6 +11,8 @@ import {
   authorizedSessionPathStillBound,
   resolveCanonicalSessionPath,
 } from '../session-path-auth.js';
+import type { ComputerToolErrorCode } from '@cindy/maker-shared/tool-result-compaction';
+import { INLINE_IMAGE_TARGET_BYTES } from '../types.js';
 import type {
   ComputerMcpCallContext,
   ComputerMcpDeps,
@@ -155,17 +157,41 @@ export function compactWindowDiscovery<T>(read: T): T {
   return { ...read, data: { ...(data as Record<string, unknown>), windows } } as T;
 }
 
-function textResult(value: unknown, isError?: boolean) {
-  return { value, isError };
+export async function readManagedPng(file: string): Promise<string | undefined> {
+  try {
+    const before = await fs.lstat(file, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || before.size > INLINE_IMAGE_TARGET_BYTES) return;
+    const handle = await fs.open(file, REGULAR_FILE_READ_FLAGS);
+    try {
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) return;
+      const bytes = Buffer.alloc(Number(stat.size));
+      const { bytesRead } = await handle.read(bytes);
+      if (bytesRead === bytes.length && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+        return bytes.toString('base64');
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
 }
 
-function toMcpResult({ value, isError }: ComputerMcpTextResult) {
+type ComputerToolPayload = { errorCode?: ComputerToolErrorCode; [key: string]: unknown };
+
+function textResult(value: ComputerToolPayload, isError?: boolean, png?: string) {
+  return { value, isError, png };
+}
+
+function toMcpResult({ value, isError, png }: ComputerMcpTextResult) {
   return {
     content: [
       {
         type: 'text' as const,
         text: JSON.stringify(value),
       },
+      ...(png ? [{ type: 'image' as const, mimeType: png.startsWith('/9j/') ? 'image/jpeg' : 'image/png', data: png }] : []),
     ],
     ...(isError ? { isError: true as const } : {}),
   };
@@ -216,6 +242,7 @@ const ELEMENT_INDEX_ACTION_TOOLS = new Set<ComputerMcpToolName>([
 ]);
 
 const MAX_REPLAY_TURNS = 1_000;
+const MAX_TRACKED_WINDOW_CAPTURES = 256;
 const MAX_REPLAY_DIRECTORY_ENTRIES = 10_000;
 const MAX_REPLAY_ACTION_BYTES = 256 * 1024;
 const MAX_REPLAY_TOTAL_ACTION_BYTES = 2 * 1024 * 1024;
@@ -223,7 +250,7 @@ const MAX_REPLAY_TOTAL_DELAY_MS = 5 * 60 * 1_000;
 const MAX_REPLAY_WALL_CLOCK_MS = 10 * 60 * 1_000;
 const MAX_REPLAY_RESULT_SUMMARY_CHARS = 2_048;
 const MAX_REPLAY_TOTAL_RESULT_CHARS = 64 * 1024;
-const REPLAY_READ_FLAGS =
+const REGULAR_FILE_READ_FLAGS =
   fsConstants.O_RDONLY |
   (process.platform === 'win32'
     ? 0
@@ -276,6 +303,17 @@ const BROWSER_KEY_NAMES: Record<string, string> = {
 function driverKeyName(key: string): string {
   if (key === ' ') return 'space';
   return BROWSER_KEY_NAMES[key.trim().toLowerCase()] ?? key;
+}
+
+function recordedClickAction(tool: unknown, args: unknown): { tool: unknown; args: unknown } {
+  if (tool !== 'click' || !args || typeof args !== 'object' || Array.isArray(args) || !('button' in args)) return { tool, args };
+  const { button, ...rest } = args as Record<string, unknown>;
+  if (button === 'left') return { tool, args: rest };
+  if (button === 'right') return { tool: 'right_click', args: rest };
+  if (button === 'none' && rest.pid === undefined && rest.target === undefined && rest.scope === undefined) {
+    return { tool: 'move_cursor', args: rest };
+  }
+  return { tool, args };
 }
 
 function normalizeCompatibilityArgs(
@@ -540,6 +578,7 @@ export function createComputerMcpServer(
     cachedSnapshotTracker ??= new WindowSnapshotTracker();
     return cachedSnapshotTracker;
   };
+  const windowCaptureIds = new Map<string, string>();
   const snapshotTracker: Pick<
     WindowSnapshotTracker,
     | 'record'
@@ -553,6 +592,7 @@ export function createComputerMcpServer(
     | 'validate'
     | 'windowId'
     | 'isSecureElement'
+    | 'isSecureFocusUnknown'
     | 'isCarried'
     | 'elementFrame'
     | 'registerAlias'
@@ -569,6 +609,7 @@ export function createComputerMcpServer(
     validate: (...args) => cachedSnapshotTracker ? cachedSnapshotTracker.validate(...args) : { ok: false, reason: 'unknown_snapshot' },
     windowId: (...args) => cachedSnapshotTracker?.windowId(...args),
     isSecureElement: (...args) => cachedSnapshotTracker?.isSecureElement(...args) ?? false,
+    isSecureFocusUnknown: (...args) => cachedSnapshotTracker?.isSecureFocusUnknown(...args) ?? false,
     isCarried: (...args) => cachedSnapshotTracker?.isCarried(...args) ?? false,
     elementFrame: (...args) => cachedSnapshotTracker?.elementFrame(...args),
     registerAlias: (...args) => getSnapshotTracker().registerAlias(...args),
@@ -604,7 +645,7 @@ export function createComputerMcpServer(
         inputSchema: computerToolJsonSchema(tool.name, tool.inputShape),
       })),
       workflow:
-        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
+        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT and pass the fresh top-level snapshot_id (or element_token) with window_id. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
     })),
   );
 
@@ -657,6 +698,7 @@ export function createComputerMcpServer(
     const parsedData = parsed.data as Record<string, unknown>;
     const captureError = normalizeWindowCapture(name, parsedData);
     if (captureError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: captureError } }, true);
+    dropLatestWindowCaptureId(name, parsedData, sessionId);
     const targetError = computerPointerTargetError(name, parsedData);
     if (targetError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: targetError } }, true);
 
@@ -780,6 +822,7 @@ export function createComputerMcpServer(
       parsedData,
       sessionId,
     );
+    let png: string | undefined;
     const readActionObservation = async () => {
       const read = await handleCallTool('get_window_state', {
         ...observationScope,
@@ -789,6 +832,7 @@ export function createComputerMcpServer(
         include_screenshot: observe?.include_screenshot ?? false,
         ...(typeof parsedData.session === 'string' ? { session: parsedData.session } : {}),
       }, signal, dispatchOptions);
+      png = read.png;
       return read.value as Record<string, unknown>;
     };
 
@@ -798,11 +842,18 @@ export function createComputerMcpServer(
       } }, true);
     }
     try {
+      const requestImage = parsedData.screenshot_out_file === undefined && (
+        name === 'zoom' || name === 'get_desktop_state' || (name === 'get_window_state' && parsedData.include_screenshot !== false &&
+          (parsedData.include_screenshot === true || parsedData.capture_mode === 'vision' || parsedData.capture_mode === 'som'))
+      );
+
       const driverResult = await callComputerTool(
         deps,
         name as ComputerMcpToolName,
         parsedArgs,
-        { ...callContext, signal },
+        { ...callContext, signal, ...(requestImage ? {
+          onManagedScreenshot: (data: string) => { png = data; },
+        } : {}) },
       );
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
@@ -884,6 +935,7 @@ export function createComputerMcpServer(
           new Error("Computer Use cancelled during recovery"),
           { outcomeUnknown: !def.readOnly },
         );
+      recordWindowCapture(name, parsedData, data, sessionId);
       const snapshotId = recovery
         ? undefined
         : recordWindowSnapshot(
@@ -920,12 +972,13 @@ export function createComputerMcpServer(
           ...(observation ? { observation } : {}),
         },
         !outcome.ok,
+        outcome.ok ? png : undefined,
       );
     } catch (err) {
       const errorCode = signal?.aborted
         ? "REQUEST_CANCELLED"
         : typeof (err as { code?: unknown })?.code === "string"
-          ? (err as { code: string }).code
+          ? (err as { code: ComputerToolErrorCode }).code
           : "COMPUTER_DRIVER_ERROR";
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
@@ -1026,7 +1079,7 @@ export function createComputerMcpServer(
               ok: false,
               errorCode:
                 typeof (launchError as { code?: unknown })?.code === "string"
-                  ? (launchError as { code: string }).code
+                  ? (launchError as { code: ComputerToolErrorCode }).code
                   : "COMPUTER_DRIVER_ERROR",
               data: {
                 message:
@@ -1123,6 +1176,7 @@ export function createComputerMcpServer(
           }),
         },
         true,
+        observation?.ok === true ? png : undefined,
       );
     }
   }
@@ -1283,6 +1337,28 @@ export function createComputerMcpServer(
     const counts = data.diff_counts as Record<string, unknown> | undefined;
     if (counts?.added !== 0 || counts.removed !== 0 || /^[ \t]*(?:reindexed:|[+-][ \t])/m.test(data.tree_diff)) return undefined;
     return snapshotId;
+  }
+
+  function windowCaptureKey(args: Record<string, unknown>, sessionId: string | undefined): string {
+    return JSON.stringify([sessionId ?? '', args.pid, args.window_id]);
+  }
+
+  function recordWindowCapture(name: string, args: Record<string, unknown>, data: unknown, sessionId: string | undefined): void {
+    const captureId = name === 'get_window_state' && data && typeof data === 'object'
+      ? (data as { capture_id?: unknown }).capture_id : undefined;
+    if (typeof captureId !== 'string' || !captureId) return;
+    const key = windowCaptureKey(args, sessionId);
+    windowCaptureIds.delete(key);
+    windowCaptureIds.set(key, captureId);
+    const oldest = windowCaptureIds.keys().next().value;
+    if (windowCaptureIds.size > MAX_TRACKED_WINDOW_CAPTURES && oldest !== undefined) windowCaptureIds.delete(oldest);
+  }
+
+  function dropLatestWindowCaptureId(name: string, args: Record<string, unknown>, sessionId: string | undefined): void {
+    if ((name === 'click' || name === 'drag') && args.target === undefined && args.capture_id !== undefined
+      && args.capture_id === windowCaptureIds.get(windowCaptureKey(args, sessionId))) {
+      delete args.capture_id;
+    }
   }
 
   function invalidateWindowSnapshot(
@@ -1486,7 +1562,7 @@ export function createComputerMcpServer(
           canonicalActionPath,
           authorizedDirPath(authorizedOutsidePaths),
         );
-        const actionFile = await fs.open(actionPath, REPLAY_READ_FLAGS);
+        const actionFile = await fs.open(actionPath, REGULAR_FILE_READ_FLAGS);
         let actionText: string;
         try {
           const stat = await actionFile.stat();
@@ -1538,7 +1614,8 @@ export function createComputerMcpServer(
           };
         }
         const action = rawAction as Record<string, unknown>;
-        const tool = action.tool;
+        const recorded = recordedClickAction(action.tool, action.arguments);
+        const tool = recorded.tool;
         if (typeof tool !== 'string' || tool === 'replay_trajectory' || tool === 'run_steps') {
           return {
             error: trajectoryValidationFailedResult(
@@ -1557,7 +1634,7 @@ export function createComputerMcpServer(
           };
         }
         const toolName = tool as ComputerMcpToolName;
-        const rawArgs = action.arguments ?? {};
+        const rawArgs = recorded.args ?? {};
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
           return {
             error: trajectoryValidationFailedResult(
@@ -1798,6 +1875,7 @@ export function createComputerMcpServer(
         );
       }
       const validatedStepArgs = parsedStep.data as Record<string, unknown>;
+      dropLatestWindowCaptureId(step.tool, validatedStepArgs, sessionId);
       const targetError = normalizeWindowCapture(step.tool, validatedStepArgs) ?? computerPointerTargetError(step.tool, validatedStepArgs);
       if (targetError) {
         return textResult(
@@ -1883,7 +1961,7 @@ export function createComputerMcpServer(
     let attempted = 0;
     let succeeded = 0;
     let failed = 0;
-    let firstErrorCode: string | undefined;
+    let firstErrorCode: ComputerToolErrorCode | undefined;
     let outcomeUnknownError = false;
     let windowUnresolved = false;
     let windowStepDelivered = false;
@@ -1918,7 +1996,7 @@ export function createComputerMcpServer(
       });
       const payload = result.value as {
         ok?: boolean;
-        errorCode?: string;
+        errorCode?: ComputerToolErrorCode;
         outcome?: { status?: string };
         recovery?: unknown;
         data?: Record<string, unknown>;
@@ -1984,6 +2062,7 @@ export function createComputerMcpServer(
       && firstErrorCode !== 'REQUEST_CANCELLED'
       && (succeeded > 0 || outcomeUnknownError);
     let observation: Record<string, unknown> | undefined;
+    let png: string | undefined;
     if (observe && canReadBack) {
       const read = await handleCallTool(
         'get_window_state',
@@ -1998,6 +2077,7 @@ export function createComputerMcpServer(
         signal,
         dispatchOptions,
       );
+      png = read.png;
       observation = read.value as Record<string, unknown>;
     }
 
@@ -2027,7 +2107,7 @@ export function createComputerMcpServer(
         },
         ...(observation ? { observation } : {}),
         ...(postcheck ? { postcheck } : {}),
-      });
+      }, false, png);
     }
 
     return textResult(
@@ -2051,6 +2131,7 @@ export function createComputerMcpServer(
         ...(postcheck ? { postcheck } : {}),
       },
       true,
+      png,
     );
   }
 
@@ -2245,7 +2326,18 @@ export function createComputerMcpServer(
     }
     if (!snapshotId) {
       if (cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, parsedData.element_index as number)) {
-        return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'Read a fresh element tree before using an element index.' } }, true);
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'STALE_SNAPSHOT',
+            data: {
+              tool: name,
+              message: 'This element_index action does not identify a fresh element tree for its window. Call get_window_state for the target window and pass its top-level snapshot_id with window_id and element_index, or use the element_token from that read.',
+              hint: 'Calling again with only pid and element_index is rejected again even after re-reading; include window_id and the top-level snapshot_id (or element_token) from the latest get_window_state.',
+            },
+          },
+          true,
+        );
       }
       deps.logger?.warn('element_index action without snapshot_id', {
         server: 'cindy_computer',
@@ -2306,7 +2398,9 @@ export function createComputerMcpServer(
       },
       true,
     );
-    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
+    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)
+      || (!deps.isSecureTarget && index === undefined
+        && snapshotTracker.isSecureFocusUnknown(sessionId, pid, windowId, snapshotId))) {
       return secureRefusal();
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)

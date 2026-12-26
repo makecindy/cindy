@@ -373,6 +373,7 @@ export function evaluateOrcaDeliveryScope(input: {
   clearedAtAtCapture: number | null;
   persistedAtCapture: OrcaDeliveryPermissionBaseline | null;
   liveAtCapture: OrcaDeliveryPermissionBaseline | null;
+  allowColdStartupLead?: boolean;
   row: OrcaDeliverySessionRowSnapshot | null;
   live: OrcaDeliveryLiveSnapshot | null;
 }): OrcaDeliveryVerdict {
@@ -383,9 +384,10 @@ export function evaluateOrcaDeliveryScope(input: {
     const permission = live.stablePermissionModeState;
     const plan = live.stablePlanModeState;
     if (!permission?.mode || !plan) return 'permissions-changing';
-    if (!input.liveAtCapture
-      || permission.mode !== input.liveAtCapture.mode
-      || plan.enabled !== input.liveAtCapture.planEnabled) return 'permissions-changed';
+    const persisted = input.persistedAtCapture;
+    const baseline = input.liveAtCapture ?? (input.allowColdStartupLead && persisted
+      && row.permissionMode === persisted.mode && row.planModeEnabled === persisted.planEnabled ? persisted : null);
+    if (!baseline || permission.mode !== baseline.mode || plan.enabled !== baseline.planEnabled) return 'permissions-changed';
     return 'ok';
   }
   if (!input.persistedAtCapture
@@ -396,7 +398,7 @@ export function evaluateOrcaDeliveryScope(input: {
 
 export interface OrcaTeamServiceDeps {
   captureControlAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
-  captureDeliveryAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
+  captureDeliveryAuthority?(leadSessionId: string, startupContinuation?: true): Promise<() => Promise<void>>;
   getWorkerLinkBySessionId(workerSessionId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   getWorkerLinkByWorkerId(workerId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecordSnapshot[]>;
@@ -1144,7 +1146,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
       initialTask: true,
-      assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId),
+      assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId, params.hostContinuation ? true : undefined),
     });
     return mapNormalDispatchResult(target, execution);
   }

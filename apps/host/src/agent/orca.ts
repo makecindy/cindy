@@ -30,7 +30,7 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getWorkerDefaultsFromNewMaker } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
-import { hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { sendToSessionLocks, hasSendToSessionLock as hasSessionRouteLock, withSendToSessionLock as withSessionRouteLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { assertCollabProjectEnabled, readCollabEnableState } from '../../../desktop/src/main/maker-ipc/collabProjectPolicy.js';
 import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.js';
 import { createOrcaTeamEnd } from '../../../desktop/src/main/maker-ipc/orcaTeamEnd.js';
@@ -158,7 +158,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const coordinator = () => ports.input.orcaCoordinator() as import('../../../desktop/src/main/maker-ipc/agent-input-coordinator.js').AgentInputCoordinator;
   const publishWorkerChanged = createWorkerChangePublisher(current, ports.publish);
-  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
+  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_changed', action: 'create', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
     timeoutMs: ports.confirmationTimeoutMs,
     broadcast: (channel, payload) => {
@@ -442,7 +442,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const queueReorder = createQueueReorderAdapter({
     getCoordinator: coordinator,
     getLiveSession: id => maker().getSession(id),
-    hasSendToSessionLock: hasSessionRouteLock,
+    hasSendToSessionLock: id => sendToSessionLocks.get(id) ?? false,
   });
   async function closeWorker(id: string, assertCurrent?: () => Promise<void>) {
     await assertCurrent?.();
@@ -1192,7 +1192,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     started(id: string, opts: MakerSessionCreateOpts) {
       markOrcaMcpHydratedIfNeeded(id, opts);
-      if (opts.orcaRole === 'worker') markKnownOrcaWorkerSession(id);
+      if (opts.orcaRole === 'worker' || opts.vendorOptions?.orcaRemoteWorker === true) markKnownOrcaWorkerSession(id);
     },
     maintenanceStarts: () => workerCreations.size + [...pendingTeamStarts.values()].reduce((n, scope) => n + scope.count, 0),
     async approveSavedTeamBatch(batch: SavedTeamBatchApproval) {

@@ -64,6 +64,7 @@ import type {
   UnifiedMobileQuickOptions,
   UnifiedMobileQuota,
   UnifiedMobileRow,
+  UnifiedMobileRowFavorite,
   UnifiedMobileSubTab,
 } from "./UnifiedModelPickerSheet";
 import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
@@ -77,6 +78,20 @@ const EMPTY_MODEL_ITEMS: readonly never[] = [];
 const extractModelItemKey = (item: { key: string }) => item.key;
 
 type PickerStyles = ReturnType<typeof makeStyles>;
+
+const MORE_SETTINGS = "more-settings";
+const TOGGLE_FAVORITE = "toggle-favorite";
+
+function favoriteActions<Row>(
+  favorite: UnifiedMobileRowFavorite<Row> | undefined,
+  row: Row,
+  t: TFunction,
+): NativePullDownAction[] {
+  const saved = favorite?.savedOf(row) ?? null;
+  return saved === null
+    ? []
+    : [{ id: TOGGLE_FAVORITE, title: t(saved ? "models.unified.removeFavorite" : "models.unified.addFavorite") }];
+}
 
 const AndroidModelRow = memo(function AndroidModelRow({
   row,
@@ -155,6 +170,7 @@ const AndroidModelRow = memo(function AndroidModelRow({
               })),
             }]
           : []),
+        ...favoriteActions(rowQuick?.favorite, row, t),
         { id: MORE_SETTINGS, title: t("models.unified.moreSettings") },
       ]
     : null;
@@ -162,6 +178,10 @@ const AndroidModelRow = memo(function AndroidModelRow({
     if (busy || !quick) return;
     if (id === MORE_SETTINGS) {
       onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
@@ -310,8 +330,6 @@ type Page = "harness" | null;
 const ROW_END_CHIP = 30;
 const SOURCE_TILE = 44;
 const SOURCE_FILL = 40;
-const MORE_SETTINGS = "more-settings";
-const TOGGLE_FAVORITE = "toggle-favorite";
 
 function Group({
   title,
@@ -1564,6 +1582,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                     keepPresented: true,
                   })),
                 },
+                ...favoriteActions(p.pluginEngines?.favorite, row, t),
                 ...(onPluginOptions ? [moreSettingsAction] : []),
               ]}
               disabled={disabled}
@@ -1571,6 +1590,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
                 if (p.busy) return;
                 if (id === MORE_SETTINGS) {
                   onPluginOptions?.(row);
+                  return;
+                }
+                if (id === TOGGLE_FAVORITE) {
+                  p.pluginEngines?.favorite?.onToggle(row);
                   return;
                 }
                 const effort = row.efforts.find((item) => `effort:${item}` === id);
@@ -1661,6 +1684,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         keepPresented: true,
       })),
     }] : []),
+    ...favoriteActions(p.rowQuick?.favorite, row, t),
     moreSettingsAction,
   ];
   const quickLabel = (row: UnifiedMobileRow) => [
@@ -1673,6 +1697,10 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
     if (p.busy) return;
     if (id === MORE_SETTINGS) {
       p.onOptions(row);
+      return;
+    }
+    if (id === TOGGLE_FAVORITE) {
+      p.rowQuick?.favorite?.onToggle(row);
       return;
     }
     const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];

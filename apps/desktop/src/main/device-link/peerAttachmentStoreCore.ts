@@ -63,7 +63,7 @@ export function createPeerAttachmentStore(
   }
 
   async function handlePeerAttachment(peer: string, r: Record<string, unknown>, assertAccess?: () => void,
-    assertDeliveryCurrent?: () => void) {
+    assertDeliveryCurrent?: () => void, allocated?: (ticket: string) => void) {
     if (r.op !== 'begin' && !validTicket(r.ticket)) throw new Error('INVALID_PEER_ATTACHMENT');
     const { root, check, deliver, directory } = captureScope(assertAccess, assertDeliveryCurrent);
     const publish = async (manifest: string, entry: Entry) => {
@@ -161,6 +161,7 @@ export function createPeerAttachmentStore(
           await fs.writeFile(file, '', { flag: 'wx', mode: 0o600 });
           await fs.writeFile(file + '.json', JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
         }
+        allocated?.(ticket);
         deliver();
         return { ticket };
       }

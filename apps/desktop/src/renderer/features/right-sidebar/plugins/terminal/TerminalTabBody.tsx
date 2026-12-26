@@ -30,6 +30,7 @@ interface RuntimeError {
   i18nKey: string;
   detail: string;
   retry?: 'attach' | 'replay';
+  startFailed?: boolean;
 }
 
 export function TerminalTabBody({ state, ctx, active, shellVisible = true }: Props) {
@@ -77,6 +78,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   const [exited, setRuntimeExit] = useState(() => getXtermExit(tabId) ?? state.exited);
   const [attachmentPending, setAttachmentPending] = useState(false);
 
+  const startRef = useRef({ pending: false, rejected: false });
   const [runtimeError, setRuntimeError] = useState<RuntimeError | null>(null);
   const [restarting, setRestarting] = useState(false);
   const visible = shellVisible && active !== false;
@@ -88,6 +90,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const restoring = entry.needsHostRestore;
     const isCurrent = () => entryRef.current === entry && entry.ptyAttachmentRevision === revision;
     const previousExit = getXtermExit(tabId);
+    const start = startRef.current;
+    const overlapsStart = start.pending;
     try {
       const page = await (replay ?? recoverHostXterm(tabId, entry));
       if (!page || !isCurrent() || (entry.output && entry.output.generation !== page.generation)) return;
@@ -97,7 +101,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
       if (exit !== previousExit) patchState({ exited: exit });
       setRuntimeError(error => error?.retry === 'replay' ? null : error);
     } catch (error) {
-      if (isCurrent()) setRuntimeError(parseReplayError(error));
+      if (!isCurrent() || startRef.current !== start || start.pending || (overlapsStart && start.rejected)) return;
+      setRuntimeError(current => keepStartError(current, parseReplayError(error), entry));
     }
   }, [tabId, patchState]);
 
@@ -185,6 +190,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
 
     const request = { entry, revision };
     attachRequestRef.current = request;
+    const start = restoring ? startRef.current : { pending: true, rejected: false };
+    startRef.current = start;
     setAttachmentPending(true);
     const isCurrent = () => attachRequestRef.current === request
       && entryRef.current === entry && entry.ptyAttachmentRevision === revision;
@@ -224,11 +231,14 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
         if (previousExit && /terminal session already exists \(exited\)/.test(String(err))) {
           entry.ptyAttached = true;
           setRuntimeError(null);
+        } else if (restoring) {
+          setRuntimeError(current => keepStartError(current, parseReplayError(err), entry));
         } else {
-          setRuntimeError(restoring ? parseReplayError(err) : { ...parseError(err), retry: 'attach' });
+          setRuntimeError({ ...parseError(err), retry: 'attach', startFailed: true });
         }
       })
       .finally(() => {
+        if (!restoring) start.pending = false;
         if (attachRequestRef.current !== request) return;
         attachRequestRef.current = null;
         if (aliveRef.current) setAttachmentPending(false);
@@ -270,6 +280,8 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     const entry = entryRef.current;
     const revision = entry?.ptyAttachmentRevision;
     const isCurrent = () => aliveRef.current && entryRef.current === entry && entry?.ptyAttachmentRevision === revision;
+    const start = { pending: true, rejected: false };
+    startRef.current = start;
     setRestarting(true);
     setRuntimeError(null);
     try {
@@ -292,12 +304,15 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
     } catch (err) {
       if (!isCurrent()) return;
       if (entry?.ptyAttached && entry.output?.generation && !extractIpcError(err)) {
+        start.pending = false;
         setRuntimeError(parseReplayError(err));
         await recoverOutput(entry);
       } else {
-        setRuntimeError(parseError(err));
+        start.rejected = Boolean(entry?.ptyAttached);
+        setRuntimeError({ ...parseError(err), startFailed: !entry?.ptyAttached });
       }
     } finally {
+      start.pending = false;
       if (aliveRef.current) setRestarting(false);
     }
   }, [restarting, awaitingExitConfirmation, tabId, workdir, patchState, recoverOutput]);
@@ -390,8 +405,13 @@ function parseError(err: unknown): RuntimeError {
 }
 
 function parseReplayError(error: unknown): RuntimeError {
-  if (extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND') return parseError(error);
-  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', retry: 'replay' };
+  const retry = extractIpcError(error)?.code === 'TERMINAL_NOT_FOUND' ? undefined : 'replay';
+  return { i18nKey: 'rightSidebar.terminal.restoreFailed', detail: '', retry };
+}
+
+function keepStartError(current: RuntimeError | null, next: RuntimeError, entry: XtermEntry): RuntimeError {
+  if (!current?.startFailed) return next;
+  return entry.needsHostRestore ? { ...current, retry: next.retry } : current;
 }
 
 function ExitedOverlay({

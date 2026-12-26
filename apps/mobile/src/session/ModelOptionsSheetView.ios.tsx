@@ -7,7 +7,6 @@ import { useTranslation } from "react-i18next";
 import type { ModelOptionsSheetViewProps } from "./ModelOptionsSheetView";
 import { ComposerNativeRow } from "./ComposerNativeRow";
 import { useDraftModelMemoryVersion } from "./draftModelMemory";
-import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import {
   buildRowMetaLine,
   effortLabelFor,
@@ -19,7 +18,6 @@ export function ModelOptionsSheetView(p: ModelOptionsSheetViewProps) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   useDraftModelMemoryVersion();
-  useSessionModelMirrorVersion();
   const meta = buildRowMetaLine({
     provider: p.provider,
     model: {

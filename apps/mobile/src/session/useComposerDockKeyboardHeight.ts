@@ -63,7 +63,8 @@ export function useComposerDockKeyboardHeight(enabled = true) {
         shown = true;
         invalidate();
       }),
-      Keyboard.addListener("keyboardWillHide", () => {
+      Keyboard.addListener("keyboardWillHide", (event) => {
+        if (isForeignKeyboardEvent(event)) return;
         hiding = true;
         shown = false;
         lastFrame = undefined;
@@ -84,7 +85,8 @@ export function useComposerDockKeyboardHeight(enabled = true) {
         if (isForeignKeyboardEvent(event)) return;
         if (shown) settle(event);
       }),
-      Keyboard.addListener("keyboardDidHide", () => {
+      Keyboard.addListener("keyboardDidHide", (event) => {
+        if (isForeignKeyboardEvent(event)) return;
         hiding = false;
         shown = false;
         lastFrame = undefined;

@@ -14,6 +14,9 @@ const validators: Record<NeutralHookProvider, (url: string) => string> = {
   wecom: () => {
     throw new Error('WeCom bindings carry no provider links');
   },
+  dingtalk: () => {
+    throw new Error('DingTalk bindings carry no provider links');
+  },
 };
 
 export function providerActionUrlFromIpc(

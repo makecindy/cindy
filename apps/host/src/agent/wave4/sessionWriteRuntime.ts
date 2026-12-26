@@ -7,9 +7,15 @@ import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../../../desktop/src/main/maker-ipc/channels.js';
 import type { IpcHandler } from '../../../../desktop/src/main/maker-ipc/ipcHandlerRegistry.js';
+import {
+  getWorkerCreationSelection,
+  getWorkerPermissionOverrideMirror,
+  getWorkerRolesMirror,
+  setWorkerCreationPrefsCache,
+} from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from '../../../../desktop/src/main/maker-ipc/newMakerWorktreeBranchPreferenceHandler.js';
 import { assertWorkerPermissionReset, describeWorkerPermissionPreference, readWorkerPermissionResetConfirmation } from '../../../../desktop/src/main/maker-ipc/workerPermissionPreference.js';
-import type { AgentInputProjection, AgentInputCreateOpts, AgentInputQueuedMessage } from '../../../../desktop/src/shared/agentInputQueue.js';
+import type { AgentInputProjection, AgentInputCreateOpts, AgentInputQueuedMessage, AgentInputSessionRef } from '../../../../desktop/src/shared/agentInputQueue.js';
 import type { HostOrca } from '../orca.js';
 import type { createRequestDocumentRegistry } from '../../assembly/request-document.js';
 import { applyNewMakerWorktreeBranchPreference, getNewMakerWorktreeBranchPreference } from '../worktree-branch-preferences.js';
@@ -26,7 +32,7 @@ interface Queue {
     clearSession(id: string, clearedAt?: string): Projection;
     setInteractionLock(id: string, lock: string, locked: boolean): Projection;
     setEditLock(id: string, clientId: string, locked: boolean, options?: unknown): Projection;
-    updateText(id: string, clientId: string, text: string, options?: unknown, expectedHost?: string): Projection;
+    updateText(id: string, clientId: string, text: string, options?: unknown, expectedHost?: string, sessionRefs?: AgentInputSessionRef[]): Projection;
     updateContent(id: string, clientId: string, item: AgentInputQueuedMessage, expectedHost?: string): Projection;
   };
 }
@@ -123,8 +129,11 @@ export function createSessionWriteRuntime(ports: SessionWriteRuntimePorts) {
           if (ports.orca() !== orca) throwIpcError('PRECONDITION_FAILED', 'Worker preference owner retired');
         };
         if (input === undefined) {
+          const readCheck = () => { original(); assertWrite(); };
+          readCheck();
+          call.registerReplyCheck?.(() => { try { readCheck(); return true; } catch { return false; } });
           const value = await complete(orca.workerPreference.read());
-          original();
+          readCheck();
           return describeWorkerPermissionPreference(value);
         }
         const confirmed = readWorkerPermissionResetConfirmation(input);
@@ -132,6 +141,10 @@ export function createSessionWriteRuntime(ports: SessionWriteRuntimePorts) {
           confirmed ? undefined : value => assertWorkerPermissionReset(false, value)));
         original();
         scope.assertCurrent();
+        if (getWorkerRolesMirror(call.owner) !== null || getWorkerCreationSelection(call.owner) !== null ||
+            getWorkerPermissionOverrideMirror(call.owner) !== undefined) {
+          setWorkerCreationPrefsCache({ workerPermissionMode: null, ownerStamp: { ...call.owner } });
+        }
         ports.publish(MAKER_PUSH.WORKER_CREATION_PREFS_APPLY, { workerPermissionMode: null, ownerStamp: call.owner });
         return describeWorkerPermissionPreference(null);
       },

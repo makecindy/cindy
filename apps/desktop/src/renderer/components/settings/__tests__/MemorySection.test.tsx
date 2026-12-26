@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, options?: { resetAt?: string }) => options?.resetAt ? `${key}: ${options.resetAt}` : key,
+    t: (key: string, options?: { resetAt?: string; start?: string; end?: string }) => options?.resetAt ? `${key}: ${options.resetAt}`
+      : options?.start ? `${key}: ${options.start} / ${options.end}` : key,
     i18n: { language: 'en', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -48,7 +48,7 @@ describe('MemorySection', () => {
   });
 
   it('shows the Claude Code and Codex rows only while Cindy memory is off', async () => {
-    render(<MemoryRouter><MemorySection /></MemoryRouter>);
+    render(<MemorySection openEntries={vi.fn()} />);
     expect(await screen.findByText('settings.memory.maker.label')).toBeTruthy();
     expect(screen.queryByText(CLAUDE)).toBeNull();
     expect(screen.queryByText(CODEX)).toBeNull();
@@ -74,11 +74,57 @@ describe('MemorySection', () => {
     ['subscription login failure', loginFailure, loginFailure],
   ])('shows the tidy failure for %s', async (_name, summary, expected) => {
     vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'error', summary, touchedBots: [] });
-    render(<MemoryRouter><MemorySection /></MemoryRouter>);
+    render(<MemorySection openEntries={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'settings.memory.tidy.runNow' }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(expected));
     expect(window.electronAPI.maker.memoryTidyRun).toHaveBeenCalledTimes(1);
+  });
+
+  const tidyStatus = {
+    cadence: 'weekly' as const, isCustomCadence: false, running: false, lastRunAt: null, lastOutcome: null,
+    lastSummary: '', lastTouchedBots: [], nextEligibleAt: null,
+  };
+  const historyKey = 'settings.memory.tidy.history';
+
+  it('shows recent tidy runs and refreshes them after a manual run', async () => {
+    const first = { trigger: 'scheduled' as const, startedAt: resetAt, finishedAt: resetAt + 60_000, outcome: 'error' as const, reason: 'timeout' as const };
+    const second = { trigger: 'manual' as const, startedAt: resetAt + 120_000, finishedAt: resetAt + 180_000, outcome: 'updated' as const };
+    const readStatus = vi.fn(async () => ({ ...tidyStatus, recentRuns: [first] as Array<typeof first | typeof second> }));
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    render(<MemorySection openEntries={vi.fn()} />);
+
+    const toggle = await screen.findByRole('button', { name: `${historyKey}.title` });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('listitem')).toBeNull();
+    fireEvent.click(toggle);
+    const row = await screen.findByRole('listitem');
+    const format = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(row.textContent).toContain(`${historyKey}.triggers.scheduled · ${historyKey}.outcomes.error`);
+    expect(row.textContent).toContain(`${format.format(first.startedAt)} / ${format.format(first.finishedAt)}`);
+    expect(row.textContent).toContain(`${historyKey}.reasons.timeout`);
+
+    readStatus.mockResolvedValue({ ...tidyStatus, recentRuns: [second, first] });
+    vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'updated', summary: '', touchedBots: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.memory.tidy.runNow' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(`${historyKey}.triggers.manual · ${historyKey}.outcomes.updated`);
+  });
+
+  it('hides run history when the connected Host does not provide it and explains an empty history', async () => {
+    const readStatus = vi.fn(async () => ({ ...tidyStatus }));
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    const legacy = render(<MemorySection openEntries={vi.fn()} />);
+    await screen.findByRole('button', { name: 'settings.memory.tidy.runNow' });
+    await waitFor(() => expect(readStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: `${historyKey}.title` })).toBeNull();
+    legacy.unmount();
+
+    window.electronAPI.maker.memoryTidyStatus = vi.fn(async () => ({ ...tidyStatus, recentRuns: [] }));
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    expect(await screen.findByText(`${historyKey}.empty`)).toBeTruthy();
   });
 });

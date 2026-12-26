@@ -3,6 +3,7 @@ import {
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
   readProcessV8HeapSnapshot,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
 } from '../remote-agent/host/idleReclaimPolicy.js';
@@ -28,7 +29,9 @@ export interface ClaudeIdleReleaseDeps {
   readMinutes(): number;
   memoryPressure?(): boolean | Promise<() => boolean>;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
+  isBotBound?(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
+  hasInFlightBotInput?(id: string): boolean;
   isHostBusy(id: string): boolean;
   withLock<T>(id: string, fn: () => Promise<T>): Promise<T>;
   close(session: IdleClaudeSession, retryFailedClose: boolean): Promise<boolean>;
@@ -39,13 +42,12 @@ export interface ClaudeIdleReleaseDeps {
 
 const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp') => {
   const status = "s.status IN ('active', 'archived')";
-  const source = "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')";
+  const source = "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source IN ('plugin', 'bot', 'scheduler') OR EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id))";
   return `SELECT id FROM sessions s
 WHERE s.id = ? AND ${status} AND ${source}
 AND s.agent_device_id IS NULL
 AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
 AND s.agent_kind = '${dbAgentKind}' AND s.remote_host_id IS NULL AND s.orca_role IS NULL
-AND NOT EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
@@ -53,6 +55,10 @@ AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.st
 export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
 export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex');
 export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
+export const BOT_BOUND_IDLE_RELEASE_SQL = `SELECT id FROM sessions s
+WHERE s.id = ? AND s.sdk_session_id = ? AND s.sdk_session_id != '<pending>'
+AND s.status IN ('active', 'archived')
+AND (s.source IN ('bot', 'scheduler') OR EXISTS (SELECT 1 FROM bot_session_links b WHERE b.session_id = s.id))`;
 
 const policy = resolveIdleResidentReclaimPolicy();
 const MEMORY_READ_TIMEOUT_MS = 2_000;
@@ -75,13 +81,23 @@ export function createIdleReleaseMemoryPressure(
     now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs,
   });
   let pressured = false;
+  let processPressured = false;
+  const usesProcessFallback = () => !reader && !v8HeapOnly && process.platform === 'darwin';
+  const processPressureActive = () => {
+    const sample = readValidProcessV8Pressure();
+    processPressured = sample ? evaluateV8HeapPressure(sample, processPressured, policy) : false;
+    return processPressured;
+  };
   return async () => {
     const sample = await memory.sampleFresh(now(), MEMORY_READ_TIMEOUT_MS);
-    if (!sample) return () => false;
+    if (!sample) return usesProcessFallback() ? processPressureActive : () => false;
     const observedAt = now();
     pressured = v8HeapOnly
       ? evaluateV8HeapPressure(sample, pressured, policy)
       : evaluateMemoryPressure(sample, pressured, policy).active;
+    if (usesProcessFallback()) {
+      processPressured = pressured && evaluateV8HeapPressure(sample, processPressured, policy);
+    }
     return () => {
       const at = now();
       return pressured && at - observedAt <= policy.memorySampleMaxAgeMs && memory.isCurrent(sample, at);
@@ -97,6 +113,14 @@ export function createOrdinaryIdleReleaseTaskCheck(
 ): ClaudeIdleReleaseDeps['isOrdinaryTask'] {
   return async (id, sdkSessionId) => Boolean(
     await getDbClient().queryOne(ordinaryTaskSql, [id, sdkSessionId]),
+  );
+}
+
+export function createBotBoundIdleReleaseCheck(
+  getDbClient: () => Pick<DbClient, 'queryOne'>,
+): (id: string, sdkSessionId: string) => Promise<boolean> {
+  return async (id, sdkSessionId) => Boolean(
+    await getDbClient().queryOne(BOT_BOUND_IDLE_RELEASE_SQL, [id, sdkSessionId]),
   );
 }
 
@@ -126,17 +150,18 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     drainingToTarget = false;
     for (const session of tracked.keys()) forget(session);
   };
-  const activity = (session: IdleClaudeSession) => {
+  const activity = (session: IdleClaudeSession, botBound = false) => {
     const state = tracked.get(session);
     const status = session.getStatus();
     if (!state || state.generation !== session.getTurnGeneration() || state.sdkSessionId !== session.sdkSessionId
       || (status !== 'active' && !(state.closeFailed && status === 'error'))
       || !session.sdkSessionId || session.sdkSessionId === '<pending>' || session.isTurnRunning() || session.listBackgroundTasks().length > 0
       || session.countPendingWakeContinuations() > 0 || session.canResumeAfterClose?.() === false
-      || deps.isHostBusy(session.id)) return 'busy';
+      || deps.hasInFlightBotInput?.(session.id) === true || deps.isHostBusy(session.id)) return 'busy';
     if (status !== 'active') return 'idle';
     const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
     if (questions.some(q => q.status === 'answer_in_flight')) return 'busy';
+    if (questions.length > 0 && botBound) return 'busy';
     return questions.length ? 'pending' : 'idle';
   };
   const scanNow = async () => {
@@ -192,12 +217,12 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           idle.delete(session);
           state.since = deps.now();
         };
-        const releaseReason = (base: number) => {
+        const releaseReason = (base: number, botBound = false) => {
           if (scanEpoch !== epoch || deps.getSession(session.id) !== session || !Number.isFinite(base) || base <= 0) {
             idle.delete(session);
             return;
           }
-          const status = activity(session);
+          const status = activity(session, botBound);
           if (status === 'busy') {
             postpone();
             state.generation = session.getTurnGeneration();
@@ -216,10 +241,14 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           await deps.withLock(session.id, async () => {
             if (!releaseReason(minutes)) return;
             const sdkSessionId = session.sdkSessionId;
+            const botBound = deps.isBotBound ? await deps.isBotBound(session.id, sdkSessionId) === true : false;
+            if (session.sdkSessionId !== sdkSessionId) return postpone();
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)
+              || deps.hasInFlightBotInput?.(session.id) === true
               || await session.hasLiveBackgroundWork?.() || !await deps.isOrdinaryTask(session.id, sdkSessionId)
+              || deps.hasInFlightBotInput?.(session.id) === true
               || session.sdkSessionId !== sdkSessionId) return postpone();
-            const reason = releaseReason(deps.readMinutes());
+            const reason = releaseReason(deps.readMinutes(), botBound);
             if (!reason) return;
             try {
               if (await deps.close(session, state.closeFailed)) {

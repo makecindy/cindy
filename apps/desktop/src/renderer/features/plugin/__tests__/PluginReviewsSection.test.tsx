@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginReviewsSection } from '../PluginReviewsSection';
+import { PluginQuickReview } from '../PluginQuickReview';
 import { PluginSharedUsage } from '../PluginSharedUsage';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { PluginMarketItem } from '../../../../shared/pluginMarket';
@@ -29,6 +30,104 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function subject(onChanged?: () => void) { return <><PluginSharedUsage detail={detail} /><PluginReviewsSection request={{ pluginId: target.pluginId }} name="Example" onChanged={onChanged} /></>; }
 
 describe('PluginReviewsSection', () => {
+  it.each(['share', 'uninstall'] as const)('retries the same %s draft without reloading the editor', async scene => {
+    myReview.mockResolvedValue({ review: null });
+    putMyReview.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ review: mine, summary });
+    render(<PluginQuickReview pluginId={target.pluginId} scene={scene} />);
+    fireEvent.click(await screen.findByRole('radio', { name: 'star 3' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Kept draft' } });
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    await screen.findByText('settings.ghosts.reviews.sent');
+    expect(putMyReview).toHaveBeenNthCalledWith(2, target, { anonymous: false, stars: 3, text: 'Kept draft' });
+    expect(myReview).toHaveBeenCalledOnce();
+  });
+  it('keeps the private review retry available after switching the public list', async () => {
+    myReview.mockRejectedValueOnce(new Error('offline'));
+    reviews.mockResolvedValue({ items: [{ ...mine, id: 'other', text: 'Public' }], textCount: 1, nextCursor: null, summary: { ...summary, count: 2 } });
+    render(subject());
+    await screen.findByRole('alert');
+    fireEvent.click(await screen.findByRole('checkbox'));
+    await screen.findByText('Public');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
+    expect(myReview).toHaveBeenCalledTimes(2);
+  });
+  it('filters before paging, keeps my rating and ignores old pages after switching back', async () => {
+    let intersect!: () => void;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        intersect = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const written = { ...mine, id: 'written', text: 'First comment' };
+    const stars = { ...mine, id: 'stars' };
+    const page = { textCount: 2, summary: { ...summary, count: 4, distribution: { ...summary.distribution, '3': 4 } } };
+    const late = deferred<unknown>();
+    reviews.mockResolvedValueOnce({ ...page, items: [written], nextCursor: 'written-next' })
+      .mockImplementationOnce(() => late.promise)
+      .mockResolvedValueOnce({ ...page, items: [stars, mine, written], nextCursor: null })
+      .mockResolvedValueOnce({ ...page, items: [written], nextCursor: 'written-next' });
+    render(subject());
+    const filter = await screen.findByRole('checkbox') as HTMLInputElement;
+    expect(filter.checked).toBe(true);
+    expect(screen.getByText('ratings 4')).toBeTruthy();
+    expect(screen.getAllByRole('article')).toHaveLength(2);
+    act(() => intersect());
+    fireEvent.click(filter);
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(3));
+    fireEvent.click(screen.getByRole('checkbox'));
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(2));
+    await act(async () => late.resolve({ ...page, items: [{ ...written, id: 'late', text: 'Late comment' }], nextCursor: null }));
+    expect(screen.queryByText('Late comment')).toBeNull();
+    expect(reviews.mock.calls.map(([, cursor, only]) => [cursor, only])).toEqual([
+      [null, true], ['written-next', true], [null, false], [null, true],
+    ]);
+    expect(myReview).toHaveBeenCalledOnce();
+  });
+  it('loads text reviews after the first review target lookup fails', async () => {
+    reviewTarget.mockRejectedValueOnce(new Error('offline'));
+    reviews.mockResolvedValue({ items: [{ ...mine, id: 'written', text: 'Retried comment' }], textCount: 1, nextCursor: null, summary });
+    render(subject());
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    expect(await screen.findByText('Retried comment')).toBeTruthy();
+    expect(reviews).toHaveBeenCalledWith(target, null, true);
+  });
+
+  it('retries the selected all-ratings list without restoring the default filter', async () => {
+    const page = { textCount: 1, summary: { ...summary, count: 2 }, nextCursor: null };
+    const written = { ...mine, id: 'written', text: 'Public' };
+    reviews.mockResolvedValueOnce({ ...page, items: [written] }).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...page, items: [written, mine] });
+    render(subject());
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.remote.retry' }));
+    await screen.findByText('Public');
+    expect(reviews.mock.calls.map(([, , only]) => only)).toEqual([true, false, false]);
+    expect(screen.getByRole('checkbox')).toHaveProperty('checked', false);
+  });
+
+  it('handles a filtered empty page with ratings and no text', async () => {
+    reviews.mockResolvedValue({ items: [], nextCursor: null, summary, textCount: 0 });
+    render(subject());
+    expect(await screen.findByText('settings.ghosts.reviews.noText')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.reviews.loadFailed')).toBeNull();
+  });
+  it('stops loading hidden pages when only ratings remain', async () => {
+    const observe = vi.fn();
+    vi.stubGlobal('IntersectionObserver', class { observe = observe; disconnect() {} });
+    reviews.mockResolvedValueOnce({ items: [{ ...mine, id: 'other', text: 'Public' }], nextCursor: null,
+      summary: { ...summary, count: 2 }, textCount: 1 })
+      .mockResolvedValueOnce({ items: [mine], nextCursor: 'more-stars', summary: { ...summary, count: 2 }, textCount: 0 });
+    render(subject());
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(await screen.findByText('settings.ghosts.reviews.noText')).toBeTruthy();
+    expect(observe).not.toHaveBeenCalled();
+  });
   it.each([1, 5])('starts a first review at %i stars without publishing or steering the comment', async stars => {
     myReview.mockResolvedValue({ review: null });
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
@@ -36,10 +135,10 @@ describe('PluginReviewsSection', () => {
     putMyReview.mockResolvedValue({ review: pending, summary: emptySummary });
     render(subject());
     const choice = await screen.findByRole('radio', { name: `star ${stars}` });
-    expect(screen.queryByRole('textbox')).toBeNull();
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(input.placeholder).toBe('settings.ghosts.reviews.howWasIt');
     fireEvent.click(choice);
-    const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
-    expect(input.placeholder).toBe('settings.ghosts.reviews.experiencePrompt');
+    expect(document.activeElement).toBe(input);
     expect(input.value).toBe('');
     expect(screen.getByRole('radio', { checked: true })).toBe(choice);
     expect(putMyReview).not.toHaveBeenCalled();
@@ -168,6 +267,9 @@ describe('PluginReviewsSection', () => {
     reviews.mockResolvedValue({ items: [], nextCursor: null, summary: emptySummary });
     render(subject());
     expect(await screen.findByText('My uninstalled plugin review')).toBeTruthy();
+    await act(async () => { render(<PluginQuickReview pluginId={target.pluginId} scene="share" />); });
+    expect(myReview).toHaveBeenCalledOnce();
+    expect(screen.getByText('My uninstalled plugin review')).toBeTruthy();
     expect(screen.getByText('settings.ghosts.reviews.moderationPending')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'settings.ghosts.reviews.edit' })).toBeNull();
   });
@@ -220,7 +322,7 @@ describe('PluginReviewsSection', () => {
     const editorToggle = await screen.findByRole('button', { name: 'settings.ghosts.reviews.edit' });
     fireEvent.click(editorToggle);
     await screen.findByRole('textbox');
-    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.edit', expanded: true })).toBe(editorToggle);
+    expect(screen.getByRole('button', { name: 'settings.ghosts.reviews.cancel', expanded: true })).toBe(editorToggle);
     fireEvent.click(editorToggle);
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(putMyReview).not.toHaveBeenCalled();

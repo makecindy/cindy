@@ -344,6 +344,39 @@ describe('Pi subagent provider selection', () => {
     });
   });
 
+  it('reports an unavailable inherited Ultra route before starting a subagent', async () => {
+    const f = await fixture();
+    vi.stubEnv('CINDY_PI_SUBAGENT_RUNNER_FILE', undefined);
+    await writeFile(path.join(f.root, 'runtime.json'), JSON.stringify({
+      model: 'gemini-4-neon',
+      provider: 'google-ai-ultra',
+      allowParentModelInheritance: false,
+      modelRoutes: { 'gateway-fixture': [{ provider: 'cindy', model: 'gateway-fixture' }] },
+    }));
+    const onUpdate = vi.fn();
+    await expect(f.tool.execute('ultra-child', { agent: 'worker', task: 'Check the fixture', context: 'fresh' },
+      new AbortController().signal, onUpdate, f.ctx)).rejects.toThrow();
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      details: expect.objectContaining({ status: 'failed' }),
+    }));
+    expect(f.ctx.ui.input).not.toHaveBeenCalled();
+  });
+
+  it('keeps older parent defaults without a restriction in the runtime snapshot', () => {
+    const tasks = [{}];
+    extension.resolveTaskModelRoutes(tasks, { model: 'legacy-model', provider: 'legacy-provider', modelRoutes: {} });
+    expect(tasks).toEqual([{
+      routeProvider: 'legacy-provider', routeModel: 'legacy-model',
+      routeSourceProviderId: undefined, routeProxySessionAuth: false,
+    }]);
+  });
+
+  it('allows an explicit child provider when the parent model cannot be inherited', () => {
+    const tasks = [{ model: 'gateway-model', provider: 'commandcode' }];
+    extension.resolveTaskModelRoutes(tasks, { ...runtime, allowParentModelInheritance: false });
+    expect(tasks[0]).toMatchObject({ routeProvider: 'commandcode', routeModel: 'gateway-model' });
+  });
+
   it('keeps the parent model when only a provider is given', () => {
     expect(route({ provider: 'parent' })).toMatchObject({
       routeProvider: 'parent',

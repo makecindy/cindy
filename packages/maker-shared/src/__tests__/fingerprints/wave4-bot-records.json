@@ -1,10 +1,18 @@
 {
+  "local-db:bots:dm-thread:ensure": "cb02741f740fc6e1",
+  "local-db:bots:dm-thread:list": "586ded4a087589a7",
   "local-db:bots:memory:delete": "ad9834c4ee62135c",
   "local-db:bots:memory:list": "1c1498e2436a55dc",
   "local-db:bots:memory:read": "f39f148a411cc8c8",
   "local-db:bots:memory:update": "051850ecc070de5f",
   "local-db:bots:projects:set": "085e064dd1ed52c4",
+  "local-db:bots:update": "700aaacaaa03562e",
+  "maker:bot-lifecycle:action": "a99ba24e7b406797",
+  "maker:bot-read-state": "c8dc3a145fd8785b",
   "maker:collaboration-settings:reset": "a4e0752fbe79d98c",
   "maker:collaboration-settings:set": "32862178d86a2465",
-  "maker:companion-cloud:set-sync": "bc58c6ad19377332"
+  "maker:companion-cloud:set-sync": "bc58c6ad19377332",
+  "maker:group-bot-settings:get": "a31d419c859ed9ce",
+  "maker:group-bot-settings:resume-guests": "ff8ac3382830f451",
+  "maker:group-bot-settings:set": "af23830767517587"
 }

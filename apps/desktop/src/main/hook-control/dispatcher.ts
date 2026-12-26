@@ -79,7 +79,9 @@ import {
   remoteAgentFailureLogReason,
 } from '../im/shared/turnRetryNotice.js';
 import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
-import { imText } from '../im/shared/imText.js';
+import { imText, imTextIn } from '../im/shared/imText.js';
+import { matchSystemLocaleTag } from '../../shared/locale.js';
+import { CompanionDispatchFailure, companionUnavailableSessionId } from './companionDispatchFailure.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
 import { registerImActivityProbe } from '../worktree/imActivity.js';
@@ -117,6 +119,7 @@ export interface HookSessionRunner {
     usable: boolean;
     companionOwned?: boolean;
     requiresProjectAccess?: boolean;
+    directWorkspace?: boolean;
   } | null>;
   run(req: HookRunRequest): Promise<HookRunOutcome>;
   watchContinuation?(req: HookContinuationWatchRequest): () => void;
@@ -137,7 +140,9 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  telegramDownload?: { requestId: string; read: NonNullable<AttachmentUpload['download']> };
   uploadAttachment?: AttachmentUpload;
+  feishuPlacementRequestId?: string;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -152,6 +157,7 @@ export interface HookRunRequest {
   createOnly?: boolean;
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
+  directWorkspace?: boolean;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -209,9 +215,15 @@ export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
-const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom']);
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk']);
+const COMPANION_FAILURE_NOTICE_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord']);
+const COMPANION_FAILURE_TEXT_KEYS = {
+  'model-unavailable': 'imBot.text.hook.dispatch.companionModelUnavailable',
+  'no-model': 'imBot.text.hook.dispatch.companionNoModel',
+  'companion-unavailable': 'imBot.text.hook.dispatch.companionUnavailable',
+} as const;
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信',
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
 
 export interface HookDispatcherDeps {
@@ -234,6 +246,7 @@ export interface HookDispatcherDeps {
     },
   ) => Promise<PrepareWorktreeResult>;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: (alias: string, workingDir: string) => boolean;
   prepareWorktreeTimeoutMs?: number;
   prepareWorktreeAckWaitMs?: number;
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
@@ -425,6 +438,7 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
 
   return {
     im: source.im,
+    ...(source.im === 'feishu' && source.feishuGroup ? { feishuGroup: { ...source.feishuGroup } } : {}),
     ...(source.xContext ? { xContext: {
       requesterId: source.xContext.requesterId.slice(0, SOURCE_THREAD_AUTHOR_MAX),
       ...(source.xContext.requesterName !== undefined ? { requesterName: source.xContext.requesterName.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
@@ -488,7 +502,7 @@ interface PendingTurnEnd {
 }
 
 function deriveLaneKind(externalKey: string): 'dm' | 'group' {
-  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp):/.test(externalKey) ? 'group' : 'dm';
+  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp|dingtalk:grp):/.test(externalKey) ? 'group' : 'dm';
 }
 
 interface PendingReopen {
@@ -548,6 +562,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   function worktreeChainKey(workingDir: string): string {
     const resolved = path.resolve(workingDir);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+  function isDirectConfiguredWorkspace(connectionId: string, root: string, aliasHint?: string): boolean {
+    if (!deps.isDirectWorkspace) return false;
+    const connection = getConnection(connectionId);
+    if (!connection) return false;
+    const targetKey = worktreeChainKey(root);
+    const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+    if (aliasHint && !retiredNames.has(aliasHint)) {
+      const configuredRoot = connection.workspaces[aliasHint];
+      if (configuredRoot && worktreeChainKey(configuredRoot) === targetKey) {
+        return deps.isDirectWorkspace(aliasHint, root);
+      }
+    }
+    const matched = Object.entries(connection.workspaces)
+      .filter(([, candidate]) => worktreeChainKey(candidate) === targetKey)
+      .sort(
+        ([leftName], [rightName]) =>
+          Number(retiredNames.has(leftName)) - Number(retiredNames.has(rightName)),
+      )[0];
+    return matched ? deps.isDirectWorkspace(matched[0], root) : false;
   }
   function prepareWorktreeSerial(
     workingDir: string,
@@ -843,11 +877,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   const uploads = new Map<string, AttachmentUpload>();
   const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
-    ? async (...args) => {
+    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
       return current(...args);
-    }
+    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
@@ -1400,13 +1434,50 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     inflightRequests.delete(key);
   }
 
-  function ackTaskOf(task: PendingTask): AckReactionTask {
+  function ackTaskOf(task: Pick<PendingTask, 'connectionId' | 'requestId' | 'externalKey'> & { run: Pick<HookRunRequest, 'source'> }): AckReactionTask {
     return {
       connectionId: task.connectionId,
       requestId: task.requestId,
       externalKey: task.externalKey,
       triggerMessageId: task.run.source?.im === 'telegram' ? task.run.source.triggerMessageId ?? null : null,
     };
+  }
+
+  function finishCompanionDispatchFailure(
+    connectionId: string,
+    send: (m: HookMessage) => boolean,
+    payload: TaskDispatchPayload,
+    source: TaskSource | undefined,
+    failure: CompanionDispatchFailure,
+  ): void {
+    const ownerLocale = payload.source?.ownerLocale;
+    const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
+    const ack: TaskAckPayload = {
+      requestId: payload.requestId,
+      result: 'accepted',
+      reason: null,
+      sessionId: companionUnavailableSessionId(payload.requestId),
+      queuePosition: null,
+    };
+    const turnEnd: TurnEndPayload = {
+      requestId: payload.requestId,
+      externalKey: payload.externalKey,
+      sessionId: null,
+      status: 'error',
+      finalText: '',
+      errorMessage: imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName }),
+      usage: { durationMs: null },
+    };
+    const reactionTask = ackTaskOf({ connectionId, requestId: payload.requestId, externalKey: payload.externalKey, run: { source } });
+    reply(connectionId, send, ack);
+    ackReactions.onAccepted(reactionTask, send);
+    sendOrBuffer(connectionId, makeTurnEnd(turnEnd), {
+      connectionId,
+      requestId: payload.requestId,
+      ack,
+      turnEnd: durableTurnEnd(turnEnd),
+    });
+    ackReactions.onFinished(reactionTask, 'error', sendFns.get(connectionId) ?? OFFLINE_SEND);
   }
 
   function reply(
@@ -1875,9 +1946,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       sessionPersisted = true;
       try {
         const projectAccess = await accessFor(task.run, task.accountGeneration, runningEntry.cancelAbort.signal, onProgress);
+        const feishuGroup = task.run.source?.feishuGroup;
+        const read = task.run.source?.im === 'telegram' ? uploads.get(task.connectionId)?.download : undefined;
         outcome = await runner.run({
           ...task.run,
+          ...(read ? { telegramDownload: { requestId: task.requestId, read } } : {}),
           ...(projectAccess ? { projectAccess } : {}),
+          ...(feishuGroup?.replyInThread === true
+            ? { feishuPlacementRequestId: task.requestId } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
           uploadAttachment: liveUpload(task.connectionId),
@@ -2147,6 +2223,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (!deps.onDemandWorktree || !prepareWorktree || run.companionBotId || run.workspaceKind === 'dialogue') return;
     const { connectionId, externalKey } = run.origin;
     const root = run.workingDir;
+    if (!run.requiresProjectAccess && (run.directWorkspace || isDirectConfiguredWorkspace(connectionId, root, run.workspaceAlias))) return;
     const configured = () => Object.values(getConnection(connectionId)?.workspaces ?? {})
       .some(candidate => worktreeChainKey(candidate) === worktreeChainKey(root));
     if (!configured() || !await isHookGitProject(root)) {
@@ -2414,6 +2491,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir: info.workingDir as string,
             ...(info.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(info.workingDir as string),
             agentKind,
             model,
@@ -2564,6 +2642,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir,
             ...(info?.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info?.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(workingDir),
             agentKind,
             model,
@@ -2608,10 +2687,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
     let cleanupWorktree: (() => Promise<void>) | undefined;
     let pendingWorktree: PendingTask['pendingWorktree'];
-    const deferCheckout = Boolean(deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
+    const directWorkspace = Boolean(dir && !isChat && isDirectConfiguredWorkspace(connectionId, dir, effectiveWorkspace ?? undefined));
+    const deferCheckout = Boolean(!directWorkspace && deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
     if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
     if (signal?.aborted) return { cancelled: true };
-    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout) {
+    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout && !directWorkspace) {
       const ackWaitMs = deps.prepareWorktreeAckWaitMs ?? DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS;
       const canDefer = allowDeferredWorktree && ackWaitMs > 0 && Number.isFinite(ackWaitMs);
       if (canDefer) {
@@ -2701,7 +2781,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const titleText = payload.source?.userText?.trim() || legacyText;
     const context = payload.source?.teamName ||
       (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
-        payload.source?.im === 'discord' || payload.source?.im === 'wecom'
+        payload.source?.im === 'discord' || payload.source?.im === 'wecom' || payload.source?.im === 'dingtalk'
         ? payload.source.channelName : null);
     const title = buildHookSessionTitle(channel, titleText, context);
     return {
@@ -3032,6 +3112,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         log.warn(`handleDispatch failed: ${err instanceof Error ? err.message : String(err)}`);
         inflightAdmissions.delete(rKey);
+        if (
+          err instanceof CompanionDispatchFailure
+          && COMPANION_FAILURE_NOTICE_PROVIDERS.has(source?.im ?? '')
+          && getConnection(connectionId)?.companionBotId === config.companionBotId
+        ) {
+          finishCompanionDispatchFailure(connectionId, send, payload, source, err);
+          return;
+        }
         reply(connectionId, send, rejected(payload.requestId, 'invalid'));
       } finally {
         if (inflightAdmissions.get(rKey) === admission) {

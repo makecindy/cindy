@@ -68,11 +68,11 @@ export async function completeSessionsOnDesktop(
       callerSessionId,
       beforeMutation,
       isBusyForArchive,
-      patchInboxHandled: async (sessionId, expectedActivity) => {
+      patchInboxHandled: async (sessionId, expectedActivity, options) => {
         const updated = await patchSessionMetaInDb(
           sessionId,
           { inboxHandled: expectedActivity },
-          { beforeWrite },
+          { beforeWrite, ...(options?.markSilent ? { markHandledSilent: true } : {}) },
         );
         return {
           title: updated.title ?? null,

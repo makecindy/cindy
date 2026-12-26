@@ -99,7 +99,7 @@ const nativeSrcDir = target
   : path.join(root, 'dist', 'native');
 const platformSpec = {
   darwin: {
-    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu'],
+    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu', 'cindy-viewer-display'],
     optional: ['cindy-macos-remote-credentials'],
   },
   win32: {
@@ -163,7 +163,11 @@ if (process.platform === 'darwin') {
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Cindy Remote Daemon</string>
+  <string>CindyRemoteDaemon</string>
+  <key>CFBundleDisplayName</key>
+  <string>CindyRemoteDaemon</string>
+  <key>CFBundleIconFile</key>
+  <string>RemoteDesktop.icns</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -175,11 +179,25 @@ if (process.platform === 'darwin') {
   <key>LSUIElement</key>
   <true/>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Cindy Remote Daemon captures your screen to keep remote desktop sessions connected even while Cindy updates.</string>
+  <string>Cindy Remote Desktop captures your screen to keep remote desktop sessions connected even while Cindy updates.</string>
 </dict>
 </plist>
 `;
   fs.writeFileSync(path.join(contentsDir, 'Info.plist'), plist, 'utf8');
+
+  const resources = path.join(contentsDir, 'Resources');
+  const names = { en: 'Cindy Remote Desktop', 'zh-Hans': 'Cindy 远程桌面', 'zh-Hant': 'Cindy 遠端桌面' };
+  for (const [locale, name] of Object.entries(names)) {
+    const directory = path.join(resources, locale + '.lproj');
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'InfoPlist.strings'),
+      `"CFBundleDisplayName" = "${name}";\n"CFBundleName" = "${name}";\n`);
+  }
+  const iconSet = path.join(resources, 'RemoteDesktop.iconset');
+  execFileSync('xcrun', ['swift', path.join(root, 'native-macos/PermissionIcon.swift'),
+    path.join(root, '../desktop/resources/icon.icns'), iconSet], { stdio: 'inherit' });
+  execFileSync('iconutil', ['-c', 'icns', iconSet], { stdio: 'inherit' });
+  fs.rmSync(iconSet, { recursive: true });
 
   fs.copyFileSync(wasm, path.join(contentsDir, 'Resources', 'core.wasm'));
   const launcherDest = path.join(macOsDir, 'CindyRemoteDaemon');

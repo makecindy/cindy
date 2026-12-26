@@ -19,6 +19,7 @@ import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subsc
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientUserId } from '../../../desktop/src/main/localDb/client/current.js';
 import { getAllSpendDays, localDayKey } from '../../../desktop/src/main/localDb/dailySpend.js';
+import { currentProviderYears } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { getModelUsageSince } from '../../../desktop/src/main/localDb/dailyModelUsage.js';
 import { getSessionUsageSince, getUsageTaskMeta } from '../../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
@@ -474,6 +475,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
 
   const cachedUsageHistory = createCachedUsageHistoryReader({
     historyDeps: {
+      getProviderYears: currentProviderYears,
       getUsageCatalog: () => usagePorts?.getUsageCatalog?.() ?? getActiveCatalog(),
       getAllSpendDays: () => (usagePorts?.readAllSpendDays ?? getAllSpendDays)(),
       getModelUsageSince: (sinceDayKey) => (usagePorts?.readModelUsageSince ?? getModelUsageSince)(sinceDayKey),
@@ -547,6 +549,7 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         {
           getAllSpendDays,
           getModelUsageSince,
+          getProviderYears: currentProviderYears,
           getSessionUsageSince,
           remoteVisibleTaskIds: async (ids) => {
             const access = await readRemoteBotSessionAccessBatch(ids, 'session');

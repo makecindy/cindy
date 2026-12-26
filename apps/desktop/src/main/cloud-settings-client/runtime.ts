@@ -81,6 +81,12 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
   createWindow(): BrowserWindow;
   isOpenSender(sender: WebContents): boolean;
   title(): string;
+  hostWindow?: {
+    ownerKey(): string | undefined;
+    onManager(manager: CloudLoginWindow): void;
+    onRetired(): void;
+    onDispose?(): void;
+  };
 }) {
   if (registered) return;
   registered = true;
@@ -155,14 +161,19 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       return handlers[key](call, raw);
     });
   }
+  const windowOwnerKey = () => (windowDeps?.hostWindow ? windowDeps.hostWindow.ownerKey() : identity()?.key);
   if (windowDeps) {
     const manager = new CloudLoginWindow({
       ...windowDeps,
-      ownerKey: () => identity()?.key,
+      ownerKey: windowOwnerKey,
       invalidate: id => service.invalidate(id),
-      retired: () => adapter.invalidate(),
+      retired: () => {
+        adapter.invalidate();
+        windowDeps.hostWindow?.onRetired();
+      },
     });
     loginWindow = manager;
+    windowDeps.hostWindow?.onManager(manager);
     const adapter = createCloudLoginWindowAdapter<WebContents>({
       login: deps, manager, isOpener: windowDeps.isOpenSender,
       attemptFetch: (url, init) => { assertLoginSendCurrent(); return net.fetch(url as string, init); },
@@ -208,10 +219,9 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
     for (const key of ['state', 'ready', 'presented'] as const) {
       windowHandler(CLOUD_LOGIN_WINDOW[key], z.strictObject({}), (e) => {
         manager.assertSender(e.sender);
-        const login = actions(e);
         const state = manager.state();
         if (state.target) {
-          if (key === 'ready') return login.ready();
+          if (key === 'ready') return actions(e).ready();
           manager.assertCurrent(e.sender, state.generation);
         } else if (key === 'ready') manager.controller.markRendererReady(e.sender);
         if (key === 'presented') manager.controller.markPresentationReady(e.sender);
@@ -246,9 +256,9 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
       });
     }
   }
-  let ownerKey = identity()?.key;
+  let ownerKey = windowOwnerKey();
   const off = auth.onAuthStateChange(() => {
-    const next = identity()?.key;
+    const next = windowOwnerKey();
     if (next !== ownerKey) {
       loginWindow?.reset();
       service.invalidate();
@@ -257,6 +267,7 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
   });
   app.once('before-quit', () => {
     nativeLogin = undefined;
+    windowDeps?.hostWindow?.onDispose?.();
     loginWindow?.destroy();
     offBoundary();
     off();

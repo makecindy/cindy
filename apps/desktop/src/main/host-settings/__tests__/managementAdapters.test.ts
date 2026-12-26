@@ -139,6 +139,7 @@ describe('cloud data management uses isolated domain fixtures', () => {
     expect(servers).toHaveLength(2);
     entries = await listMcpManagement(caller);
     const item = entries.find((item) => item.label === 'New')!;
+    expect(item.description).toContain("OAuth");
     await item.actions
       .find((action) => action.intent === 'edit')!
       .run({ name: 'Edited', url: 'https://new.example.invalid', transport: 'http' }, execution);

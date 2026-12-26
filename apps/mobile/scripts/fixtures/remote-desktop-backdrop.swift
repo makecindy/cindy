@@ -40,6 +40,28 @@ struct BackdropTests {
     assert(pixel(changed, 150, 20)[2] > 240)
     let large = render(vertical, CGSize(width: 1200, height: 2400))!
     assert(max(large.width, large.height) <= 512)
+    let renderer = RemoteDesktopBackdropRenderer()
+    var applied: [Int] = []
+    func submit(_ id: Int) {
+      renderer.render(source: vertical, size: CGSize(width: 300, height: 500), fillHeight: false) { image in
+        assert(Thread.isMainThread && image != nil)
+        applied.append(id)
+      }
+    }
+    func waitFor(_ count: Int) {
+      let deadline = Date().addingTimeInterval(3)
+      while applied.count < count && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+      }
+    }
+    submit(1); submit(2); submit(3)
+    waitFor(2)
+    assert(applied == [1, 3])
+    submit(4); submit(5)
+    renderer.invalidate()
+    submit(6)
+    waitFor(3)
+    assert(applied == [1, 3, 6])
     print("PASS: native backdrop edges, orientation, live frame replacement, fit and resolution")
   }
 }

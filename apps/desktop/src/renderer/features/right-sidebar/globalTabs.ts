@@ -71,6 +71,7 @@ function stringList(raw: unknown): string[] {
 let cache: GlobalTabsSnapshot | null = null;
 let cacheOwnerKey: string | null = null;
 let activeGlobalTabId: string | null = null;
+let activeSidebarSessionId: string | null | undefined = undefined;
 const subscribers = new Set<() => void>();
 let storageListenerWired = false;
 
@@ -492,6 +493,18 @@ export function setActiveGlobalTabId(tabId: string | null): void {
   notify();
 }
 
+export function getActiveSidebarSessionId(): string | null | undefined {
+  return activeSidebarSessionId;
+}
+
+export function setActiveSidebarSessionId(sessionId: string | null | undefined): void {
+  activeSidebarSessionId = sessionId;
+}
+
+export function isSidebarSessionActive(sessionId: string): boolean {
+  return activeSidebarSessionId === undefined || activeSidebarSessionId === sessionId;
+}
+
 type RevealSessionTabListener = (sessionId: string, tabId: string) => void;
 const revealListeners = new Set<RevealSessionTabListener>();
 
@@ -526,5 +539,6 @@ export function __resetGlobalTabsForTest(): void {
   cache = null;
   cacheOwnerKey = null;
   activeGlobalTabId = null;
+  activeSidebarSessionId = undefined;
   subscribers.clear();
 }

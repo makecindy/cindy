@@ -1,1 +1,7 @@
-{}
+{
+  "nativeOwnerPush": [
+    "botImConnection:changed",
+    "botImConnection:feishu-registration-status",
+    "imPersonalChannel:changed"
+  ]
+}

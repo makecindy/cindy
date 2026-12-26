@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import {
+  CONTRIBUTION_HANDOFF_REQUIRED,
   contributionHandoffMessage,
   contributionHandoffReceiptSchema,
   type ContributionHandbackAck,
@@ -47,7 +48,7 @@ interface Issued {
 }
 
 function unavailable(): never {
-  throwIpcError('PRECONDITION_FAILED', 'Desktop contribution writers have not been handed off');
+  throwIpcError('PRECONDITION_FAILED', CONTRIBUTION_HANDOFF_REQUIRED);
 }
 
 export function createContributionHandoffReceipts(ports: ContributionHandoffReceiptPorts) {

@@ -25,6 +25,7 @@ interface LegacyGallery {
   columns: number;
   count: number;
   sameIndex: boolean;
+  indices?: readonly number[];
 }
 
 export interface PortraitArtifact {
@@ -116,7 +117,12 @@ const EDGE_RING_OUTER = 0.96;
 const LEGACY_GALLERIES: readonly LegacyGallery[] = [
   { source: 'gallery-26', rev: 'c63499e0b6', columns: 5, count: 26, sameIndex: true },
   { source: 'gallery-17', rev: '591145ffc7', columns: 4, count: 17, sameIndex: false },
+  { source: 'animated-v1', rev: '497f71c363', columns: 5, count: 26, sameIndex: true, indices: [0, 3] },
 ];
+
+function legacyTargetIndices(legacy: LegacyGallery): readonly number[] {
+  return legacy.indices ?? Array.from({ length: legacy.count }, (_, index) => index);
+}
 
 function bundledChromiumPath(): string | null {
   try {
@@ -485,6 +491,7 @@ async function legacySignatures(executable: string): Promise<LegacySignatureRepo
     const page = await browser.newPage();
     await page.setContent('<!doctype html><html><body></body></html>');
     for (const legacy of LEGACY_GALLERIES) {
+      const targetIndices = new Set(legacyTargetIndices(legacy));
       const sheet = gitBlob(legacy.rev, GALLERY_PATH);
       const meta = await sharp(sheet).metadata();
       const sheetSize = { width: meta.width ?? 0, height: meta.height ?? 0 };
@@ -495,19 +502,22 @@ async function legacySignatures(executable: string): Promise<LegacySignatureRepo
         const key = `${legacy.source}#${legacyIndex}`;
         signatures.set(key, [...(signatures.get(key) ?? []), source]);
       };
-      const cindySignature = await legacySignatureOf(page, await legacyExportBytes(page, cindy, legacy.columns, null));
-      if (cindySignature) {
-        record(0, {
-          signature: cindySignature,
-          origin: 'picker',
-          inputWidth: cindyMeta.width ?? 0,
-          inputHeight: cindyMeta.height ?? 0,
-          inputSource: 'cindy',
-        });
+      if (targetIndices.has(0)) {
+        const cindySignature = await legacySignatureOf(page, await legacyExportBytes(page, cindy, legacy.columns, null));
+        if (cindySignature) {
+          record(0, {
+            signature: cindySignature,
+            origin: 'picker',
+            inputWidth: cindyMeta.width ?? 0,
+            inputHeight: cindyMeta.height ?? 0,
+            inputSource: 'cindy',
+          });
+        }
       }
       const cells = await galleryCells(sheet, legacy.columns, legacy.count);
       for (const [cell, cellImage] of cells.entries()) {
         const legacyIndex = cell + 1;
+        if (!targetIndices.has(legacyIndex)) continue;
         const picker = await legacySignatureOf(page, await legacyExportBytes(page, sheet, legacy.columns, cell));
         if (picker) {
           record(legacyIndex, {
@@ -542,15 +552,19 @@ export function assertLegacySignatures(
   entries: readonly PortraitFingerprintEntry[],
   report: LegacySignatureReport,
 ): void {
-  const expectedCells = LEGACY_GALLERIES.reduce((total, legacy) => total + legacy.count - 1, 0);
+  const expectedCells = LEGACY_GALLERIES.reduce(
+    (total, legacy) => total + legacyTargetIndices(legacy).filter((index) => index > 0).length,
+    0,
+  );
   if (report.doubleCut.length !== expectedCells) {
     throw new Error(`逐格二次裁切自检缺失：应覆盖 ${expectedCells} 格，实际 ${report.doubleCut.length} 格`);
   }
   const bySource = new Map<string, PortraitFingerprintEntry[]>();
   for (const entry of entries) bySource.set(entry.source, [...(bySource.get(entry.source) ?? []), entry]);
   for (const legacy of LEGACY_GALLERIES) {
+    const targetIndices = legacyTargetIndices(legacy);
     const sources = report.signatures;
-    for (let legacyIndex = 0; legacyIndex < legacy.count; legacyIndex += 1) {
+    for (const legacyIndex of targetIndices) {
       const records = sources.get(`${legacy.source}#${legacyIndex}`) ?? [];
       if (!records.some((record) => record.origin === 'picker')) {
         throw new Error(`${legacy.source}#${legacyIndex}: 缺少旧选择器导出签名`);
@@ -566,8 +580,8 @@ export function assertLegacySignatures(
       }
     }
     const signed = bySource.get(legacy.source) ?? [];
-    if (signed.length !== legacy.count) {
-      throw new Error(`${legacy.source}: 指纹表应含 ${legacy.count} 条旧形象，实际 ${signed.length}`);
+    if (signed.length !== targetIndices.length) {
+      throw new Error(`${legacy.source}: 指纹表应含 ${targetIndices.length} 条旧形象，实际 ${signed.length}`);
     }
   }
   const known = new Set(entries.flatMap((entry) => (entry.signatures ?? []).map((signed) => signed.signature)));
@@ -681,10 +695,12 @@ async function legacyEntries(
 ): Promise<PortraitFingerprintEntry[]> {
   const entries: PortraitFingerprintEntry[] = [];
   for (const legacy of LEGACY_GALLERIES) {
+    const targetIndices = new Set(legacyTargetIndices(legacy));
     const cindy = await fingerprintOf(gitBlob(legacy.rev, CINDY_PATH));
     const cells = await galleryCells(gitBlob(legacy.rev, GALLERY_PATH), legacy.columns, legacy.count);
     const samples = [cindy, ...(await Promise.all(cells.map(fingerprintOf)))];
     samples.forEach((sample, legacyIndex) => {
+      if (!targetIndices.has(legacyIndex)) return;
       const index = legacy.sameIndex ? legacyIndex : nearestIndex(sample, current);
       if (index === null) {
         process.stdout.write(`skip ${legacy.source}#${legacyIndex}: no confident match\n`);

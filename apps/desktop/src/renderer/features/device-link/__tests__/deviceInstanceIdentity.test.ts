@@ -18,6 +18,27 @@ describe('device instance display', () => {
     ]));
   });
 
+  it('keeps an eight-character tail when it distinguishes the devices', () => {
+    const devices = ['a1234567', 'b1234567'].map((tail) => ({ deviceId: `office-${tail}`, name: 'Office' }));
+    expect(deviceInstanceSuffixes(devices)).toEqual(new Map([
+      ['office-a1234567', '…a1234567'],
+      ['office-b1234567', '…b1234567'],
+    ]));
+  });
+
+  it('keeps long matching tails compact and distinct across collisions and list reordering', () => {
+    const devices = ['alpha', 'beta', 'gamma', 'omega'].map((profile, index) => ({
+      deviceId: `dev-${profile}-${(index < 2 ? '12' : '34').repeat(20)}`,
+      name: 'Studio',
+      appVersion: '0.0.0',
+    }));
+    const release = { deviceId: 'stable', name: 'Studio', appVersion: '1.0.0' };
+    const expected = new Map(devices.map(({ deviceId }, index) => [deviceId, `(${index + 1})`]));
+    expected.set(release.deviceId, 'v1.0.0');
+    expect(deviceInstanceSuffixes([release, ...devices])).toEqual(expected);
+    expect(deviceInstanceSuffixes([...devices].reverse().concat(release))).toEqual(expected);
+  });
+
   it.each([
     ['dev-workstation', null, 'win32', true],
     ['workstation', 'v0.0.0', 'win32', true],

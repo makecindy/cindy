@@ -9,6 +9,7 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import { PluginTaskError } from '../pluginTaskError.js';
 import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -138,6 +139,69 @@ describe('model Orca cleanup authority', () => {
     const evaluate = new Function('createOrcaTeamEnd', 'rememberOrcaSessionRole', 'workerArchiveFailure', ...Object.keys(bindings), transpiled);
     return evaluate(createOrcaTeamEnd, rememberOrcaSessionRole, workerArchiveFailure, ...Object.values(bindings));
   }
+
+  it('refuses Worker startup continuation when the account starts switching during the last authorization read', async () => {
+    const leadRow = { status: 'active', clearedAt: null, permissionMode: 'bypassPermissions', planModeEnabled: false };
+    const enteredFinalRead = Promise.withResolvers<void>();
+    const finishFinalRead = Promise.withResolvers<void>();
+    let reads = 0;
+    let switching = false;
+    let live = false;
+    const query = {
+      from: () => query,
+      where: () => query,
+      limit: async () => {
+        if (++reads === 3) {
+          enteredFinalRead.resolve();
+          await finishFinalRead.promise;
+        }
+        return [leadRow];
+      },
+    };
+    const snapshot = { client: { drizzle: { select: () => query } } };
+    const captureSource = source.slice(
+      source.indexOf('  const captureOrcaDeliveryAuthority = '), source.indexOf('  async function discardWorkerWorktree('),
+    );
+    const captureDeliveryAuthority = compile({
+      getCurrentDbClientSnapshot: () => snapshot,
+      isAppSessionBoundaryPending: () => switching,
+      sessions: { id: 'id' },
+      eq: vi.fn(),
+      PluginTaskError,
+      captureOrcaDeliveryBaselines,
+      evaluateOrcaDeliveryScope,
+      maker: { getSession: () => live ? {
+        stablePermissionModeState: { mode: leadRow.permissionMode },
+        stablePlanModeState: { enabled: leadRow.planModeEnabled },
+      } : null },
+    }, captureSource + '\nreturn captureOrcaDeliveryAuthority;') as NonNullable<OrcaTeamServiceDeps['captureDeliveryAuthority']>;
+    const deliver = vi.fn();
+    const { service, getWorker } = createDeps({
+      captureDeliveryAuthority,
+      dispatchWorkerMessage: async (params) => {
+        live = true;
+        await params.onAccepted?.();
+        deliver();
+        return {
+          ok: true, mode: 'dispatched', clientId: 'startup', targetTitle: null, targetLastUserSendAt: null,
+          dispatchOutcome: { kind: 'session-dispatch', source: 'test', dispatched: true },
+        };
+      },
+    });
+    const dispatch = service.dispatchWorkerTask({
+      targetSessionId: 'worker-session-1', message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      hostContinuation: () => true, dispatchMeta: { source: 'test', context: 'startup-worker' },
+    });
+    const reachedFinalRead = await Promise.race([enteredFinalRead.promise.then(() => true), dispatch.then(() => false)]);
+    switching = true;
+    finishFinalRead.resolve();
+    expect(await dispatch).toMatchObject({
+      dispatched: false, dispatchOutcome: { message: expect.stringContaining('Account is switching') },
+    });
+    expect(reachedFinalRead).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(getWorker().status).toBe('idle');
+  });
 
   const ordinaryRemotePorts = {
     endTeamWithOwnedWorkers: async (_team: string, end: (check?: () => void) => Promise<void>, check?: () => void) => end(check),
@@ -4895,6 +4959,47 @@ describe('Orca delivery scope', () => {
     expect(evaluate({ live: live('bypassPermissions') })).toBe('ok');
     expect(evaluate({ live: null })).toBe('ok');
   });
+
+  it.each(['unchanged', 'persisted-mode', 'persisted-plan', 'live-mode', 'live-plan', 'unstable'] as const)(
+    'rechecks a cold Lead that becomes live after queuing a Worker continuation (%s)', async (change) => {
+      const capturedRow = row();
+      const refreshedRow = row({
+        ...(change === 'persisted-mode' ? { permissionMode: 'ask' } : {}),
+        ...(change === 'persisted-plan' ? { planModeEnabled: true } : {}),
+      });
+      const refreshedLive = change === 'unstable'
+        ? { ...live('bypassPermissions'), stablePermissionModeState: null }
+        : live(change === 'live-mode' ? 'ask' : 'bypassPermissions', change === 'live-plan');
+      const deliver = vi.fn();
+      const capture = vi.fn<NonNullable<OrcaTeamServiceDeps['captureDeliveryAuthority']>>(async (_id, startup) => {
+        const baselines = captureOrcaDeliveryBaselines({ row: capturedRow, live: null });
+        return async () => {
+          if (evaluateOrcaDeliveryScope({ ...baselines, allowColdStartupLead: startup,
+            row: refreshedRow, live: refreshedLive }) !== 'ok') throw new Error('permissions changed');
+        };
+      });
+      const { service } = createDeps({
+        captureDeliveryAuthority: capture,
+        dispatchWorkerMessage: async (params) => {
+          await params.onAccepted?.();
+          deliver();
+          return {
+            ok: true, mode: 'dispatched', clientId: 'startup', targetTitle: null, targetLastUserSendAt: null,
+            dispatchOutcome: { kind: 'session-dispatch', source: 'test', dispatched: true },
+          };
+        },
+      });
+
+      const result = await service.dispatchWorkerTask({
+        targetSessionId: 'worker-session-1', message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        hostContinuation: () => true, dispatchMeta: { source: 'test', context: 'startup-worker' },
+      });
+      expect(result.dispatched).toBe(change === 'unchanged');
+      expect(deliver).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0);
+      expect(capture).toHaveBeenCalledExactlyOnceWith('lead-1', true);
+      expect(evaluate({ liveAtCapture: null })).toBe('permissions-changed');
+    },
+  );
 
   it('captures the two permission baselines from their own sources', () => {
     expect(captureOrcaDeliveryBaselines({

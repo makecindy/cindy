@@ -32,36 +32,73 @@ class CindyAgentNetModule : Module() {
   private inner class Pump(private val id: String, private val waiter: Long) : Thread("cindy-agent-net-pump") {
     @Volatile var closed = false
     private val signal = Object()
+    private val backoffSignal = Object()
+    private val spinGuard = PumpSpinGuard()
     private var work = false
     override fun run() {
-      var waitMs = 0L
       try {
-        while (!closed) {
-          if (waitMs > 0) nativeWait(waiter, waitMs.toInt())
-          val state = synchronized(lock) {
-            val handle = handles[id]
-            if (destroyed || closed || handle == null) -1L else nativePump(handle)
-          }
-          if (state < 0) break
-          if (state and 1L == 1L) synchronized(signal) { work = true; signal.notifyAll() }
-          waitMs = (state shr 1).coerceIn(1L, 250L)
-        }
+        runAgentNetPumpLoop(
+          isClosed = { closed || isInterrupted },
+          isWorkPending = { synchronized(signal) { work } },
+          waitForSocket = { timeoutMs -> nativeWait(waiter, timeoutMs) },
+          pumpEngine = {
+            synchronized(lock) {
+              val handle = handles[id]
+              if (destroyed || closed || handle == null) -1L else nativePump(handle)
+            }
+          },
+          notifyWork = { synchronized(signal) { work = true; signal.notifyAll() } },
+          sleepBackoff = { delayMs ->
+            if (delayMs > 0L) {
+              synchronized(backoffSignal) {
+                if (!closed) {
+                  try { backoffSignal.wait(delayMs) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                }
+              }
+            }
+          },
+          guard = spinGuard,
+        )
       } finally {
         closed = true
         nativeWaiterFree(waiter)
+        synchronized(backoffSignal) { backoffSignal.notifyAll() }
         synchronized(signal) { signal.notifyAll() }
       }
     }
-    fun await(maxMs: Int): Boolean = synchronized(signal) {
-      if (!work && !closed) signal.wait(maxMs.coerceIn(1, 60_000).toLong())
-      val had = work
-      work = false
-      had
+    fun await(maxMs: Int): Boolean {
+      spinGuard.reset()
+      synchronized(backoffSignal) { backoffSignal.notifyAll() }
+      return synchronized(signal) {
+        if (!work && !closed) signal.wait(maxMs.coerceIn(1, 60_000).toLong())
+        val had = work
+        work = false
+        had
+      }
     }
-    fun kick() = synchronized(signal) { work = true; signal.notifyAll() }
+    fun kick() {
+      spinGuard.reset()
+      synchronized(backoffSignal) { backoffSignal.notifyAll() }
+      synchronized(signal) { work = true; signal.notifyAll() }
+    }
+    fun close() {
+      closed = true
+      synchronized(backoffSignal) { backoffSignal.notifyAll() }
+      synchronized(signal) { signal.notifyAll() }
+    }
   }
   private val pumps = java.util.concurrent.ConcurrentHashMap<String, Pump>()
   private val waitThreads = Executors.newCachedThreadPool()
+  private fun executeOnWaitThreads(promise: Promise, task: Runnable) {
+    submitWaitTask(
+      executor = waitThreads,
+      isDestroyed = { synchronized(lock) { destroyed } },
+      task = task,
+      onRejected = {
+        promise.reject(CodedException("AGENT_NET_ENGINE_CLOSED", "AGENT_NET_ENGINE_CLOSED", null))
+      },
+    )
+  }
   private fun waitForWork(id: String, maxMs: Int): Boolean {
     var ready = false
     val pump = synchronized(lock) {
@@ -117,10 +154,20 @@ class CindyAgentNetModule : Module() {
     AsyncFunction("updateLan") { id: String, raw: String -> lan[id]?.update(lanText(raw)); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopLan") { id: String -> lan.remove(id)?.close(); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("localIpAddresses") { promise: Promise ->
-      waitThreads.execute { promise.resolve(enumerateLocalIpAddresses()) }
+      submitWaitTask(
+        executor = waitThreads,
+        isDestroyed = { synchronized(lock) { destroyed } },
+        task = Runnable { promise.resolve(enumerateLocalIpAddresses()) },
+        onRejected = { promise.resolve(emptyList<String>()) },
+      )
     }
     AsyncFunction("resolveHost") { host: String, promise: Promise ->
-      waitThreads.execute { promise.resolve(resolveIpv4Host(host)) }
+      submitWaitTask(
+        executor = waitThreads,
+        isDestroyed = { synchronized(lock) { destroyed } },
+        task = Runnable { promise.resolve(resolveIpv4Host(host)) },
+        onRejected = { promise.resolve(null) },
+      )
     }
     AsyncFunction("create") { options: String ->
       synchronized(lock) {
@@ -138,7 +185,7 @@ class CindyAgentNetModule : Module() {
       }
     }
     AsyncFunction("wait") { id: String, maxMs: Int, promise: Promise ->
-      waitThreads.execute {
+      executeOnWaitThreads(promise) {
         try { promise.resolve(waitForWork(id, maxMs)) }
         catch (error: CodedException) { promise.reject(error) }
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
@@ -150,17 +197,17 @@ class CindyAgentNetModule : Module() {
         catch (error: CodedException) { promise.reject(error) }
         catch (_: Throwable) { promise.reject(CodedException("AGENT_NET_COMMAND_FAILED", "AGENT_NET_COMMAND_FAILED", null)) }
       }
-      if (waitMs > 0) waitThreads.execute(run) else run.run()
+      if (waitMs > 0) executeOnWaitThreads(promise, run) else run.run()
     }
     Function("kick") { id: String -> pumps[id]?.kick(); Unit }
     AsyncFunction("destroy") { id: String ->
-      synchronized(lock) { pumps.remove(id)?.closed = true; handles.remove(id)?.let { nativeDestroy(it) }; Unit }
+      synchronized(lock) { pumps.remove(id)?.close(); handles.remove(id)?.let { nativeDestroy(it) }; Unit }
     }
     OnDestroy {
       Handler(Looper.getMainLooper()).post { lan.values.forEach { it.close() }; lan.clear() }
       synchronized(lock) {
         destroyed = true
-        pumps.values.forEach { it.closed = true }
+        pumps.values.forEach { it.close() }
         pumps.clear()
         handles.values.forEach { nativeDestroy(it) }
         handles.clear()

@@ -10,6 +10,7 @@ import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { formatOrcaReportNoticeBody, normalizeOrcaReportOutcome, safeOrcaReportId, shouldSendOrcaReportNotice } from '@cindy/orca-workflow';
 import {
@@ -25,6 +26,7 @@ import {
 
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT, TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
+import { sliceWholeCodePoints } from './contextTextCore.js';
 
 export type DbAgentKind = 'cc' | 'codex' | 'pi';
 
@@ -235,11 +237,6 @@ const COMMAND_TOOL_NAMES_LOWER = new Set([
   'run_command',
 ]);
 
-function sliceWholeCodePoints(text: string, start: number, end = text.length): string {
-  const splitsPair = (at: number) => (text.codePointAt(at - 1) ?? 0) > 0xffff;
-  return text.slice(splitsPair(start) ? start + 1 : start, splitsPair(end) ? end - 1 : end);
-}
-
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
   return sliceWholeCodePoints(text, 0, cap) + TRUNCATION_SUFFIX;
@@ -266,6 +263,10 @@ function unwrapShellCommand(cmd: string): string {
   return trimmed;
 }
 
+function stripNulChars(text: string): string {
+  return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
 export function extractPlainText(content: unknown): string {
   if (typeof content === 'string') {
     if (content.length === 0) return '';
@@ -274,10 +275,10 @@ export function extractPlainText(content: unknown): string {
       try {
         return extractPlainText(JSON.parse(content));
       } catch {
-        return content;
+        return stripNulChars(content);
       }
     }
-    return content;
+    return stripNulChars(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -287,15 +288,15 @@ export function extractPlainText(content: unknown): string {
         if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
       }
     }
-    return parts.join('\n');
+    return stripNulChars(parts.join('\n'));
   }
   if (content && typeof content === 'object') {
     const c = content as Record<string, unknown>;
     if (typeof c.text === 'string') {
-      return projectPersistedAgentFacingUserText(c) ?? c.text;
+      return stripNulChars(projectPersistedAgentFacingUserText(c) ?? c.text);
     }
-    if (typeof c.message === 'string') return c.message;
-    if (isOrcaCommunicationRecord(c)) return c.content;
+    if (typeof c.message === 'string') return stripNulChars(c.message);
+    if (isOrcaCommunicationRecord(c)) return stripNulChars(c.content);
   }
   return '';
 }
@@ -329,7 +330,7 @@ function attachmentRef(value: unknown, kind: 'image' | 'file') {
   return name ? { kind, name } : null;
 }
 
-function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
+export function userAttachmentMarker(content: unknown, hasCindyHelper = true): string {
   const record = asRecord(parseJsonObjectString(content));
   if (!record) return '';
   const images = Array.isArray(record.images) ? record.images.map(item => attachmentRef(item, 'image')) : [];
@@ -544,12 +545,72 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
       : '';
 }
 
+function isWordCharacter(value: string | undefined): boolean {
+  if (!value) return false;
+  const code = value.charCodeAt(0);
+  return (code >= 0x30 && code <= 0x39)
+    || (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x5f && code <= 0x5f)
+    || (code >= 0x61 && code <= 0x7a);
+}
+
+function isWhitespaceCharacter(value: string | undefined): boolean {
+  return value !== undefined && value.trim() === '';
+}
+
+function failedPathHintFromLine(line: string): string | undefined {
+  let failAt = line.indexOf('FAIL');
+  while (failAt >= 0) {
+    const before = failAt > 0 ? line[failAt - 1] : undefined;
+    let tokenStart = failAt + 4;
+    if (!isWordCharacter(before) && isWhitespaceCharacter(line[tokenStart])) {
+      while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+      if (tokenStart < line.length) {
+        let tokenEnd = tokenStart;
+        while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+        return truncate(line.slice(tokenStart, tokenEnd), 80);
+      }
+    }
+    failAt = line.indexOf('FAIL', failAt + 4);
+  }
+
+  let tokenStart = 0;
+  let testAt = line.indexOf('.test.');
+  let specAt = line.indexOf('.spec.');
+  while (tokenStart < line.length) {
+    while (tokenStart < line.length && isWhitespaceCharacter(line[tokenStart])) tokenStart++;
+    if (tokenStart >= line.length) break;
+    let tokenEnd = tokenStart;
+    while (tokenEnd < line.length && !isWhitespaceCharacter(line[tokenEnd])) tokenEnd++;
+
+    while (testAt >= 0 && testAt < tokenStart) testAt = line.indexOf('.test.', testAt + 5);
+    while (specAt >= 0 && specAt < tokenStart) specAt = line.indexOf('.spec.', specAt + 5);
+    let lastPathEnd = -1;
+    while (testAt >= 0 || specAt >= 0) {
+      const useTest = specAt < 0 || (testAt >= 0 && testAt < specAt);
+      const markerAt = useTest ? testAt : specAt;
+      if (markerAt >= tokenEnd) break;
+      const suffixStart = markerAt + 6;
+      if (markerAt > tokenStart && suffixStart < tokenEnd && isWordCharacter(line[suffixStart])) {
+        let suffixEnd = suffixStart + 1;
+        while (suffixEnd < tokenEnd && isWordCharacter(line[suffixEnd])) suffixEnd++;
+        lastPathEnd = Math.max(lastPathEnd, suffixEnd);
+      }
+      if (useTest) testAt = line.indexOf('.test.', markerAt + 5);
+      else specAt = line.indexOf('.spec.', markerAt + 5);
+    }
+
+    if (lastPathEnd >= 0) return truncate(line.slice(tokenStart, lastPathEnd), 80);
+    tokenStart = tokenEnd;
+  }
+  return undefined;
+}
 function extractFailedPathHints(text: string): string[] {
   const hints: string[] = [];
   for (const line of text.split('\n')) {
-    const match = line.match(/\bFAIL\s+(\S+)/) ?? line.match(/(\S+\.(?:test|spec)\.\w+)/);
-    if (!match?.[1]) continue;
-    hints.push(truncate(match[1], 80));
+    const hint = failedPathHintFromLine(line);
+    if (!hint) continue;
+    hints.push(hint);
     if (hints.length >= 3) break;
   }
   return hints;
@@ -587,10 +648,23 @@ function isFailedOutcome(outcome: string | undefined): boolean {
   return true;
 }
 
-function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
+function persistedPowerShellErrorBody(content: unknown): string | undefined {
+  const open = '<tool_use_error>';
+  const close = '</tool_use_error>';
+  if (typeof content !== 'string' || !content.startsWith(open)) return;
+  if (content.endsWith(close)) return stripNulChars(content.slice(open.length, -close.length));
+  if (!content.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
+      content.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || content.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
+  const footer = content.lastIndexOf('\n\n[tool result diagnostics: ');
+  if (footer >= open.length && extractToolResultDiagnostics(content)?.isError === true) {
+    return stripNulChars(content.slice(open.length, footer));
+  }
+}
+
+function extractWorkState(messages: HandoffSourceMessage[], crossEngine: boolean): WorkState {
   const files = new Set<string>();
   const commands: Array<{ command: string; outcome?: string }> = [];
-  const commandByToolUseId = new Map<string, number>();
+  const commandByToolUseId = new Map<string, { index: number; toolName: string }>();
   const failedPaths: string[] = [];
   for (const msg of messages) {
     const parsedContent = parseJsonObjectString(msg.content);
@@ -617,25 +691,27 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
         const toolUseId = toolUseIdOf(msg, objectContent);
-        if (toolUseId) commandByToolUseId.set(toolUseId, index);
+        if (toolUseId) commandByToolUseId.set(toolUseId, { index, toolName: lowerName });
       }
       continue;
     }
     if (msg.role !== 'tool_result') continue;
     const toolUseId = toolUseIdOf(msg, objectContent);
-    const index = toolUseId ? commandByToolUseId.get(toolUseId) : undefined;
-    if (index === undefined) continue;
+    const call = commandByToolUseId.get(toolUseId);
+    if (!call) continue;
+    const { index, toolName } = call;
     const outcomeSource =
       objectContent ??
       (typeof msg.content === 'string' ? { fullText: msg.content } : undefined);
     if (!outcomeSource) continue;
-    const outcome = extractCommandOutcome(outcomeSource);
+    const errorBody = crossEngine && toolName === 'powershell' ? persistedPowerShellErrorBody(msg.content) : undefined;
+    const outcome = extractCommandOutcome(outcomeSource) ?? (errorBody !== undefined ? 'failed' : undefined);
     if (!outcome) continue;
     commands[index] = { ...commands[index]!, outcome };
     if (isFailedOutcome(outcome)) {
       const rawText =
         typeof msg.content === 'string'
-          ? msg.content
+          ? errorBody ?? msg.content
           : extractPlainText(outcomeSource.fullText ?? outcomeSource.output ?? outcomeSource);
       const hints = extractFailedPathHints(rawText);
       if (hints.length > 0) failedPaths.push(...hints);
@@ -649,15 +725,39 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
-function readTruncatedToolResult(text: string): { value: unknown; footer: string } | undefined {
+interface TruncatedScanFrame {
+  kind: '{' | '[';
+  path: Array<string | number>;
+  lastKey?: string;
+  commas: number;
+  dataClosed?: boolean;
+}
+
+function isMimeTypeKeyFragment(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && decoded.length > 0 && 'mimeType'.startsWith(decoded);
+  } catch { return false; }
+}
+
+function isPartialAudioMimeValue(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && 'audio/'.startsWith(decoded);
+  } catch { return false; }
+}
+
+function readTruncatedToolResult(text: string): { value: unknown; footer: string; audioDataTargets?: WeakSet<object> } | undefined {
   if (!text.endsWith(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX) ||
       text.length < TOOL_RESULT_PERSIST_CONTENT_LIMIT - 1 || text.length > TOOL_RESULT_PERSIST_CONTENT_LIMIT) return;
   const body = text.slice(0, -TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX.length);
   const prefix = body.replace(/\n\n\[tool result diagnostics: [^\n]*\]$/, '');
-  const closers: string[] = [];
+  const frames: TruncatedScanFrame[] = [];
   let end = 0;
   let quote = '';
   let previous = '';
+  let truncatedDataOwnerPath: Array<string | number> | undefined;
+  let truncatedMimeOwnerPath: Array<string | number> | undefined;
   const tokens = /"(?:[^"\\]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*("?)|[{}[\],:]|[^\s"{}[\],:]+/g;
   for (const match of prefix.matchAll(tokens)) {
     const token = match[0];
@@ -666,9 +766,38 @@ function readTruncatedToolResult(text: string): { value: unknown; footer: string
     if (next === prefix.length && /^[tfn\d-]/.test(token)) {
       try { JSON.parse(token); } catch { break; }
     }
-    const key = closers.at(-1) === '}' && (previous === '{' || previous === ',');
-    if (token === '{' || token === '[') closers.push(token === '{' ? '}' : ']');
-    if ((token === '}' || token === ']') && closers.pop() !== token) return;
+    const frame = frames.at(-1);
+    const key = frame?.kind === '{' && (previous === '{' || previous === ',');
+    if (token === '{' || token === '[') {
+      const path = frame ? [...frame.path, frame.kind === '{' ? (frame.lastKey ?? '') : frame.commas] : [];
+      frames.push({ kind: token, path, commas: 0 });
+      truncatedMimeOwnerPath = undefined;
+    } else if (token === '}' || token === ']') {
+      if (frames.pop()?.kind !== (token === '}' ? '{' : '[')) return;
+      truncatedMimeOwnerPath = undefined;
+    } else if (token === ',') {
+      if (frame) frame.commas += 1;
+      truncatedMimeOwnerPath = undefined;
+    }
+    if (match[1] === '' && frame?.kind === '{' && previous === ':' && frame.lastKey === 'data') {
+      truncatedDataOwnerPath = frame.path;
+    }
+    if (frame?.kind === '{' && key) {
+      if (match[1] === '"') {
+        const keyName = JSON.parse(token) as string;
+        frame.lastKey = keyName;
+        if (keyName === 'data') frame.dataClosed = false;
+        truncatedMimeOwnerPath = frame.dataClosed && keyName === 'mimeType' ? frame.path : undefined;
+      } else if (match[1] === '') {
+        truncatedMimeOwnerPath = frame.dataClosed && isMimeTypeKeyFragment(token) ? frame.path : undefined;
+      }
+    } else if (frame?.kind === '{' && previous === ':') {
+      if (match[1] === '"' && frame.lastKey === 'data') {
+        frame.dataClosed = true;
+      } else if (frame.lastKey === 'mimeType' && frame.dataClosed) {
+        truncatedMimeOwnerPath = match[1] === '' && isPartialAudioMimeValue(token) ? frame.path : undefined;
+      }
+    }
     if (token !== ',' && token !== ':' && !(key && token.startsWith('"'))) {
       end = next;
       quote = match[1] === '' ? '"' : '';
@@ -678,9 +807,32 @@ function readTruncatedToolResult(text: string): { value: unknown; footer: string
   }
   if (!end) return;
   try {
+    const value: unknown = JSON.parse(prefix.slice(0, end) + quote +
+      frames.slice().reverse().map((frame) => (frame.kind === '{' ? '}' : ']')).join(''));
+    let audioDataTargets: WeakSet<object> | undefined;
+    const truncatedOwnerPath = truncatedDataOwnerPath ?? truncatedMimeOwnerPath;
+    if (truncatedOwnerPath) {
+      let target: unknown = value;
+      for (const segment of truncatedOwnerPath) {
+        if (target === null || typeof target !== 'object') { target = undefined; break; }
+        target = Array.isArray(target)
+          ? target[segment as number]
+          : (target as Record<string, unknown>)[segment as string];
+      }
+      const block = asRecord(target);
+      const truncatedAudioBytes = block?.type === 'audio' && typeof block.data === 'string' && (
+        (truncatedDataOwnerPath !== undefined && block.mimeType === undefined) ||
+        (truncatedMimeOwnerPath !== undefined &&
+          (block.mimeType === undefined ||
+           (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))));
+      if (block && truncatedAudioBytes) {
+        audioDataTargets = new WeakSet([block]);
+      }
+    }
     return {
-      value: JSON.parse(prefix.slice(0, end) + quote + closers.reverse().join('')),
+      value,
       footer: text.slice(prefix.length),
+      audioDataTargets,
     };
   } catch { return; }
 }
@@ -689,12 +841,13 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
   const serializeInput = mode === 'input';
   let value = content;
   let footer = '';
+  let audioDataTargets: WeakSet<object> | undefined;
   if (typeof content === 'string' && !serializeInput) {
-    if (!/^[{\[]/.test(content.trimStart())) return withoutImageData(content);
+    if (!/^[{\[]/.test(content.trimStart())) return stripNulChars(withoutImageData(content));
     try { value = JSON.parse(content); } catch {
       const truncated = mode === 'acp-recovery' && readTruncatedToolResult(content);
-      if (!truncated) return withoutImageData(content);
-      ({ value, footer } = truncated);
+      if (!truncated) return stripNulChars(withoutImageData(content));
+      ({ value, footer, audioDataTargets } = truncated);
     }
   }
   let omittedMedia = false;
@@ -703,7 +856,10 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
     const serialized = JSON.stringify(value, (_key, item: unknown) => {
       const block = asRecord(item);
       if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
-          typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) {
+          ((typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) ||
+           (audioDataTargets?.has(block) &&
+            (block.mimeType === undefined ||
+             (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))))) {
         omittedAudio = true;
         omittedMedia = true;
         return { ...block, data: '[audio omitted]' };
@@ -714,14 +870,18 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
         return '[image omitted]';
       }
       if (typeof item === 'string') {
-        const text = withoutImageData(item);
-        if (text !== item) omittedMedia = true;
-        return text;
+        const withoutMedia = withoutImageData(item);
+        if (withoutMedia !== item) omittedMedia = true;
+        return stripNulChars(withoutMedia);
       }
       return item;
     }) ?? '';
-    if (footer && !omittedAudio && typeof content === 'string') return withoutImageData(content);
-    return !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer;
+    if (footer && !omittedAudio && typeof content === 'string') {
+      return stripNulChars(withoutImageData(content));
+    }
+    return stripNulChars(
+      !serializeInput && typeof content === 'string' && !omittedMedia ? content : serialized + footer,
+    );
   } catch { return '(result could not be replayed)'; }
 }
 
@@ -1298,6 +1458,14 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
   return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
 }
 
+function latestDirectAttachmentIndex(entries: ReplayEntry[]): number {
+  const index = entries.findLastIndex(entry => {
+    const source = entry.record?.budgetClass;
+    return isUserReplayRole(entry.role) && source !== undefined && source !== 'background';
+  });
+  return entries[index]?.record?.marker ? index : -1;
+}
+
 function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
   const latest = new Map<string, number>();
   const repeats = new Map<number, number>();
@@ -1427,7 +1595,19 @@ function selectReplay(
   for (const [index, entry] of entries.entries()) {
     if (isUserReplayRole(entry.role)) users.push(index);
   }
+  const attachmentIndex = latestDirectAttachmentIndex(entries);
+  const attachmentRecord = entries[attachmentIndex]?.record;
+  const attachmentOnly = attachmentRecord !== undefined && !attachmentRecord.text.trim();
+  const resetUserSelection = () => {
+    selected.fill(undefined);
+    remChars = emptyChars;
+    remUnits = emptyUnits;
+    remBytes = emptyBytes;
+    if (attachmentOnly) keep(attachmentIndex, replayLine(attachmentRecord));
+  };
+  resetUserSelection();
   for (const index of users) {
+    if (selected[index] !== undefined) continue;
     const record = entries[index]!.record!;
     keep(index, replayLine(record, record.text, false));
   }
@@ -1436,10 +1616,7 @@ function selectReplay(
   let recentToolReserveUnits = 0;
   let recentToolReserveBytes = 0;
   if (userOverflow) {
-    selected.fill(undefined);
-    remChars = emptyChars;
-    remUnits = emptyUnits;
-    remBytes = emptyBytes;
+    resetUserSelection();
     const newestFirst = [...users].reverse();
     if (prioritizeSources) {
       let priority: { index: number; text: string; scoped: boolean } | undefined;
@@ -1452,16 +1629,14 @@ function selectReplay(
         if (!priority || report === undefined) continue;
         const record = entries[priority.index]!.record!;
         const scoped = priority.scoped;
-        const line = replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
+        const line = selected[priority.index]?.line
+          ?? replayLine(record, scoped ? priority.text + '\n…(remaining text omitted)…' : priority.text, false);
         const latest = entries[report]!.record!;
         const retained = latest.reportReference ? keep(report, replayLine(latest, latest.reportReference, false)) : keepExcerpt(report, 24);
         if (retained && keep(priority.index, line)) {
           if (scoped) scopedExcerpt = priority.index;
         } else {
-          selected[report] = undefined;
-          remChars = emptyChars;
-          remUnits = emptyUnits;
-          remBytes = emptyBytes;
+          resetUserSelection();
         }
         break;
       }
@@ -1515,6 +1690,9 @@ function selectReplay(
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
 
+  let keptAttachment = attachmentOnly && selected[attachmentIndex] !== undefined
+    && keep(attachmentIndex, replayLine(attachmentRecord));
+
   for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
 
   const recentStart = users.at(-HANDOFF_RECENT_TURNS) ?? 0;
@@ -1562,6 +1740,10 @@ function selectReplay(
     if (expandable && selected[index]) toolsToExpand.push(index);
   };
   for (let index = entries.length - 1; index >= recentStart; index--) keepAssistant(index, true);
+  const attachmentLine = selected[attachmentIndex]?.line;
+  if (attachmentRecord && !attachmentOnly && attachmentLine !== undefined) {
+    keptAttachment = keep(attachmentIndex, `${attachmentLine}\n${attachmentRecord.marker}`);
+  }
   for (let index = entries.length - 1; index >= recentStart; index--) keepTool(index, true);
   for (let index = recentStart - 1; index >= 0; index--) keepAssistant(index, priority.includes(index));
   for (let index = recentStart - 1; index >= 0; index--) keepTool(index, priority.includes(index));
@@ -1579,7 +1761,7 @@ function selectReplay(
       const marker = entries[index]?.record?.marker;
       if (marker) {
         markerPositions.set(index, lines.length);
-        markers.push({ index: lines.length, marker });
+        if (!keptAttachment || index !== attachmentIndex) markers.push({ index: lines.length, marker });
       }
       lines.push(entry.line);
     } else if (!inGap) {
@@ -1594,7 +1776,11 @@ function selectReplay(
     const position = markerPositions.get(index);
     return position !== undefined && lines[position]!.endsWith(entries[index]!.record!.marker!);
   };
-  return { lines, selected, retainedMarker };
+  const keepsLatestRequest = retainedMarker(attachmentIndex) && (attachmentOnly || users.every(index => {
+    const record = entries[index]!.record!;
+    return record.budgetClass === 'background' || selected[index]?.line.startsWith(replayLine(record, record.text, false));
+  }));
+  return { lines, selected, retainedMarker, keepsLatestRequest };
 }
 
 function condenseReplay(
@@ -1605,35 +1791,35 @@ function condenseReplay(
   byteRoom: number,
   agentSwitch: boolean,
   prioritizeSources: boolean,
-): string[] {
+): Pick<ReturnType<typeof selectReplay>, 'lines' | 'keepsLatestRequest'> {
   const select = (source: ReplayEntry[], priority: number[]) =>
     selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority, prioritizeSources);
   const baseline = select(entries, []);
-  if (!agentSwitch) return baseline.lines;
+  if (!agentSwitch) return baseline;
   const priority = latestHandoffIndexes(entries);
   const { revised, repeats } = abbreviateScheduledRepeats(entries);
-  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
+  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline;
   const candidate = select(revised, priority);
   for (const i of priority) {
     const line = candidate.selected[i]?.line;
-    if (line === undefined) return baseline.lines;
+    if (line === undefined) return baseline;
     if (line.length < (baseline.selected[i]?.line.length ?? 0) && line !== replayLine(entries[i]!.record!)) {
-      return baseline.lines;
+      return baseline;
     }
   }
   for (const [i, entry] of entries.entries()) {
     if (!isUserReplayRole(entry.role)) continue;
-    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline;
     const original = repeats.get(i);
     if (original !== undefined) {
       if (!candidate.selected[i] || candidate.selected[original]?.line !== replayLine(entries[original]!.record!)) {
-        return baseline.lines;
+        return baseline;
       }
     } else if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) {
-      return baseline.lines;
+      return baseline;
     }
   }
-  return candidate.lines;
+  return candidate;
 }
 
 export function buildHandoff(
@@ -1815,6 +2001,7 @@ function buildHandoffJointBudget(
     utf8Bytes(text) <= byteLimit;
 
   const sqlTruncated = opts.sqlTruncated === true;
+  let completeWords: string | undefined;
   if (entries.every(entry => entry.record !== undefined)) {
     const completeLines = entries.map(({ record }) => replayLine(record!));
     const completeText = render(completeLines, sqlTruncated);
@@ -1836,17 +2023,16 @@ function buildHandoffJointBudget(
           unitLimit - tokenUnits(base),
           byteLimit - utf8Bytes(base),
         );
-        const withMarkers = render(lines, sqlTruncated || !markersAllFit);
-        if (fitsAll(withMarkers)) {
+        const attachmentIndex = latestDirectAttachmentIndex(entries);
+        if (!sqlTruncated || attachmentIndex < 0 || lines[attachmentIndex]!.endsWith(entries[attachmentIndex]!.record!.marker!)) {
+          const withMarkers = render(lines, sqlTruncated || !markersAllFit);
           return {
-            handoff: withMarkers,
+            handoff: fitsAll(withMarkers) ? withMarkers : render(lines, sqlTruncated),
             handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
           };
         }
-        return {
-          handoff: render(lines, sqlTruncated),
-          handoffCoverage: !sqlTruncated && markersAllFit ? 'complete' : 'condensed',
-        };
+        const words = render(lines, sqlTruncated);
+        completeWords = fitsAll(words) ? words : base;
       }
     }
   }
@@ -1858,8 +2044,11 @@ function buildHandoffJointBudget(
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
     ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch',
       opts.companion === true && opts.mode === 'full')
-    : [];
-  const text = render(condensed, true);
+    : undefined;
+  if (completeWords !== undefined && !condensed?.keepsLatestRequest) {
+    return { handoff: completeWords, handoffCoverage: 'condensed' };
+  }
+  const text = render(condensed?.lines ?? [], true);
   if (fitsAll(text)) {
     return { handoff: text, handoffCoverage: 'condensed' };
   }
@@ -2056,7 +2245,7 @@ function assembleHandoffSections(
   const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
     ? messages
     : opts.workStateMessages ?? messages;
-  const work = extractWorkState(workSource);
+  const work = extractWorkState(workSource, isCrossEngineHandoff(opts));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {
     const lines: string[] = [];
@@ -2157,20 +2346,21 @@ export function prependNoteToWireUserMessage(
   message: HandoffWireMessage,
   note: string,
 ): HandoffWireMessage {
+  const prefix = note.toWellFormed();
   if (typeof message === 'string') {
-    return `${note}\n\n${message}`;
+    return `${prefix}\n\n${message}`;
   }
   if (typeof message.content === 'string') {
-    return { ...message, content: `${note}\n\n${message.content}` };
+    return { ...message, content: `${prefix}\n\n${message.content}` };
   }
-  return { ...message, content: [{ type: 'text', text: note }, ...message.content] };
+  return { ...message, content: [{ type: 'text', text: prefix }, ...message.content] };
 }
 
 export function prependHandoffToUserMessage(
   message: HandoffWireMessage,
   handoff: string,
 ): HandoffWireMessage {
-  return prependNoteToWireUserMessage(message, handoff.toWellFormed());
+  return prependNoteToWireUserMessage(message, handoff);
 }
 
 function appendNoteToWireUserMessage(
@@ -2247,6 +2437,7 @@ export interface AgentHandoffPendingRegistry {
   consume(sessionId: string, assertCommit?: () => void): void;
   clear(sessionId: string): void;
   invalidate(sessionId: string): void;
+  reload(sessionId: string): void;
   sealClearBoundary(sessionId: string): void;
 }
 
@@ -2267,6 +2458,8 @@ export function createAgentHandoffPendingRegistry(
     clearEpoch.set(sessionId, (clearEpoch.get(sessionId) ?? 0) + 1);
   };
   const genOf = (sessionId: string): number => clearEpoch.get(sessionId) ?? 0;
+  const loadEpoch = new Map<string, number>();
+  const loadOf = (sessionId: string): number => loadEpoch.get(sessionId) ?? 0;
   return {
     set(sessionId, handoff, expectedGeneration, replay, opts) {
       if (expectedGeneration !== undefined && genOf(sessionId) !== expectedGeneration) return;
@@ -2287,33 +2480,41 @@ export function createAgentHandoffPendingRegistry(
         const text = retryClientId && entry.replay?.userClientId === retryClientId ? entry.replay.text : entry.text;
         return text?.toWellFormed() ?? null;
       };
-      let entry = pending.get(sessionId);
-      const gen = genOf(sessionId);
-      if (!entry) {
-        let stored;
-        try {
-          stored = await queryPending(sessionId);
-        } catch {
-          return null;
+      for (;;) {
+        let entry = pending.get(sessionId);
+        const gen = genOf(sessionId);
+        const load = loadOf(sessionId);
+        if (!entry) {
+          let stored;
+          try {
+            stored = await queryPending(sessionId);
+          } catch {
+            return null;
+          }
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.has(sessionId)) return null;
+          entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
+          pending.set(sessionId, entry);
         }
-        if (genOf(sessionId) !== gen || pending.has(sessionId)) return null;
-        entry = typeof stored === 'string' || stored === null ? { text: stored, decorated: true } : stored;
-        pending.set(sessionId, entry);
-      }
-      if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
-      try {
-        const decorate = await prepareDecoration(sessionId);
-        if (genOf(sessionId) !== gen || pending.get(sessionId) !== entry) return null;
-        const composed: Entry = {
-          ...entry,
-          text: decorate ? decorate(entry.text) : entry.text,
-          replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
-          decorated: true,
-        };
-        pending.set(sessionId, composed);
-        return forInput(composed);
-      } catch {
-        return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        if (entry.text === null || !prepareDecoration || entry.decorated) return forInput(entry);
+        try {
+          const decorate = await prepareDecoration(sessionId);
+          if (genOf(sessionId) !== gen) return null;
+          if (loadOf(sessionId) !== load) continue;
+          if (pending.get(sessionId) !== entry) return null;
+          const composed: Entry = {
+            ...entry,
+            text: decorate ? decorate(entry.text) : entry.text,
+            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            decorated: true,
+          };
+          pending.set(sessionId, composed);
+          return forInput(composed);
+        } catch {
+          if (genOf(sessionId) === gen && loadOf(sessionId) !== load) continue;
+          return genOf(sessionId) === gen && pending.get(sessionId) === entry ? forInput(entry) : null;
+        }
       }
     },
     consume(sessionId, assertCommit) {
@@ -2328,6 +2529,10 @@ export function createAgentHandoffPendingRegistry(
     },
     invalidate(sessionId) {
       pending.set(sessionId, { text: null });
+    },
+    reload(sessionId) {
+      pending.delete(sessionId);
+      loadEpoch.set(sessionId, loadOf(sessionId) + 1);
     },
     sealClearBoundary(sessionId) {
       pending.set(sessionId, { text: null });

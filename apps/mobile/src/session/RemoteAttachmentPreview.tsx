@@ -37,6 +37,7 @@ import {
 import { PdfDocumentPreview } from "./PdfDocumentPreview";
 import { ModelDocumentPreview } from "./ModelDocumentPreview";
 import { NativeVideoPlayer } from "./NativeVideoPlayer";
+import { useVideoPreviewChrome } from "./useVideoPreviewChrome";
 import { AudioAttachmentPlayer } from "./AudioAttachmentPlayer";
 import { RemoteMediaPlayerWebView } from "./mediaPlayerWebView";
 import type { MobileMediaPlayerStatus } from "./mediaPlayerWebViewHtml";
@@ -49,6 +50,8 @@ export interface ResolvedPreviewFile {
   url: string;
   mimeType?: string;
   size?: number;
+  isAvailable?(): boolean;
+  closeUnusedStream?(): void;
   protectLocalFile?(): () => void;
 }
 
@@ -89,10 +92,11 @@ async function shareItem(uri: string, name: string, mimeType?: string) {
   }
 }
 
-export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose }: {
+export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOpen, onClose }: {
   items: readonly GalleryAttachment[];
   selectedId: string;
   annotation?: ImageLightboxProps['annotation'];
+  imageOpen?: ImageLightboxProps['imageOpen'];
   onClose(): void;
 }) {
   const only = items.length === 1 ? items[0] : undefined;
@@ -119,6 +123,7 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, onClose
   return <ImageLightbox
     images={pages}
     annotation={annotation}
+    imageOpen={imageOpen}
     initialImageKey={initial.key}
     initialUrl={initial.url}
     resolveOpaqueSource
@@ -158,7 +163,10 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
     try {
       if (signal?.aborted) throw new Error("ABORTED");
       const result = await resolver.current(controller.signal, forceRefresh);
-      if (controller.signal.aborted) throw new Error("ABORTED");
+      if (controller.signal.aborted) {
+        result.closeUnusedStream?.();
+        throw new Error("ABORTED");
+      }
       return result;
     } finally {
       requests.current.delete(controller);
@@ -258,7 +266,7 @@ function RemoteAttachmentBody({
   const [file, setFile] = useState<ResolvedPreviewFile | null>(null);
   const [local, setLocal] = useState<string | null>(null);
   const [failure, setFailure] = useState<ReturnType<typeof attachmentFailureKey> | null>(null);
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const [nativeFailed, setNativeFailed] = useState(false);
   const [webFailed, setWebFailed] = useState(false);
   const lastAudioPhase = useRef<AudioAttachmentPhase>('idle');
@@ -306,7 +314,10 @@ function RemoteAttachmentBody({
     void resolver
       .current(abort.signal, refreshOnRetry.current)
       .then(async (value) => {
-        if (abort.signal.aborted) return;
+        if (abort.signal.aborted) {
+          value.closeUnusedStream?.();
+          return;
+        }
         releaseSource = value.protectLocalFile?.();
         setFile(value);
         if (mediaKind === 'audio') mobileDebugLog('debug', 'files', 'audio attachment source resolved', {
@@ -318,6 +329,8 @@ function RemoteAttachmentBody({
           value.mimeType ?? "application/octet-stream",
           name,
           abort.signal,
+          undefined,
+          { preview: true },
         );
         if (!owned) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         if (abort.signal.aborted) {
@@ -480,7 +493,7 @@ function RemoteAttachmentBody({
         ) : kind === "video" && !nativeFailed ? (
           <NativeVideoPlayer
             key={file.url}
-            preview={{ onControlsVisible: setVideoChrome }}
+            preview={videoChrome.preview}
             url={file.url}
             visible
             onError={() => setNativeFailed(true)}
@@ -517,7 +530,8 @@ function RemoteAttachmentBody({
         )}
       </View>
       <PreviewFooter />
-      {videoChrome || sharing ? <PreviewHeader quickShare
+      {videoChrome.visible || sharing ? <PreviewHeader quickShare
+        onMenuOpenChange={videoChrome.onMenuOpenChange}
         name={name}
         showTitle={kind !== "audio"}
         detail={file?.mimeType}

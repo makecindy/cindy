@@ -184,6 +184,38 @@ it('pans a zoomed view with middle drag, preserves middle click and resets with 
   ]);
 });
 
+it('checks file hover once per paint while dragging and uses the actual release point', () => {
+  viewer.dispose();
+  const target = document.createElement('div');
+  target.id = 'file-target';
+  stage.append(target);
+  const bounds = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(400, 300, 200, 100));
+  const listeners = vi.spyOn(stage, 'addEventListener');
+  viewer = mountRemoteDesktopViewer(document, message => messages.push(message), {
+    desktop: true, net: REMOTE_DESKTOP_NETWORK, iceServers: [], keyCodes: DESKTOP_KEY_CODES,
+  });
+  viewer.receive({ type: 'init', epoch: 'drag', width: 1000, height: 600, desktopFiles: true });
+  viewer.receive({ type: 'control', enabled: true });
+  const fire = (type: string, clientX: number) => {
+    const listener = listeners.mock.calls.find(([name]) => name === type)?.[1] as EventListener;
+    listener({ type, clientX, clientY: 350, isTrusted: true, button: 0, pointerId: 7, preventDefault() {} } as unknown as Event);
+  };
+  fire('pointerdown', 200);
+  for (const x of [300, 350, 400, 500]) fire('pointerrawupdate', x);
+  expect(target.hidden).toBe(false);
+  expect(bounds).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(17);
+  expect(bounds).toHaveBeenCalledOnce();
+  expect(target.hasAttribute('data-active')).toBe(true);
+  fire('pointerrawupdate', 550);
+  fire('pointerup', 750);
+  vi.advanceTimersByTime(50);
+  expect(bounds).toHaveBeenCalledTimes(2);
+  expect(target.hidden).toBe(true);
+  expect(target.hasAttribute('data-active')).toBe(false);
+  expect(messages.some(message => message.type === 'fileIntent')).toBe(false);
+});
+
 it('sends mouse moves from raw pointer updates without waiting for the next animation frame', () => {
   pointer('pointerrawupdate', 300, 352);
   pointer('pointermove', 300, 352);
@@ -353,6 +385,178 @@ it.each(['control', 'meta'])(
   },
 );
 
+it.each(['control', 'meta'])('orders file copy and paste and replays ordinary %s paste once', modifier => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600, desktopFiles: true,
+    fileClipboard: true, clipboardModifier: modifier, macKeyboard: modifier === 'meta' });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  const input = document.getElementById('keyboard-input')!;
+  const flags = { ctrlKey: modifier === 'control', metaKey: modifier === 'meta', bubbles: true };
+  const key = (code: string) => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { code, ...flags }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { code, ...flags }));
+    vi.advanceTimersByTime(34);
+  };
+  key('KeyC');
+  key('KeyV');
+  const intents = () => messages.filter(m => m.type === 'fileIntent');
+  expect(intents().map(m => m.action)).toEqual(['copy']);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents()[0].pasteId });
+  vi.advanceTimersByTime(34);
+  expect(intents().map(m => m.action)).toEqual(['copy', 'paste']);
+  expect(events().filter(e => e.code === 'KeyV' && e.down)).toEqual([]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents()[1].pasteId, pasteText: true });
+  vi.advanceTimersByTime(34);
+  expect(events().filter(e => e.code === 'KeyV' && e.down)).toHaveLength(1);
+  viewer.receive({ type: 'fileClipboard', enabled: false });
+  key('KeyC');
+  expect(intents()).toHaveLength(2);
+  expect(messages.some(m => m.type === 'clipboardIntent' && m.action === 'copy')).toBe(true);
+});
+
+function macToWindowsKeys(extendedKeys = false) {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    desktopFiles: true, fileClipboard: true, macKeyboard: true, clipboardModifier: 'control',
+    extendedKeys });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(70);
+  messages = [];
+  const target = document.getElementById('stage')!;
+  return (code: string, down: boolean) => {
+    target.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', {
+      bubbles: true, code, metaKey: (code !== 'MetaLeft' && code !== 'MetaRight') || down,
+    }));
+    vi.advanceTimersByTime(70);
+  };
+}
+
+it.each(['copy', 'paste'])('keeps the Mac Command key out of Windows file %s even when held across input batches', action => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key(action === 'copy' ? 'KeyC' : 'KeyV', true);
+  key('MetaLeft', false);
+  const intents = messages.filter(m => m.type === 'fileIntent');
+  expect(intents.map(m => m.action)).toEqual([action]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it.each(['copy', 'paste'])('defers MetaRight on Mac-to-Windows file %s when extendedKeys is enabled and preserves intentional tap', action => {
+  const key = macToWindowsKeys(true);
+  key('MetaRight', true);
+  key(action === 'copy' ? 'KeyC' : 'KeyV', true);
+  const intents = messages.filter(m => m.type === 'fileIntent');
+  expect(intents.map(m => m.action)).toEqual([action]);
+  viewer.receive({ type: 'hostPasteDone', pasteId: intents[0].pasteId });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+  key('MetaRight', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['MetaRight', false],
+  ]);
+
+  messages = [];
+  key('MetaRight', true);
+  key('KeyA', true);
+  key('KeyC', true);
+  const secondIntent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: secondIntent.pasteId });
+  vi.advanceTimersByTime(70);
+  key('MetaRight', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaRight', true],
+    ['KeyA', true],
+    ['KeyA', false],
+    ['MetaRight', false],
+  ]);
+});
+
+it('pastes ordinary text once using Ctrl+V after Mac file detection and keeps Command held for the next chord', () => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key('KeyV', true);
+  const intent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: intent.pasteId, pasteText: true });
+  vi.advanceTimersByTime(70);
+  expect(events().filter(e => e.kind === 'key').map(e => e.code)).toEqual([
+    'ControlLeft', 'KeyV', 'KeyV', 'ControlLeft',
+  ]);
+  messages = [];
+  key('KeyR', true);
+  key('MetaLeft', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([
+    ['MetaLeft', true], ['KeyR', true], ['KeyR', false], ['MetaLeft', false],
+  ]);
+});
+
+it('keeps an intentional Windows key tap and modified clicks but forgets a pending Command on blur', () => {
+  const key = macToWindowsKeys();
+  key('MetaLeft', true);
+  key('MetaLeft', false);
+  expect(events().map(e => [e.code, e.down])).toEqual([['MetaLeft', true], ['MetaLeft', false]]);
+  messages = [];
+  key('MetaLeft', true);
+  pointer('pointerdown');
+  pointer('pointerup');
+  key('MetaLeft', false);
+  expect(events().map(e => e.code ?? e.kind)).toEqual(['MetaLeft', 'button', 'button', 'MetaLeft']);
+  messages = [];
+  key('MetaLeft', true);
+  window.dispatchEvent(new Event('blur'));
+  key('MetaLeft', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it('does not replay Command pressed during an upload when it is released afterwards', () => {
+  const key = macToWindowsKeys();
+  viewer.receive({ type: 'fileProgress', active: true });
+  key('MetaLeft', true);
+  viewer.receive({ type: 'fileProgress', active: false });
+  key('MetaLeft', false);
+  expect(events().filter(e => e.kind === 'key')).toEqual([]);
+});
+
+it('does not latch a Windows key when the viewer only sees the end of a Mac copy chord', () => {
+  const key = macToWindowsKeys();
+  key('KeyC', true);
+  const intent = messages.find(m => m.type === 'fileIntent')!;
+  viewer.receive({ type: 'hostPasteDone', pasteId: intent.pasteId });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(70);
+  expect(events().map(e => e.kind)).toEqual(['button', 'button']);
+});
+
+it('does not replay clicks typed during a long file upload into a different window', () => {
+  viewer.receive({ type: 'init', epoch: 'lease', width: 1000, height: 600,
+    desktopFiles: true, fileClipboard: true });
+  viewer.receive({ type: 'control', enabled: true });
+  viewer.receive({ type: 'fileProgress', active: true });
+  messages = [];
+  for (let i = 0; i < 40; i++) {
+    pointer('pointerdown');
+    pointer('pointerup');
+  }
+  viewer.receive({ type: 'fileProgress', active: false });
+  vi.advanceTimersByTime(34);
+  expect(messages.some(m => m.type === 'inputOverflow')).toBe(false);
+  expect(events().filter(e => e.kind === 'button')).toHaveLength(0);
+  pointer('pointerdown');
+  pointer('pointerup');
+  expect(events().filter(e => e.kind === 'button')).toHaveLength(2);
+});
+
 it('leaves Ctrl+Win shortcuts out of Windows clipboard sync', () => {
   pointer('pointerdown');
   pointer('pointerup');
@@ -448,6 +652,7 @@ it('sends a recovery release through the acknowledged path even while a host pas
 });
 
 it('resumes desktop keys and fresh text only after control returns from a media interruption', () => {
+  viewer.receive({ type: 'inputMode', localIme: true });
   pointer('pointerdown');
   pointer('pointerup');
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
@@ -480,16 +685,16 @@ it('resumes desktop keys and fresh text only after control returns from a media 
 });
 
 it('does not start keyboard capture on recovery or restore it after switching to view-only', () => {
-  const input = document.getElementById('keyboard-input')!;
+  const stage = document.getElementById('stage')!;
   viewer.receive({ type: 'control', enabled: false, release: true });
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
   pointer('pointerdown');
   pointer('pointerup');
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   viewer.receive({ type: 'control', enabled: false });
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
 });
 
 it.each<[string, () => void]>([
@@ -514,16 +719,17 @@ it.each<[string, () => void]>([
 ])('does not reclaim keyboard focus after %s during recovery', (_, interrupt) => {
   pointer('pointerdown');
   pointer('pointerup');
+  const stage = document.getElementById('stage')!;
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   viewer.receive({ type: 'control', enabled: false, release: true });
   interrupt();
   viewer.receive({ type: 'control', enabled: true });
-  expect(document.activeElement).not.toBe(input);
+  expect(document.activeElement).not.toBe(stage);
   expect(input.readOnly).toBe(true);
   pointer('pointerdown');
   pointer('pointerup');
-  expect(document.activeElement).toBe(input);
+  expect(document.activeElement).toBe(stage);
   expect(input.readOnly).toBe(false);
 });
 
@@ -582,7 +788,7 @@ it('does not replay queued post-paste input or restore released modifiers after 
   vi.advanceTimersByTime(34);
   const paste = messages.find((m) => m.type === 'clipboardIntent')!;
   down('KeyA');
-  input.blur();
+  stage.blur();
   messages = [];
   vi.advanceTimersByTime(34);
   expect(events()).toEqual([]);
@@ -747,7 +953,7 @@ it('forgets Command-held keys when the picture loses keyboard focus', () => {
     input.dispatchEvent(new KeyboardEvent(type, { code, metaKey, bubbles: true }));
   key('keydown', 'MetaLeft', true);
   key('keydown', 'KeyC', true);
-  input.blur();
+  stage.blur();
   pointer('pointerdown');
   pointer('pointerup');
   messages = [];
@@ -988,15 +1194,15 @@ it('flushes discrete inputs immediately and coalesces motion on a short 8ms wind
   expect(JSON.parse(channel.send.mock.calls[1][0]).events).toEqual([
     { kind: 'move', x: 0.4, y: 0.5 },
   ]);
-  const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  input.focus();
-  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
+  const stage = document.getElementById('stage')!;
+  stage.focus();
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter', bubbles: true }));
   expect(channel.send).toHaveBeenCalledTimes(3);
   expect(JSON.parse(channel.send.mock.calls[2][0]).events).toEqual([
     { kind: 'key', code: 'Enter', down: true },
   ]);
 });
-it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+async function connectInputChannels() {
   const channel = () => ({
     readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(),
     onclose: null as (() => void) | null,
@@ -1029,6 +1235,44 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
     iceServers: [],
   });
   await vi.advanceTimersByTimeAsync(0);
+  return { reliable, unordered, configs, config };
+}
+
+it('keeps dragging through a busy reliable channel without passing unsent button edges', async () => {
+  const { reliable, unordered } = await connectInputChannels();
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown', 200, 352);
+  const press = JSON.parse(reliable.send.mock.calls[0][0]);
+  reliable.bufferedAmount = 16384;
+  pointer('pointermove', 300, 352);
+  pointer('pointermove', 400, 352);
+  vi.advanceTimersByTime(4);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(unordered.send.mock.calls[0][0])).toMatchObject({
+    after: press.sequence, events: [{ kind: 'move', x: 0.4, y: 0.5 }],
+  });
+  unordered.bufferedAmount = 16384;
+  pointer('pointermove', 500, 352);
+  vi.advanceTimersByTime(40);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  pointer('pointerup', 600, 352);
+  unordered.bufferedAmount = 0;
+  pointer('pointermove', 700, 352);
+  vi.advanceTimersByTime(40);
+  expect(unordered.send).toHaveBeenCalledOnce();
+  expect(reliable.send).toHaveBeenCalledOnce();
+  expect(events()).toEqual([]);
+  reliable.bufferedAmount = 0;
+  vi.advanceTimersByTime(33);
+  expect(JSON.parse(reliable.send.mock.calls[1][0]).events).toEqual([
+    { kind: 'move', x: 0.5, y: 0.5 },
+    { kind: 'button', button: 0, down: false, x: 0.6, y: 0.5 },
+    { kind: 'move', x: 0.7, y: 0.5 },
+  ]);
+});
+
+it('routes pure pointer moves over unordered input-move-v1 while keeping discrete clicks on input-v1', async () => {
+  const { reliable, unordered, configs, config } = await connectInputChannels();
   expect(configs).toContainEqual({ label: 'input-v1', init: { protocol: 'portrait-crop-v1' } });
   expect(configs).toContainEqual({
     label: 'input-move-v1',
@@ -1060,11 +1304,102 @@ it('routes pure pointer moves over unordered input-move-v1 while keeping discret
     { type: 'channelClosed', epoch: 'lease', attemptId: config.attemptId },
   ]);
 });
-it('commits IME text once and never forwards local toolbar keyboard input', () => {
+it('forwards raw physical keys through stage focus by default so the remote IME composes natively', () => {
   pointer('pointerdown');
   pointer('pointerup');
+  expect(document.activeElement).toBe(stage);
+  messages = [];
+  for (const [code, key] of [
+    ['KeyF', 'f'],
+    ['KeyD', 'Process'],
+    ['Space', ' '],
+    ['Digit1', '1'],
+    ['Backspace', 'Backspace'],
+    ['Enter', 'Enter'],
+  ] as const) {
+    const down = new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true });
+    stage.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    stage.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true, cancelable: true }));
+  }
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'text')).toEqual([]);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+KeyF',
+    '-KeyF',
+    '+KeyD',
+    '-KeyD',
+    '+Space',
+    '-Space',
+    '+Digit1',
+    '-Digit1',
+    '+Backspace',
+    '-Backspace',
+    '+Enter',
+    '-Enter',
+  ]);
+  stage.blur();
+  messages = [];
+  document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+});
+
+it('gates CapsLock and right-side modifiers on extendedKeys and taps CapsLock on macOS keydown and keyup', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key')).toEqual([
+    { kind: 'key', code: 'ShiftLeft', down: true },
+    { kind: 'key', code: 'ShiftLeft', down: false },
+  ]);
+
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    extendedKeys: true,
+    macKeyboard: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  pointer('pointerdown');
+  pointer('pointerup');
+  messages = [];
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ShiftRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keydown', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  stage.dispatchEvent(new KeyboardEvent('keyup', { code: 'CapsLock', bubbles: true, cancelable: true }));
+  vi.advanceTimersByTime(34);
+  expect(events().filter((e) => e.kind === 'key').map((e) => (e.down ? '+' : '-') + e.code)).toEqual([
+    '+ShiftRight',
+    '-ShiftRight',
+    '+ControlRight',
+    '-ControlRight',
+    '+CapsLock',
+    '-CapsLock',
+    '+CapsLock',
+    '-CapsLock',
+  ]);
+});
+
+it('commits local IME text once, reports live composition preedit, and restores focus via focusInput', () => {
+  pointer('pointerdown');
+  pointer('pointerup');
+  viewer.receive({ type: 'inputMode', localIme: true });
   const input = document.getElementById('keyboard-input') as HTMLTextAreaElement;
-  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(document.activeElement).toBe(input);
+  messages = [];
+  input.dispatchEvent(new CompositionEvent('compositionstart', { data: 'n', bubbles: true }));
+  input.value = '\u200bni hao';
+  input.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'ni hao', bubbles: true }));
   input.dispatchEvent(
     new KeyboardEvent('keydown', {
       code: 'KeyN',
@@ -1073,13 +1408,24 @@ it('commits IME text once and never forwards local toolbar keyboard input', () =
       bubbles: true,
     }),
   );
-  input.value = '你好';
+  input.value = '\u200b你好';
   input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  expect(
+    messages.filter((m) => m.type === 'composition').map(({ active, text }) => ({ active, text })),
+  ).toEqual([
+    { active: true, text: 'n' },
+    { active: true, text: 'ni hao' },
+    { active: false, text: '' },
+  ]);
   expect(events().filter((e) => e.kind === 'text')).toEqual([{ kind: 'text', text: '你好' }]);
   input.blur();
   document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }));
   vi.advanceTimersByTime(34);
   expect(events().some((e) => e.kind === 'key' && e.code === 'KeyA')).toBe(false);
+  viewer.receive({ type: 'focusInput' });
+  expect(document.activeElement).toBe(input);
+  viewer.receive({ type: 'inputMode', localIme: false });
+  expect(document.activeElement).toBe(stage);
 });
 it('releases held buttons on window blur and disposal removes all timers', () => {
   pointer('pointerdown');
@@ -1326,4 +1672,329 @@ it('takes no contacts on a device without touch and returns to desktop input whe
   pointer('pointerup');
   vi.advanceTimersByTime(40);
   expect(events()).toContainEqual({ kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 });
+});
+
+it('swaps Cmd and Ctrl when swapCmdCtrl is enabled, preserves macOS keyup release, and releases held keys on toggle', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    swapCmdCtrl: true,
+    clipboardModifier: 'control',
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  const input = document.getElementById('stage') as HTMLElement;
+  input.focus();
+  messages = [];
+
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC', key: 'c', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta', metaKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'KeyC', down: true },
+    { kind: 'key', code: 'KeyC', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+
+  messages = [];
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlLeft', key: 'Control', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', key: 'r', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyR', key: 'r', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlLeft', key: 'Control', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'MetaLeft', down: true },
+    { kind: 'key', code: 'KeyR', down: true },
+    { kind: 'key', code: 'KeyR', down: false },
+    { kind: 'key', code: 'MetaLeft', down: false },
+  ]);
+
+  messages = [];
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaRight', key: 'Meta', metaKey: true, bubbles: true }));
+  viewer.receive({ type: 'keyMapping', swapCmdCtrl: false });
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta', metaKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'release' },
+    { kind: 'key', code: 'MetaLeft', down: true },
+    { kind: 'key', code: 'MetaLeft', down: false },
+  ]);
+
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease-ext',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    swapCmdCtrl: true,
+    extendedKeys: true,
+    clipboardModifier: 'control',
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  input.focus();
+  messages = [];
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaRight', key: 'Meta', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaRight', key: 'Meta', metaKey: false, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'ControlRight', key: 'Control', ctrlKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', key: 'Control', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlRight', down: true },
+    { kind: 'key', code: 'ControlRight', down: false },
+    { kind: 'key', code: 'MetaRight', down: true },
+    { kind: 'key', code: 'MetaRight', down: false },
+  ]);
+});
+
+it('routes swapped Cmd+V and Cmd+C through clipboard sync and file clipboard intents on cross-platform sessions', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    swapCmdCtrl: true,
+    clipboardModifier: 'control',
+    clipboardSync: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  const input = document.getElementById('stage') as HTMLElement;
+  input.focus();
+  messages = [];
+
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyV', key: 'v', metaKey: true, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(messages).toContainEqual({ type: 'clipboardIntent', action: 'paste', epoch: 'lease' });
+  expect(events()).toEqual([]);
+
+  viewer.receive({ type: 'inputGate', epoch: 'lease' });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'KeyV', down: true },
+  ]);
+
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta', metaKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    swapCmdCtrl: true,
+    clipboardModifier: 'control',
+    clipboardSync: true,
+    desktopFiles: true,
+    fileClipboard: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  input.focus();
+  messages = [];
+
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'MetaLeft', key: 'Meta', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC', key: 'c', metaKey: true, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'MetaLeft', key: 'Meta', metaKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(messages).toContainEqual(
+    expect.objectContaining({ type: 'fileIntent', action: 'copy', epoch: 'lease' }),
+  );
+});
+
+it('forwards native systemKey chords with modifier sync and releases focus on escape', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    swapCmdCtrl: true,
+    clipboardModifier: 'control',
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  const input = document.getElementById('stage') as HTMLElement;
+  input.focus();
+  messages = [];
+
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'Tab',
+    down: true,
+    ctrl: false,
+    alt: false,
+    shift: false,
+    meta: true,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'Tab',
+    down: false,
+    ctrl: false,
+    alt: false,
+    shift: false,
+    meta: true,
+  });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'Tab', down: true },
+    { kind: 'key', code: 'Tab', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({ type: 'systemKey', kind: 'escape' });
+  vi.advanceTimersByTime(40);
+  expect(events()).toContainEqual({ kind: 'release' });
+  expect(document.activeElement).not.toBe(input);
+  expect(messages).toContainEqual({ type: 'releaseFocus', epoch: 'lease' });
+});
+
+it('releases synthesized systemKey modifiers on right-hand keyup, native snapshot change, and subsequent typing or clicks', () => {
+  viewer.receive({
+    type: 'init',
+    epoch: 'lease',
+    width: 1000,
+    height: 600,
+    macKeyboard: true,
+    extendedKeys: true,
+  });
+  viewer.receive({ type: 'control', enabled: true });
+  const input = document.getElementById('stage') as HTMLElement;
+  input.focus();
+  messages = [];
+
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowLeft',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowLeft',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'ControlRight', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowLeft', down: true },
+    { kind: 'key', code: 'ArrowLeft', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowRight',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowRight',
+    down: false,
+    ctrl: false,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowRight', down: true },
+    { kind: 'key', code: 'ArrowRight', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowUp',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowUp',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  input.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', ctrlKey: false, bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyA', key: 'a', ctrlKey: false, bubbles: true }));
+  vi.advanceTimersByTime(40);
+  expect(events()).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowUp', down: true },
+    { kind: 'key', code: 'ArrowUp', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'key', code: 'KeyA', down: true },
+    { kind: 'key', code: 'KeyA', down: false },
+  ]);
+
+  messages = [];
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowDown',
+    down: true,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  viewer.receive({
+    type: 'systemKey',
+    kind: 'key',
+    code: 'ArrowDown',
+    down: false,
+    ctrl: true,
+    alt: false,
+    shift: false,
+    meta: false,
+  });
+  pointer('pointerdown');
+  pointer('pointerup');
+  vi.advanceTimersByTime(40);
+  const keyAndButton = events().filter((e) => e.kind === 'key' || e.kind === 'button');
+  expect(keyAndButton).toEqual([
+    { kind: 'key', code: 'ControlLeft', down: true },
+    { kind: 'key', code: 'ArrowDown', down: true },
+    { kind: 'key', code: 'ArrowDown', down: false },
+    { kind: 'key', code: 'ControlLeft', down: false },
+    { kind: 'button', button: 0, down: true, x: 0.5, y: 0.5 },
+    { kind: 'button', button: 0, down: false, x: 0.5, y: 0.5 },
+  ]);
 });

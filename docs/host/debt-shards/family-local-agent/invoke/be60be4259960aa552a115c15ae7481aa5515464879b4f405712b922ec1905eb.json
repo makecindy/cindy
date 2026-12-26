@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-agent:connections",
+  "row": "| `local-agent:connections` | invoke | contract | — | 1 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

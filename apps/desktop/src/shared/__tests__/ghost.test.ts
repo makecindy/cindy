@@ -138,6 +138,33 @@ it('keeps exact-origin network permissions separate from existing HTTPS domain a
     .toEqual(['network:host:http://api.example.com', 'network:host:https://api.example.com:8443']);
 });
 
+it('accepts a secret injected into several headers and keeps the reviewed headers as the approval cap', () => {
+  const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'multi-header', name: 'Multi header', version: '1.0.0',
+    kind: 'chip', entry: 'main.js', settingsHtml: 'settings.html' };
+  const manifest = (inject: unknown) => ({ ...base, network: { hosts: ['mcp-gw.example.com', 'api.example.com'],
+    secrets: [{ key: 'account', label: 'Account', inject }] } });
+  const mcp = { header: 'Authorization', format: 'Bearer {value}', hosts: ['mcp-gw.example.com'] };
+  const user = { header: 'x-user-access-token', format: '{value}', hosts: ['mcp-gw.example.com'] };
+  const api = { header: 'x-acs-access-token', format: '{value}', hosts: ['api.example.com'] };
+  for (const validate of [validateGhostManifest, validateProtocolManifest]) {
+    expect(validate(manifest([mcp, user, api]))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: [mcp, user, api] }] } } });
+    expect(validate(manifest(mcp))).toMatchObject({ ok: true, manifest: { network: { secrets: [{ inject: mcp }] } } });
+    expect(validate(manifest([mcp, { ...user, header: 'AUTHORIZATION' }])).ok).toBe(false);
+    expect(validate(manifest([])).ok).toBe(false);
+  }
+  const parsed = (inject: unknown) => {
+    const result = validateGhostManifest(manifest(inject));
+    if (!result.ok) throw new Error(result.reason);
+    return result.manifest;
+  };
+  const unscoped = { header: mcp.header, format: mcp.format };
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed([mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user, api]), parsed([api, mcp]))).toBe(true);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, user, api]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed([mcp, user]), parsed([mcp, { ...user, hosts: ['api.example.com'] }]))).toBe(false);
+  expect(ghostNetworkAuthorizationWithinCap(parsed(mcp), parsed(unscoped))).toBe(false);
+});
+
 import {
   GHOST_CARD_ACTION_ID_RE,
   GHOST_CINDY_DEPOSIT_QUOTA_BYTES,

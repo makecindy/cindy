@@ -45,6 +45,53 @@ function setup(
 }
 
 describe('task digest assembly', () => {
+  it('reports a visible startup failure without changing the finished turn on either device', async () => {
+    const { read, deps } = setup();
+    const block = { code: 'STARTUP_FAILED', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    const completed = { phase: 'completed', currentActionSummary: '上次运行已正常结束' };
+    deps.local.readActivity = async () => ({ ...completed, queueBlock: block });
+    const remote = deps.remote!;
+    remote.readActivity = async () => completed;
+    remote.readQueueState = async () => ({ queuedCount: 1, queuePaused: false });
+    remote.readRuntime = async () => ({ ...completed, queueBlock: block });
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      expect(await read({ sessionId })).toMatchObject({ ok: true, digest: {
+        phase: 'finished', current_action_summary: '任务启动失败，队首消息待处理',
+        queue_block: block, error: null, suggested_route: null,
+      } });
+    }
+    deps.local.queuePaused = () => true;
+    remote.readQueueState = async () => ({ queuedCount: 0, queuePaused: false });
+    for (const sessionId of ['local-1', 'laptop::s-1']) {
+      const result = await read({ sessionId });
+      expect(result).toMatchObject({ digest: { current_action_summary: completed.currentActionSummary } });
+      expect(result).not.toHaveProperty('digest.queue_block');
+    }
+  });
+
+  it('keeps live activity and never derives a summary from a private or invalid queue head', async () => {
+    const block = { code: 'STARTUP_FAILED', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;
+    const { read, deps } = setup({}, { local: { phase: 'running', currentActionSummary: '正在思考', queueBlock: block } });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({ digest: { current_action_summary: '正在思考' } });
+    deps.local.readActivity = async () => ({ phase: 'idle', queueBlock: block });
+    expect(await read({ sessionId: 'local-1' })).toMatchObject({
+      digest: { phase: 'idle', current_action_summary: '任务启动失败，队首消息待处理', queue_block: block },
+    });
+    const shared = await read({ sessionId: 'shared-1' });
+    expect(shared).not.toHaveProperty('digest.current_action_summary');
+    expect(shared).not.toHaveProperty('digest.queue_block');
+    deps.local.readActivity = async () => ({ phase: 'idle', queueBlock: { ...block, queuedMessageId: '' } });
+    const invalid = await read({ sessionId: 'local-1' });
+    expect(invalid).not.toHaveProperty('digest.current_action_summary');
+    expect(invalid).not.toHaveProperty('digest.queue_block');
+    deps.local.readActivity = vi.fn()
+      .mockResolvedValueOnce({ phase: 'completed', queueBlock: block })
+      .mockResolvedValueOnce({ phase: 'completed' });
+    const recovered = await read({ sessionId: 'local-1' });
+    expect(recovered).not.toHaveProperty('digest.current_action_summary');
+    expect(recovered).not.toHaveProperty('digest.queue_block');
+  });
+
   it('shows a private blocked head beside the finished turn on either device', async () => {
     const { read, deps } = setup();
     const block = { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } as const;

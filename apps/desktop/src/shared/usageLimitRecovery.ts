@@ -5,6 +5,7 @@ import {
   readProviderAccountLimitCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 
 export function readAcpUsageLimitAttribution(data: unknown): { providerId?: string; usageResetAt?: number } {
@@ -47,6 +48,11 @@ const RETRY_AFTER_SECONDS_KEYS = new Set([
 ]);
 const PLAN_TYPE_KEYS = new Set(['plantype', 'plan_type']);
 const EXPLICIT_ACCOUNT_USAGE_LIMIT_PATTERN = /\busage_limit_reached\b|\busageLimitExceeded\b|\[SUBSCRIPTION_ACCOUNT_LIMITED\]/;
+const CHINESE_RATE_LIMIT_PATTERN = /(?:触发?限流|请求(?:过于|太)?频繁|访问(?:过于)?频繁|频率(?:限制|过高)|请求(?:次数)?(?:过多|频繁))/;
+
+export function isChineseRateLimitMessage(message: string): boolean {
+  return CHINESE_RATE_LIMIT_PATTERN.test(message);
+}
 
 export function isClaudeUsageLimitMessage(message: string): boolean {
   return /\byou(?:'|’)ve\s+hit\s+your\s+(?:(?:session|weekly|5[- ]hour)\s+)?limit\b/i.test(message);
@@ -127,6 +133,37 @@ function parseStructuredResetAt(records: readonly UnknownRecord[], nowMs: number
   return null;
 }
 
+const REPORTED_PROVIDER_STATUS_PREFIX =
+  /^\s*(?:HTTP\s+([45]\d{2})\b|([45]\d{2})\s*:|[^:{}\r\n]{1,128}? API error \(([45]\d{2})\):)/i;
+
+function hasReported429StatusPrefix(prefix: string): boolean {
+  const match = REPORTED_PROVIDER_STATUS_PREFIX.exec(prefix);
+  return match !== null && Number(match[1] ?? match[2] ?? match[3]) === 429;
+}
+
+export function readProviderInsufficientQuotaResetAt(
+  message: string | undefined,
+  errorStatus: number | undefined,
+  nowMs: number,
+): number | null {
+  if (errorStatus !== undefined && errorStatus !== 429) return null;
+  const text = message ?? '';
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+  if (errorStatus === undefined && !hasReported429StatusPrefix(text.slice(0, firstBrace))) return null;
+  const body = text.slice(firstBrace, lastBrace + 1);
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const root = asRecord(response);
+  if (!root || readProviderAccountLimitCode(429, body) !== 'insufficient_quota') return null;
+  return parseStructuredResetAt(collectRecords(root), nowMs);
+}
+
 function normalizePlanType(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
@@ -148,14 +185,22 @@ function parsePlanType(records: readonly UnknownRecord[], text: string): string 
 
 function parseRelativeResetAt(text: string, nowMs: number): number | null {
   const relative = text.match(
-    /(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?/i,
+    /(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?((?:\d+(?:\.\d+)?\s*(?:milliseconds?|msecs?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])\s*)+)/i,
   );
   if (!relative) return null;
-  const days = Number(relative[1] ?? 0);
-  const hours = Number(relative[2] ?? 0);
-  const minutes = Number(relative[3] ?? 0);
-  const seconds = Number(relative[4] ?? 0);
-  const delayMs = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  let delayMs = 0;
+  for (const part of relative[1].matchAll(
+    /(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])/gi,
+  )) {
+    const unit = part[2].toLowerCase();
+    let multiplier = 1000;
+    if (unit.startsWith('ms') || unit.startsWith('milli')) multiplier = 1;
+    else if (unit.startsWith('d')) multiplier = 86_400_000;
+    else if (unit.startsWith('h')) multiplier = 3_600_000;
+    else if (unit.startsWith('m')) multiplier = 60_000;
+    delayMs += Number(part[1]) * multiplier;
+  }
+  delayMs = Math.round(delayMs);
   return delayMs > 0 ? nowMs + delayMs : null;
 }
 
@@ -303,7 +348,9 @@ function parseTextResetAt(
     if (parsed !== null) return parsed;
   }
 
-  return parseRelativeResetAt(text, nowMs) ?? parseTimeOfDayResetAt(text, nowMs, opts);
+  return parseRelativeResetAt(text, nowMs)
+    ?? parseTimeOfDayResetAt(text, nowMs, opts)
+    ?? parseChineseTimeOfDayResetAt(text, nowMs);
 }
 
 const BILLING_DEPLETION_PATTERN =
@@ -323,17 +370,40 @@ export function isGrokBillingRejection(data: unknown): boolean {
     parseStructuredResetAt(records, now) === null && parseTextResetAt(text, now) === null;
 }
 
+function readTurnAccountLimitCode(root: UnknownRecord, status: number | undefined, message: string) {
+  const error = asRecord(root.error);
+  return readProviderAccountLimitCode(status, error ? JSON.stringify({ error: {
+    type: typeof error.type === 'string' ? error.type : undefined,
+    code: typeof error.code === 'string' ? error.code : undefined,
+  } }) : message);
+}
+
+function hasGatewayBudgetReceipt(root: UnknownRecord, status: number | undefined, message: string): boolean {
+  return status === 429 && (root.reason === REQUEST_BUDGET_EXCEEDED_REASON
+    || /(?:^| · )Quota exceeded: this request exceeds the available budget\.$/.test(message));
+}
+
+export function isGatewayBudgetRejection(data: unknown): boolean {
+  const root = asRecord(data);
+  if (!root) return false;
+  const message = typeof root.message === 'string' ? root.message : '';
+  const leadingStatus = /^\s*(?:HTTP\s*)?([45]\d{2})\s*:/i.exec(message)?.[1];
+  const status = finiteNumber(root.errorStatus ?? root.status) ?? (leadingStatus ? Number(leadingStatus) : undefined);
+  if (status !== undefined && status !== 429) return false;
+  const code = readTurnAccountLimitCode(root, status, message);
+  return code === 'budget_exceeded' || (status === 429 && code === 'insufficient_balance_error')
+    || hasGatewayBudgetReceipt(root, status, message);
+}
+
 export function isBillingDepletionError(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
   const text = collectText(collectRecords(root));
   const status = finiteNumber(root.errorStatus ?? root.status) ?? undefined;
-  const fields = asRecord(root.error);
-  const code = readProviderAccountLimitCode(status, fields ? JSON.stringify({ error: {
-    code: typeof fields.code === 'string' ? fields.code : undefined,
-    type: typeof fields.type === 'string' ? fields.type : undefined,
-  } }) : typeof root.message === 'string' ? root.message : text);
+  const message = typeof root.message === 'string' ? root.message : text;
+  const code = readTurnAccountLimitCode(root, status, message);
   if (code) return code !== 'rate_limit_exceeded';
+  if (hasGatewayBudgetReceipt(root, status, message)) return true;
   if (root.sdkError === 'billing_error') return true;
   if (hasExplicitPaymentRequiredText(text)) return true;
   if ((status === undefined || status === 403 || status === 429) && GROK_BILLING_DEPLETION_PATTERN.test(text)) return true;
@@ -394,7 +464,8 @@ export function extractUsageLimitRecoveryHint(
     isAccountUsageLimitReachedText(text) ||
     /\b(?:rate.?limit|usage.?limit|too\s+many\s+requests|quota\s+(?:exceeded|exhausted|reached))\b/i.test(
       text,
-    );
+    ) ||
+    isChineseRateLimitMessage(text);
   if (!isUsageLimit) return null;
 
   const planType = parsePlanType(records, text);

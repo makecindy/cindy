@@ -53,6 +53,15 @@ beforeEach(() => {
 afterEach(() => { clearCurrentDbClient(); vi.restoreAllMocks(); });
 
 describe('cardStoreDb', () => {
+  it('reads recent shortcut cards in task order and forgets the marker when a card is replaced', async () => {
+    const html = '<button data-ghost-action="preview" data-ghost-task-shortcut="globe">Preview</button>';
+    for (const [callId, sessionId, updatedAt] of [['old', 's', 10], ['new', 's', 20], ['foreign', 'other', 30]] as const)
+      await store.upsertGhostCard(row(callId, { sessionId, html, updatedAt }), db);
+    const ids = async () => (await store.listTaskShortcutCards('s', db)).map(card => card.callId);
+    expect(await ids()).toEqual(['new', 'old']);
+    await store.upsertGhostCard(row('new', { sessionId: 's', html: '<p>Stopped</p>' }), db);
+    expect(await ids()).toEqual(['old']);
+  });
   it('lists child IDs by literal root, session and plugin with keyset pagination', async () => {
     for (const [callId, sessionId, ghostId] of [
       ['root_%::sp1', 's', 'g1'], ['root_%::sp2', 's', 'g1'],

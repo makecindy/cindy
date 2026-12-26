@@ -873,6 +873,7 @@ describe('MessageNavRail', () => {
     await waitFor(() => {
       const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
       expect(list?.getAttribute('data-scrollable')).toBe('true');
+      expect(list?.scrollTop).toBeGreaterThan(0);
     });
     const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]')!;
     mockRect(list, { top: 0, bottom: 180, height: 180 });
@@ -935,6 +936,7 @@ describe('MessageNavRail', () => {
     await waitFor(() => {
       const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
       expect(list?.getAttribute('data-scrollable')).toBe('true');
+      expect(list?.scrollTop).toBeGreaterThan(0);
     });
     const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]')!;
     Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });

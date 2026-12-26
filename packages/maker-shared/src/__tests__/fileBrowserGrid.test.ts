@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
@@ -11,6 +11,7 @@ import {
   summarizeFileBrowserGrid,
   type FileBrowserRemoteOpEntry,
 } from '../fileBrowserGrid.js';
+import * as fileBrowserGridModule from '../fileBrowserGrid.js';
 
 const NOW = new Date(2026, 6, 4, 18, 0, 0).getTime();
 
@@ -155,6 +156,53 @@ describe('fileThumbKind', () => {
     );
     expect(item.previewKind).toBe('text');
     expect(item.thumb).toBe('doc');
+  });
+});
+
+describe('filterFileNameMatchesFromIndex', () => {
+  const files = [
+    'docs/cafe\u0301.md',
+    'docs/caf\u00e9.md',
+    'docs/notes/README.md',
+    'src/App.tsx',
+    'src/app.tsx',
+    '\u6f14\u793a/\u4e2d\u6587\u62a5\u544a.pdf',
+    ...Array.from({ length: 60 }, (_, i) => `blob/file-${i}.md`),
+  ];
+
+  it('预计算索引后的过滤与逐路径过滤一致,覆盖 NFC/NFD、空查询与超量命中', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    expect(typeof fileBrowserGridModule.filterFileNameMatchesFromIndex).toBe('function');
+    const index = fileBrowserGridModule.precomputeFileNameSearchIndex(files);
+    for (const query of ['caf\u00e9', 'CAFE\u0301', 'read', 'File', '\u4e2d\u6587\u62a5\u544a', 'blob/file', '', '   ', 'zzz']) {
+      expect(fileBrowserGridModule.filterFileNameMatchesFromIndex(index, query)).toEqual(filterFileNameMatches(files, query));
+    }
+    expect(filterFileNameMatches(files, 'file')).toHaveLength(50);
+    expect(fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'file', 3)).toEqual(filterFileNameMatches(files, 'file', 3));
+  });
+
+  it('索引内的名称与路径均为 NFC 形式且与原路径一一对应', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    const index = fileBrowserGridModule.precomputeFileNameSearchIndex(files);
+    expect(index.names.every((name) => name === name.normalize('NFC'))).toBe(true);
+    expect(index.paths.every((path) => path === path.normalize('NFC'))).toBe(true);
+    expect(index.names).toContain('caf\u00e9.md');
+    expect(index.metas.map((meta) => meta.relPath)).toEqual(files);
+  });
+
+  it('预计算后重复查询只归一化查询词,不再归一化路径', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    expect(typeof fileBrowserGridModule.filterFileNameMatchesFromIndex).toBe('function');
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+    try {
+      const index = fileBrowserGridModule.precomputeFileNameSearchIndex([...files, 'docs/résumé.md']);
+      const afterPrecompute = normalizeSpy.mock.calls.length;
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'résumé');
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'été');
+      expect(normalizeSpy.mock.calls.length - afterPrecompute).toBe(2);
+    } finally {
+      normalizeSpy.mockRestore();
+    }
   });
 });
 

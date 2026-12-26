@@ -1,4 +1,5 @@
 import { groupSessions } from '../../../src/renderer/features/cc-agent/lib/projectGrouping';
+import { fuzzyFilterAndRank } from '../../../src/renderer/features/cc-agent/lib/fuzzyMatch';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
   ConversationSearchBox,
@@ -29,6 +30,18 @@ const results: ConversationSearchResultItem[] = [
   },
   matchKind: 'title', titleMatchIndices: [0, 1, 2, 3, 4, 5], titleScore: 1,
   contentHit: null, contentHits: [], rankScore: 1,
+}));
+
+const emojiQuery = '🚀';
+const emojiResults = fuzzyFilterAndRank(
+  ['📌 发布计划 🚀', '🙂 周报 🪀', '🚀 新版本上线'],
+  emojiQuery,
+  title => title,
+).map(({ item: title, indices, score }, index) => ({
+  ...results[2],
+  session: { ...results[2].session, id: `emoji-${index}`, title },
+  titleMatchIndices: indices,
+  titleScore: score,
 }));
 
 const pathHighlightResults = [
@@ -125,7 +138,7 @@ mountPage({
       hiddenProjectKeys={new Set()} defaultOpen />
   ) : (
     <SearchResultsBody
-      trimmed={ctx.case === 'path-highlights' ? 'a İ abc bcd' : 'Search'}
+      trimmed={ctx.case === 'emoji-titles' ? emojiQuery : ctx.case === 'path-highlights' ? 'a İ abc bcd' : 'Search'}
       status="done"
       results={
         ctx.case === 'many-tags'
@@ -142,7 +155,8 @@ mountPage({
             }))
           : ctx.case === 'context-menu'
             ? contextMenuResults
-            : ctx.case === 'path-highlights' ? pathHighlightResults : results
+            : ctx.case === 'emoji-titles' ? emojiResults
+              : ctx.case === 'path-highlights' ? pathHighlightResults : results
       }
       taskMenu={ctx.case === 'context-menu' ? fixtureTaskMenu : undefined}
       onSelect={(item) => {

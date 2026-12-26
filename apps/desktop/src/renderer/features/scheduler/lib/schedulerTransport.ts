@@ -91,18 +91,36 @@ export function createScheduleOnDevice(
   );
 }
 
+const REMOTE_CLEARABLE_KEYS = [
+  'targetSessionId', 'modelGroup', 'model', 'providerId', 'modelAgentKind', 'modelAgentDeviceId', 'effort',
+] as const;
+
 export function updateScheduleOnDevice(
   deviceId: string | null | undefined,
   scheduleId: string,
   patch: UpdateScheduleInput,
+  initial?: Pick<Schedule, (typeof REMOTE_CLEARABLE_KEYS)[number] | 'fastMode'>,
 ): Promise<Schedule> {
   const clearAgentDevice = patch.modelAgentDeviceId === '' && patch.agentDeviceId === undefined
     && Object.prototype.hasOwnProperty.call(patch, 'agentDeviceId') && (!patch.targetSessionId || patch.persistentSession);
+  const clears = REMOTE_CLEARABLE_KEYS.filter((key) =>
+    Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined
+    && (initial ? initial[key] !== undefined : key === 'targetSessionId' || key === 'modelGroup'));
+  const clearSpeed = initial?.fastMode && clears.includes('model') && patch.modelAgentKind === undefined
+    && Object.prototype.hasOwnProperty.call(patch, 'fastMode') && patch.fastMode === undefined;
+  const remotePatch = clearAgentDevice || clears.length
+    ? {
+        ...patch,
+        ...(clearAgentDevice ? { agentDeviceId: null } : {}),
+        ...(clearSpeed ? { fastMode: false } : {}),
+        ...Object.fromEntries(clears.map((key) => [key, null])),
+      }
+    : patch;
   return routeDeviceCall(
     deviceId,
     () => window.electronAPI.maker.schedule.update(scheduleId, patch) as Promise<Schedule>,
     'maker:schedule:update',
-    [scheduleId, clearAgentDevice ? { ...patch, agentDeviceId: null } : patch],
+    [scheduleId, remotePatch],
   );
 }
 

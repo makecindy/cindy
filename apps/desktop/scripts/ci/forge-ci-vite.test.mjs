@@ -210,6 +210,28 @@ describe('forge-ci-vite', () => {
     expect(configs[0].build?.rollupOptions?.external).not.toContain('better-sqlite3');
   });
 
+  it('rejects missing renderer defines in a lazy production main chunk while allowing maps and literals', async () => {
+    const dir = fs.mkdtempSync(path.join(tempRoot, 'capture-defines-'));
+    const entry = path.join(dir, 'main.ts');
+    fs.writeFileSync(entry, "export const load = () => import('./capture');");
+    fs.writeFileSync(path.join(dir, 'capture.ts'), [
+      "export const text = 'DESKTOP_CAPTURE_VITE_NAME';",
+      'export const url = () => DESKTOP_CAPTURE_VITE_DEV_SERVER_URL || DESKTOP_CAPTURE_VITE_NAME;',
+    ].join('\n'));
+    const bundle = async renderer => {
+      const plugin = new VitePlugin({
+        build: [{ entry, config: fileURLToPath(new URL('../../vite.main.config.ts', import.meta.url)) }],
+        renderer: renderer.map(name => ({ name })),
+      });
+      plugin.setDirectories(dir);
+      plugin.isProd = true;
+      const [cfg] = await plugin.configGenerator.getBuildConfigs();
+      return build({ ...cfg, configFile: false, logLevel: 'silent', build: { ...cfg.build, write: false, sourcemap: 'hidden' } });
+    };
+    await expect(bundle(['main_window'])).rejects.toThrow(/DESKTOP_CAPTURE_VITE_(DEV_SERVER_URL|NAME)/);
+    await expect(bundle(['main_window', 'desktop_capture'])).resolves.toBeDefined();
+  });
+
   it.each([false, true])('loads the same Node entry, CommonJS dependency and lazy module (isProd=%s)', async (isProd) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot, 'main-')));
     const entry = path.join(root, 'entry.ts');

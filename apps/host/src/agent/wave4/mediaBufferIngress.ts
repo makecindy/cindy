@@ -18,6 +18,7 @@ type Lease = AdmissionLease & { assertDeliveryCurrent?(): void };
 interface MediaBufferPorts {
   authority: HostTaskWriteAdmissionDeps;
   admission(): Lease | null;
+  readTransfer?(profile: string): Promise<{ buffer: Buffer; mimeType: string }>;
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
 }
 
@@ -58,7 +59,13 @@ export function decodeMediaBuffer(input: unknown) {
       (padding === 2 && !/[AQgw]$/.test(digits)) ||
       (padding === 1 && !/[AEIMQUYcgkosw048]$/.test(digits))) invalid();
   const buffer = Buffer.from(data, 'base64');
-  if (buffer.length !== byteLength || sniffMediaMime(buffer) !== mimeType || !hasImageEnd(buffer, mimeType)) invalid();
+  if (buffer.length !== byteLength) invalid();
+  return verifyImageBytes(buffer, mimeType);
+}
+
+export function verifyImageBytes(buffer: Buffer, mimeType: string) {
+  if (!buffer.length || buffer.length > REMOTE_IMAGE_MAX_BYTES ||
+      sniffMediaMime(buffer) !== mimeType || !hasImageEnd(buffer, mimeType)) invalid();
   return { buffer, mimeType };
 }
 
@@ -99,7 +106,8 @@ export function createMediaBufferIngress(ports: MediaBufferPorts) {
       try { deliver(); return true; } catch { return false; }
     });
     write();
-    const image = decodeMediaBuffer(input);
+    const transfer = ports.readTransfer ? await ports.readTransfer(profile) : undefined;
+    const image = transfer ? verifyImageBytes(transfer.buffer, transfer.mimeType) : decodeMediaBuffer(input);
     const result = await publication.withRootLock(async () => {
       write();
       const blob = await store.writeBlob({ ...image, assertStillValid: write });

@@ -174,7 +174,7 @@ test('native HTTP forwards the picker proof while browser-origin HTTP cannot sub
   const posts = [];
   const retired = Promise.withResolvers();
   const proxy = createHostIpcProxy({ baseUrl, instanceId: 'host', token: 'picker-fixture',
-    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {},
+    readOwner: () => ({ ...owner, canEnterApp: true }), applyAuthState() {}, documentPolicy: createHostIpcDocumentPolicy(f.entries),
     fetch(url, init) {
       if (String(url).endsWith(encodeURIComponent(writable))) posts.push(init);
       const response = fetch(url, init);

@@ -58,6 +58,7 @@ export interface MessageRenderNormalizedMessage<
   label: string;
   body: string;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   createdAt: string;
   isStreaming?: boolean;
   toolSettled?: boolean;
@@ -67,7 +68,7 @@ export interface MessageRenderNormalizedMessage<
   turnCompleted?: boolean;
   failedSamplingAttempt?: boolean;
   media?: readonly MessageRenderToolMediaLike[];
-  files?: readonly { url: string; title: string }[];
+  files?: readonly import('./payloadSummary.js').PayloadToolFile[];
   cardIds?: readonly string[];
   turnEndCardIds?: readonly string[];
 }
@@ -251,6 +252,14 @@ function buildLinearItems<
   let pendingTurnEndTools: TMessage[] = [];
   const flushTurnEndCards = () => {
     if (pendingTurnEndTools.length === 0) return;
+    const files = pendingTurnEndTools.flatMap(tool => tool.files ?? []);
+    const distinct = new Map<string, typeof files[number]>();
+    for (const file of [...files.filter(f => f.delivery === 'explicit'), ...files.filter(f => f.delivery !== 'explicit')]) {
+      if (!distinct.has(file.url)) distinct.set(file.url, file);
+    }
+    if (files.length) pendingTurnEndTools = pendingTurnEndTools.map((tool, index) => ({
+      ...tool, files: index === 0 ? [...distinct.values()] : [],
+    }));
     items.push({
       type: 'tool_media',
       key: `turn-end-media-${messageClientId(pendingTurnEndTools[0])}`,
@@ -268,6 +277,11 @@ function buildLinearItems<
     });
     const mediaTools = pendingTools.map((tool) => {
       const urls = inlineMediaByMessage.get(tool);
+      const files = tool.files?.filter(file => file.delivery);
+      if (files?.length) {
+        pendingTurnEndTools.push({ ...tool, media: [], files, cardIds: [] });
+        tool = { ...tool, files: tool.files?.filter(file => !file.delivery) };
+      }
       const turnEnd = tool.turnEndCardIds?.length ? new Set(tool.turnEndCardIds) : undefined;
       if (turnEnd && tool.cardIds?.some((id) => turnEnd.has(id))) {
         pendingTurnEndTools.push({ ...tool, media: [], files: [], cardIds: tool.cardIds.filter((id) => turnEnd.has(id)) });
@@ -1475,7 +1489,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
   );
 }
 
-function isRunningAgentTaskItem<
+export function isRunningAgentTaskItem<
   TMessage extends MessageRenderNormalizedMessage,
 >(item: MessageRenderItem<TMessage>): boolean {
   if (item.type !== 'agent_task') return false;

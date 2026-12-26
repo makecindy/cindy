@@ -6,17 +6,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MyIssueItem, MyIssuesResult } from '@/../shared/myIssues';
 
 const useMyIssuesMock = vi.fn();
+let contentHeaderHidden = false;
 
 vi.mock('../hooks/useMyIssues', () => ({
   useMyIssues: () => useMyIssuesMock(),
 }));
+vi.mock('@/components/layout/ContentHeader', () => ({
+  useIsContentHeaderHidden: () => contentHeaderHidden,
+}));
 vi.mock('@/features/cc-agent/useRegisterCCAgentSidebar', () => ({
   useRegisterCCAgentSidebar: () => undefined,
-}));
-vi.mock('@/components/layout/windowDrag', () => ({
-  InvisibleWindowDragStrip: () => null,
-  WINDOW_DRAG_STYLE: {},
-  WINDOW_NO_DRAG_STYLE: {},
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({
@@ -79,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  contentHeaderHidden = false;
 });
 
 describe('IssueTrackerFeatureLayout 内容区分支', () => {
@@ -250,5 +250,44 @@ describe('IssueTrackerFeatureLayout 内容区分支', () => {
       1,
     );
     expect(screen.queryByText('issueTracker.mine.emptyTitle')).toBeNull();
+  });
+
+  it('仅在 ContentHeader 隐藏时渲染拖拽条，且顶栏操作区位于拖拽条之上并标记 no-drag', () => {
+    useMyIssuesMock.mockReturnValue(state({ data: result([item()]) }));
+    const getAppRegion = (element: Element) => {
+      const style = (element as HTMLElement).style as CSSStyleDeclaration & { WebkitAppRegion?: string };
+      return (style.WebkitAppRegion ?? '').trim();
+    };
+    const collectDragRegions = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll('*')).filter(
+        (element): element is HTMLElement => getAppRegion(element) === 'drag',
+      );
+
+    contentHeaderHidden = false;
+    const visibleView = render(<IssueTrackerFeatureLayout />);
+    expect(collectDragRegions(visibleView.container)).toEqual([]);
+    visibleView.unmount();
+
+    contentHeaderHidden = true;
+    const hiddenView = render(<IssueTrackerFeatureLayout />);
+    const dragRegions = collectDragRegions(hiddenView.container);
+    expect(dragRegions).toHaveLength(1);
+    const dragStrip = dragRegions[0];
+    expect(dragStrip.className).toContain('z-raised');
+
+    const refreshButton = screen.getByRole('button', { name: 'issueTracker.mine.refresh' });
+    let boundary: HTMLElement | null = refreshButton;
+    while (
+      boundary &&
+      !(
+        getAppRegion(boundary) === 'no-drag' &&
+        boundary.className.includes('relative') &&
+        boundary.className.includes('z-page-float')
+      )
+    ) {
+      boundary = boundary.parentElement;
+    }
+    expect(boundary).not.toBeNull();
+    expect(Boolean(dragStrip.compareDocumentPosition(boundary!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 });

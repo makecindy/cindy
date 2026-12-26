@@ -193,11 +193,14 @@ export default {
         await reviewer.click();
         await dialog.getByRole('textbox', { name: await ui.t('orca.createWorker.initialTaskLabel'), exact: true }).fill(task);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.developmentTest'), exact: true }).click();
-        await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).click();
+        const clearLabel = await ui.t(ui.role === 'before' ? 'orca.teamView.favorites.blank' : 'orca.teamView.existingEdit.clearPendingMembers');
+        const clear = dialog.getByRole('button', { name: clearLabel, exact: true });
+        await clear.click();
         assert.equal(await existing.count(), 2);
         await ui.capture('comparison');
         if (ui.role === 'before') return;
         assert.equal(await allCards.count(), 2);
+        assert.equal(await clear.count(), 0);
         await checkEmptyAppendAction(dialog);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.restoreDraft'), exact: true }).click();
         assert.equal(await allCards.count(), 3);

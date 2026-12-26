@@ -253,6 +253,27 @@ export function pendingUploadDisplayLabel(pending: { name: string; size: number 
   return pending.size > 0 ? `${pending.name} · ${formatBytes(pending.size)}` : pending.name;
 }
 
+export function pendingUploadProgressPercent(progress: { loaded: number; total: number } | undefined): number | null {
+  if (!progress) return null;
+  const { loaded, total } = progress;
+  if (!Number.isFinite(loaded) || !Number.isFinite(total) || total <= 0 || loaded < 0) return null;
+  return Math.floor((Math.min(loaded, total) / total) * 100);
+}
+
+export type PendingUploadStage =
+  | { kind: 'preparing' }
+  | { kind: 'uploading'; percent: number }
+  | { kind: 'processing' };
+
+export function pendingUploadStage(pending: {
+  progress?: { loaded: number; total: number };
+  uploaded?: boolean;
+}): PendingUploadStage {
+  const percent = pendingUploadProgressPercent(pending.progress);
+  if (pending.uploaded || percent === 100) return { kind: 'processing' };
+  return percent === null ? { kind: 'preparing' } : { kind: 'uploading', percent };
+}
+
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

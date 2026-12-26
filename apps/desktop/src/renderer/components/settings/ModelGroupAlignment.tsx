@@ -16,7 +16,8 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { useModelGroupsTarget } from '@/features/model-groups/modelGroupsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupStrategy } from '../../../shared/modelGroups';
+import type { ModelGroupAlignmentActivityWindow, ModelGroupAlignmentDetails, ModelGroupAlignmentPlanView, ModelGroupAlignmentTaskView, ModelGroupRoute, ModelGroupSourceRoute, ModelGroupStrategy } from '../../../shared/modelGroups';
+import { modelGroupAlignmentRevision } from '../../../shared/modelGroupAlignmentRevision';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { describeProviderTaskTarget, localProviderTaskIndex, recordedProviderTaskSource, type ProviderTaskRouteIndex } from './providerTaskRows';
 import { ProviderTaskListPanel } from './ProviderTasksInUse';
@@ -140,6 +141,16 @@ function readActivityWindow(storageKey: string): ModelGroupAlignmentActivityWind
   return '1';
 }
 
+function alignmentRevision(revision: object): string | object {
+  if ('sources' in revision && Array.isArray(revision.sources)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupSourceRoute);
+  }
+  if ('candidates' in revision && Array.isArray(revision.candidates)) {
+    return modelGroupAlignmentRevision(revision as ModelGroupRoute);
+  }
+  return revision;
+}
+
 export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels, sourceDisplay, taskRouteIndex }: {
   routeId: string; strategy: ModelGroupStrategy; revision: object; sourceLabels: ReadonlyMap<string, string>; sourceDisplay?: AlignmentSourceDisplays; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
@@ -147,19 +158,19 @@ export function ModelGroupAlignment({ routeId, strategy, revision, sourceLabels,
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   if (remoteTarget || (strategy !== 'weighted' && strategy !== 'rotate')) return null;
   const storageKey = `cindy:modelGroupAlignmentActivity:${encodeURIComponent(owner.dataOwnerId ?? '')}:${encodeURIComponent(routeId)}`;
-  return <AlignmentEntry key={JSON.stringify([storageKey, owner.generation])} storageKey={storageKey} routeId={routeId} revision={revision}
+  return <AlignmentEntry key={JSON.stringify([storageKey, owner.generation])} storageKey={storageKey} routeId={routeId} revision={alignmentRevision(revision)}
     sourceLabels={sourceLabels} sourceDisplay={sourceDisplay} taskRouteIndex={taskRouteIndex} />;
 }
 
 function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDisplay, taskRouteIndex }: {
-  storageKey: string; routeId: string; revision: object; sourceLabels: ReadonlyMap<string, string>; sourceDisplay?: AlignmentSourceDisplays; taskRouteIndex?: ProviderTaskRouteIndex;
+  storageKey: string; routeId: string; revision: string | object; sourceLabels: ReadonlyMap<string, string>; sourceDisplay?: AlignmentSourceDisplays; taskRouteIndex?: ProviderTaskRouteIndex;
 }) {
   const { t } = useTranslation();
   const shown = useWindowShown();
   const { providers } = useProviders();
   const index = taskRouteIndex ?? localProviderTaskIndex(providers, '', null);
   const [activityWindow, setActivityWindow] = useState(() => readActivityWindow(storageKey));
-  const [result, setResult] = useState<{ revision: object | null; activityWindow: ModelGroupAlignmentActivityWindow; plan: ModelGroupAlignmentPlanView | null } | null>(null);
+  const [result, setResult] = useState<{ revision: string | object | null; activityWindow: ModelGroupAlignmentActivityWindow; plan: ModelGroupAlignmentPlanView | null } | null>(null);
   const plan = result?.plan;
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [open, setOpen] = useState(false);
@@ -174,32 +185,36 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDis
   const attachScrollNode = useCallback((node: HTMLDivElement | null) => { scrollNode.current = node; }, []);
   const epoch = useRef(0);
   const inMutation = useRef(false);
+  const stale = useRef(isStale);
+  stale.current = isStale;
   const api = window.electronAPI?.modelGroups;
-  const refresh = useCallback(async () => {
-    if (!api?.alignmentPlan) return;
+  const refresh = useCallback(async (mode: 'hard' | 'silent') => {
+    const hard = mode === 'hard';
+    if (!api?.alignmentPlan || inMutation.current || (!hard && stale.current)) return;
     const request = ++epoch.current;
     const owner = getDataOwnerGeneration();
     const current = () => epoch.current === request && isDataOwnerGenerationCurrent(owner);
-    setLoading(true);
+    if (hard) setLoading(true);
     try {
       const next = await api.alignmentPlan({ routeId, activityWindow });
-      if (current()) setResult({ revision, activityWindow, plan: next });
+      if (current()) setResult(previous => previous?.revision === revision && previous.activityWindow === activityWindow
+        && JSON.stringify(previous.plan) === JSON.stringify(next) ? previous : { revision, activityWindow, plan: next });
     } catch {
-      if (current()) setError(true);
+      if (hard && current()) setError(true);
     } finally {
-      if (current()) setLoading(false);
+      if (hard && current()) setLoading(false);
     }
   }, [activityWindow, api, revision, routeId]);
 
   useEffect(() => {
     if (!shown || !api?.alignmentPlan) return;
-    void refresh();
+    void refresh(stale.current ? 'hard' : 'silent');
     let timer: ReturnType<typeof setTimeout> | undefined;
     const offPatch = window.electronAPI?.localDb?.sessionsPush?.onPatched(({ patch }, owner) => {
       if (!isDataOwnerPushCurrent(owner) || !('modelGroupBinding' in patch || 'lastActivityAt' in patch
         || 'lastTurnEndedAt' in patch || 'activeTurnStartedAt' in patch || 'archivedAt' in patch)) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { void refresh(); }, 250);
+      timer = setTimeout(() => { void refresh('silent'); }, 1000);
     });
     return () => { epoch.current++; clearTimeout(timer); offPatch?.(); };
   }, [api, refresh, refreshVersion, shown]);
@@ -254,6 +269,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDis
     if (!plan || !details || !api || inMutation.current || isStale || (action === 'apply' ? !moving : !hasPending)) return;
     const owner = getDataOwnerGeneration();
     inMutation.current = true;
+    epoch.current++;
     setBusy(true);
     setError(false);
     try {
@@ -375,7 +391,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDis
         aria-haspopup="dialog" data-model-group-alignment-entry={moving ? 'proposed' : hasPending ? 'pending' : 'blocked'}
         data-settings-search-action="Opens a preview of task distribution; changes no setting"
         className="min-w-0 max-w-full px-3 text-12 tabular-nums"
-        onClick={() => { setError(false); setOpen(true); void refresh(); }}>
+        onClick={() => { setError(false); setOpen(true); void refresh(isStale ? 'hard' : 'silent'); }}>
         {applied && <Check size={14} aria-hidden className="shrink-0 text-[var(--status-success)]" />}
         <span className="truncate">{entry}</span>
       </Button>}
@@ -404,7 +420,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDis
         </span>
         <div className="ml-auto flex flex-wrap justify-end gap-2">
           {isStale && !loading && !busy && <Button data-settings-search-action="Retries loading the alignment plan; changes no setting"
-            size="sm" variant="secondary" disabled={busy || loading} onClick={() => { setError(false); void refresh(); }}>{t('commonUi.retry')}</Button>}
+            size="sm" variant="secondary" disabled={busy || loading} onClick={() => { setError(false); void refresh('hard'); }}>{t('commonUi.retry')}</Button>}
           {hasPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || isStale} onClick={() => void mutate('undo')}>{t(`${key}.undo`)}</Button>}
           <Button data-settings-search-action="Closes the alignment dialog without applying or undoing moves; changes no settings" size="sm" variant={moving ? 'secondary' : 'primary'} disabled={busy} onClick={close}>{t(`${key}.${moving ? 'cancel' : 'close'}`)}</Button>
           {moving > 0 && <Button data-settings-search-action="Schedules the proposed task moves for their next messages without changing route settings" size="sm" variant="cta" disabled={busy || isStale} onClick={() => void mutate('apply')}>

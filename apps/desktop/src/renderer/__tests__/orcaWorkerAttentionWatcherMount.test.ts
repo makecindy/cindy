@@ -14,7 +14,7 @@ it('owns worker attention in the sidebar root across collapsed-view unmounts', (
 });
 
 it('passes unfiltered local and remote metadata to notification dispatch', () => {
-    const filename = resolve(__dirname, '../features/cc-agent/CCAgentSidebarUpper.tsx');
+    const filename = resolve(__dirname, '../features/cc-agent/SessionNotificationProvider.tsx');
     const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     let rawRemote: string | undefined;
     const props = new Map<string, string>();
@@ -22,12 +22,8 @@ it('passes unfiltered local and remote metadata to notification dispatch', () =>
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'remoteProjectSessionsRaw' && !rawRemote) {
         rawRemote = node.initializer?.getText(source);
       }
-      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ExpandedView') {
-        for (const attribute of node.attributes.properties) {
-          if (ts.isJsxAttribute(attribute) && attribute.initializer && ts.isJsxExpression(attribute.initializer)) {
-            props.set(attribute.name.getText(source), attribute.initializer.expression?.getText(source) ?? '');
-          }
-        }
+      if (ts.isPropertyAssignment(node)) {
+        props.set(node.name.getText(source), node.initializer.getText(source));
       }
       ts.forEachChild(node, visit);
     }

@@ -6,20 +6,23 @@ import { assertHtmlSnapshotActive } from '@/session/htmlDirectorySnapshot';
 import { base64ToUint8Array } from '@/utils/gzipBase64';
 
 export type PreviewReader = (
-  url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions,
+  url: string, offset: number, revision?: string, options?: PluginPreviewReadOptions, signal?: AbortSignal,
 ) => Promise<PluginPageFetchResult>;
 
-const maxBytes = 8 * 1024 * 1024;
-const cache = new Map<string, { sha256: string; bytes: Uint8Array }>();
+export interface PreviewBytes { expected?: number; received?: number; cached?: number }
+
+const maxCacheBytes = 16 * 1024 * 1024;
+const cache = new Map<string, { sha256: string; bytes: Uint8Array; wire: number }>();
 let cacheBytes = 0;
 subscribeMobileAuthOwner(() => { cache.clear(); cacheBytes = 0; });
 
-function remember(key: string, sha256: string, bytes: Uint8Array) {
+function remember(key: string, sha256: string, bytes: Uint8Array, wire: number) {
   cacheBytes -= cache.get(key)?.bytes.length ?? 0;
   cache.delete(key);
-  cache.set(key, { sha256, bytes });
+  if (bytes.length > maxCacheBytes) return;
+  cache.set(key, { sha256, bytes, wire });
   cacheBytes += bytes.length;
-  while (cache.size > 128 || cacheBytes > 16 * 1024 * 1024) {
+  while (cacheBytes > maxCacheBytes) {
     const oldest = cache.keys().next().value!;
     cacheBytes -= cache.get(oldest)!.bytes.length;
     cache.delete(oldest);
@@ -55,7 +58,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
   const queue = createFileReadQueue();
   let nextLane = 0;
   const canCache = scope && owner.accountId && !isSharedTaskPeer(scope.deviceId);
-  return async (url: string, signal: AbortSignal, onBytes?: (count: number) => void, limit = maxBytes) => {
+  return async (url: string, signal: AbortSignal, onBytes?: (part: PreviewBytes) => void, limit = Infinity) => {
     const key = canCache && !new URL(url).search && /\.(?:m?js|css|wasm|webp|png|jpe?g|woff2?|mp3|ogg)$/i.test(url)
       ? JSON.stringify([owner.accountKey, scope.deviceId, scope.pluginId, url]) : undefined;
     const hit = key ? cache.get(key) : undefined;
@@ -66,8 +69,8 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     const request = (offset: number, revision?: string) => queue(String(nextLane++ % 3), async () => {
       const part = await withTransientRemoteRetry(() => {
         check();
-        return revision ? read(url, offset, revision)
-          : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) });
+        return revision ? read(url, offset, revision, undefined, signal)
+          : read(url, 0, undefined, { revalidate: true, acceptGzip: true, ...(hit && { ifSha256: hit.sha256 }) }, signal);
       }, { maxAttempts: 2, shouldRetry: () => !signal.aborted });
       check();
       if (!part || typeof part.revision !== 'string' || !part.revision || typeof part.base64 !== 'string' ||
@@ -81,11 +84,13 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     check();
     if (first.notModified) {
       if (!key || !hit || first.sha256 !== hit.sha256 || hit.bytes.length > limit || first.nextOffset !== undefined || first.base64) throw invalid();
-      remember(key, hit.sha256, hit.bytes);
+      remember(key, hit.sha256, hit.bytes, hit.wire);
+      onBytes?.({ expected: hit.wire, cached: hit.wire });
       return { mime: first.mime, bytes: hit.bytes, route: 'cache' };
     }
     const total = first.transferSize;
     if (total !== undefined && (!Number.isSafeInteger(total) || total < 0 || total > limit)) throw invalid();
+    if (total) onBytes?.({ expected: total });
     const chunks: Uint8Array[] = [];
     let offset = 0;
     let more = true;
@@ -98,7 +103,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
       if (offset > limit || (more && (part.nextOffset !== offset || !chunk.length)) ||
           (total !== undefined && (offset > total || more !== (offset < total)))) throw invalid();
       chunks.push(chunk);
-      onBytes?.(chunk.length);
+      onBytes?.({ received: chunk.length });
     };
     append(first);
     const stride = 48 * 1024;
@@ -116,7 +121,7 @@ export function createPreviewTransfer(read: PreviewReader, scope?: { deviceId: s
     if (total !== undefined && offset !== total) throw invalid();
     const wire = join(chunks, offset);
     const bytes = first.encoding === 'gzip' ? gunzip(wire, limit) : wire;
-    if (key && first.sha256 && /^[a-f0-9]{64}$/.test(first.sha256)) remember(key, first.sha256, bytes);
+    if (key && first.sha256 && /^[a-f0-9]{64}$/.test(first.sha256)) remember(key, first.sha256, bytes, offset);
     return { mime: first.mime, bytes, route: first.encoding ?? 'plugin' };
   };
 }

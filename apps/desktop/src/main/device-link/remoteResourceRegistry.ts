@@ -35,6 +35,7 @@ export interface RemoteResourceProvider {
 export type RemoteResourceRegistryErrorCode =
   | 'INVALID_PARAMS'
   | 'ALREADY_EXISTS'
+  | 'MODEL_VISIBILITY_NOT_READY'
   | 'NOT_FOUND'
   | 'UNSUPPORTED_CAPABILITY'
   | 'INTERNAL';

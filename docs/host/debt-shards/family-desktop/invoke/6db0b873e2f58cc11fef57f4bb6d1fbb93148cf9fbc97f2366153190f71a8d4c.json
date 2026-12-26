@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "desktop:remote-outbox:list",
+  "row": "| `desktop:remote-outbox:list` | invoke | contract | — | 0 | `maker-ipc/composerDraftSync.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

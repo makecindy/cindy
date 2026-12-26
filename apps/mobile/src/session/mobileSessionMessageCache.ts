@@ -1,10 +1,13 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { messageCacheStorage } from './messageCacheStorage';
+import { oncePerInstall } from './oncePerInstall';
 import { nextHistoryCacheReceipt, historyCacheReceiptFollows, type HistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import { compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import type { RemoteMessage } from '@/session/types';
 
 const STORAGE_KEY_PREFIX = 'xdt.mobileSessionMessageCache.v1';
+const LEGACY_SWEEP_MARKER = 'cindy.mobile.session-message-cache.legacy-swept.v1';
 export const MAX_CACHED_SESSION_MESSAGES = MESSAGE_PAGE_SIZE;
 export const MAX_CACHED_MESSAGE_CONTENT_CHARS = 200000;
 const HEAVY_BLOB_KEYS = new Set(['base64']);
@@ -238,16 +241,20 @@ export function clearCachedSessionMessages(): Promise<void> {
   return activeGlobalClear;
 }
 
-export async function migrateLegacySessionMessageCache(): Promise<void> {
-  for (const key of await messageCacheStorage.legacyKeys(STORAGE_KEY_PREFIX)) {
-    if (globalClearInProgress) return;
-    const globalEpoch = globalWriteEpoch;
-    const keyEpoch = keyWriteEpochs.get(key) ?? 0;
-    await enqueueCacheOperation(key, async () => {
-      if (globalEpoch !== globalWriteEpoch || keyEpoch !== (keyWriteEpochs.get(key) ?? 0)) return;
-      await messageCacheStorage.migrateLegacy(key);
-    });
-  }
+export function migrateLegacySessionMessageCache(): Promise<void> {
+  return oncePerInstall(AsyncStorage, LEGACY_SWEEP_MARKER, async () => {
+    const keys = await messageCacheStorage.legacyKeys(STORAGE_KEY_PREFIX);
+    for (const key of keys) {
+      if (globalClearInProgress) return false;
+      const globalEpoch = globalWriteEpoch;
+      const keyEpoch = keyWriteEpochs.get(key) ?? 0;
+      await enqueueCacheOperation(key, async () => {
+        if (globalEpoch !== globalWriteEpoch || keyEpoch !== (keyWriteEpochs.get(key) ?? 0)) return;
+        await messageCacheStorage.migrateLegacy(key);
+      });
+    }
+    return keys.length === 0 || (await messageCacheStorage.legacyKeys(STORAGE_KEY_PREFIX)).length === 0;
+  });
 }
 
 function normalizeCachedMessages(input: readonly unknown[]): RemoteMessage[] {

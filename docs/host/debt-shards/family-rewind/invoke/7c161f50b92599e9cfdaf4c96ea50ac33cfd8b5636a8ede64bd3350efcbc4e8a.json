@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:rewind:commit",
+  "row": "| `maker:rewind:commit` | invoke | contract | — | 0 | `maker-ipc/rewind.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

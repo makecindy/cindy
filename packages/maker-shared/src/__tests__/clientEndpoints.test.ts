@@ -24,6 +24,7 @@ const VALID_MANIFEST = {
   feishuHookWsUrl: 'wss://feishu-hook.example.com',
   discordHookWsUrl: 'wss://telegram-hook.example.com/discord',
   wecomHookWsUrl: 'wss://feishu-hook.example.com/wecom',
+  dingtalkHookWsUrl: 'wss://feishu-hook.example.com/dingtalk',
   slackHookWsUrl: 'wss://slack-hook.example.com',
   webhookApiBaseUrl: 'https://webhook.example.com',
   websiteUrl: 'https://www.example.com',
@@ -116,6 +117,24 @@ describe('parseClientEndpointManifest(字段可按 region 缺省)', () => {
     expect(parseClientEndpointManifest(JSON.stringify({
       ...VALID_MANIFEST, wecomHookWsUrl: value,
     }))).toEqual({ ok: false, reason: `${reason}:wecomHookWsUrl` });
+  });
+
+  it('不含钉钉地址的旧清单照常解析，入口地址为空', () => {
+    const legacy: Partial<typeof VALID_MANIFEST> = { ...VALID_MANIFEST };
+    delete legacy.dingtalkHookWsUrl;
+    expect(parseClientEndpointManifest(JSON.stringify(legacy))).toMatchObject({
+      ok: true, endpoints: { dingtalkHookWsUrl: '', wecomHookWsUrl: 'wss://feishu-hook.example.com/wecom' },
+    });
+  });
+
+  it.each([
+    ['https://feishu-hook.example.com/dingtalk', 'invalid-protocol'],
+    ['ws://feishu-hook.example.com/dingtalk', 'invalid-protocol'],
+    ['wss://user:pass@feishu-hook.example.com/dingtalk', 'credentials-in-url'],
+  ])('钉钉地址只接受 wss：%s', (value, reason) => {
+    expect(parseClientEndpointManifest(JSON.stringify({
+      ...VALID_MANIFEST, dingtalkHookWsUrl: value,
+    }))).toEqual({ ok: false, reason: `${reason}:dingtalkHookWsUrl` });
   });
 
   it('忽略旧跨区字段，区域路由不依赖远端清单', () => {

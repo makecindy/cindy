@@ -22,7 +22,18 @@ import {
   broadcastModelMismatchPayload,
   recordModelMismatchOnMessage,
 } from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
-import { recordCodexTurnUsage, recordModelTurnUsage, recordTurnSpend } from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import {
+  rebroadcastTodaySpend,
+  recordCodexTurnUsage,
+  recordModelTurnUsage,
+  recordTurnSpend,
+  USAGE_TODAY_SPEND_CHANGED,
+} from '../../../desktop/src/main/usageBroadcasterCore.ts';
+import {
+  captureDataOwnerBroadcastScope,
+  isDataOwnerBroadcastScopeCurrent,
+  type DataOwnerBroadcastScope,
+} from '../../../desktop/src/main/device-link/broadcast-tap.ts';
 import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionAcpTurnUsageCore.ts';
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
 import { recordSessionCodexTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionCodexTurnUsageCore.ts';
@@ -40,14 +51,17 @@ import { applyScheduleRunCostMetaChange, recordScheduleRunCostDirect } from '../
 import { onUsagePricingChanged } from '../../../desktop/src/main/usage/pricingChanges.ts';
 import type { CodexProxyAuthInjection } from '../../../desktop/src/main/maker-host/codex-proxy-host.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { notifyHostScheduleChanged } from './schedule-changed.ts';
 import type { HostUsagePricing } from './usage-pricing.ts';
 
 const log = createLogger('host-usage-recording');
+const TODAY_SPEND_REFRESH_MS = 5_000;
 
 type HistoryQueue = { enqueueDurableWrite<T>(label: string, fn: () => Promise<T> | T): Promise<T> };
 interface RecordingContext {
   sessionId: string;
   owner: CurrentDbClientSnapshot;
+  scope: DataOwnerBroadcastScope;
   history: HistoryQueue;
 }
 
@@ -78,6 +92,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
   const context = new AsyncLocalStorage<RecordingContext>();
   let accepting = true;
   const tracked = new Set<Promise<unknown>>();
+  let closed = false;
+  let todaySpendTimer: NodeJS.Timeout | null = null;
   let retryDeferred = false;
   let quotaRefreshers: HostUsageQuotaRefreshers = {};
 
@@ -103,6 +119,23 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     void promise.then(() => tracked.delete(promise), () => tracked.delete(promise));
     return promise;
   }
+  function scheduleTodaySpendRefresh(): void {
+    if (closed || !accepting || todaySpendTimer) return;
+    todaySpendTimer = context.exit(() => setTimeout(() => {
+      todaySpendTimer = null;
+      void rebroadcastTodaySpend(captureDataOwnerBroadcastScope());
+    }, TODAY_SPEND_REFRESH_MS));
+    todaySpendTimer.unref();
+  }
+  function cancelTodaySpendRefresh(): void {
+    if (todaySpendTimer) clearTimeout(todaySpendTimer);
+    todaySpendTimer = null;
+  }
+  function pushTodaySpend(payload: unknown): void {
+    const scope = context.getStore()?.scope ?? captureDataOwnerBroadcastScope();
+    if (closed || !isDataOwnerBroadcastScopeCurrent(scope)) return;
+    options.onUsagePush!(USAGE_TODAY_SPEND_CHANGED, payload, scope.ownerStamp);
+  }
   const guardedWrite = <A extends unknown[], R>(port: string, write: (...args: A) => Promise<R>, dropped: R) =>
     (...args: A): Promise<R> => (writeAllowed(port) ? track(write(...args)) : Promise.resolve(dropped));
 
@@ -127,7 +160,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         isDestroyed: () => false,
         webContents: {
           send: (channel: string, payload?: unknown, ownerStamp?: unknown) => {
-            options.onUsagePush!(channel, payload, ownerStamp);
+            if (channel === USAGE_TODAY_SPEND_CHANGED) pushTodaySpend(payload);
+            else options.onUsagePush!(channel, payload, ownerStamp);
           },
         },
       }]
@@ -168,9 +202,12 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     getModelPriceQuote,
     broadcastSessionSpend,
     broadcastSessionTokens,
-    rebroadcastTodaySpend: async () => {},
+    rebroadcastTodaySpend: async () => scheduleTodaySpendRefresh(),
     rebroadcastCodexTodayUsage: () => {},
-    broadcastSchedulerChanged: () => {},
+    broadcastSchedulerChanged: scheduleId => {
+      const current = context.getStore();
+      if (current && ownerHolds(current, 'broadcastSchedulerChanged')) notifyHostScheduleChanged(scheduleId);
+    },
     triggerClaudeAccountUsageRefresh: (force) =>
       quotaRefreshers.triggerClaudeAccountUsageRefresh?.(force) ?? Promise.resolve(),
     triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => {
@@ -271,7 +308,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       const completedTurnWallClockMs = event.type === 'done' && event.source === 'claude-code' && !isContinuationBoundary && !silentStopDone
         ? productTurnWallClockTracker.finish(session.id) : undefined;
       if (!accepting || !owner || owner !== getOwner()) return;
-      context.run({ sessionId: session.id, owner, history }, () => {
+      context.run({ sessionId: session.id, owner, scope: captureDataOwnerBroadcastScope(), history }, () => {
         recordSessionClaudeTurnUsage(recorderDeps, session, event, persistId, completedTurnWallClockMs, isContinuationBoundary);
         recordSessionCodexTurnUsage(recorderDeps, session, event, persistId);
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
@@ -299,9 +336,17 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       accepting = false;
       while (tracked.size) await Promise.allSettled([...tracked]);
       await flushSessionPiTurnUsage();
+      cancelTodaySpendRefresh();
     },
-    open(): void { accepting = true; },
-    close(): void { stopPricingRecovery(); },
+    open(): void {
+      accepting = true;
+      closed = false;
+    },
+    close(): void {
+      closed = true;
+      stopPricingRecovery();
+      cancelTodaySpendRefresh();
+    },
   };
 }
 

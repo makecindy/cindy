@@ -14,7 +14,7 @@ export type TranscriptRewrite = {
 
 const NEWLINE = Buffer.from('\n');
 
-class TranscriptLines extends Transform {
+export class TranscriptLines extends Transform {
   private carry: Buffer[] = [];
   private firstLine = true;
 

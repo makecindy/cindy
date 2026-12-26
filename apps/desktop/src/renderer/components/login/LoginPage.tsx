@@ -27,6 +27,7 @@ import { CredentialStoreHelpDialog } from '@/components/auth/CredentialStoreHelp
 import { useLogin, type UseLoginReturn } from '@/hooks/useLogin';
 import { endLoginFirstLaunchLightGate, loginFirstLaunchLightActive } from '@/hooks/useTheme';
 import { LOGIN_HANDOFF_TIMINGS, useLoginHandoff } from '@/contexts/LoginHandoffContext';
+import { extractIpcError } from '@/utils/ipcError';
 
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 
@@ -59,6 +60,7 @@ import {
 } from './LoginControls';
 import { useResendCountdown } from './useResendCountdown';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
+import type { DesktopLoginState } from '../../../shared/authIpc';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 import { resolveIdentifierMethod } from '../../../shared/loginIdentifierMethod';
@@ -87,6 +89,27 @@ const REGION_PILL_KEY: Partial<Record<typeof CURRENT_CINDY_REGION, string>> = {
 
 const log = createLogger('LoginPage');
 
+type SkipRefusalTarget = {
+  state: DesktopLoginState | null;
+  panel: string;
+  identity: number;
+};
+
+function matchesSkipRefusalTarget(
+  target: SkipRefusalTarget | null,
+  state: DesktopLoginState | null,
+  panel: string,
+  identity: number,
+): boolean {
+  if (target === null || target.identity !== identity) return false;
+  if (target.state === null) {
+    if (state === null) return panel === target.panel;
+    if (state.step !== 'error' || state.code !== 'AUTH_REQUEST_FAILED') return false;
+    return panel === target.panel || (target.panel === 'preparing' && panel === 'error');
+  }
+  return state === target.state && panel === target.panel;
+}
+
 export function LoginPage({
   intent = 'sign-in',
   onClose,
@@ -110,6 +133,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     errorCode,
     retryAt,
     loginState,
+    dataOwnerGeneration = 0,
     credentialStoreUnavailable = false,
     recoveringSession = false,
     hostUnavailableReason = null,
@@ -154,6 +178,18 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     !subagentBoundaryBlocked;
   const canLeaveProviderLoad =
     !loginState || loginState.step === 'error' || loginState.step === 'entry' || showRecoveringPanel;
+  const renderedPanel =
+    hostUnavailableReason !== null && !(canStartHostRecoveryLogin && hostRecoveryLoginOpen)
+      ? 'host-unavailable'
+      : showRecoveringPanel
+        ? 'recovering'
+        : loginState?.step === 'error' || credentialStoreFailed || rateLimited || subagentBoundaryBlocked
+          ? 'error'
+          : loginState?.step === 'entry'
+            ? 'entry'
+            : !loginState
+              ? 'preparing'
+              : loginState.step;
   const accountListRef = useRef<HTMLDivElement>(null);
   const accountCount = loginState?.step === 'account-selection' ? loginState.accounts.length : 0;
 
@@ -171,6 +207,23 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const isMac = window.electronAPI?.platform === 'darwin';
   const [localModePending, setLocalModePending] = useState(false);
   const localModePendingRef = useRef(false);
+  const [skipRefusedTarget, setSkipRefusedTarget] = useState<SkipRefusalTarget | null>(null);
+  const currentSkipRefusalTarget = { state: loginState, panel: renderedPanel, identity: dataOwnerGeneration };
+  const currentSkipRefusalTargetRef = useRef(currentSkipRefusalTarget);
+  useLayoutEffect(() => {
+    currentSkipRefusalTargetRef.current = currentSkipRefusalTarget;
+  });
+  useLayoutEffect(() => {
+    setSkipRefusedTarget((target) =>
+      matchesSkipRefusalTarget(target, loginState, renderedPanel, dataOwnerGeneration) ? target : null,
+    );
+  }, [loginState, renderedPanel, dataOwnerGeneration]);
+  const skipRefused = matchesSkipRefusalTarget(
+    skipRefusedTarget,
+    loginState,
+    renderedPanel,
+    dataOwnerGeneration,
+  );
   const markLocalModeTransition = (pending: boolean) => {
     localModePendingRef.current = pending;
     setLocalModePending(pending);
@@ -184,12 +237,22 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       localModePendingRef.current ||
       !enterLocalMode
     ) return;
+    const target = currentSkipRefusalTargetRef.current;
+    setSkipRefusedTarget(null);
     markLocalModeTransition(true);
     try {
       await enterLocalMode();
       persistPrivacyConsent();
     } catch (error) {
       log.error('enter not-signed-in session failed', error);
+      const current = currentSkipRefusalTargetRef.current;
+      if (
+        extractIpcError(error)?.code === 'PRECONDITION_FAILED' &&
+        matchesSkipRefusalTarget(target, current.state, current.panel, current.identity)
+      ) {
+        if (target.state?.step === 'identifier') setIdentifierFormatError(null);
+        setSkipRefusedTarget(target);
+      }
     } finally {
       markLocalModeTransition(false);
     }
@@ -229,6 +292,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     options?: { deferConsentPersist?: boolean },
   ) => {
     if (localModePendingRef.current) return;
+    setSkipRefusedTarget(null);
     const deferConsentPersist = options?.deferConsentPersist === true;
     if (consentAccepted) {
       if (!deferConsentPersist) persistPrivacyConsent();
@@ -418,6 +482,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const reset = () => {
     if (localModePendingRef.current) return;
     clearError();
+    setSkipRefusedTarget(null);
     setIdentifierFormatError(null);
     void dispatch({ type: 'reset' });
   };
@@ -594,6 +659,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     if (!loginState || loginState.step !== 'identifier') return null;
     const providers = loginState.providers;
     if (ssoOrgMode) return renderSsoOrg();
+    const skipRefusedOnIdentifier = skipRefused && renderedPanel === 'identifier';
     return (
       <>
         <LoginPanel testId="login-panel-identifier">
@@ -619,6 +685,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
               value={identifier}
               onChange={(next) => {
                 if (identifierFormatError) setIdentifierFormatError(null);
+                setSkipRefusedTarget(null);
                 setIdentifier(next);
               }}
               placeholder={t(
@@ -634,7 +701,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
             >
               {isLoading ? t('login.working') : t('login.continue')}
             </LoginPrimaryButton>
-            {(identifierFormatError || errorMessage) && (
+            {(identifierFormatError || errorMessage || skipRefusedOnIdentifier) && (
               <LoginErrorText>
                 {identifierFormatError
                   ? t(
@@ -642,11 +709,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
                         ? 'login.invalidEmail'
                         : 'login.invalidPhone',
                     )
-                  : errorMessage}
+                  : errorMessage ?? t('ipcError.PRECONDITION_FAILED')}
               </LoginErrorText>
             )}
           </form>
-          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && (
+          {loginState.canRetrySavedLogin && !isAddAccount && !identifierFormatError && !errorMessage && !skipRefusedOnIdentifier && (
             <LoginTextLink
               top={ERROR_TEXT.y}
               disabled={isLoading || localModePending}
@@ -699,6 +766,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
             onClick={() => {
               if (isLoading || localModePendingRef.current) return;
               clearError();
+              setSkipRefusedTarget(null);
               const nextHistory = getSsoOrgHistory();
               setSsoOrgHistory(nextHistory);
               if (!ssoOrg.trim()) setSsoOrg(nextHistory[0] ?? '');
@@ -1153,6 +1221,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       if (localModePendingRef.current) return;
       setCredentialHelpOpen(false);
       clearError();
+      setSkipRefusedTarget(null);
       setIdentifierFormatError(null);
       if (isAddAccount && onClose) onClose();
       else void dispatch({ type: 'back' });
@@ -1201,6 +1270,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       const switchToManualLogin = () => {
         if (localModePendingRef.current) return;
         clearError();
+        setSkipRefusedTarget(null);
         if (openManualLogin) {
           void openManualLogin();
         } else {
@@ -1431,6 +1501,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       ? `opacity ${LOGIN_HANDOFF_TIMINGS.panelMs}ms ${LOGIN_HANDOFF_TIMINGS.panelEasing}, transform ${LOGIN_HANDOFF_TIMINGS.panelMs}ms ${LOGIN_HANDOFF_TIMINGS.panelEasing}`
       : undefined,
   };
+  const skipRefusedOutsideForm = skipRefused && renderedPanel !== 'identifier';
   const loginFooter = showLocalModeFooter ? (
     <>
       <div className="flex items-center justify-center gap-3">
@@ -1450,6 +1521,15 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
           {localModePending ? t('login.localModeOpening') : t('login.localModeEntry')}
         </button>
       </div>
+      {skipRefusedOutsideForm && (
+        <span
+          role="alert"
+          className="mt-2 max-w-full text-12"
+          style={{ lineHeight: `${LOGIN_LOCAL_MODE.descriptionLineHeight}px`, color: LOGIN_COLORS.errorFg }}
+        >
+          {t('ipcError.PRECONDITION_FAILED')}
+        </span>
+      )}
       <span
         id="login-local-mode-description"
         className="mt-2 line-clamp-2 max-w-full text-12 text-[var(--text-secondary)]"

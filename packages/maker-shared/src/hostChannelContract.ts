@@ -8,6 +8,12 @@ function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknow
   return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
 }
 
+function sessionUpdateBody(sessionId: unknown, patch: unknown) {
+  if (!patch || typeof patch !== 'object' || !Object.hasOwn(patch, 'deleteTarget')) return { sessionId, patch: patch ?? {} };
+  const { deleteTarget, ...fields } = patch as { deleteTarget?: unknown };
+  return { sessionId, patch: fields, ...(deleteTarget === undefined ? {} : { deleteTarget }) };
+}
+
 export interface HostChannelDef {
   readonly desktopChannel: string;
   readonly webPath: string;
@@ -78,7 +84,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'local-db:sessions:update',
     webPath: 'localDb.sessions.update',
     hostPath: '/api/sessions/update',
-    body: ([sessionId, patch]) => ({ sessionId, patch: patch ?? {} }),
+    body: ([sessionId, patch]) => sessionUpdateBody(sessionId, patch),
   },
   {
     desktopChannel: 'local-db:sessions:create',
@@ -878,4 +884,21 @@ export const HOST_MIGRATION_PROGRESS = {
   bind: '/control/startup/migration/bind',
   header: 'x-cindy-migration-binding',
   challenge: 'x-cindy-migration-document',
+} as const;
+
+export const HOST_WORKSPACE_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:bots:workspace-migration:startup-progress',
+  path: '/control/startup/workspace-migration',
+  bind: '/control/startup/workspace-migration/bind',
+  header: 'x-cindy-workspace-migration-binding',
+  challenge: 'x-cindy-workspace-migration-document',
+} as const;
+
+export const HOST_DB_SLIMMING_STARTUP_PROGRESS = {
+  desktopChannel: 'local-db:maintenance:startup-progress',
+  path: '/control/startup/db-slimming',
+  bind: '/control/startup/db-slimming/bind',
+  cancel: '/control/startup/db-slimming/cancel',
+  header: 'x-cindy-db-slimming-binding',
+  challenge: 'x-cindy-db-slimming-document',
 } as const;

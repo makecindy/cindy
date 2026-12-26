@@ -1,3 +1,4 @@
+import { isWindowShown, startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -138,15 +139,13 @@ export function CindyMakeHistoryPanel({
   }, [active]);
   useEffect(() => {
     if (!active) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden' && !acting.current) void refresh();
-    }, 5000);
     const focus = () => {
-      if (!acting.current) void refresh();
+      if (isWindowShown() && !acting.current) void refresh();
     };
+    const stopPolling = startVisibleInterval(focus, 5000, { triggerOnResume: true });
     window.addEventListener('focus', focus);
     return () => {
-      window.clearInterval(timer);
+      stopPolling();
       window.removeEventListener('focus', focus);
       request.current += 1;
     };
