@@ -385,3 +385,19 @@ it.each(['changed', 'unchanged', 'unreadable'])('resumes Markdown autosave only 
     if (outcome === 'changed') expect(screen.getByRole('alert').textContent).toContain('externalChangeBlocked');
   }
 });
+
+it('explains in the interface language why a non-UTF-8 file cannot be saved', async () => {
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const { container } = render(createElement(FileBodyView, {
+    workdir, relPath: 'list.csv', ref,
+    content: { kind: 'text', relPath: 'list.csv', content: 'A', size: 1, mtimeMs: 1, truncated: false },
+  }));
+  const editor = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => { editor.dispatch({ changes: { from: 1, insert: ' edited' } }); });
+  preloadMocks.writeFile.mockResolvedValueOnce({
+    ok: false, message: 'Error: FILE_NOT_UTF8: refusing to overwrite list.csv',
+  });
+  await act(async () => { expect(await ref.current!.save()).toBe(false); });
+  expect(screen.getByRole('alert').textContent).toContain('ccAgent.workdirBrowse.fileBody.notUtf8');
+  expect(editor.state.doc.toString()).toBe('A edited');
+});

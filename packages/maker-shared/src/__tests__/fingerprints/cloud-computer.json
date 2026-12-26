@@ -4,5 +4,6 @@
   "device-link:cloud-computer-host-update-status": "dbae9a983ff2c074",
   "device-link:cloud-computer-list": "be604065cd19ee93",
   "device-link:cloud-computer-power": "d5d8355bd2498ef2",
-  "device-link:cloud-computer-reconnect": "f84d762562fdcf2d"
+  "device-link:cloud-computer-reconnect": "f84d762562fdcf2d",
+  "device-link:cloud-computer-restored-model": "bdb2b9bc43e96051"
 }

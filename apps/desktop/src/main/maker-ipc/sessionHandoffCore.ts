@@ -879,6 +879,7 @@ async function handleRemoteSessionControlAction(
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
           ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           ...(parsed.senderReplyUnavailable ? { replyUnavailable: true } : {}),
+          ...(parsed.senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {

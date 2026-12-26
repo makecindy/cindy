@@ -127,6 +127,7 @@ await publish();
 `hasConsumers(id,target?)` 只读本地缓存。`updateContribution(id,build,target?)` 在无人消费时不执行 build、不发通信；
 连续更新合并为最后一份完整小状态，返回 `{ok:true,observed:boolean}`。
 字段为 `title/value/disabled/visible/items`，`items` 仅用于显式声明的动态按钮集合。
+已授权的消息操作可以向指定的 `{sessionId,clientId}` 发送 [`message` 展示状态](plugin-host-ui.md#手动读取和扩展单条回复)。它只影响目标回复的阅读界面。
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
 省略 target 则更新该入口的本机消费者。远端状态需求另含 `deviceId` 和 `subscriptionId`。

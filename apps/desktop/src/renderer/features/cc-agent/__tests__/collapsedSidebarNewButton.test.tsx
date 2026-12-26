@@ -1,0 +1,122 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
+
+const state = vi.hoisted(() => ({
+  remote: [] as unknown[],
+  selection: 'all' as 'all' | string[],
+  filter: {} as Record<string, unknown>,
+  inbox: {} as Record<string, unknown>,
+}));
+
+vi.mock('react-i18next', async (original) => ({
+  ...await original<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en', resolvedLanguage: 'en' } }),
+}));
+vi.mock('@/hooks/useTaskListMode', async (original) => ({
+  ...await original<typeof import('@/hooks/useTaskListMode')>(),
+  useTaskListMode: () => ({ mode: 'inbox', setMode: () => {} }),
+}));
+vi.mock('../../feature-context', async (original) => ({
+  ...await original<typeof import('../../feature-context')>(),
+  useSidebarCollapsedState: () => true,
+  useOwnTopNavScrollableRows: () => {},
+}));
+vi.mock('@/contexts/AuthContext', () => {
+  const owner = { dataOwnerId: 'synthetic', dataOwnerGeneration: 1, user: null, isAuthenticated: false };
+  return { useAuth: () => owner, useOptionalAuthDeviceId: () => null };
+});
+vi.mock('@/components/ui/confirm-dialog-provider', () => {
+  const api = { confirm: async () => false, confirmThree: async () => null, confirmWithCheckbox: async () => null };
+  return { useConfirmDialog: () => api };
+});
+vi.mock('../sidebar/conversationSearchContext', () => {
+  const sources = {};
+  const context = { openSignal: 0, search: { trimmed: '', pinnedOnly: false, projectSelection: 'all', lockedSessionGroupName: undefined } };
+  return { useSidebarSearchSources: () => sources, useConversationSearchContext: () => context };
+});
+vi.mock('../sidebar/ConversationSearchBox', () => ({ ConversationSearchBox: () => null, SearchResultsBody: () => null }));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (original) => {
+  const actual = await original<typeof import('@/features/device-link/useDeviceLinkDeviceList')>();
+  const ready = { status: 'ready' as const };
+  return { ...actual, useDeviceLinkDeviceListRequestState: () => ready };
+});
+vi.mock('@/features/device-link/remoteProjectsStore', async (original) => ({
+  ...await original<typeof import('@/features/device-link/remoteProjectsStore')>(),
+  useRemoteProjectSessions: () => state.remote,
+}));
+vi.mock('../sidebar/deviceViewPrefs', () => ({ useSidebarDeviceView: () => 'devices' }));
+vi.mock('@/features/device-link/useMachineSwitcher', async (original) => ({
+  ...await original<typeof import('@/features/device-link/useMachineSwitcher')>(),
+  useEffectiveSelectedMachineId: () => state.selection,
+}));
+vi.mock('../hooks/useSidebarFilter', async (original) => {
+  const actual = await original<typeof import('../hooks/useSidebarFilter')>();
+  return {
+    ...actual,
+    useSidebarFilter: (...args: Parameters<typeof actual.useSidebarFilter>) => {
+      const real = actual.useSidebarFilter(...args);
+      return { ...real, ...state.filter, inbox: { ...real.inbox, ...state.inbox } };
+    },
+  };
+});
+vi.mock('@/hooks/useCCSessions', async (original) => ({
+  ...await original<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessions: () => ({
+    sessions: [], effectiveIncludeArchived: 'all', isLoading: false,
+    refreshSessions: async () => {}, patchLocal: () => {},
+  }),
+}));
+vi.mock('../SessionNotificationProvider', () => ({
+  useSidebarSessionScope: () => ({
+    allSessionsForAttention: [], remoteProjectSessions: state.remote,
+    allSessionsForNotification: [],
+  }),
+  useSidebarSessionStatus: () => ({
+    runningSessionIds: new Set<string>(), notifications: new Set<string>(), clearNotification: () => {},
+  }),
+}));
+vi.mock('../sidebar/sections/ProjectsSection', async (original) => ({
+  ...await original<typeof import('../sidebar/sections/ProjectsSection')>(),
+  ProjectsSection: () => null,
+}));
+vi.mock('../sidebar/sections/PinnedSection', () => ({ PinnedSection: () => null }));
+vi.mock('@/features/device-link/SharedTasksSection', () => ({ SharedTasksSection: () => null }));
+vi.mock('@/features/bots/TeammatesSection', () => ({ TeammatesSection: () => null }));
+vi.mock('@/components/sidebar/SidebarTopNav', () => ({ SidebarTopNav: () => null, SidebarRailNavigation: () => null }));
+vi.mock('../sidebar/RailNav', () => ({ RailNav: () => null }));
+
+function stub(): unknown {
+  const cache = new Map<PropertyKey, unknown>();
+  return new Proxy(function () {}, {
+    get: (_target, key) => {
+      if (key === 'then') return undefined;
+      if (!cache.has(key)) cache.set(key, stub());
+      return cache.get(key);
+    },
+    apply: (_target, _self, args) => typeof args.at(-1) === 'function' ? () => {} : new Promise(() => {}),
+  });
+}
+
+beforeEach(() => {
+  const api = stub() as Record<string, unknown>;
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: new Proxy(api, {
+    get: (target, key) => key === 'platform' ? 'darwin' : Reflect.get(target, key),
+  }) });
+  Object.assign(state, { remote: [], selection: 'all', filter: {}, inbox: {} });
+});
+afterEach(cleanup);
+
+describe('collapsed sidebar New button hint', () => {
+  it('explains on hover and focus that a new task is regular and not assigned to a buddy', async () => {
+    render(<MemoryRouter initialEntries={['/bots/teammate-2']}><CCAgentSidebarUpper /></MemoryRouter>);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+    expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
+
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    fireEvent.focus(newButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('ccAgent.layout.newHint');
+  });
+});

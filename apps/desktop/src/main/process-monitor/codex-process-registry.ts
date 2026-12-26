@@ -1,7 +1,10 @@
-import { ChildProcess, execFileSync } from 'node:child_process';
+import { ChildProcess, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { readFileSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
+
+const execFileAsync = promisify(execFile);
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
 import {
@@ -97,6 +100,36 @@ export function readRegisteredProcessIdentity(
     if (!start || !executable || query('lstart=,command=') !== command) return null;
     return { start, executable, commandHash: digestCommand(command) };
   } catch { return null; }
+}
+
+export async function readRegisteredProcessIdentityAsync(
+  pid: number,
+  options: { allowSlowWindowsFallback?: boolean } = {},
+): Promise<RegisteredProcessIdentity | null> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    if (process.platform === 'win32') {
+      const native = readWin32ProcessIdentityNative(pid);
+      if (native.status === 'ok') {
+        return {
+          start: native.creationTimeTicks,
+          executable: normalizeProcessExecutable(native.executablePath, 'win32'),
+          commandHash: digestCommand(native.commandLine),
+        };
+      }
+      if (native.status === 'missing' || options.allowSlowWindowsFallback === false) return null;
+      const { program, args } = windowsIdentityPowerShellCommand(pid);
+      const { stdout } = await execFileAsync(program, args, {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true,
+      });
+      return parseWindowsPowerShellIdentity(stdout);
+    }
+    return readRegisteredProcessIdentity(pid, options);
+  } catch {
+    return null;
+  }
 }
 
 interface Registration {
