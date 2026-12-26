@@ -2486,4 +2486,48 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(fromKey);
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
+
+  it('blocks the send and keeps the plan when scheduled baseline retarget fails', async () => {
+    const sessionId = 'accountless-retarget-false';
+    const sameBase = { agentKind: 'codex' as const, providerId: from.providerId, model: from.model };
+    const accountAKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-a' });
+    expect(bindModelGroupSession(sessionId, selection, accountAKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding(sessionId)!;
+    const pending = { id: '9'.repeat(64), routeId: selection.id, targetKey: fromKey };
+    expect(setModelGroupAlignment([{ sessionId, from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, accountId: 'acct-a', effort: 'high', fastMode: false,
+    });
+    await expect(runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, effort: 'low', fastMode: true, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-a',
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision({ ...from })),
+      applySameEngineRoute: vi.fn(),
+      performCrossSwitch: vi.fn(),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline: vi.fn(async () => false),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(readModelGroupSessionBinding(sessionId)).toMatchObject({ pickedKey: accountAKey, alignment: pending });
+  });
+
+  it('reconciles a retained accountless binding to an explicit baseline account', () => {
+    const sameBase = { agentKind: 'codex' as const, providerId: from.providerId, model: from.model };
+    const accountBKey = modelGroupCandidateKey({ ...sameBase, accountId: 'acct-b' });
+    expect(reconcileScheduledBindingTarget({
+      binding: {
+        selection, pickedKey: fromKey, at: now, undoneAlignmentId: '9'.repeat(64),
+      },
+      baseline: {
+        agentKind: 'codex', providerId: from.providerId, model: from.model,
+        agentDeviceId: null, accountId: 'acct-b',
+      },
+      profile: { agentDeviceId: null },
+      candidates: () => [{ ...from, accountId: 'acct-b' }, from],
+    })).toBe(accountBKey);
+  });
 });

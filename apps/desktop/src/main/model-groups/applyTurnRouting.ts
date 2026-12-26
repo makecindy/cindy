@@ -252,6 +252,7 @@ function configuredBaselineKey(
   agentKind: ModelGroupAgentKind,
   rowDeviceId: string | null | undefined,
   currentPickedKey?: string,
+  preferExplicit = false,
 ): string {
   const deviceId = baseline.agentDeviceId !== undefined ? baseline.agentDeviceId : rowDeviceId;
   const canonical = modelGroupCandidateKey({
@@ -268,7 +269,7 @@ function configuredBaselineKey(
     modelGroupCandidateBaseKey(modelGroupCandidateKey(candidate)) === modelGroupCandidateBaseKey(canonical));
   const explicitAccount = matches.some(candidate => candidate.accountId === baseline.accountId);
   const accountless = matches.some(candidate => !candidate.accountId);
-  if (explicitAccount && (!accountless || currentPickedKey !== canonical)) {
+  if (explicitAccount && (!accountless || currentPickedKey !== canonical || preferExplicit)) {
     return modelGroupCandidateKey({
       agentKind,
       providerId: baseline.providerId ?? '',
@@ -509,6 +510,7 @@ export async function runModelGroupBeforeSend(
               asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
               row.agentDeviceId,
               binding.pickedKey,
+              !!binding.undoneAlignmentId,
             )
           : baselineKey;
         const recoveredKey = savedScheduledBaseline
@@ -590,7 +592,10 @@ export async function runModelGroupBeforeSend(
           const retargeted = await (ports.assertRouteCurrent
             ? ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget, ports.assertRouteCurrent)
             : ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget));
-          if (!retargeted) return { switched: false };
+          if (!retargeted) {
+            bindingBlocked = true;
+            throwIpcError('PRECONDITION_FAILED', 'The scheduled baseline could not be retargeted');
+          }
           ports.assertRouteCurrent?.();
           const saved = bindModelGroupSession(sessionId, binding.selection, alignment.targetKey, Date.now(), {
             completeAlignment: alignment,
