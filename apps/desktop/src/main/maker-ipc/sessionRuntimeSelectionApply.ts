@@ -55,7 +55,7 @@ import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import type { Logger } from '../logger.js';
 import type { createColdPiRehydrationForWindowVerification } from './coldPiRehydration.js';
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
-import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, targetMatchesPickedKey, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
 import { captureCodexSourceReselection, clearCodexSourceReselection, codexSourceReselectionReceipt, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
@@ -139,6 +139,7 @@ export type ApplySessionRuntimeSelection = (
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
   deferForAccountHandoff?: true;
+  pendingUntilSend?: true;
   commitSubscriptionHandoff?: () => boolean;
 }>;
 
@@ -855,7 +856,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         };
       }
       if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&
-          (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
+          (!runtimeStatus.remoteHostId || canStageArchivedSelection) ||
+          (internalOptions.source === 'agent' && !internalOptions.applyingUserSelectionOnSend &&
+            internalOptions.deferWhileRunning === true && routeExplicit && isSessionInTurn(sessionId) &&
+            isExplicitAgentSwitchIntent({
+              runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+              routeChangeAttribution: internalOptions.routeChangeAttribution,
+            }) && (!runtimeStatus.remoteHostId || canStageArchivedSelection))) {
+        const toolRequestedSelection = internalOptions.source === 'agent';
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -881,24 +889,34 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && !internalOptions.applyingUnattendedSelection
           && (!internalOptions.routeChangeAttribution || internalOptions.routeChangeAttribution.by === 'user')
           && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner');
+        const targetAgentKind = dbToMakerAgentKind(runtimeStatus.agentKind);
+        const intentProviderId = toolRequestedSelection
+          ? localProviderId
+          : effectiveProviderId === undefined ? currentProviderId : effectiveProviderId;
+        const pickedKey = internalOptions.modelGroupPickedKey && targetMatchesPickedKey(internalOptions.modelGroupPickedKey, {
+          agentKind: targetAgentKind, providerId: intentProviderId, model, agentDeviceId: currentAgentDeviceId,
+        }) ? internalOptions.modelGroupPickedKey : undefined;
         const intent: PendingAgentSwitchIntent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-          ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
+          ...(internalOptions.runtimeSource
+            ? { runtimeSource: internalOptions.runtimeSource }
+            : toolRequestedSelection ? { runtimeSource: 'agent' as const } : {}),
           ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
           ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
-          ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
+          ...(pickedKey ? { modelGroupPickedKey: pickedKey } : {}),
           ...(internalOptions.routeChangeAttribution ? { routeChangeAttribution: internalOptions.routeChangeAttribution } : {}),
           sameAgentSelection: true,
           ...(reselectBuiltinCodexSource && selectedProviderId === 'openai' &&
             !runtimeStatus.remoteHostId && !currentAgentDeviceId && runtimeStatus.agentKind === 'codex'
             ? { reselectBuiltinCodexSource: true as const } : {}),
           credentialSelectionAxes,
-          targetAgentKind: dbToMakerAgentKind(runtimeStatus.agentKind),
+          targetAgentKind,
           model,
-          providerId: effectiveProviderId === undefined ? currentProviderId : effectiveProviderId,
+          providerId: intentProviderId,
           effort: atomicSelection ? atomicSelection.effort ?? undefined : runtimeStatus.effort ?? undefined,
           fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode,
-          ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
+          ...(currentAgentDeviceId !== projectedAgentDeviceId || toolRequestedSelection
+            ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
           ...(rememberLocalSelection ? { targetAgentDeviceId: null, providerId: localProviderId, rememberLocalSelection: true as const } : {}),
@@ -909,7 +927,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         });
         agentSwitchDeps.onPendingSwitchChanged?.(sessionId, projectPendingAgentSwitchIntent(intent));
         wakeSessionInputAfterCredentialSwitch(sessionId);
-        const response = { deferred: true, superseded: false, pendingUntilSend: true };
+        const response = { deferred: true, superseded: false, pendingUntilSend: true as const };
         if (isDeviceLinkInvoke()) markRemoteSettingPersistedInsideHandler(response);
         return response;
       }

@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
@@ -39,6 +42,18 @@ import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
+import { bindModelGroupSession, unbindModelGroupSession } from '../../model-groups/sessionBindings.js';
+
+const ownerFixture = vi.hoisted(() => ({ file: '' }));
+vi.mock('../../ownerContext.js', () => ({
+  configureOwnerContext: () => {},
+  activeDataOwnerId: () => 'fixture',
+  ownerScopedPath: () => ownerFixture.file,
+  hasCommittedOwner: () => true,
+  isOwnerBoundaryPending: () => false,
+  ownerGeneration: () => 1,
+}));
 
 const limits = vi.hoisted(() => ({ target: 272_000 as number | null }));
 vi.mock('../../maker-host/model-context-limit-store.js', () => ({
@@ -89,8 +104,9 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
+  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number; inTurn?: boolean } = {},
 ) {
+  let inTurn = options.inTurn === true;
   const catalog = pooledCatalog();
   const id = 'pi-pool-window';
   const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
@@ -98,7 +114,7 @@ async function selectPoolModel(
     contextWindow: 250_000, fastMode: false, effort: '', remoteHostId: null };
   const setModel = vi.fn(async (model: string) => { live.model = model; });
   const live = {
-    id, agentKind: 'pi', model: current, isTurnRunning: () => false,
+    id, agentKind: 'pi', model: current, isTurnRunning: () => inTurn,
     getUsageSnapshot: () => ({ contextTokens: row.contextTokens,
       contextWindow: live.model === target ? options.finalWindow ?? 272_000 : 250_000 }),
     previewModelSwitch: vi.fn(async () => ({ action, targetContextWindow: 272_000,
@@ -134,7 +150,7 @@ async function selectPoolModel(
     canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
-    getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
+    getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => inTurn,
     getCodexProxyAuthInjectionState: () => null,
     readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
     resolveConfiguredContextWindow: resolveWindow,
@@ -156,6 +172,7 @@ async function selectPoolModel(
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
+    setInTurn: (value: boolean) => { inTurn = value; },
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
     applyStored: () => select(id, target, 'openai', undefined, undefined,
@@ -2020,5 +2037,128 @@ describe('switching away from a deleted custom provider connection', () => {
 
     const scopedDeviceLink = setupDeletedCustomFixture({ contextTokens: 190_000 });
     await expect(scopedDeviceLink.apply({ origin: 'scoped', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+});
+
+describe('explicit tool model switches deferred by a running turn', () => {
+  let bindingDir = '';
+  beforeEach(() => {
+    bindingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-selection-'));
+    ownerFixture.file = path.join(bindingDir, 'bindings.json');
+  });
+  afterEach(() => {
+    unbindModelGroupSession('pi-pool-window');
+    fs.rmSync(bindingDir, { recursive: true, force: true });
+  });
+
+  async function deferredToolWriter() {
+    const f = await selectPoolModel('hot', 'local', { inTurn: true });
+    const { id } = f.row;
+    const providerId = 'anthropic';
+    const before = 'claude-sonnet-4-6';
+    const after = 'claude-opus-4-6';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models['claude-code'] = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'cc', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'claude-code', model: before });
+    setSessionProvider(id, providerId);
+    const effective = {
+      agentDeviceId: null, agentKind: 'claude-code' as const, model: before, providerId, effort: 'high' as const, fastMode: false as const,
+    };
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: f.pendingSwitches,
+      agentSwitchDeps: {} as never,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: async () => f.catalog.providers as never }),
+      keepSessionTaskChoice: async () => {},
+      readSessionRuntimeProfiles: async () => ({
+        baseline: effective, effective, pendingMutation: null,
+        control: getSessionRuntimeControlSnapshot(id),
+      }) as never,
+      readUsableAgentDeviceProviders: async () => [] as never,
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        f.select(sessionId, model, providerId, undefined, selection, options),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    });
+    return { f, id, providerId, before, after, writer };
+  }
+
+  it('persists the same-harness switch so it lands on the next message after a restart', async () => {
+    const { f, id, providerId, before, after, writer } = await deferredToolWriter();
+    await expect(writer({
+      targetSessionId: id, expectedGeneration: 0,
+      patch: { model: after, providerId, effort: 'high', fastMode: false },
+    })).resolves.toMatchObject({
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send',
+      pendingMutation: { source: 'agent', profile: { model: after, providerId } },
+    });
+    expect(await f.choices.read(id)).toMatchObject({ choice: { kind: 'manual', intent: {
+      sameAgentSelection: true, runtimeSource: 'agent', targetAgentKind: 'claude-code', targetAgentDeviceId: null,
+      model: after, providerId,
+    } } });
+    expect(f.row).toMatchObject({ model: before });
+
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    f.setInTurn(false);
+    const restarted = createPendingAgentSwitchRegistry(f.choices);
+    const selectSameAgentModel = createSelectSameAgentModel({
+      applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+        f.select(sessionId, model, providerId, undefined, selection, options),
+    });
+    const deps = {
+      pendingSwitches: restarted, getLiveSession: () => undefined, getSessionRow: async () => ({ ...f.row }),
+      selectSameAgentModel, log: f.log,
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    await applyPendingAgentSwitchIfIdle(deps, id, { bootstrapAfterSwitch: false });
+    expect(f.row).toMatchObject({ model: after, providerId });
+  });
+
+  it('persists a model-group pick with its binding key while the turn is running', async () => {
+    const { f, id, providerId, before, after, writer } = await deferredToolWriter();
+    const pickedKey = modelGroupCandidateKey({ agentKind: 'cc', providerId, model: after });
+    await expect(writer({
+      targetSessionId: id, expectedGeneration: 0,
+      preserveModelGroupBinding: true, modelGroupPickedKey: pickedKey,
+      patch: { model: after, providerId, effort: 'high', fastMode: false },
+    })).resolves.toMatchObject({
+      ok: true, status: 'deferred', effectiveBoundary: 'next_send',
+      pendingMutation: { source: 'agent', profile: { model: after, providerId } },
+    });
+    expect(f.pendingSwitches.get(id)).toMatchObject({
+      modelGroupPickedKey: pickedKey, preserveModelGroupBinding: true, runtimeSource: 'agent',
+    });
+    const stored = await f.choices.read(id);
+    expect(stored?.choice).toMatchObject({ kind: 'manual', intent: {
+      sameAgentSelection: true, runtimeSource: 'agent', targetAgentKind: 'claude-code',
+      targetAgentDeviceId: null, model: after, providerId,
+    } });
+    expect(f.row).toMatchObject({ model: before });
+    if (!stored) throw new Error('missing stored choice');
+    bindModelGroupSession(id, { type: 'route', id: 'coding' }, pickedKey, Date.now(), {
+      manualChoiceRevision: stored.revision,
+    });
+    const restarted = createPendingAgentSwitchRegistry(f.choices);
+    await restarted.restore?.(id);
+    expect(restarted.get(id)).toMatchObject({
+      model: after, providerId, runtimeSource: 'agent', targetAgentDeviceId: null,
+      modelGroupPickedKey: pickedKey, rememberAgentSelection: { targetAgentDeviceId: null },
+    });
+  });
+
+  it('does not save a route pick that differs from the resolved target while running', async () => {
+    const { f, id, providerId, after, writer } = await deferredToolWriter();
+    const other = modelGroupCandidateKey({ agentKind: 'cc', providerId: 'another-source', model: after });
+    await expect(writer({
+      targetSessionId: id, expectedGeneration: 0,
+      preserveModelGroupBinding: true, modelGroupPickedKey: other,
+      patch: { model: after, providerId, effort: 'high', fastMode: false },
+    })).resolves.toMatchObject({ ok: true, status: 'deferred', effectiveBoundary: 'next_send' });
+    expect(f.pendingSwitches.get(id)?.modelGroupPickedKey).toBeUndefined();
+    expect(await f.choices.read(id)).toBeNull();
   });
 });
