@@ -27,6 +27,34 @@ function isInside(root: string, target: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+const UNPACK_SETTLE_TIMEOUT_MS = 500;
+
+async function settleUnpackAfterFailure(unpack: tar.Unpack): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unpack.removeListener('finish', done);
+      resolve();
+    };
+    const timer = setTimeout(done, UNPACK_SETTLE_TIMEOUT_MS);
+    timer.unref?.();
+    unpack.removeAllListeners('entry');
+    unpack.on('entry', (entry: { resume?: () => void }) => {
+      entry.resume?.();
+    });
+    unpack.on('error', () => undefined);
+    unpack.once('finish', done);
+    try {
+      unpack.end();
+    } catch {
+      done();
+    }
+  });
+}
+
 export async function extractDirectoryArchive(
   input: Readable,
   dest: string,
@@ -35,25 +63,32 @@ export async function extractDirectoryArchive(
   const root = await fsp.realpath(dest);
   const links: Array<{ name: string; target: string }> = [];
   let skipped = 0;
-  await pipeline(
-    input,
-    tar.x({
-      cwd: root,
-      strict: false,
-      preservePaths: false,
-      onwarn: () => {
-        skipped++;
-      },
-      filter: (name, entry) => {
-        if ('type' in entry && entry.type === 'SymbolicLink') {
-          links.push({ name, target: entry.linkpath ?? '' });
-          return false;
-        }
-        return true;
-      },
-    }) as unknown as NodeJS.WritableStream,
-    { signal },
-  );
+  let finished = false;
+  const unpack = tar.x({
+    cwd: root,
+    strict: false,
+    preservePaths: false,
+    onwarn: () => {
+      skipped++;
+    },
+    filter: (name, entry) => {
+      if (signal?.aborted) return false;
+      if ('type' in entry && entry.type === 'SymbolicLink') {
+        links.push({ name, target: entry.linkpath ?? '' });
+        return false;
+      }
+      return true;
+    },
+  });
+  unpack.once('finish', () => {
+    finished = true;
+  });
+  try {
+    await pipeline(input, unpack as unknown as NodeJS.WritableStream, { signal });
+  } catch (err) {
+    if (!finished) await settleUnpackAfterFailure(unpack);
+    throw err;
+  }
   for (const link of links) {
     signal?.throwIfAborted();
     try {

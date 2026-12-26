@@ -1,19 +1,27 @@
 import { constants, createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
-import { Transform, type Readable } from 'node:stream';
 import type { MigrationFile, MigrationFileRef } from '@cindy/device-link';
 
 import { sanitizeSaveFileName } from '../cindy-brain/dirDeposit.js';
+import { createLogger } from '../logger.js';
 import { assertDiskCapacity } from '../task-migration/resources.js';
 import { receiveParts } from '../task-migration/transferParts.js';
 import type { ChatFileDeps, ChatFileFetchArgs, ChatFileFetchResult } from './chat-file.js';
 import { isForbiddenError, isSymlinkEscapeError, toWorkdirRel } from './chat-file.js';
+import {
+  cleanupStagingDirCore,
+  downloadSshDirectoryCore,
+  throwIfDownloadAborted as throwIfAborted,
+  type SshTarStream,
+} from './chatDownloadCore.js';
 import { isWorkdirRoot } from '../../shared/workdirPath.js';
 import { isTransientDeviceExportStatusError } from './device-export-status-error.js';
 import { extractDirectoryArchive } from './dir-archive.js';
 import type { DirExportStatus } from './dir-export.js';
 import { downloadCandidateName } from './downloadNameCore.js';
 import type { FetchProgressFn } from './remote-file-cache.js';
+
+const log = createLogger('file-browser/chat-download');
 
 export type ChatDownloadPhase = 'pack' | 'upload' | 'download' | 'extract';
 export type ChatDownloadProgress = (
@@ -30,16 +38,7 @@ export type ChatDownloadResult =
       message?: string;
     };
 
-export interface SshTarStream {
-  stream: Readable;
-  done: Promise<number | null>;
-  stderr(): string;
-  kill(): void;
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new Error('DOWNLOAD_CANCELLED');
-}
+export type { SshTarStream };
 
 export interface ChatDownloadDeps extends Pick<ChatFileDeps, 'sshStat' | 'sshStatAbs' | 'deviceStat'> {
   downloadsDir(): string;
@@ -159,6 +158,7 @@ async function downloadDeviceDirectory(
   deps: ChatDownloadDeps,
   signal?: AbortSignal,
 ): Promise<number> {
+  throwIfAborted(signal);
   const caps = await deps
     .deviceOp<{ dirExport?: boolean }>(deviceId, { op: 'caps', workdir })
     .catch(() => null);
@@ -203,11 +203,11 @@ async function downloadDeviceDirectory(
     throwIfAborted(signal);
     onProgress(0, file.size, 'extract');
     await assertDiskCapacity([{ path: staging, bytes: file.size }]);
-    return (await extractDirectoryArchive(createReadStream(archive), root)) + status.skipped;
+    return (await extractDirectoryArchive(createReadStream(archive), root, { signal })) + status.skipped;
   } catch (err) {
     for (const [ref, part] of known)
       if (!taken.has(ref)) await deps.discardPart(deviceId, part).catch(() => undefined);
-    throw err;
+    throw signal?.aborted ? new Error('DOWNLOAD_CANCELLED') : err;
   }
 }
 
@@ -249,33 +249,15 @@ async function downloadSshDirectory(
   deps: ChatDownloadDeps,
   signal?: AbortSignal,
 ): Promise<number> {
-  throwIfAborted(signal);
-  const tar = await deps.sshTar(hostId, absDir);
-  const onAbort = () => tar.stream.destroy(new Error('DOWNLOAD_CANCELLED'));
-  signal?.addEventListener('abort', onAbort, { once: true });
-  let received = 0;
-  const count = new Transform({
-    transform(chunk: Buffer, _enc, done) {
-      received += chunk.length;
-      onProgress(received, 0, 'download');
-      done(null, chunk);
+  return downloadSshDirectoryCore(
+    root,
+    {
+      openTar: () => deps.sshTar(hostId, absDir),
+      extractArchive: extractDirectoryArchive,
+      onProgress,
     },
-  });
-  let skipped: number;
-  try {
-    skipped = await extractDirectoryArchive(tar.stream.pipe(count), root);
-  } catch (err) {
-    tar.kill();
-    throw err;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-  const code = await tar.done;
-  if (code === 0) return skipped;
-  if (code === null || received === 0) {
-    throw new Error(`remote tar failed (${code}): ${tar.stderr()}`);
-  }
-  return skipped + 1;
+    signal,
+  );
 }
 
 export async function downloadChatEntry(
@@ -410,6 +392,6 @@ export async function downloadChatEntry(
   } catch (err) {
     return { ok: false, code: errorCode(err), message: String(err) };
   } finally {
-    if (staging) await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    if (staging) await cleanupStagingDirCore(staging, { logger: log });
   }
 }

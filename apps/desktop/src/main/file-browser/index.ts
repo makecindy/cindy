@@ -718,6 +718,7 @@ export function registerFileBrowserIpc(): void {
       const stream = new PassThrough();
       let stderr = '';
       handle.onStdoutBytes((bytes) => {
+        if (stream.destroyed || stream.writableEnded) return;
         if (!stream.write(bytes)) handle.pause?.();
       });
       stream.on('drain', () => handle.resume?.());
@@ -726,12 +727,12 @@ export function registerFileBrowserIpc(): void {
       });
       const done = new Promise<number | null>((resolve) => {
         handle.onError((err) => {
-          stream.destroy(err);
+          if (!stream.destroyed) stream.destroy(err);
           resolve(null);
         });
         handle.onClose(({ code }) => {
-          stream.end();
-          resolve(code);
+          if (!stream.destroyed && !stream.writableEnded) stream.end();
+          resolve(code ?? null);
         });
       });
       return { stream, done, stderr: () => stderr, kill: () => handle.kill() };

@@ -1,13 +1,15 @@
-import { promises as fsp } from 'node:fs';
+import fs, { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const logWarn = vi.hoisted(() => vi.fn());
+
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarn, error: vi.fn() }),
 }));
 vi.mock('../remote-deps.js', () => ({ getRemoteFileBrowser: vi.fn() }));
 
@@ -549,6 +551,357 @@ describe('downloadChatEntry', () => {
     );
     expect(res).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
     expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it('文件夹(ssh):开始前或 sshTar 启动中取消不崩溃、停止远端并清理暂存目录', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skippedTar = vi.fn();
+    const preRes = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+      () => undefined,
+      makeDeps({
+        sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: skippedTar,
+      }),
+      preAborted.signal,
+    );
+    expect(preRes).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: expect.stringContaining('DOWNLOAD_CANCELLED') });
+    expect(skippedTar).not.toHaveBeenCalled();
+
+    const midStartAbort = new AbortController();
+    const kill = vi.fn();
+    const stream = new PassThrough();
+    const midRes = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+      () => undefined,
+      makeDeps({
+        sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: vi.fn(async () => {
+          midStartAbort.abort();
+          return { stream, done: new Promise<number | null>(() => undefined), stderr: () => '', kill };
+        }),
+      }),
+      midStartAbort.signal,
+    );
+    expect(midRes).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: expect.stringContaining('DOWNLOAD_CANCELLED') });
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(stream.destroyed).toBe(true);
+    expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it('文件夹(ssh):传输中取消或连接出错不抛出未捕获异常、结束远端 tar、清理半截暂存并移除监听', async () => {
+    const archive = await buildTar();
+    const half = archive.subarray(0, Math.max(512, Math.floor(archive.length / 2)));
+
+    for (const mode of ['cancel', 'ssh-error'] as const) {
+      const abort = new AbortController();
+      const removeSpy = vi.spyOn(abort.signal, 'removeEventListener');
+      const kill = vi.fn();
+      const stream = new PassThrough();
+      let triggered = false;
+      const deps = makeDeps({
+        sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: vi.fn(async () => {
+          queueMicrotask(() => stream.write(half));
+          return {
+            stream,
+            done: new Promise<number | null>(() => undefined),
+            stderr: () => '',
+            kill,
+          };
+        }),
+      });
+
+      const res = await downloadChatEntry(
+        { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+        () => {
+          if (triggered) return;
+          triggered = true;
+          if (mode === 'cancel') abort.abort();
+          else stream.destroy(new Error('SSH_CONNECTION_LOST'));
+        },
+        deps,
+        abort.signal,
+      );
+
+      expect(res).toMatchObject({
+        ok: false,
+        code: 'FETCH_FAILED',
+        message: expect.stringContaining(mode === 'cancel' ? 'DOWNLOAD_CANCELLED' : 'SSH_CONNECTION_LOST'),
+      });
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    }
+  });
+
+  it('文件夹(ssh):解包启动时就出错则立即失败、结束远端并清理暂存目录', async () => {
+    const realRealpath = fsp.realpath;
+    const realpathSpy = vi.spyOn(fsp, 'realpath').mockImplementation(((target: string) =>
+      target.includes('.cindy-download-')
+        ? Promise.reject(Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' }))
+        : realRealpath(target)) as typeof fsp.realpath);
+    const kill = vi.fn();
+    const stream = new PassThrough();
+    try {
+      const res = await downloadChatEntry(
+        { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+        () => undefined,
+        makeDeps({
+          sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+          sshTar: vi.fn(async () => {
+            stream.write(Buffer.alloc(1024 * 1024));
+            return { stream, done: new Promise<number | null>(() => undefined), stderr: () => '', kill };
+          }),
+        }),
+      );
+      expect(res).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: expect.stringContaining('EMFILE') });
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(stream.destroyed).toBe(true);
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    } finally {
+      realpathSpy.mockRestore();
+    }
+  });
+
+  it('文件夹(ssh):流刚结束等待 tar.done 时取消不挂起、结束远端并清理暂存目录', async () => {
+    const archive = await buildTar();
+    const abort = new AbortController();
+    const removeSpy = vi.spyOn(abort.signal, 'removeEventListener');
+    const kill = vi.fn();
+    const stream = new PassThrough();
+    const deps = makeDeps({
+      sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+      sshTar: vi.fn(async () => {
+        stream.once('close', () => queueMicrotask(() => abort.abort()));
+        stream.end(archive);
+        return {
+          stream,
+          done: new Promise<number | null>(() => undefined),
+          stderr: () => '',
+          kill,
+        };
+      }),
+    });
+
+    const res = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+      () => undefined,
+      deps,
+      abort.signal,
+    );
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'FETCH_FAILED',
+      message: expect.stringContaining('DOWNLOAD_CANCELLED'),
+    });
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it('文件夹(device):开始前取消不发远端 caps/exportDirStart', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const deviceOp = vi.fn();
+    const res = await downloadChatEntry(
+      { origin: device, workdir: '/w', absPath: '/w/Game.app' },
+      () => undefined,
+      makeDeps({
+        deviceStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        deviceOp: deviceOp as ChatDownloadDeps['deviceOp'],
+      }),
+      abort.signal,
+    );
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'FETCH_FAILED',
+      message: expect.stringContaining('DOWNLOAD_CANCELLED'),
+    });
+    expect(deviceOp).not.toHaveBeenCalled();
+    expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it('文件夹(ssh):断线在 tar 条目边界且 close 传 undefined 时判失败且不留残缺目录', async () => {
+    const src = path.join(tmp, 'two-files');
+    await fsp.mkdir(src, { recursive: true });
+    await fsp.writeFile(path.join(src, 'a.txt'), 'first');
+    await fsp.writeFile(path.join(src, 'b.txt'), 'second');
+    const chunks: Buffer[] = [];
+    for await (const c of packDirectory(src, () => undefined)) chunks.push(c as Buffer);
+    const fullTar = Buffer.concat(chunks);
+    let boundary = 0;
+    for (let off = 512; off < fullTar.length; off += 512) {
+      const name = fullTar.subarray(off, off + 100).toString('utf8').replace(/\0.*$/, '');
+      if (name.endsWith('b.txt')) {
+        boundary = off;
+        break;
+      }
+    }
+    expect(boundary).toBeGreaterThan(0);
+
+    const res = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+      () => undefined,
+      makeDeps({
+        sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: vi.fn(async () => {
+          const stream = new PassThrough();
+          stream.end(fullTar.subarray(0, boundary));
+          return {
+            stream,
+            done: Promise.resolve(undefined as unknown as number | null),
+            stderr: () => '',
+            kill: vi.fn(),
+          };
+        }),
+      }),
+    );
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'FETCH_FAILED',
+      message: expect.stringContaining('remote tar failed'),
+    });
+    expect(await fsp.readdir(downloads)).toEqual([]);
+  });
+
+  it('文件夹(ssh/device):解包大量小文件途中取消不留临时目录且错误统一为 DOWNLOAD_CANCELLED', async () => {
+    const src = path.join(tmp, 'many-small');
+    await fsp.mkdir(src, { recursive: true });
+    const body = Buffer.alloc(300, 0x61);
+    await Promise.all(
+      Array.from({ length: 600 }, (_, i) =>
+        fsp.writeFile(path.join(src, `f-${String(i).padStart(4, '0')}.txt`), body),
+      ),
+    );
+    const chunks: Buffer[] = [];
+    for await (const c of packDirectory(src, () => undefined)) chunks.push(c as Buffer);
+    const manyTar = Buffer.concat(chunks);
+
+    const sshAbort = new AbortController();
+    const kill = vi.fn();
+    let sshAborted = false;
+    const sshRes = await downloadChatEntry(
+      { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/many' },
+      (received) => {
+        if (!sshAborted && received >= 65536) {
+          sshAborted = true;
+          sshAbort.abort();
+        }
+      },
+      makeDeps({
+        sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+        sshTar: vi.fn(async () => {
+          const stream = new PassThrough();
+          let offset = 0;
+          const push = () => {
+            while (offset < manyTar.length && !stream.destroyed) {
+              const end = Math.min(offset + 16384, manyTar.length);
+              const ok = stream.write(manyTar.subarray(offset, end));
+              offset = end;
+              if (!ok) {
+                stream.once('drain', push);
+                return;
+              }
+            }
+            if (!stream.destroyed) stream.end();
+          };
+          queueMicrotask(push);
+          return {
+            stream,
+            done: new Promise<number | null>(() => undefined),
+            stderr: () => '',
+            kill,
+          };
+        }),
+      }),
+      sshAbort.signal,
+    );
+    expect(sshRes).toMatchObject({
+      ok: false,
+      code: 'FETCH_FAILED',
+      message: expect.stringContaining('DOWNLOAD_CANCELLED'),
+    });
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(await fsp.readdir(downloads)).toEqual([]);
+
+    const devAbort = new AbortController();
+    const realLstat = fs.lstat;
+    let unpackedCount = 0;
+    const lstatSpy = vi.spyOn(fs, 'lstat').mockImplementation(((...args: unknown[]) => {
+      const target = String(args[0]);
+      if (!devAbort.signal.aborted && target.includes('.cindy-download-') && target.endsWith('.txt')) {
+        if (++unpackedCount === 5) devAbort.abort();
+      }
+      return Reflect.apply(realLstat, fs, args);
+    }) as typeof fs.lstat);
+    try {
+      const devRes = await downloadChatEntry(
+        { origin: device, workdir: '/w', absPath: '/w/many' },
+        () => undefined,
+        makeDeps({
+          deviceStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+          deviceOp: vi.fn(async (_id: string, args: Record<string, unknown>) => {
+            if (args.op === 'caps') return { ok: true, dirExport: true };
+            if (args.op === 'exportDirStart') return { ok: true, transferId: 't-many' };
+            return {
+              ok: true,
+              state: 'done',
+              packed: 0,
+              sent: manyTar.length,
+              total: manyTar.length,
+              skipped: 0,
+              file: { ref: 'peer-many', size: manyTar.length, sha256: 'd'.repeat(64) },
+            };
+          }) as ChatDownloadDeps['deviceOp'],
+          receivePart: vi.fn(async (_id: string, _part: unknown, dest: string) => {
+            await fsp.writeFile(dest, manyTar);
+          }),
+        }),
+        devAbort.signal,
+      );
+      expect(unpackedCount).toBeGreaterThanOrEqual(5);
+      expect(devRes).toMatchObject({
+        ok: false,
+        code: 'FETCH_FAILED',
+        message: expect.stringContaining('DOWNLOAD_CANCELLED'),
+      });
+      expect(await fsp.readdir(downloads)).toEqual([]);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('暂存目录清理重试后仍失败时记录告警日志且不吞掉原错误', async () => {
+    logWarn.mockClear();
+    const rmSpy = vi.spyOn(fsp, 'rm').mockRejectedValueOnce(
+      Object.assign(new Error('ENOTEMPTY: busy'), { code: 'ENOTEMPTY' }),
+    );
+    try {
+      const res = await downloadChatEntry(
+        { origin: ssh, workdir: '/home/u/proj', absPath: '/home/u/proj/dist' },
+        () => undefined,
+        makeDeps({
+          sshStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+          sshTar: vi.fn().mockRejectedValue(new Error('SSH_BOOM')),
+        }),
+      );
+      expect(res).toMatchObject({ ok: false, code: 'FETCH_FAILED', message: expect.stringContaining('SSH_BOOM') });
+      expect(rmSpy).toHaveBeenCalledWith(
+        expect.stringContaining('.cindy-download-'),
+        expect.objectContaining({ recursive: true, force: true, maxRetries: 5, retryDelay: 50 }),
+      );
+      expect(logWarn).toHaveBeenCalledWith(
+        'failed to remove chat download staging directory',
+        expect.objectContaining({
+          staging: expect.stringMatching(/^\.cindy-download-/),
+          code: 'ENOTEMPTY',
+        }),
+      );
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 });
 
