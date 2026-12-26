@@ -2476,6 +2476,93 @@ test('a rejected attachment admission fails a waiting send', async () => {
   assert.equal(f.writes.filter(write => write.send).length, 0);
 });
 
+test('an attachment pick registered before initial reads still blocks an overlapping send', async () => {
+  const contextStarted = Promise.withResolvers();
+  const releaseContext = Promise.withResolvers();
+  let holdContext = false;
+  const f = fixture({
+    richText: true,
+    appContext: async () => {
+      if (holdContext) {
+        holdContext = false;
+        contextStarted.resolve();
+        await releaseContext.promise;
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  holdContext = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-early',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'early-register.txt', bytes: 9 },
+  });
+  await contextStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseContext.resolve();
+  await attach;
+  await sending;
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /early-register\.txt/);
+});
+
+test('an attachment pick rejects when a non-stale save error arrives during selection', async () => {
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    write: async () => {
+      writeStarted.resolve();
+      await releaseWrite.promise;
+      return { ok: false, execution: 'not_executed', message: '保存失败' };
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.values(), body: 'Local edit' });
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-error',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'unwritten.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  releaseWrite.resolve();
+  await saving;
+  releaseSelect.resolve();
+  await pending;
+  const receipt = f.receipts.find(receipt => receipt.clickId === 'attach-save-error');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /保存失败/);
+  assert.equal(f.cards.at(-1).draft?.state, 'error');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some(file => file.filename === 'unwritten.txt'), false);
+});
+
 test('an attachment render does not republish a stale card after a concurrent edit', async () => {
   const held = [];
   let holdAfter = -1;
