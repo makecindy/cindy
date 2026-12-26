@@ -56,6 +56,9 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
     return {
       read,
       invalidateIfChanged() {},
+      writePatch(patch: Partial<T>) {
+        h.files.set(options.filePath(), options.normalize({ ...read(), ...patch }));
+      },
       async updateAtomic(updater: (state: { value: T }) => Partial<T> | null) {
         const value = read();
         const patch = updater({ value });
@@ -801,6 +804,152 @@ describe('plugin engine account pool', () => {
       vi.doUnmock('../../maker-host/newMakerDefaultsCache.js');
       vi.doUnmock('../../model-groups/aiDiscovery.js');
       vi.doUnmock('../../model-groups/store.js');
+      dispose();
+    }
+  });
+
+  it('refreshes expired dynamic plugin models for custom routes without blocking static models', async () => {
+    vi.doMock('../../serverApiClient.desktop.js', () => ({ ServerApiError: class ServerApiError extends Error {} }));
+    vi.doMock('../../cindy-brain/customMediaConnection.js', () => ({ mediaGuideModel: () => null }));
+    vi.doMock('../../model-access/mediaModels.js', () => ({
+      getMediaGuide: async () => null,
+      fetchMediaInvocationGuide: async () => { throw new Error('unused'); },
+      localMediaGuides: { revision: () => null, save: () => { throw new Error('unused'); }, clear: () => {} },
+      MediaGuideCompatibilityError: class extends Error {},
+      resetExecutableMediaModelCache: () => {},
+      supportsMediaCapability: () => false,
+    }));
+    vi.doMock('../../cindy-media/providerMediaRuntime.js', () => ({
+      providerMediaGuideOfficialOnly: () => false,
+      providerMediaGuideScope: () => null,
+      providerMediaGuideTarget: (target: unknown) => target,
+    }));
+    vi.doMock('../../app-settings/preferences.js', () => ({ manageAppPreferences: async () => ({}) }));
+    vi.doMock('../../app-settings/connections.js', () => ({ manageProviderConnection: async () => ({}) }));
+    const { registerPluginEnginesIpc, listPluginEngineViews, listPluginEngineViewsForAdmission } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const { configureModelSettingsActions, manageAppModels } = await import('../../app-settings/models.js');
+    const { writeModelGroupsConfig, readModelGroupsConfig } = await import('../../model-groups/store.js');
+    const prevModels = h.harnesses[0]!.models;
+    const prevSettings = { ...h.harnesses[0]! };
+    h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed' }] }];
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+    const pluginEngines = vi.fn((selection?: 'all' | readonly { providerId: string | null; model: string; requireEfforts?: boolean }[]) =>
+      selection === 'all'
+        ? listPluginEngineViewsForAdmission({ selection: 'all' })
+        : selection
+          ? listPluginEngineViewsForAdmission({ selection })
+          : listPluginEngineViews());
+    const sources = { refresh: async () => {}, pluginEngines };
+    configureModelSettingsActions({
+      owner: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
+      list: async () => ({ providers: [] }),
+      broadcastChanged: () => {},
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    const dispose = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: () => () => {},
+      },
+    });
+    const callRoutes = (change: Record<string, unknown>) =>
+      manageAppModels(
+        { operation: 'customRoutes', change } as Parameters<typeof manageAppModels>[0],
+        async () => {},
+        undefined,
+        undefined,
+        sources as Parameters<typeof manageAppModels>[4],
+      ) as Promise<Record<string, any>>;
+    const refresh = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+    try {
+      writeModelGroupsConfig({ routes: [] });
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'fixed', [], { routedAccountId: A });
+      lease!.observeModels([{ id: 'fixed' }, { id: 'extra', efforts: ['high'] }]);
+      lease!.release();
+      expect(listPluginEngineViews()[0]!.models.map(model => model.id)).toEqual(['fixed', 'extra']);
+
+      const createdFresh = await callRoutes({
+        action: 'create',
+        name: 'Extra fresh',
+        candidates: [{ agent: 'acp', providerId: PROVIDER, model: 'extra' }],
+      });
+      expect(createdFresh).toMatchObject({ created: true, route: { available: true } });
+      const extraRouteId = createdFresh.route.id as string;
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear().mockImplementationOnce(() => refresh.promise);
+      const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+      const createFixedPromise = callRoutes({
+        action: 'create',
+        name: 'Fixed expired',
+        candidates: [{ agent: 'acp', providerId: PROVIDER, model: 'fixed' }],
+      });
+      const createExtraPromise = callRoutes({
+        action: 'create',
+        name: 'Extra expired',
+        candidates: [{ agent: 'acp', providerId: PROVIDER, model: 'extra' }],
+      });
+      const listPromise = callRoutes({ action: 'list' });
+      const getPromise = callRoutes({ action: 'get', routeId: extraRouteId });
+      const updateMetaPromise = callRoutes({ action: 'update', routeId: extraRouteId, name: 'Extra renamed' });
+
+      const beforeRefresh = await Promise.all([
+        Promise.race([createFixedPromise, nextTurn()]),
+        Promise.race([createExtraPromise, nextTurn()]),
+        Promise.race([listPromise, nextTurn()]),
+        Promise.race([getPromise, nextTurn()]),
+        Promise.race([updateMetaPromise, nextTurn()]),
+      ]);
+      refresh.resolve(h.status.get(A)!);
+
+      expect(beforeRefresh[0]).toMatchObject({ created: true, route: { available: true } });
+      expect(beforeRefresh.slice(1)).toEqual([undefined, undefined, undefined, undefined]);
+      expect(await createExtraPromise).toMatchObject({ created: true, route: { available: true } });
+      expect((await listPromise).routes.find((r: { id: string }) => r.id === extraRouteId)).toMatchObject({ available: true });
+      expect((await getPromise).route.candidates[0]).not.toHaveProperty('available', false);
+      expect((await updateMetaPromise).route).toMatchObject({ id: extraRouteId, name: 'Extra renamed', available: true });
+      expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
+
+      const callsBeforeDelete = pluginEngines.mock.calls.length;
+      expect(await callRoutes({ action: 'delete', routeId: extraRouteId })).toMatchObject({ deleted: true });
+      expect(pluginEngines.mock.calls.length).toBe(callsBeforeDelete);
+
+      const savedExtra = readModelGroupsConfig().routes.find(r => r.name === 'Extra expired')!;
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(await callRoutes({
+        action: 'create',
+        name: 'Extra withdrawn',
+        candidates: [{ agent: 'acp', providerId: PROVIDER, model: 'extra' }],
+      })).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AVAILABLE' });
+      expect((await callRoutes({ action: 'list' })).routes.find((r: { id: string }) => r.id === savedExtra.id)).toMatchObject({ available: false });
+      expect((await callRoutes({ action: 'get', routeId: savedExtra.id })).route.candidates[0]).toMatchObject({ available: false });
+
+      writeModelGroupsConfig({ routes: [] });
+      h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
+      vi.setSystemTime(Date.now() + 60_001);
+      const emptyRefresh = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+      vi.mocked(readPluginHarnessAccountStatus).mockClear().mockImplementationOnce(() => emptyRefresh.promise);
+      const emptyList = await Promise.race([callRoutes({ action: 'list' }), nextTurn()]);
+      emptyRefresh.resolve(h.status.get(A)!);
+      expect(emptyList).toMatchObject({ scope: 'local', routes: [] });
+    } finally {
+      refresh.resolve(h.status.get(A)!);
+      writeModelGroupsConfig({ routes: [] });
+      h.harnesses = [{ ...prevSettings, ...(prevModels !== undefined ? { models: prevModels } : {}) }];
+      vi.useRealTimers();
+      vi.doUnmock('../../serverApiClient.desktop.js');
+      vi.doUnmock('../../cindy-brain/customMediaConnection.js');
+      vi.doUnmock('../../model-access/mediaModels.js');
+      vi.doUnmock('../../cindy-media/providerMediaRuntime.js');
+      vi.doUnmock('../../app-settings/preferences.js');
+      vi.doUnmock('../../app-settings/connections.js');
       dispose();
     }
   });

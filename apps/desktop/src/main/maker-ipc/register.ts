@@ -1916,7 +1916,7 @@ import {
   sanitizeLocalCustomModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
-import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
+import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
@@ -24877,11 +24877,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [], pluginEngines: [] };
           if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const includeHostRoutes = includePlugins && includeHostRoutedPluginEngines && !isDeviceLinkInvoke();
-          const localProviders = await getDesktopProviderService({ allowSideEffects: false })
-            .listProviders({ allowSideEffects: false, snapshotOnly: true })
-            .catch(() => []);
-          const engines = listPluginEngineViews();
-          const discovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+          const modelGroupsConfig = readModelGroupsConfig();
+          const [localProviders, engines] = await Promise.all([
+            getDesktopProviderService({ allowSideEffects: false })
+              .listProviders({ allowSideEffects: false, snapshotOnly: true })
+              .catch(() => []),
+            snapshotOnly
+              ? listPluginEngineViews()
+              : listPluginEngineViewsForAdmission(
+                  includePlugins ? { selection: 'all' } : { selection: localPluginModelTargets(modelGroupsConfig) },
+                ),
+          ]);
+          const discovery = buildAiModelGroupDiscovery(modelGroupsConfig, {
             providers: localProviders,
             pluginEngines: engines,
           });
