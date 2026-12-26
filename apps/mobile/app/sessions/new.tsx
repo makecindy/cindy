@@ -1950,7 +1950,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     engineAvailable: !!activePluginEngineRaw,
     catalogueSettled: recoveredPluginEngineCatalogueSettled,
   });
-  const recoveredPluginEnginePending = recoveredPluginEngineState === 'pending';
+  const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;
+  const recoveredPluginEnginePending =
+    recoveredPluginEngineState === 'pending' && !recoveredPluginEngineOfflineQueueable;
   const recoveredPluginEngineUnavailable = recoveredPluginEngineState === 'unavailable';
   const creationPending = runtimePending || recoveredPluginEnginePending || recoveredPluginEngineUnavailable;
   const pendingModelLabel = recoveredPluginEngineUnavailable

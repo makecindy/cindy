@@ -588,6 +588,11 @@ describe('isNewSessionRuntimePending', () => {
     expect(source).toContain('const recoveredPluginEngineCatalogueSettled = pluginEngineCatalogueReady({');
   });
 
+  it('allows usable cached plugin-engine choices to queue while offline', () => {
+    expect(newSessionSources).toContain('const recoveredPluginEngineOfflineQueueable = selectedDeviceOfflineOrUnreachable && !!activePluginEngineRaw;');
+    expect(newSessionSources).toContain("recoveredPluginEngineState === 'pending' && !recoveredPluginEngineOfflineQueueable;");
+  });
+
   it('uses the selected host connection epoch for local plugin engine refresh', () => {
     const source = newSessionPageSource;
     const start = source.indexOf('const pluginEngines = usePluginEngines(');
