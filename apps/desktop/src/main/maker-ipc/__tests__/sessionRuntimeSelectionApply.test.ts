@@ -13,6 +13,7 @@ import { projectSubscriptionPoolCatalog } from '../../maker-host/subscriptionPoo
 import { createSessionContextBudget } from '../../maker-host/sessionContextBudgetCore.js';
 import { createModelContextProviderResolver } from '../../maker-host/modelContextProvider.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
+import { getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -89,9 +90,19 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
+  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number;
+    selection?: unknown; selectionSource?: 'user' | 'fallback'; effortExplicit?: boolean } = {},
 ) {
   const catalog = pooledCatalog();
+  if (options.selection !== undefined) {
+    const openai = catalog.providers.find(provider => provider.id === 'openai')!;
+    Object.assign(openai, { connected: true });
+    openai.models = { ...openai.models, pi: [...(openai.models.pi ?? []), {
+      id: target, name: 'Pool target', contextWindow: 500_000,
+      contextWindowVerified: false, efforts: [], defaultEffort: null,
+      discoveredMetadata: { contextWindow: 500_000 },
+    }] };
+  }
   const id = 'pi-pool-window';
   const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
     model: current, providerId: 'openai', contextTokens: 147_988,
@@ -131,8 +142,8 @@ async function selectPoolModel(
     },
     needsSubscriptionAccountHandoff,
     agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
-    canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
+    canApplyAutomaticRuntimeSelection: () => true,
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
     getCodexProxyAuthInjectionState: () => null,
@@ -160,9 +171,11 @@ async function selectPoolModel(
       { source: 'user', configStaged }),
     applyStored: () => select(id, target, 'openai', undefined, undefined,
       { source: 'user', applyingUserSelectionOnSend: true, requireStoredLocalModel: true }),
-    apply: () => select(id, target, 'openai', undefined, undefined,
-      { source: 'user', applyingUserSelectionOnSend: true,
-        ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
+    apply: () => select(id, target, 'openai', undefined, options.selection,
+      options.selectionSource === 'fallback'
+        ? { source: 'fallback', effortExplicit: options.effortExplicit === true }
+        : { source: 'user', applyingUserSelectionOnSend: true,
+            ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
 
 function automaticFallbackHarness(
@@ -533,6 +546,24 @@ describe('Claude model window selection before the first turn', () => {
 });
 
 describe('Pi account-pool model window selection', () => {
+  it('accepts an empty-string effort at the set-model entry and normalizes it to null', async () => {
+    const fixture = await selectPoolModel('hot', 'owner', { selection: { effort: '', fastMode: false } });
+    setSessionEffort('pi-pool-window', 'medium');
+    await expect(fixture.apply()).resolves.toMatchObject({ deferred: false });
+    expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(getSessionEffort('pi-pool-window')).toBeNull();
+  });
+
+  it('allows a fallback switch to a model with no effort tiers and drops the explicit effort to null', async () => {
+    const fixture = await selectPoolModel('hot', 'owner', { selection: { effort: 'high', fastMode: false },
+      selectionSource: 'fallback', effortExplicit: true });
+    setSessionEffort('pi-pool-window', 'high');
+    await expect(fixture.apply()).resolves.toMatchObject({ deferred: false, superseded: false });
+    expect(fixture.live.setModel).toHaveBeenCalled();
+    expect(fixture.live.model).toBe(target);
+    expect(getSessionEffort('pi-pool-window')).toBeNull();
+  });
+
   it('rebuilds the pending cross-engine handoff for the smaller window before the first turn', async () => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', {

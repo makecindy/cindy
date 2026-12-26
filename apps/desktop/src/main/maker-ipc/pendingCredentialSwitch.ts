@@ -111,6 +111,7 @@ export interface PendingCredentialSwitchDeps {
     providerId: string | null;
   }) => void;
   onApplied?: (sessionId: string) => void;
+  onQueueReleased?: (sessionId: string, reason: 'released' | 'refreshed') => void;
   applyPiPending?: (
     sessionId: string,
     target: PendingCredentialSwitch,
@@ -308,7 +309,11 @@ export class PendingCredentialSwitchService {
           if (outcome === 'deferred' || this.pending.get(sessionId) !== target || !this.piOwnerCurrent(target) || !this.permitted(sessionId, target)) return;
           this.pending.delete(sessionId);
           this.clearRetry(sessionId);
-          try { this.deps.onApplied?.(sessionId); } catch (error) {
+          const refreshOnly = target.selectionSource === 'agent' && !target.deferredSelection && !target.forceSessionRebuild;
+          try {
+            if (refreshOnly && this.deps.onQueueReleased) this.deps.onQueueReleased(sessionId, 'refreshed');
+            else this.deps.onApplied?.(sessionId);
+          } catch (error) {
             this.deps.logger?.warn('pending Pi switch queue wake failed', {
               sessionId, error: error instanceof Error ? error.message : String(error),
             });
@@ -424,7 +429,10 @@ export class PendingCredentialSwitchService {
         (this.pending.has(sessionId) && this.pending.get(sessionId) !== target)) return;
     if (this.piOwnerCurrent(target)) {
       if (restored) {
-        try { this.deps.onApplied?.(sessionId); } catch (wakeError) {
+        try {
+          if (this.deps.onQueueReleased) this.deps.onQueueReleased(sessionId, 'released');
+          else this.deps.onApplied?.(sessionId);
+        } catch (wakeError) {
           this.deps.logger?.warn('pending Pi rollback queue wake failed', {
             sessionId, error: wakeError instanceof Error ? wakeError.message : String(wakeError),
           });
@@ -598,7 +606,8 @@ export class PendingCredentialSwitchService {
       else this.scheduleRetry(sessionId);
       return;
     }
-    this.releaseQueue(sessionId);
+    const refreshOnly = target.selectionSource === 'agent' && !target.deferredSelection && !target.forceSessionRebuild;
+    this.releaseQueue(sessionId, { applied: true, refreshOnly });
     try {
       this.deps.broadcastApplied?.({
         sessionId,
@@ -635,7 +644,7 @@ export class PendingCredentialSwitchService {
       return;
     }
     this.clear(sessionId, failure?.settings);
-    this.wakeQueue(sessionId);
+    this.wakeQueue(sessionId, { applied: false });
     try {
       this.deps.broadcastFailed?.({
         sessionId,
@@ -649,14 +658,20 @@ export class PendingCredentialSwitchService {
     }
   }
 
-  private releaseQueue(sessionId: string): void {
+  private releaseQueue(sessionId: string, outcome: { applied: boolean; refreshOnly?: boolean } = { applied: false }): void {
     this.clear(sessionId);
-    this.wakeQueue(sessionId);
+    this.wakeQueue(sessionId, outcome);
   }
 
-  private wakeQueue(sessionId: string): void {
+  private wakeQueue(sessionId: string, outcome?: { applied: boolean; refreshOnly?: boolean }): void {
     try {
-      this.deps.onApplied?.(sessionId);
+      if (outcome?.applied === false && this.deps.onQueueReleased) {
+        this.deps.onQueueReleased(sessionId, 'released');
+      } else if (outcome?.refreshOnly === true && this.deps.onQueueReleased) {
+        this.deps.onQueueReleased(sessionId, 'refreshed');
+      } else {
+        this.deps.onApplied?.(sessionId);
+      }
     } catch (error) {
       this.deps.logger?.warn('pending credential switch: queue wake failed', {
         sessionId, error: error instanceof Error ? error.message : String(error),

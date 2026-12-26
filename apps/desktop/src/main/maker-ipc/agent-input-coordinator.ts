@@ -4147,6 +4147,8 @@ export class AgentInputCoordinator {
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
       expectedTailRecoveryId?: string;
       tailRecoveryVisible?: () => boolean;
+      preservePlanMode?: boolean;
+      requireKnownProgress?: boolean;
     },
   ): Promise<{ projection: AgentInputProjection; outcome: AutoRetryOutcome }> {
     const state = this.getState(sessionId);
@@ -4331,7 +4333,7 @@ export class AgentInputCoordinator {
           mentions: undefined,
           retrySourceClientId: recovery.item.retrySourceClientId ?? recovery.item.supersedesUserClientId ?? recovery.item.clientId,
           supersedesUserClientId: undefined,
-          createOpts: automatic || reconnectNote !== undefined || ((claudeInvalidImage || codexInvalidEncryptedContent) && !hasProgress)
+          createOpts: automatic || opts?.preservePlanMode === true || reconnectNote !== undefined || ((claudeInvalidImage || codexInvalidEncryptedContent) && !hasProgress)
             ? { ...recovery.item.createOpts }
             : { ...recovery.item.createOpts, planMode: false },
           chatMessage: {
@@ -4350,7 +4352,8 @@ export class AgentInputCoordinator {
       && recoveryRow?.orcaReportDelivery && !recoveryRow.orcaReportDelivery.recoveryBlocked;
     const startupAdmission = opts?.auto && isStartupTakeoverReason(previousAutoResumeInfo?.reason);
     const waitingQueueHead = (usageWait || networkWait || reportPreparation || startupAdmission) && Boolean(recoveryRow);
-    if (automatic && !waitingQueueHead && (recovery.kind !== 'active-turn' || (!continueItem && !progressKnown))) {
+    const progressUnsafe = recovery.kind === 'active-turn' ? (!continueItem && !progressKnown) : automatic;
+    if (!waitingQueueHead && progressUnsafe && (automatic || opts?.requireKnownProgress === true)) {
       log.debug('auto retry skipped — progress state is not safe to resend', {
         sessionId,
         recoveryKind: recovery.kind,
@@ -8615,6 +8618,9 @@ export class AgentInputCoordinator {
       this.queuedRemoteCompatRefusals.delete(item);
       rebaseQueuedItemRoute(item, route);
     }
+    if (state.recovery?.kind === 'active-turn') {
+      rebaseQueuedItemRoute(state.recovery.item, route);
+    }
     const active = state.activeTurn;
     if (active && !active.persisted) {
       for (const item of active.batchItems ?? (active.item ? [active.item] : [])) rebaseQueuedItemRoute(item, route);
@@ -8640,6 +8646,23 @@ export class AgentInputCoordinator {
   }
 
   wakeSession(sessionId: string, reason: string): void {
+    const state = this.states.get(sessionId);
+    if (state && state.recovery && reason === 'pending-credential-switch-applied'
+      && state.autoResumePending === null
+      && state.toolLoop === null
+      && state.errorReason !== 'tool_use_loop_detected'
+      && !isProviderGroupSwitchHoldLive(state)
+      && !isUsageLimitCandidateCurrent(state)
+      && !isNetworkRecoveryCandidateCurrent(state)) {
+      void this.performRetryLastError(sessionId, { preservePlanMode: true, requireKnownProgress: true }).catch((err) => {
+        log.warn('wake retry after applied switch failed', {
+          sessionId,
+          reason,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
     this.scheduleDrain(sessionId, reason);
   }
 
