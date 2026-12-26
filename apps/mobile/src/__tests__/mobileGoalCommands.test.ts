@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
@@ -25,6 +25,13 @@ import {
 } from '@/session/hostModelGroups';
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import { replaceCreatedSessionRoute } from '@/session/sessionDrawerNavigation';
+import { readComposerDocumentDraftSync, saveComposerDocumentDraft, saveComposerDraft } from '@/session/composerDraftStore';
+import { readSyncedComposerDraftSync, writeSyncedComposerDraft } from '@/session/syncedComposerDraftStore';
+import { hasLiveComposerAttachments, registerComposerAttachmentPresence } from '@/session/composerAttachmentPresence';
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined },
+}));
 
 function callback(path: string, name: string) {
   const source = ts.createSourceFile(path, readFileSync(resolve(process.cwd(), path), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -41,6 +48,14 @@ function callback(path: string, name: string) {
 }
 const newCreate = callback('app/sessions/new.tsx', 'create');
 const goalCreate = callback('app/sessions/new.tsx', 'createGoalSession');
+const clearDraftAfterLeaving = callback('app/sessions/[sessionId].tsx', 'clearDraftAfterLeaving');
+const setGoalFromSheet = callback('app/sessions/[sessionId].tsx', 'handleSetGoal');
+const noteDraftAttachmentsAtLeave = callback('app/sessions/[sessionId].tsx', 'noteDraftAttachmentsAtLeave');
+const leaveSessionComposerAttachments = callback('app/sessions/[sessionId].tsx', 'leaveSessionComposerAttachments');
+const discardBeforeSessionSwitch = callback('app/sessions/[sessionId].tsx', 'discardBeforeSessionSwitch');
+const drawerSelectSession = callback('app/sessions/[sessionId].tsx', 'handleDrawerSelectSession');
+const hasStashedEditingAttachments = callback('app/sessions/[sessionId].tsx', 'hasStashedEditingAttachments');
+const hasLocalComposerAttachmentInput = callback('app/sessions/[sessionId].tsx', 'hasLocalComposerAttachmentInput');
 const sessionSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let sendSource = '';
 let readRouteParamSource = '';
@@ -163,6 +178,10 @@ function existingHarness(args = 'target') {
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
+    readComposerDocumentDraftSync, readSyncedComposerDraftSync, hasLiveComposerAttachments,
+    draftAttachmentsAtLeaveRef: { current: new Map<string, { deviceId: string; any: boolean }>() },
+    saveComposerDocumentDraft, saveComposerDraft, syncedComposerDraftRef: { current: { clearSyncedDraft: vi.fn() } },
+    clearDraftAfterLeaving: (document: typeof initial, submittedAt: number): void => clearDraftAfterLeaving(bindings)(document, submittedAt),
   };
   Object.assign(bindings.composerInputRef.current, {
     detachDraftForSend: vi.fn(async () => {
@@ -956,12 +975,315 @@ describe('existing task /goal send boundary', () => {
     expect(h.bindings.maker.goal.set).not.toHaveBeenCalled();
     expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
   });
-  it('ignores a late result after switching tasks', async () => {
+  it('records a late Goal under its own task without touching the task on screen', async () => {
     const h = existingHarness(); h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.bindings.outboxSessionAliveRef.current = 'other-task'; }); await h.run();
-    expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+    expect(h.bindings.remoteSessionStore.setGoalStatus).toHaveBeenCalledExactlyOnceWith('existing-task', { status: 'active', objective: 'target' });
+    expect(h.bindings.setGoalRestore).not.toHaveBeenCalled();
+    expect(h.bindings.router.setParams).not.toHaveBeenCalled();
+    expect(h.bindings.setGoalBusy).toHaveBeenCalledExactlyOnceWith(true);
     expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
     expect(h.bindings.sendInFlightRef.current).toBe(false);
     expect(h.release).toHaveBeenCalledOnce();
+  });
+  describe('when the user leaves before the Goal request returns', () => {
+    const newer = textComposerDocument('written after coming back');
+    const withQuote = normalizeComposerDocument({ version: 1, nodes: [
+      { type: 'quote', quote: { text: 'quoted reply' } }, ...textComposerDocument('/goal target').nodes,
+    ] });
+    afterEach(() => {
+      writeSyncedComposerDraft('host', 'existing-task', null);
+      setMobileAuthOwner(null);
+    });
+    // Starts from the only state that may be cleared: the page saw no attachments when it left the task
+    // and the synced draft is on record with none.
+    function leavingHarness(args?: string, submitted = textComposerDocument(`/goal ${args ?? 'target'}`)) {
+      const h = existingHarness(args);
+      h.bindings.composerDocumentRef.current = submitted;
+      saveComposerDocumentDraft('existing-task', submitted);
+      h.bindings.applyComposerDocument = vi.fn((doc: typeof submitted) => { saveComposerDocumentDraft('existing-task', doc); });
+      setMobileAuthOwner('goal-leaving-owner', 'global');
+      writeSyncedComposerDraft('host', 'existing-task', {
+        deviceId: 'host', sessionKey: 'existing-task', text: `/goal ${args ?? 'target'}`, revision: 1, updatedAt: 1_000,
+        attachments: [],
+      });
+      h.bindings.draftAttachmentsAtLeaveRef.current.set('existing-task', { deviceId: 'host', any: false });
+      const leave = () => { h.bindings.outboxSessionAliveRef.current = 'other-task'; };
+      return { ...h, submitted, leave };
+    }
+    it('clears the submitted command so it cannot be sent twice', async () => {
+      const h = leavingHarness();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      try {
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); now.mockReturnValue(9_000); });
+        await h.run();
+      } finally { now.mockRestore(); }
+      expect(readComposerDocumentDraftSync('existing-task')).toBeNull();
+      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledExactlyOnceWith('sent', 1_000);
+    });
+    it('keeps text written after coming back', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); saveComposerDocumentDraft('existing-task', newer); });
+      await h.run();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(newer);
+    });
+    it('keeps the command for another try when the request fails', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); throw new Error('[NOT_CONNECTED] offline'); });
+      await h.run();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+      expect(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
+    });
+    it('writes nothing after the account changes', async () => {
+      const h = leavingHarness();
+      let accountCurrent = true;
+      h.bindings.isMobileAuthOwnerCurrent = () => accountCurrent;
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); accountCurrent = false; });
+      await h.run();
+      expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
+    it('does not open the Goal panel over another task', async () => {
+      const h = leavingHarness('');
+      h.bindings.maker.goal.getStatus.mockImplementationOnce(async () => { h.leave(); return { status: 'active', objective: 'target' }; });
+      await h.run();
+      expect(h.bindings.setContextSheetOpen).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
+    describe.each(['command', 'Goal panel'] as const)('from the %s', source => {
+      const submit = async (h: ReturnType<typeof leavingHarness>) => {
+        if (source === 'command') { await h.run(); return; }
+        setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft: vi.fn() })({ objective: 'target' });
+        await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      };
+      it('leaves everything in place when a file was added after coming back', async () => {
+        const h = leavingHarness();
+        setMobileAuthOwner('goal-attachment-owner', 'global');
+        try {
+          h.bindings.maker.goal.set.mockImplementationOnce(async () => {
+            h.leave();
+            writeSyncedComposerDraft('host', 'existing-task', {
+              deviceId: 'host', sessionKey: 'existing-task', text: '/goal target', revision: 2, updatedAt: 2_000,
+              attachments: [{ id: 'file', name: 'a.txt', mimeType: 'text/plain', size: 1, ext: '.txt', category: 'text', addedAt: 2_000 }],
+            });
+          });
+          await submit(h);
+        } finally { writeSyncedComposerDraft('host', 'existing-task', null); setMobileAuthOwner(null); }
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when the submitted draft carries a quote', async () => {
+        const h = leavingHarness('target', withQuote);
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+        await submit(h);
+        expect(h.bindings.maker.goal.set).toHaveBeenCalledOnce();
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(withQuote);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when the task still had an attachment that was never synced', async () => {
+        const h = leavingHarness();
+        h.bindings.draftAttachmentsAtLeaveRef.current.set('existing-task', { deviceId: 'host', any: true });
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+        await submit(h);
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(readSyncedComposerDraftSync('host', 'existing-task')?.attachments).toEqual([]);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when the page did not record the task attachments at leaving', async () => {
+        const h = leavingHarness();
+        h.bindings.draftAttachmentsAtLeaveRef.current.delete('existing-task');
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+        await submit(h);
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when there is no synced draft on record to read', async () => {
+        const h = leavingHarness();
+        writeSyncedComposerDraft('host', 'existing-task', null);
+        h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+        await submit(h);
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+      it('leaves everything in place when the task is open again on a page that still holds an attachment', async () => {
+        const h = leavingHarness();
+        const unregister = registerComposerAttachmentPresence('host', 'existing-task', () => true);
+        try {
+          h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); });
+          await submit(h);
+        } finally { unregister(); }
+        expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+        expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).not.toHaveBeenCalled();
+      });
+    });
+    it('finishes normally when the same page moves to a replacement id for its computer', async () => {
+      const h = leavingHarness();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.bindings.deviceIdRef.current = 'host-replacement'; });
+      await h.run();
+      expect(h.bindings.applyComposerDocument).toHaveBeenCalledExactlyOnceWith(emptyComposerDocument());
+      expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false);
+    });
+    it.each([true, false])('lets the Goal panel clear only the draft it was submitted with (rewritten: %s)', async rewritten => {
+      const h = leavingHarness();
+      const setComposerDraft = vi.fn();
+      h.bindings.maker.goal.set.mockImplementationOnce(async () => { h.leave(); if (rewritten) saveComposerDocumentDraft('existing-task', newer); });
+      setGoalFromSheet({ ...h.bindings, goalStatus: null, setComposerDraft })({ objective: 'target' });
+      await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(rewritten ? newer : null);
+      expect(h.bindings.syncedComposerDraftRef.current.clearSyncedDraft).toHaveBeenCalledTimes(rewritten ? 0 : 1);
+      expect(setComposerDraft).not.toHaveBeenCalled();
+      expect(h.bindings.router.setParams).not.toHaveBeenCalled();
+    });
+    it.each(['reading the current Goal', 'setting the Goal'])('writes nothing from the Goal panel when the account changes while %s', async stage => {
+      const h = leavingHarness();
+      let accountCurrent = true;
+      h.bindings.isMobileAuthOwnerCurrent = () => accountCurrent;
+      const switchAccount = async (): Promise<never> => { h.leave(); accountCurrent = false; return null as never; };
+      if (stage === 'setting the Goal') h.bindings.maker.goal.set.mockImplementationOnce(switchAccount);
+      else h.bindings.maker.goal.getStatus.mockImplementationOnce(switchAccount);
+      setGoalFromSheet({ ...h.bindings, goalStatus: stage === 'setting the Goal' ? null : undefined, setComposerDraft: vi.fn() })({ objective: 'target' });
+      await vi.waitFor(() => expect(h.bindings.setGoalBusy).toHaveBeenLastCalledWith(false));
+      expect(h.bindings.remoteSessionStore.setGoalStatus).not.toHaveBeenCalled();
+      expect(readComposerDocumentDraftSync('existing-task')).toEqual(h.submitted);
+    });
+  });
+  describe('recording a task attachments at the moment its page is left', () => {
+    afterEach(() => { setMobileAuthOwner(null); });
+    type RecordBindings = {
+      sessionId: string;
+      deviceId: string;
+      draftAttachmentsAtLeaveRef: { current: Map<string, { deviceId: string; any: boolean }> };
+      attachmentsRef: { current: unknown[] };
+      localAttachmentInputSeenRef: { current: { uploads: boolean; placeholders: boolean } };
+      hasAttachmentInputRef: { current: () => boolean };
+      queueEditingRef: { current: { stashedAttachments: unknown[] } | null };
+      messageEditingRef: { current: { stashedAttachments: unknown[] } | null };
+      hasStashedEditingAttachments: () => boolean;
+      hasLocalComposerAttachmentInput: () => boolean;
+      discardAllPendingUploadsForScopeChange: () => void;
+      discardSessionComposerAttachmentStateRef: { current: () => void };
+      cancelPendingAttachmentCreation: () => void;
+      noteDraftAttachmentsAtLeave: (leftSessionId: string, leftDeviceId: string) => void;
+      leaveSessionComposerAttachments: (leftSessionId: string, leftDeviceId: string) => void;
+      closeSessionListDrawer: () => void;
+      taskListSessionTarget: (item: { session: { id: string } }) => unknown;
+      remoteSessionStore: { getSessionDeviceId: (id: string) => string };
+      Alert: { alert: (message: string) => void };
+      t: (key: string) => string;
+      queueDrawerNavigation: (action: () => void) => void;
+      switchDrawerSessionInPlace: (navigation: unknown, destination: unknown) => void;
+      navigation: unknown;
+      deferSendNavigation: (action: () => void) => boolean;
+    };
+    function recordHarness() {
+      const order: string[] = [];
+      setMobileAuthOwner('goal-record-owner', 'global');
+      const bindings: RecordBindings = {
+        sessionId: 'existing-task',
+        deviceId: 'host',
+        draftAttachmentsAtLeaveRef: { current: new Map() },
+        attachmentsRef: { current: [] },
+        localAttachmentInputSeenRef: { current: { uploads: false, placeholders: false } },
+        hasAttachmentInputRef: { current: () => false },
+        queueEditingRef: { current: null },
+        messageEditingRef: { current: null },
+        hasStashedEditingAttachments: () => hasStashedEditingAttachments(bindings)(),
+        hasLocalComposerAttachmentInput: () => hasLocalComposerAttachmentInput(bindings)(),
+        discardAllPendingUploadsForScopeChange: () => { order.push('discard-uploads'); },
+        discardSessionComposerAttachmentStateRef: { current: () => { order.push('discard-state'); bindings.attachmentsRef.current = []; } },
+        cancelPendingAttachmentCreation: () => { order.push('cancel'); },
+        noteDraftAttachmentsAtLeave: (leftSessionId, leftDeviceId) => {
+          order.push('record');
+          noteDraftAttachmentsAtLeave(bindings)(leftSessionId, leftDeviceId);
+        },
+        leaveSessionComposerAttachments: (leftSessionId, leftDeviceId) => {
+          leaveSessionComposerAttachments(bindings)(leftSessionId, leftDeviceId);
+        },
+        closeSessionListDrawer: () => { order.push('close-drawer'); },
+        taskListSessionTarget: (item) => ({ sessionId: item.session.id }),
+        remoteSessionStore: { getSessionDeviceId: () => 'host' },
+        Alert: { alert: () => { order.push('alert'); } },
+        t: (key) => key,
+        queueDrawerNavigation: (action) => { action(); },
+        switchDrawerSessionInPlace: () => { order.push('switch'); },
+        navigation: {},
+        deferSendNavigation: () => false,
+      };
+      return {
+        bindings,
+        order,
+        record: () => bindings.draftAttachmentsAtLeaveRef.current.get('existing-task'),
+        goBack: () => { bindings.leaveSessionComposerAttachments('existing-task', 'host'); },
+        sidebar: () => { discardBeforeSessionSwitch(bindings)(); },
+        drawer: () => { drawerSelectSession(bindings)({ session: { id: 'other-task' } }); },
+      };
+    }
+    const states: [string, (bindings: RecordBindings) => void][] = [
+      ['an attachment in the composer', (b) => { b.attachmentsRef.current = [{ id: 'a' }]; }],
+      ['an upload still in progress', (b) => { b.localAttachmentInputSeenRef.current = { uploads: true, placeholders: false }; }],
+      ['a paste placeholder', (b) => { b.localAttachmentInputSeenRef.current = { uploads: false, placeholders: true }; }],
+      ['a file picker still open', (b) => { b.hasAttachmentInputRef.current = () => true; }],
+      ['attachments stashed for a queued edit', (b) => { b.queueEditingRef.current = { stashedAttachments: [{ id: 's' }] }; }],
+      ['attachments stashed for a message edit', (b) => { b.messageEditingRef.current = { stashedAttachments: [{ id: 'm' }] }; }],
+    ];
+    const ways: [string, (h: ReturnType<typeof recordHarness>) => void][] = [
+      ['going back', (h) => { h.goBack(); }],
+      ['the sidebar', (h) => { h.sidebar(); }],
+      ['the in-page drawer', (h) => { h.drawer(); }],
+    ];
+    it.each(states)('records %s whichever way the page leaves', (_label, withState) => {
+      for (const [way, leaveBy] of ways) {
+        const h = recordHarness();
+        withState(h.bindings);
+        leaveBy(h);
+        expect(h.record(), way).toEqual({ deviceId: 'host', any: true });
+      }
+    });
+    it('records the attachments before the in-page drawer discards them and switches', () => {
+      const h = recordHarness();
+      h.bindings.attachmentsRef.current = [{ id: 'a' }];
+      h.drawer();
+      expect(h.order).toEqual(['record', 'discard-uploads', 'discard-state', 'switch']);
+    });
+    it('keeps what the discard recorded when the page is cleaned up afterwards', () => {
+      const withAttachment = recordHarness();
+      withAttachment.bindings.attachmentsRef.current = [{ id: 'a' }];
+      withAttachment.goBack();
+      withAttachment.goBack();
+      expect(withAttachment.record()?.any).toBe(true);
+
+      const empty = recordHarness();
+      empty.goBack();
+      empty.goBack();
+      expect(empty.record()?.any).toBe(false);
+    });
+    it('records no attachments when the page leaves an empty composer', () => {
+      const h = recordHarness();
+      h.sidebar();
+      expect(h.record()).toEqual({ deviceId: 'host', any: false });
+    });
+    it('uses the picker state of the latest render when the attachment scope changed', () => {
+      const h = recordHarness();
+      const firstRender = h.bindings.hasAttachmentInputRef.current;
+      h.bindings.hasAttachmentInputRef.current = () => true;
+      h.goBack();
+      expect(firstRender()).toBe(false);
+      expect(h.record()?.any).toBe(true);
+    });
+    it('reports attachments stashed for a message edit to the live check of the open page', () => {
+      const h = recordHarness();
+      const unregister = registerComposerAttachmentPresence(
+        'host', 'existing-task', () => h.bindings.hasLocalComposerAttachmentInput(),
+      );
+      try {
+        expect(hasLiveComposerAttachments('existing-task')).toBe(false);
+        h.bindings.messageEditingRef.current = { stashedAttachments: [{ id: 'm' }] };
+        expect(hasLiveComposerAttachments('existing-task')).toBe(true);
+      } finally { unregister(); }
+    });
+    it('cleans up through the same leave path when the page unmounts', () => {
+      const source = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+      expect(source).toContain('return () => { leaveSessionComposerAttachments(boundSessionId, boundDeviceId); };');
+    });
   });
   it('keeps the send lock while Goal is in flight and rejects a duplicate submission', async () => {
     const h = existingHarness();
