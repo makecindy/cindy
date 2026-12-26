@@ -33,9 +33,11 @@ export function createHostImportRuntime(profile: string, assertOwner: () => void
       await getHostNewMakerDefaultsByVendor();
       check();
       if (!native) {
-        const engines = await listPluginEngineViewsForAdmission();
+        const selected = getSelectedNewMakerPluginEngine(owner);
+        const local = selected?.deviceId ? undefined : selected;
+        const engines = await listPluginEngineViewsForAdmission(local?.providerId, local?.modelId);
         check();
-        const plugin = pickPluginRoute(preferred, getSelectedNewMakerPluginEngine(owner), engines);
+        const plugin = pickPluginRoute(preferred, selected, engines);
         if (plugin) return plugin;
       }
       const raw = getSelectedNewMakerRoute(owner);

@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../../appSessionState.js', () => ({
+  getActiveDataOwnerPushStamp: () => 'owner',
   activeOwnerScopeKey: () => 'owner-a:1',
   getDataOwnerLifetime: () => h.lifetime,
   isAppSessionBoundaryPending: () => false,
@@ -709,14 +710,26 @@ describe('plugin engine account pool', () => {
   });
 
   it('validates expired dynamic task models by route while rejecting unavailable models', async () => {
-    vi.doMock('../../maker-host/createDesktopProviderService.js', () => ({}));
-    vi.doMock('../../maker-host/index.js', () => ({}));
-    vi.doMock('../../maker-host/model-visibility-mirror.js', () => ({}));
-    vi.doMock('../../maker-host/newMakerDefaultsCache.js', () => ({ subscribeNewMakerDefaults: () => () => {} }));
-    vi.doMock('../../model-groups/aiDiscovery.js', () => ({}));
-    vi.doMock('../../model-groups/store.js', () => ({}));
+    let selected: unknown;
+    let confirm: (id: string) => void;
+    vi.doMock('../../maker-host/createDesktopProviderService.js', () => ({
+      getDesktopProviderService: () => ({ listProviders: async () => [] }),
+    }));
+    vi.doMock('../../maker-host/index.js', () => ({ getMakerIfReady: () => null }));
+    vi.doMock('../../maker-host/model-visibility-mirror.js', () => ({ waitForModelVisibilityMirror: async () => {} }));
+    vi.doMock('../../maker-host/newMakerDefaultsCache.js', () => ({
+      getSelectedAppDefaultRoute: () => selected,
+      getSelectedAppDefaultOverlay: () => ({ modelGroupId: null, pluginModel: null }),
+      subscribeNewMakerDefaults: (listener: typeof confirm) => { confirm = listener; return () => {}; },
+    }));
+    vi.doMock('../../model-groups/aiDiscovery.js', () => ({ buildAiModelGroupDiscovery: () => ({ customRoutes: [] }) }));
+    vi.doMock('../../model-groups/store.js', () => ({ readModelGroupsConfig: () => ({ routes: [] }) }));
     const { listPluginEngineViews, registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
-    const { resolveAvailableTaskModels, validateTaskModel } = await import('../../maker-ipc/appDefaultModelControl.js');
+    const {
+      resolveAvailableTaskModels, validateTaskModel, inspectAppDefaultModel, inspectTeammateModelChoices,
+      resolveTeammateModelSelections, changeAppDefaultModel, configureAppDefaultModelSelection,
+    } = await import('../../maker-ipc/appDefaultModelControl.js');
+    configureAppDefaultModelSelection(({ route, requestId }) => { selected = route; confirm(requestId); });
     const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
     h.harnesses = [{ ...h.harnesses[0]!, models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }] }];
     h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed', 'extra'] });
@@ -760,10 +773,26 @@ describe('plugin engine account pool', () => {
       expect(await extraCheck).toBe(true);
       expect(readPluginHarnessAccountStatus).toHaveBeenCalledTimes(1);
 
+      const id = (await inspectAppDefaultModel()).available.find(item => item.route.model === 'extra')!.id;
+      const teammate = () => resolveTeammateModelSelections([{ id, effort: 'high' }], { assertOwner: () => {} });
+      const expire = () => vi.setSystemTime(Date.now() + 60_001);
+      for (const inspect of [inspectAppDefaultModel, inspectTeammateModelChoices]) {
+        expire();
+        expect.soft((await inspect()).available.map(item => item.id)).toContain(id);
+      }
+      expire();
+      expect.soft(await teammate()).toMatchObject({ ok: true, routes: [extraRoute] });
+      expire();
+      await expect.soft(changeAppDefaultModel(id, 'high')).resolves.toMatchObject({ current: extraRoute });
+      await expect(changeAppDefaultModel(id, 'low')).rejects.toThrow('该模型或思考档不可用');
+
       h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['fixed'] });
       vi.setSystemTime(Date.now() + 60_001);
       expect(await validateTaskModel(extraRoute)).toBe(false);
+      expect(await teammate()).toMatchObject({ ok: false, reason: 'unavailable' });
+      await expect(changeAppDefaultModel(id, 'high')).rejects.toThrow('该模型或思考档不可用');
     } finally {
+      configureAppDefaultModelSelection(null);
       refresh.resolve(h.status.get(A)!);
       vi.useRealTimers();
       vi.doUnmock('../../maker-host/createDesktopProviderService.js');

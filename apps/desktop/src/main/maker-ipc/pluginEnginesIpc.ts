@@ -373,12 +373,29 @@ function refreshListedPluginEngines(engines: readonly PluginEngineView[], fullCa
   return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
 }
 
-export async function listPluginEngineViewsForAdmission(providerId?: string | null, model?: string | null): Promise<PluginEngineView[]> {
-  if (providerId === undefined) {
+export type PluginModelTarget = { providerId: string | null; model: string };
+
+export async function listPluginEngineViewsForAdmission(
+  target?: string | null | { selection: 'all' | readonly PluginModelTarget[]; providerId?: string },
+  model?: string | null,
+): Promise<PluginEngineView[]> {
+  if (target === undefined) {
     const engines = listPluginEngineViews();
     return refreshListedPluginEngines(engines) ?? engines;
   }
-  const refresh = refreshPluginEngineModelsForAdmission(providerId, model);
+  if (target && typeof target === 'object') {
+    if (target.selection === 'all') {
+      if (target.providerId) {
+        await refreshAccountModels(target.providerId, 'full');
+        return listPluginEngineViews();
+      }
+      const engines = listPluginEngineViews();
+      return refreshListedPluginEngines(engines, true) ?? engines;
+    }
+    await Promise.all(target.selection.map(route => refreshPluginEngineModelsForAdmission(route.providerId, route.model)));
+    return listPluginEngineViews();
+  }
+  const refresh = refreshPluginEngineModelsForAdmission(target, model);
   if (refresh) await refresh;
   return listPluginEngineViews();
 }
