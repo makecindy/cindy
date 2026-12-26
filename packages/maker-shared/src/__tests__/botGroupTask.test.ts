@@ -571,6 +571,52 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    ['[**https://a.test/42**/details](guide)', 'https://a.test/42/details'],
+    ['[**https://a.test/x**/](r)', 'https://a.test/x/'],
+    ['[_https://a.test/x_.txt](r)', 'https://a.test/x.txt'],
+    ['[__https://a.test/x__-v2](r)', 'https://a.test/x-v2'],
+    ['[~~https://a.test/x~~?edit=1](r)', 'https://a.test/x?edit=1'],
+    ['[*https://a.test/x*#note](r)', 'https://a.test/x#note'],
+    ['[**https://a.test/42**id](guide)', 'https://a.test/42id'],
+    ['[***https://a.test/x***:80](r)', 'https://a.test/x:80'],
+    ['[**See (*https://a.test/x*)**/docs](r)', 'See (https://a.test/x)/docs'],
+    ['[**https://a.test/x**/**v2**](r)', 'https://a.test/x/v2'],
+    ['[**https://a.test/x**/**https://b.test/y**](r)', 'https://a.test/x/https://b.test/y'],
+    ['[__https://a.test/x__/__https://b.test/y__](r)', 'https://a.test/x/https://b.test/y'],
+    ['![**https://a.test/42**/info](guide) now', 'https://a.test/42/info now'],
+    ['前[**https://a.test/a__b**/x_y](g)[doc](r)后', '前https://a.test/a__b/x_ydoc后'],
+    ['[**https://a.test/?q=*draft***&more](r)', 'https://a.test/?q=*draft*&more'],
+    ['[*https://a.test/?q=*draft*&v=1*/details](r)', 'https://a.test/?q=*draft*&v=1/details'],
+    ['[**https://a.test/x**/docs](r) **https://b.test/**/logs**', 'https://a.test/x/docs https://b.test/**/logs'],
+    ['[**https://a.test/x**_beta](r)', 'https://a.test/x_beta'],
+    ['[*https://a.test/x*~user](r)', 'https://a.test/x~user'],
+    ['[**_https://a.test/x_**v2](r)', 'https://a.test/xv2'],
+    ['[**https://a.test/x**/v**more**](r)', 'https://a.test/x/vmore'],
+    ['[**https://a.test/x**/**(docs)**](r)', 'https://a.test/x/(docs)'],
+    ['[*https://a.test/**/file_01*](r)', 'https://a.test/**/file_01'],
+    ['[_https://a.test/__/file_01_](r)', 'https://a.test/__/file_01'],
+    ['[**https://a.test/x**z**](r)', 'https://a.test/x**z'],
+    ['[*https://a.test/**/v2*https://b.test/y](r)', 'https://a.test/**/v2https://b.test/y'],
+  ])('ends URL emphasis before a suffix in a link label (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    'https://a.test/x**/docs',
+    '*https://a.test/x**v2',
+    '**https://a.test/x****v2',
+    '__https://a.test/x__id',
+    '_https://a.test/x_2',
+    'https://a.test/a__b/x_y',
+    'https://a.test/**/logs',
+    'https://a.test/?q=*draft*&v=1',
+    '**https://a.test/x\\**/docs',
+    '~~https://a.test/x~~~/docs',
+  ])('keeps literal markers within URL labels (case %#)', (label) => {
+    expect(botGroupLiveTaskReplyLine('[' + label + '](r)')).toBe(label);
+  });
+
+  it.each([
     ['**See (*https://a.test/x*)**', 'See (https://a.test/x)'],
     ['**See (*https://a.test/x*).**!', 'See (https://a.test/x).!'],
     ['*Read (**https://a.test/a(b)**)*', 'Read (https://a.test/a(b))'],
@@ -828,6 +874,32 @@ describe('live group task card (revision 2)', () => {
     ['\\`https://a.test/x`y [doc](r) `c`', '`https://a.test/x`y doc c'],
   ])('respects code boundaries when scanning URLs (case %#)', (reply, expected) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    ['See <i title="`">a</i> [docs](d) <i title="`">b</i>', 'See <i title="`">a</i> docs <i title="`">b</i>'],
+    ["<i title='a`'>x</i> [go](d) <b id='b`'>y</b>", "<i title='a`'>x</i> go <b id='b`'>y</b>"],
+    ['<i title="a > `"> [go](d) `__id__`', '<i title="a > `"> go __id__'],
+    ['<x-btn a=1 disabled data-id="`"/> [d](r) `z`', '<x-btn a=1 disabled data-id="`"/> d z'],
+    ['<i title="``">[text](r)</i> [d](r) ``a`b``', '<i title="``">text</i> d a`b'],
+    ['<i title="[x](y) **k**">**a**</i> [doc](r)', '<i title="[x](y) **k**">a</i> doc'],
+    ['[<b title="] `">**one**</b>](a) [go](r) `c`', '<b title="] `">one</b> go c'],
+    ['<b data-q="https://a.test/x`y"> [docs](r) `a`', '<b data-q="https://a.test/x`y"> docs a'],
+    ['<b title="`">[**https://a.test/x**/v](r)</b> `c`', '<b title="`">https://a.test/x/v</b> c'],
+    ['``<b title="`">[x](y)</b>`` [go](r)', '<b title="`">[x](y)</b> go'],
+    ['<i title="open `__x__` [go](r)', '<i title="open __x__ go'],
+    ['<i title=`__x__`> [go](r)', '<i title=__x__> go'],
+    ['\\<i title="`__x__`"> [go](r)', '\\<i title="__x__"> go'],
+    ['$3 <i title="$a`b"> [d](r) `__x__`', '$3 <i title="$a`b"> d __x__'],
+    ['$3 <i t="$`"> [d](r) <b h="`">', '$3 <i t="$`"> d <b h="`">'],
+    ['<i title="v > x `"> $a_b$ [go](d) `x`', '<i title="v > x `"> $a_b$ go x'],
+  ])('keeps complete HTML tags separate from inline code and links (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it('keeps text after a long link between HTML attributes containing backticks', () => {
+    const reply = 'See <i title="`">a</i> [docs](' + 'guide/'.repeat(20) + ') <i title="`">b</i> **done**';
+    expect(botGroupLiveTaskReplyLine(reply)).toBe('See <i title="`">a</i> docs <i title="`">b</i> done');
   });
 
   it('keeps backticks inside email autolinks separate from code and link labels', () => {

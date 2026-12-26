@@ -1,3 +1,4 @@
+import { Lexer } from 'marked';
 import type { BotGroupMessageView } from './botGroupChat';
 import { readBotCollaborationMeta, type BotCollaborationMeta } from './botCollaboration';
 import { stripBotGroupAttachmentLinks } from './botGroupAttachmentLinks';
@@ -148,6 +149,11 @@ function replyDollarMathClose(input: string, index: number, delimiter: string): 
   const match = body.exec(input);
   if (!match || match[2] !== delimiter || !/\S/.test(match[1])) return undefined;
   if (delimiter === '$' && (/^\s|\s$/.test(match[1]) || /\d/.test(input.charAt(body.lastIndex)))) return undefined;
+  if (match[1].includes('<')) {
+    for (const { 0: token, index: offset } of match[1].matchAll(/\\[\\<]|<(?=[A-Za-z])/g)) {
+      if (token === '<' && replyHtmlTagEnd(input, index + delimiter.length + offset) > body.lastIndex) return undefined;
+    }
+  }
   if (isPriceBeforeUrl(input.slice(index, body.lastIndex))) return undefined;
   return body.lastIndex - 1;
 }
@@ -306,9 +312,26 @@ function indexReplyCode(input: string, tokens: RegExp, delimiters: RegExp, ends:
   maskUrlBackticks(ends, links);
 }
 
+function replyHtmlTagEnd(input: string, start: number): number {
+  const tag = Lexer.rules.inline.normal.tag.exec(input.slice(start));
+  return start + (tag?.[0].length ?? 0);
+}
+
+function nextReplyDelimiter(input: string, delimiters: RegExp): RegExpExecArray | null {
+  for (let match; (match = delimiters.exec(input)); ) {
+    if (match[0] === '<') {
+      const end = replyHtmlTagEnd(input, match.index);
+      if (end === match.index) continue;
+      delimiters.lastIndex = end;
+    }
+    return match;
+  }
+  return null;
+}
+
 function replyDelimiterEnds(input: string, tokens: RegExp) {
   const ends = new Map<number, number>();
-  const delimiters = /\\[\\$()\[\]`]|`+|\$+|[()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
+  const delimiters = /\\[\\$()<\[\]`]|`+|\$+|[()\[\]]|[ \t]["']|<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>|<(?=[A-Za-z])/g;
   indexReplyCode(input, tokens, delimiters, ends);
   const indexedDollars = input.includes('$') && input.includes('](')
     ? indexReplyDollarMath(input, tokens, ends)
@@ -321,7 +344,7 @@ function replyDelimiterEnds(input: string, tokens: RegExp) {
     let mathStarts = new Map<string, MathStart>();
     let bracketDepth = 0;
     const isDisplayMath = createDisplayMathChecker(input);
-    for (let match; (match = delimiters.exec(input)); ) {
+    for (let match; (match = nextReplyDelimiter(input, delimiters)); ) {
       const { 0: token, index } = match;
       if (token.startsWith('`')) {
         const close = ends.get(index);
@@ -385,7 +408,7 @@ function indexReplyLinks(input: string, delimiters: RegExp, ends: Map<number, nu
     }
     delimiters.lastIndex = pattern.lastIndex;
   };
-  for (let match; (match = delimiters.exec(input)); ) {
+  for (let match; (match = nextReplyDelimiter(input, delimiters)); ) {
     const { 0: token, index } = match;
     const destination = destinations.at(-1) ?? -1;
     if (token.startsWith('<')) {
@@ -542,7 +565,7 @@ function plainReplyLine(input: string): string {
       if (label !== undefined && close !== undefined) {
         const labelText = parts.splice(label + 1).join('');
         hasUrlLabel ||= /https?:\/\//i.test(labelText);
-        const plainLabel = protectReplyUrls(labelText, keep, true, escapedMarkers);
+        const plainLabel = protectReplyUrls(labelText, keep, 'label', escapedMarkers);
         parts[label] = keep(restore(plainLabel));
         cursor = close + 1;
         if (touchesUrl) afterUrl = cursor;
@@ -552,7 +575,7 @@ function plainReplyLine(input: string): string {
     parts.push(token);
   }
   parts.push(input.slice(cursor));
-  const plain = protectReplyUrls(parts.join(''), keep, hasUrlLabel, escapedMarkers)
+  const plain = protectReplyUrls(parts.join(''), keep, hasUrlLabel ? 'lineWithUrlLabel' : 'line', escapedMarkers)
     .replace(/(\*\*|__)/g, '')
     .replace(/(^|[\s(（【《「『“‘—–…])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)，。！？；：、）】》」』”’—–…\u3040-\u30ff\u3400-\u9fff])/g, '$1$2');
   return restore(plain);
@@ -561,6 +584,12 @@ function plainReplyLine(input: string): string {
 function canFlankStrikethrough(inside: string, outside: string): boolean {
   const text = /[^\s\p{P}\p{S}]/u;
   return /\S/.test(inside) && (text.test(inside) || !text.test(outside));
+}
+
+function startsNextLabelEmphasis(token: string, next: number): boolean {
+  const match = /^([^*_~]+)(\*+|_+|~~)([^*_~]+)\2/.exec(token.slice(next));
+  if (!match || !/[\p{L}\p{N}]/u.test(match[3])) return false;
+  return match[2][0] !== '_' || !/[\p{L}\p{N}]$/u.test(match[1]);
 }
 
 function beforeReplyUrlPunctuation(token: string, end = token.length): number {
@@ -583,16 +612,50 @@ function lastPairedUrlBracketEnd(token: string, limit: number): number {
   return end;
 }
 
+const REPLY_CJK_TEXT = /^[\u3040-\u30ff\u3400-\u9fff]+$/;
+
+function replyUrlSuffixStart(
+  token: string,
+  open: ReadonlyMap<string, readonly number[]>,
+  insideLabel: boolean,
+  nextIsUrl: boolean,
+): number {
+  let end = beforeReplyUrlPunctuation(token);
+  if (!open.size) return end;
+  const markers = [...open.keys()];
+  const wrappedAtEnd = markers.some(marker => token.endsWith(marker, end));
+  const opensNextUrl = nextIsUrl && /[^\p{L}\p{N}*_~][*_~]+$/u.test(token);
+  const openStars = (open.get('*')?.length ?? 0) + 2 * (open.get('**')?.length ?? 0);
+  for (const { 0: run, index: offset } of token.matchAll(/\*+|_+|~+/g)) {
+    if (run.endsWith('~~~') || !markers.some(marker => run.endsWith(marker))) continue;
+    const next = offset + run.length;
+    const after = token.charAt(next);
+    if (REPLY_CJK_TEXT.test(after)) {
+      if (run[0] !== '_') return next;
+      if (!wrappedAtEnd || nextIsUrl) end = next;
+      continue;
+    }
+    if (!insideLabel || !/[!-~]/.test(after)) continue;
+    if (/[A-Za-z0-9]/.test(after)) {
+      const nested = end === offset && run[0] === '*';
+      if (run[0] === '_' || (!nested && /[\p{P}\p{S}]/u.test(token[offset - 1]))) continue;
+      if (run[0] === '*' && run.length % 3 !== 0 && (openStars + run.length) % 3 === 0) continue;
+    }
+    if (startsNextLabelEmphasis(token, next)) return next;
+    if (!wrappedAtEnd || opensNextUrl) end = next;
+  }
+  return end;
+}
+
 function protectReplyUrls(
   line: string,
   keep: (text: string) => string,
-  scanTrailingText: boolean,
+  context: 'label' | 'line' | 'lineWithUrlLabel',
   escapedMarkers: ReadonlyMap<string, string>,
 ): string {
   const output: string[] = [];
   const escapedWidths = new Map<number, number>();
   const open = new Map<string, number[]>();
-  const cjk = /^[\u3040-\u30ff\u3400-\u9fff]+$/;
   const preserveUnpaired = (marker: string, start: number) => {
     for (const [inner, pending] of open) {
       if (marker !== '~~' && inner !== '~~') continue;
@@ -660,7 +723,7 @@ function protectReplyUrls(
       }
       const after = textStart < line.length ? String.fromCodePoint(line.codePointAt(textStart)!) : '';
       const underscore = run[0] === '_';
-      const joinsUrls = start > 0 && textStart === index && cjk.test(line.slice(start, at));
+      const joinsUrls = start > 0 && textStart === index && REPLY_CJK_TEXT.test(line.slice(start, at));
       const boundary = joinsUrls || !/[\p{L}\p{N}]\p{M}*$/u.test(prefix);
       const followedByText = /[^\s\p{P}\p{S}]/u.test(after);
       const canOpen = boundary ? /\S/.test(after) : run[0] === '*' && followedByText;
@@ -683,22 +746,9 @@ function protectReplyUrls(
   };
   for (const { 0: token, index } of line.matchAll(/https?:\/\/(?:(?!https?:\/\/)[^\s<>"'，。！？；：、）】》」』”’—–…])+/gi)) {
     appendText(index);
-    let end = beforeReplyUrlPunctuation(token);
-    if (open.size) {
-      const markers = [...open.keys()];
-      const wrappedAtEnd = markers.some(marker => token.endsWith(marker, end));
-      const nextIsUrl = /^https?:\/\//i.test(line.slice(index + token.length));
-      for (const { 0: run, index: offset } of token.matchAll(/[*_~]+/g)) {
-        const next = offset + run.length;
-        if (!cjk.test(token.charAt(next)) || run.endsWith('~~~') || !markers.some(marker => run.endsWith(marker))) continue;
-        if (!run.endsWith('_')) {
-          end = next;
-          break;
-        }
-        if (!wrappedAtEnd || nextIsUrl) end = next;
-      }
-    }
-    const suffixStart = end;
+    const nextIsUrl = open.size > 0 && /^https?:\/\//i.test(line.slice(index + token.length));
+    const suffixStart = replyUrlSuffixStart(token, open, context === 'label', nextIsUrl);
+    let end = suffixStart;
     const suffix: [string, number][] = [];
     let literalSuffix = '';
     let bracketEnd: number | undefined;
@@ -735,7 +785,7 @@ function protectReplyUrls(
     output.push(keep(token.slice(0, end) + literalSuffix));
     textStart = index + suffixStart;
   }
-  if (scanTrailingText || escapedMarkers.size || line.includes('~~', textStart)) appendText(line.length);
+  if (context !== 'line' || escapedMarkers.size || line.includes('~~', textStart)) appendText(line.length);
   else output.push(line.slice(textStart));
   const unclosedStrike = open.get('~~')?.[0];
   if (unclosedStrike !== undefined) preserveUnpaired('~~', unclosedStrike);
