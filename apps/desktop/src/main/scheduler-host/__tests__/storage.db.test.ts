@@ -2069,6 +2069,81 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { harness.close(); }
   });
 
+  it('recovers legacy primary-host plugin-gate and PR-lookup failures that persisted the host-only verification result', async () => {
+    const harness = createStorageHarness();
+    try {
+      harness.db.run(sql`INSERT INTO sessions (id, title, source, workspace_kind, created_at, updated_at)
+        VALUES ('host-gate-session', 'Host gate', 'desktop', 'dialogue', 1, 1)`);
+      await harness.storage.insert(baseSchedule({ id: 'host-gate-sched', primaryHostKey: 'public/cindy-contacts' }));
+      const hostOnly = {
+        status: 'passed', decision: 'run', exitCode: 0, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+        timedOut: false, aborted: false,
+        automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+      } as const;
+      const insert = (id: string, firedAt: number, status: ScheduleRun['status'], extra: Partial<ScheduleRun> = {}) =>
+        harness.storage.insertRun({ id, scheduleId: 'host-gate-sched', firedAt, status, sessionId: 'host-gate-session', ...extra });
+      await insert('host-plugin-stop', 1, 'failed', {
+        errorMsg: 'Stopped by plugin "Gate": maintenance', preRunHookResult: hostOnly,
+      });
+      await insert('host-pr-lookup', 2, 'failed', {
+        errorMsg: 'PR status lookup is unavailable on this host', preRunHookResult: hostOnly,
+      });
+      await insert('host-exec-fail', 3, 'failed', {
+        errorMsg: 'agent turn failed', preRunHookResult: hostOnly,
+      });
+      const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status') =>
+        insert(id, firedAt, 'skipped', {
+          preRunHookResult: {
+            status: 'skipped', decision: 'skip', exitCode: checkSource ? null : 2, durationMs: 1,
+            stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+            timedOut: false, aborted: false, checkSucceeded: true, checkSource,
+            automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+          },
+        });
+      const failuresAfter = async () => (await harness.storage.listRuns('host-gate-sched', 50))
+        .filter((run) => run.status === 'failed' && !run.failureRecovered).map((run) => run.id).sort();
+      await healthy('healthy-script', 4);
+      expect(await failuresAfter()).toEqual(['host-exec-fail', 'host-plugin-stop', 'host-pr-lookup']);
+      await healthy('healthy-plugin', 5, 'plugin');
+      expect(await failuresAfter()).toEqual(['host-exec-fail', 'host-pr-lookup']);
+      await healthy('healthy-pr', 6, 'pr-status');
+      expect(await failuresAfter()).toEqual(['host-exec-fail']);
+    } finally { harness.close(); }
+  });
+
+  it('recovers an unbound interrupted app-restart row that persisted only the host-only verification result', async () => {
+    const harness = createStorageHarness();
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'host-restart-sched', primaryHostKey: 'public/cindy-contacts' }));
+      const hostOnly = {
+        status: 'passed', decision: 'run', exitCode: 0, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+        timedOut: false, aborted: false,
+        automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+      } as const;
+      await harness.storage.insertRun({ id: 'host-restart', scheduleId: 'host-restart-sched', firedAt: 1,
+        status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: hostOnly });
+      const scriptHook = {
+        status: 'passed', decision: 'run', exitCode: 0, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+        timedOut: false, aborted: false,
+      } as const;
+      await harness.storage.insertRun({ id: 'script-restart', scheduleId: 'host-restart-sched', firedAt: 2,
+        status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: scriptHook });
+      await harness.storage.insertRun({ id: 'healthy-script', scheduleId: 'host-restart-sched', firedAt: 3, status: 'skipped',
+        preRunHookResult: {
+          status: 'skipped', decision: 'skip', exitCode: 2, durationMs: 1,
+          stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false, checkSucceeded: true,
+          automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+        } });
+      const remaining = (await harness.storage.listRuns('host-restart-sched', 50))
+        .filter((run) => run.status === 'interrupted' && !run.failureRecovered).map((run) => run.id);
+      expect(remaining).toEqual(['script-restart']);
+    } finally { harness.close(); }
+  });
+
   it('projects public unread runs for the requested session and observes recovery on the same automation', async () => {
     const harness = createStorageHarness();
     try {

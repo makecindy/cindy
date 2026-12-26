@@ -1025,13 +1025,16 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
 export const PR_MERGED_FOLLOW_END_PREFIX = 'PR merged; follow-up ended: ';
 export const ALL_PRS_MERGED_FOLLOW_END_PREFIX = 'All followed PRs merged; follow-up ended: ';
 
+function isVerifiedHostOnlyPrecheck(hook: RemoteScheduleRun['preRunHookResult']): boolean {
+  return hook?.automationHost?.hostOnly === true && hook.decision === 'run';
+}
+
 export function isMergedPrFollowEndedRun(
   run: Pick<RemoteScheduleRun, 'status' | 'preRunHookResult' | 'resultText'>,
 ): boolean {
   if (run.status !== 'skipped') return false;
   const hook = run.preRunHookResult;
-  const noHookOrVerifiedHostOnly =
-    hook == null || (hook.automationHost?.hostOnly === true && hook.decision === 'run');
+  const noHookOrVerifiedHostOnly = hook == null || isVerifiedHostOnlyPrecheck(hook);
   if (!noHookOrVerifiedHostOnly) return false;
   const text = run.resultText;
   return typeof text === 'string' && (
@@ -1052,7 +1055,7 @@ function healthyCheckSource(run: RemoteScheduleRun): CheckRecoverySource | undef
 
 function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource, 'ended'> | 'any' | undefined {
   if (classifyScheduleFailure(run) !== 'execution') return run.preRunHookResult?.checkSource ?? 'script';
-  if (run.status === 'failed' && run.preRunHookResult == null) {
+  if (run.status === 'failed' && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))) {
     const msg = run.errorMsg ?? '';
     if (/^Stopped by plugin "[^"]+"(?:: |$)/.test(msg)
       || /^Plugin "[^"]+" was unavailable or did not answer; handled by this task's failure setting$/.test(msg)) {
@@ -1062,7 +1065,8 @@ function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource,
       || msg.startsWith('PR_VERIFICATION_FAILED: ')) return 'pr-status';
   }
   if (run.status === 'interrupted' && run.errorMsg === 'app restarted'
-    && !run.sessionId?.trim() && !run.preRunHookResult && run.costAttribution === 'unavailable') return 'any';
+    && !run.sessionId?.trim() && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))
+    && run.costAttribution === 'unavailable') return 'any';
   return undefined;
 }
 
