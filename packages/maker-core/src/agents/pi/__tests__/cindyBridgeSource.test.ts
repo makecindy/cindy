@@ -2594,6 +2594,28 @@ describe('cindy-bridge extension source', () => {
     expect(ctx.abort).not.toHaveBeenCalled();
   });
 
+  it('keeps all results when only the output ceiling and JSON separators exceed the window', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(5000) },
+    ];
+    const tools = Array.from({ length: 80 }, (_, i) => ({
+      type: 'function', function: { name: 'read' + i, parameters: { type: 'object', properties: {} } },
+    }));
+    const payload = { messages, tools, max_completion_tokens: 55000 };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    const spaced = JSON.stringify([messages, tools]).replace(/[:,]/g, '$& ');
+    const input = Math.ceil((spaced.length - 5000) / 4) + 10000;
+    expect(next.max_completion_tokens + input).toBeLessThanOrEqual(ctx.model.contextWindow);
+    expect(next.max_completion_tokens).toBeGreaterThan(4096);
+    expect(next.messages).toBe(messages);
+    expect(next.tools).toBe(tools);
+    expect(payload.max_completion_tokens).toBe(55000);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('counts instructions, schemas, images and output while retaining structured result parts', async () => {
     const { fire } = await loadRejectedRequestHooks();
     const image = { type: 'input_image', image_url: 'data:image/png;base64,' + 'a'.repeat(100000) };

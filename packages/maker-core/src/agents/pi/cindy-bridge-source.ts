@@ -5818,11 +5818,13 @@ export default async function cindyBridge(piApi: any) {
       Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : 4096);
     function measure(messages: any[]) {
       let images = 0;
+      let separatorAllowance = 0;
       const json = JSON.stringify([
         messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
         payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
         config?.responseSchema, config?.responseJsonSchema,
-      ], (_key, value) => {
+      ], (key, value) => {
+        if (key) separatorAllowance += 2;
         if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
             || value?.inlineData?.mimeType?.startsWith?.('image/')) {
           images++;
@@ -5830,12 +5832,19 @@ export default async function cindyBridge(piApi: any) {
         }
         return value;
       });
-      let units = json.length;
+      let units = json.length + separatorAllowance;
       for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
       return Math.ceil(units / 4) + 1200 * images;
     }
-    const initial = measure(rows);
-    if (initial + reserve <= window) return payload;
+    function withOutputLimit(request: any, remaining: number) {
+      if (!Number.isSafeInteger(ceiling) || ceiling <= remaining) return request;
+      if (config?.maxOutputTokens === ceiling) return { ...request, config: { ...config, maxOutputTokens: remaining } };
+      if (payload.max_output_tokens === ceiling) return { ...request, max_output_tokens: remaining };
+      if (payload.max_completion_tokens === ceiling) return { ...request, max_completion_tokens: remaining };
+      return { ...request, max_tokens: remaining };
+    }
+    const available = window - measure(rows);
+    if (available >= reserve) return withOutputLimit(payload, available);
 
     const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
     function preview(text: string, limit: number) {
@@ -5883,16 +5892,7 @@ export default async function cindyBridge(piApi: any) {
     for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
       const messages = project(limit);
       const remaining = window - measure(messages);
-      if (remaining >= reserve) {
-        const next = { ...payload, [field]: messages };
-        if (Number.isSafeInteger(ceiling) && ceiling > remaining) {
-          if (config?.maxOutputTokens === ceiling) next.config = { ...config, maxOutputTokens: remaining };
-          else if (payload.max_output_tokens === ceiling) next.max_output_tokens = remaining;
-          else if (payload.max_completion_tokens === ceiling) next.max_completion_tokens = remaining;
-          else next.max_tokens = remaining;
-        }
-        return next;
-      }
+      if (remaining >= reserve) return withOutputLimit({ ...payload, [field]: messages }, remaining);
       if (limit === 32) return null;
     }
   }
