@@ -351,6 +351,7 @@ interface LeadEntry {
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   rejectedByStandby: boolean;
+  standbyRereadRequestId: number | null;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
   settingsInFlightPassive: boolean;
   settingsDeviceId: string | undefined;
@@ -433,6 +434,7 @@ function getEntry(leadSessionId: string): LeadEntry {
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
       rejectedByStandby: false,
+      standbyRereadRequestId: null,
       settingsInFlight: null,
       settingsInFlightPassive: false,
       settingsDeviceId: undefined,
@@ -795,7 +797,8 @@ function startRemoteLeadRequest(
     .catch((err) => {
       if (entry.requestSeq === requestId) {
         log.warn('listWorkersByLead failed', err instanceof Error ? err.message : String(err));
-        entry.rejectedByStandby = extractIpcError(err)?.code === 'DEVICE_LINK_STANDBY';
+        entry.rejectedByStandby = entry.standbyRereadRequestId !== requestId
+          && extractIpcError(err)?.code === 'DEVICE_LINK_STANDBY';
         return writeWorkersSnapshot(
           leadSessionId,
           entry,
@@ -929,6 +932,7 @@ function rereadStandbyRejectedLeads(relayOnline: boolean, directDeviceIds: reado
     if (!relayOnline && !(deviceId && directDeviceIds.includes(deviceId))) continue;
     entry.rejectedByStandby = false;
     void requestWorkersProjection(leadSessionId);
+    entry.standbyRereadRequestId = entry.requestSeq;
   }
 }
 

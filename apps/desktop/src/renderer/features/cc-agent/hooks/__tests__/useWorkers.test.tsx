@@ -1283,8 +1283,26 @@ describe('useWorkers / worker projection store', () => {
 
       for (const listener of ownershipListeners) listener({ standby: false });
       await pushStatus({ status: 'connecting' });
+      expect(requestedLeads()).toEqual([]);
       await pushStatus({ status: 'online' });
       expect(requestedLeads()).toEqual(['standby-lead-1']);
+    });
+
+    it('does not repeat an automatic reread that is rejected again until an ordinary read is rejected', async () => {
+      releases = [retainWorkerProjection('standby-lead-1')];
+      await settle();
+      mocks.listWorkersByLead.mockClear();
+
+      for (let push = 0; push < 5; push += 1) await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual(['standby-lead-1']);
+      expect(getWorkerProjectionSnapshot('standby-lead-1').workerStatus).toBe('failed');
+
+      await revalidateActiveWorkersProjection('standby-lead-1');
+      mocks.listWorkersByLead.mockClear();
+      mocks.listWorkersByLead.mockResolvedValue([workerRecord('worker-a', 'session-a', true)]);
+      for (let push = 0; push < 3; push += 1) await pushStatus({ status: 'online' });
+      expect(requestedLeads()).toEqual(['standby-lead-1']);
+      expect(getWorkerProjectionSnapshot('standby-lead-1').workerStatus).toBe('applied');
     });
 
     it('rereads only the leads whose device is reachable directly while the relay is still connecting', async () => {
