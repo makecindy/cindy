@@ -56,24 +56,7 @@ export function PlanReviewCards({
     [pending.requestId],
   );
 
-  const handleRespond = useCallback(
-    (requestId: string, approved: boolean, feedback?: string) => {
-      setAnnotationsState({ requestId, items: [] });
-      onRespond(requestId, approved, feedback);
-    },
-    [onRespond],
-  );
-
-  const handleCancel = useCallback(
-    (requestId: string) => {
-      setAnnotationsState({ requestId, items: [] });
-      onCancel?.(requestId);
-    },
-    [onCancel],
-  );
-
   const handleViewerCancel = useCallback(() => {
-    setAnnotationsState({ requestId: pending.requestId, items: [] });
     onCancel?.(pending.requestId);
   }, [onCancel, pending.requestId]);
 
@@ -93,7 +76,8 @@ export function PlanReviewCards({
       <PlanActionCard
         keyboardShortcutsEnabled={keyboardShortcutsEnabled}
         requestId={pending.requestId}
-        onRespond={handleRespond}
+        submitting={pending.submitting}
+        onRespond={onRespond}
         onCancel={onCancel ? handleViewerCancel : undefined}
         annotations={annotations}
       />
