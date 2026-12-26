@@ -10,8 +10,13 @@ import { createImportBudget } from '../files.js';
 import { indexAutomationDependencies, normalizeAutomation } from '../sourceAutomations.js';
 import type { ImportItem, ImportSource } from '../types.js';
 
+const h = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn(), fatal: vi.fn() }),
+}));
+
 let home: string;
-beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-source-test-')); });
+beforeEach(async () => { h.warn.mockClear(); home = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-import-source-test-')); });
 afterEach(async () => { vi.restoreAllMocks(); await fs.rm(home, { recursive: true, force: true }); });
 async function write(name: string, text: string) { const file = path.join(home, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); }
 const deps = () => ({ home, env: {}, readCronDatabase: vi.fn(async () => []) });
@@ -26,6 +31,59 @@ it.each(['EPERM', 'EACCES'])('lists Hermes and OpenClaw when Downloads returns %
       : Reflect.apply(readdir, fs, [directory, ...options])) as typeof fs.readdir);
   const sources = await discoverImportSources(deps());
   expect(sources.map(source => source.kind)).toEqual(['hermes', 'openclaw']);
+});
+
+describe('discovery with unreadable sources', () => {
+  const healthySources = async () => {
+    await write('.hermes/config.yaml', 'name: Hermes Fixture');
+    await write('.hermes/profiles/work/config.yaml', 'name: Work Fixture');
+    await write('.openclaw/openclaw.json', JSON.stringify({ agents: { list: [{ id: 'main', name: 'OpenClaw Fixture' }, { id: 'email' }] } }));
+    await write('Downloads/cindy-grok-bot-export-scout.json', JSON.stringify({ format: 'grok-bot-export', version: 1, bots: [{ name: 'Scout', instructions: 'Watch news.' }] }));
+  };
+  const discoveredNames = async () => (await discoverImportSources(deps())).map(source => `${source.kind}:${source.name}`);
+
+  it('lists every healthy source in order without logging', async () => {
+    await healthySources();
+    expect(await discoveredNames()).toEqual(['hermes:Hermes Fixture', 'hermes:Work Fixture', 'openclaw:OpenClaw Fixture', 'openclaw:email', 'grok-bot:Scout']);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { file: '.hermes/config.yaml', remaining: ['hermes:Work Fixture', 'openclaw:OpenClaw Fixture', 'openclaw:email', 'grok-bot:Scout'] },
+    { file: '.hermes/profiles/work/config.yaml', remaining: ['hermes:Hermes Fixture', 'openclaw:OpenClaw Fixture', 'openclaw:email', 'grok-bot:Scout'] },
+  ])('skips only the malformed Hermes config $file and logs a controlled code', async ({ file, remaining }) => {
+    await healthySources();
+    await write(file, 'name: [fixture-config-secret');
+    expect(await discoveredNames()).toEqual(remaining);
+    expect(h.warn.mock.calls).toEqual([['skipped unreadable hermes import source: SOURCE_CONFIG_INVALID']]);
+  });
+
+  it.each([
+    { reason: 'malformed JSON', text: '{ agents: { list: [ fixture-config-secret', code: 'SOURCE_CONFIG_INVALID' },
+    { reason: 'an invalid agent after a valid one', text: JSON.stringify({ agents: { list: [{ id: 'main' }, { id: '../fixture-config-secret' }] } }), code: 'SOURCE_AGENT_INVALID' },
+  ])('skips only the OpenClaw config with $reason and logs a controlled code', async ({ text, code }) => {
+    await healthySources();
+    await write('.openclaw/openclaw.json', text);
+    expect(await discoveredNames()).toEqual(['hermes:Hermes Fixture', 'hermes:Work Fixture', 'grok-bot:Scout']);
+    expect(h.warn.mock.calls).toEqual([[`skipped unreadable openclaw import source: ${code}`]]);
+  });
+
+  it('keeps the default Hermes profile and other sources when the profiles folder is unreadable', async () => {
+    await healthySources();
+    const readdir = fs.readdir.bind(fs);
+    vi.spyOn(fs, 'readdir').mockImplementation(((directory: unknown, ...options: unknown[]) =>
+      directory === path.join(home, '.hermes', 'profiles')
+        ? Promise.reject(Object.assign(new Error('profiles permission denied'), { code: 'EACCES' }))
+        : Reflect.apply(readdir, fs, [directory, ...options])) as typeof fs.readdir);
+    expect(await discoveredNames()).toEqual(['hermes:Hermes Fixture', 'openclaw:OpenClaw Fixture', 'openclaw:email', 'grok-bot:Scout']);
+    expect(h.warn.mock.calls).toEqual([['skipped unreadable hermes import source: IMPORT_PERMISSION_DENIED']]);
+  });
+
+  it('still reports the original failure when no source is readable', async () => {
+    await write('.hermes/config.yaml', 'name: [unclosed');
+    await expect(discoverImportSources(deps())).rejects.toMatchObject({ code: 'SOURCE_CONFIG_INVALID' });
+    expect(h.warn).toHaveBeenCalledOnce();
+  });
 });
 
 it.each(['hermes', 'openclaw'] as const)('previews 20,000 %s jobs with complete shared dependencies', async kind => {
