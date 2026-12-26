@@ -4305,7 +4305,7 @@ interface SchedulerAutoResumePending {
 }
 const pendingSchedulerAutoResumeRunBySession = new Map<string, SchedulerAutoResumePending>();
 interface SchedulerRecoveryListener {
-  failed(error?: string, stopped?: true): void;
+  failed(error?: string, stopped?: true | 'during-recovery'): void;
   quotaWait?: { start(): void; resume(): boolean };
 }
 const schedulerAutoResumeFailureListeners = new Map<string, Set<SchedulerRecoveryListener>>();
@@ -4352,6 +4352,7 @@ function notifySchedulerAutoResumeFailed(
   sessionId: string,
   runId: string,
   attemptToken?: number,
+  stopped?: 'during-recovery',
 ): void {
   const current = pendingSchedulerAutoResumeRunBySession.get(sessionId);
   if (
@@ -4367,10 +4368,12 @@ function notifySchedulerAutoResumeFailed(
     attemptToken: current.attemptToken,
     hasErrorDetail: Boolean(current.error),
   });
-  publishSchedulerRecoveryFailure(sessionId, runId, current.error);
+  publishSchedulerRecoveryFailure(sessionId, runId, current.error, stopped);
 }
 
-function publishSchedulerRecoveryFailure(sessionId: string, runId: string, detail?: string, stopped?: true): void {
+function publishSchedulerRecoveryFailure(
+  sessionId: string, runId: string, detail?: string, stopped?: true | 'during-recovery',
+): void {
   const listeners = schedulerAutoResumeFailureListeners.get(schedulerAutoResumeRunKey(sessionId, runId));
   for (const listener of listeners ?? []) {
     try {
@@ -4380,10 +4383,12 @@ function publishSchedulerRecoveryFailure(sessionId: string, runId: string, detai
   }
 }
 
-function failPendingSchedulerAutoResume(sessionId: string, attemptToken?: number): void {
+function failPendingSchedulerAutoResume(
+  sessionId: string, attemptToken?: number, stopped?: 'during-recovery',
+): void {
   const current = pendingSchedulerAutoResumeRunBySession.get(sessionId);
   if (!current || (attemptToken !== undefined && current.attemptToken !== attemptToken)) return;
-  notifySchedulerAutoResumeFailed(sessionId, current.runId, attemptToken);
+  notifySchedulerAutoResumeFailed(sessionId, current.runId, attemptToken, stopped);
 }
 
 function finishSchedulerUsageLimitWait(sessionId: string, token: number): void {
@@ -4690,6 +4695,7 @@ function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   mcpSetupBridge.cleanupForSession(sessionId);
   silentStopAutoResumeGuard.noteSessionReset(sessionId);
   interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);
+  failPendingSchedulerAutoResume(sessionId, undefined, 'during-recovery');
   autoResumeBookkeeping.teardown(sessionId);
   deferredProductTurnFailureGate.clearSession(sessionId);
   networkRecoveryAutoResume.noteUserAction(sessionId);

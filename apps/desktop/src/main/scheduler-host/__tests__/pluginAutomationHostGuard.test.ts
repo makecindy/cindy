@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, type FireContext, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
 import { withPluginAutomationHost } from '../pluginAutomationHostGuard.js';
 
 const schedule = { id: 'contacts', primaryHostKey: 'public/cindy-contacts' } as Schedule;
@@ -83,6 +83,36 @@ it('renews the original claim and cancels the running Agent if the account loses
   expect(() => active.assertFireContext?.()).toThrow();
   expect(grants.mock.calls.map(c => c[0])).toEqual(['acquire', 'renew', 'release']);
   expect(new Set(grants.mock.calls.map(c => c[1])).size).toBe(1);
+});
+
+it('reports a lost lease as an interruption while the schedule itself is still live', async () => {
+  vi.useFakeTimers();
+  const grants = vi.fn().mockResolvedValueOnce({ granted: true, validForMs: 120_000 })
+    .mockResolvedValueOnce({ granted: false }).mockResolvedValueOnce({ released: true });
+  const failure = new Error('socket hang up');
+  const fire: ScheduleRunner['fire'] = (_schedule, ctx) => new Promise((_resolve, reject) => {
+    ctx.signal.addEventListener('abort', () => reject(failure), { once: true });
+  });
+  const ctx = context();
+  const outcome = withPluginAutomationHost({ fire }, () => ({ run: grants })).fire(schedule, ctx)
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(39_000);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(ScheduleQueueInterruptedError);
+  expect(error).toMatchObject({ cause: failure });
+  expect(ctx.signal.aborted).toBe(false);
+});
+
+it.each(['dropped stream', 'paused schedule'])('keeps the original error for a %s while the lease is valid', async (reason) => {
+  const grants = vi.fn().mockResolvedValue({ granted: true, validForMs: 120_000 });
+  const failure = new Error('stream aborted');
+  const controller = new AbortController();
+  const fire: ScheduleRunner['fire'] = async () => {
+    if (reason === 'paused schedule') controller.abort();
+    throw failure;
+  };
+  await expect(withPluginAutomationHost({ fire }, () => ({ run: grants }))
+    .fire(schedule, { ...context(), signal: controller.signal })).rejects.toBe(failure);
 });
 
 it('rechecks owner scope after acquiring a lease and releases it if the task changed', async () => {

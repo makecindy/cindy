@@ -240,6 +240,81 @@ test('with a supplied recovery.scheduler registry, begin and fail write only onc
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('with a supplied recovery.scheduler, explicit stop marks the failure while a dropped stream stays failed', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'auto-resume-recovery-stop-'));
+  type Failure = (error?: string, stopped?: true | 'during-recovery') => void;
+  const listeners = new Map<string, Set<Failure>>();
+  const calls: string[] = [];
+  let pending: { runId: string; attemptToken: number; error?: string } | undefined;
+  const notify = (runId: string, error: string | undefined, stopped?: true | 'during-recovery') => {
+    for (const listener of [...listeners.get(runId) ?? []]) listener(error, stopped);
+  };
+  const instance = createHostAutoResume({
+    userDataDir: () => dir,
+    coordinator: () => ({ abandonAutoResume() {} }) as never,
+    history: () => ({
+      onTurnErrorEvent() {},
+      markAutoResumeOutcome: async () => true,
+      saveTurnStartedAtForDeferred() {},
+      getLastAssistantTranscriptUuid: () => undefined,
+      getSessionDbAgentKind: () => undefined,
+      enqueueDurableWrite: async (_label: string, fn: (scope: never) => unknown) => fn(undefined as never),
+    }) as never,
+    getSession: () => null,
+    createDbMessage: (async () => ({})) as never,
+    rearmScheduledModelPreparation: (() => {}) as never,
+    isProfileHeld: () => false,
+    recovery: { scheduler: {
+      begin(_id, runId, token, error) { pending = { runId, attemptToken: token, error }; },
+      get: () => pending,
+      notifyFailed(_id, runId, token, stopped) {
+        calls.push(`notify:${runId}:${token}:${stopped ?? 'none'}`);
+        const failed = pending; pending = undefined;
+        notify(runId, failed?.error, stopped);
+      },
+      failPending(_id, token, stopped) {
+        calls.push(`failPending:${token ?? 'none'}:${stopped ?? 'none'}`);
+        const failed = pending; pending = undefined;
+        if (failed) notify(failed.runId, failed.error, stopped);
+      },
+      finishScheduledUsageLimitWait() {},
+      bindRetryDispatch: () => () => {},
+      clear() { pending = undefined; },
+      isAutoResumePending: (_id, runId) => pending?.runId === runId,
+      onAutoResumeFailed(_id, runId, failed) {
+        const set = listeners.get(runId) ?? new Set<Failure>();
+        set.add(failed); listeners.set(runId, set);
+        return () => { set.delete(failed); };
+      },
+      cancelAutoResume() { pending = undefined; return true; },
+    } },
+    log: quiet,
+  });
+  const outcomes: Array<{ error?: string; stopped?: true | 'during-recovery'; status: 'aborted' | 'failed' }> = [];
+  const listen = (runId: string) => instance.schedulerAutoResume.onFailed('s', runId, (error, stopped) => {
+    outcomes.push({ error, stopped, status: stopped ? 'aborted' : 'failed' });
+  });
+  listen('run-stop');
+  instance.autoResumeBookkeeping.beginAttempt('s', 1);
+  instance.schedulerAutoResume.begin('s', 'run-stop', 1, 'stream aborted');
+  instance.resetForExplicitStop('s');
+  assert.deepEqual(outcomes.at(-1), { error: 'stream aborted', stopped: 'during-recovery', status: 'aborted' });
+
+  listen('run-drop');
+  instance.autoResumeBookkeeping.beginAttempt('s', 2);
+  instance.schedulerAutoResume.begin('s', 'run-drop', 2, 'stream aborted');
+  instance.schedulerAutoResume.fail('s', 2);
+  assert.deepEqual(outcomes.at(-1), { error: 'stream aborted', stopped: undefined, status: 'failed' });
+
+  listen('run-next');
+  instance.schedulerAutoResume.begin('s', 'run-next', 3, 'stream aborted');
+  assert.equal(instance.schedulerAutoResume.isPending('s', 'run-next'), true);
+  for (const listener of listeners.get('run-next') ?? []) listener('stream aborted', true);
+  assert.deepEqual(outcomes.at(-1), { error: 'stream aborted', stopped: true, status: 'aborted' });
+  assert.deepEqual(calls, ['failPending:none:during-recovery', 'notify:run-drop:2:none']);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('fallback schedulerAutoResume settles each path once across success, failure, stop, account switch, and closing', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'auto-resume-live-paths-'));
   let current = true;
@@ -277,12 +352,12 @@ test('fallback schedulerAutoResume settles each path once across success, failur
   instance.schedulerAutoResume.fail('s-err', 2);
   assert.deepEqual(errFails, ['fatal']);
 
-  const stopFails: Array<string | undefined> = [];
-  instance.schedulerAutoResume.onFailed('s-stop', 'run-stop', err => { stopFails.push(err); });
+  const stopFails: Array<[string | undefined, true | 'during-recovery' | undefined]> = [];
+  instance.schedulerAutoResume.onFailed('s-stop', 'run-stop', (err, stopped) => { stopFails.push([err, stopped]); });
   instance.autoResumeBookkeeping.beginAttempt('s-stop', 3);
   instance.schedulerAutoResume.begin('s-stop', 'run-stop', 3, 'before stop');
   instance.resetForExplicitStop('s-stop');
-  assert.deepEqual(stopFails, ['before stop']);
+  assert.deepEqual(stopFails, [['before stop', 'during-recovery']]);
 
   const switchFails: Array<string | undefined> = [];
   instance.schedulerAutoResume.onFailed('s-switch', 'run-switch', err => { switchFails.push(err); });
@@ -294,7 +369,7 @@ test('fallback schedulerAutoResume settles each path once across success, failur
   instance.disposeOwnedSchedulerRuns();
   assert.deepEqual(okFails, []);
   assert.deepEqual(errFails, ['fatal']);
-  assert.deepEqual(stopFails, ['before stop']);
+  assert.deepEqual(stopFails, [['before stop', 'during-recovery']]);
   assert.deepEqual(switchFails, ['before switch']);
   assert.equal(instance.schedulerAutoResume.isPending('s-switch', 'run-switch'), false);
   rmSync(dir, { recursive: true, force: true });

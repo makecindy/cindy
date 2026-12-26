@@ -1774,7 +1774,7 @@ export class Scheduler extends EventEmitter {
       return { runId };
     }
 
-    const wasAborted = queueInterrupted || this.wasRunAborted(schedule, controller.signal, runError);
+    const wasAborted = queueInterrupted || controller.signal.aborted;
     const stallAborted = this.wasStallAborted(runId);
 
     const finishedAt = this.clock.now();
@@ -3631,12 +3631,6 @@ export class Scheduler extends EventEmitter {
 
   private wasStallAborted(runId: string): boolean {
     return this.inflightAttempts.get(runId)?.stallAbortedAt !== undefined;
-  }
-
-  private wasRunAborted(schedule: Schedule, signal: AbortSignal, runError: string | undefined): boolean {
-    if (signal.aborted) return true;
-    if ((schedule.executionMode ?? 'agent') === 'script') return false;
-    return runError !== undefined && /abort/i.test(runError);
   }
 
   private registerInflight(scheduleId: string, runId: string, controller: AbortController): void {
