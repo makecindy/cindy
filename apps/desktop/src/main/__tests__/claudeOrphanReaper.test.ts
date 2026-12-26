@@ -37,7 +37,7 @@ async function importReaper(options: {
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
   nativeScanner?: (() => Array<{ pid: number; ppid: number; cmdLine: string }> | null) | 'default';
-  nativePinnedKill?: () => unknown;
+  nativePinnedKill?: (pid: number) => unknown;
 }) {
   vi.resetModules();
   setPlatform(options.platform);

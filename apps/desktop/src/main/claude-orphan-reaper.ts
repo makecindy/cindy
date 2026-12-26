@@ -757,7 +757,6 @@ export function reapClaudeOrphansSync(): ReaperResult {
       if (kind !== 'claude' || pid === process.pid) continue;
       const registration = resolveAgentProcessRegistration(pid);
       if (registration?.role !== 'task-host' || !registration.osIdentity) continue;
-      // Never retry an identity mismatch through the PID-only scanner.
       registered.add(pid);
       if (!scan.rows.some(row => row.pid === pid)) scannedTotal += 1;
       if (killProcessTree(pid, scan.childrenByParent, registration.osIdentity)) killedSelfSpawned += 1;
