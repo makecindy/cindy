@@ -1,3 +1,4 @@
+import { shareTextGraphemes } from "./conversationShareGraphemes";
 import { splitRichAnswer } from "@cindy/maker-shared/rich-answer";
 import {
   layoutConversationShareRichAnswer,
@@ -39,9 +40,33 @@ type Run = Pick<
   "color" | "bold" | "italic" | "decoration" | "monospace"
 > & { text: string };
 
-export function conservativeArialGlyphWidthEm(character: string): number {
+const joinedEmoji = (() => {
+  try {
+    return new RegExp("^\\p{RGI_Emoji_ZWJ_Sequence}$", "v");
+  } catch {
+    return undefined;
+  }
+})();
+
+export function conservativeArialGlyphWidthEm(grapheme: string, monospace = false): number {
+  if (!grapheme.includes("\u200D")) return componentWidthEm(grapheme, monospace);
+  if (joinedEmoji?.test(grapheme)) return 1;
+  let width = 0;
+  for (const part of grapheme.split("\u200D")) {
+    if (part) width += componentWidthEm(part, monospace);
+  }
+  return width;
+}
+
+function componentWidthEm(grapheme: string, monospace: boolean): number {
+  if (grapheme.length > 1 && /\p{Mc}/u.test(grapheme)) {
+    const spacingMarks = grapheme.normalize("NFD").match(/\p{Mc}/gu);
+    return 1 + (spacingMarks?.length ?? 0);
+  }
+  if (grapheme.codePointAt(0)! > 0x7f || grapheme.includes("\u20e3")) return 1;
+  if (monospace) return 0.62;
+  const character = grapheme[0];
   if (character === " ") return 0.33;
-  if (character.codePointAt(0)! > 0x7f) return 1;
   if (character === "@") return 1.05;
   if ("W%".includes(character)) return 1;
   if ("Mm".includes(character)) return 0.9;
@@ -86,28 +111,24 @@ export function layoutConversationShareRichBody(
     for (const run of runs) {
       let fragment = "";
       let fragmentX = dx;
-      const flush = () => {
+      const flush = (fontSize = size) => {
         if (!fragment) return;
         const { text: _text, ...style } = run;
         textBlocks.push({
           ...style,
-          fontSize: size,
+          fontSize,
           lineHeight: leading,
           lines: [fragment],
           x: left + fragmentX,
-          y: top + dy + size,
+          y: top + dy + fontSize,
         });
         fragment = "";
       };
-      for (const char of Array.from(
+      for (const char of shareTextGraphemes(
         run.text.replace(/\r\n?/g, "\n").replace(/\t/g, "    "),
       )) {
-        const units = run.monospace
-          ? char.codePointAt(0)! > 0x7f
-            ? 1
-            : 0.62
-          : conservativeArialGlyphWidthEm(char);
-        const advance = units * size * (run.bold ? 1.08 : 1);
+        const units = conservativeArialGlyphWidthEm(char, run.monospace) * (run.bold ? 1.08 : 1);
+        const advance = units * size;
         if (char === "\n" || (dx > 0 && dx + advance > available)) {
           flush();
           dx = 0;
@@ -120,7 +141,8 @@ export function layoutConversationShareRichBody(
         }
         if (!fragment) fragmentX = dx;
         fragment += char;
-        dx += advance;
+        if (advance > available) flush(available / units);
+        dx += Math.min(advance, available);
         hasText = true;
       }
       flush();

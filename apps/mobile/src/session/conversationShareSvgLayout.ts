@@ -1,3 +1,4 @@
+import { shareTextGraphemes } from "./conversationShareGraphemes";
 import { conversationShareRows } from "./conversationShareSequence";
 import { hasRichAnswer } from "@cindy/maker-shared/rich-answer";
 import {
@@ -581,7 +582,7 @@ export function wrapSvgText(
     let line = "";
     let units = 0;
     const indent = preserveListIndent ? (paragraph.match(/^\u2003+/u)?.[0] ?? "") : "";
-    for (const character of Array.from(paragraph)) {
+    for (const character of shareTextGraphemes(paragraph)) {
       const characterUnits = conservativeArialGlyphWidthEm(character);
       if (line && units + characterUnits > maxUnits) {
         lines.push(line.trimEnd());
