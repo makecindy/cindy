@@ -52,6 +52,8 @@ describe('baseline machine code flushing', () => {
     [['--js-flags=--no-flush_code_based_on_tab_visibility']],
     [['-js-flags=--no-flush-bytecode']],
     [['/js-flags=--no-flush-bytecode']],
+    [[' --js-flags=--no-flush-baseline-code']],
+    [['--js-flags=--jit-fuzzing']],
     [['--js-flags=--no-flush-bytecode', '--js-flags=--expose-gc']],
     [['--js-flags=--expose-gc', '--js-flags=--no-flush-bytecode']],
   ])('keeps the code flushing choice made at launch: %j', (launchArgs) => {
@@ -62,6 +64,8 @@ describe('baseline machine code flushing', () => {
 
   it.each([
     [['--js-flags']],
+    [['--js-flags', '--no-flush-bytecode']],
+    [[' -- ', '--js-flags=--no-flush-bytecode']],
     [['--js-flags=']],
     [['--js-flags=--expose-gc --max-old-space-size=8192']],
     [['--js-flags=--trace-flush-code --bytecode-old-age=3']],
