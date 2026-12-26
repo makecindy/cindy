@@ -155,7 +155,7 @@ export async function createRecapMovie(
       c.fillRect(pipStart + 11 * i, 473, 7, 2);
     }
     c.globalAlpha = 0.93;
-    label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, w - left * 2 - 66);
+    label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, pipStart - left - 16);
     c.restore();
   }
   return { draw, dispose: undefined };
