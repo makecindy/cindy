@@ -63,13 +63,16 @@ export function useRemoteDesktopSetting({
         });
     };
     refreshStatus.current = refresh;
-    const stopPolling = startVisibleInterval(refresh, intervalMs, { immediate: true, triggerOnResume: true });
     return () => {
       revision.current++;
       refreshStatus.current = undefined;
-      stopPolling();
     };
-  }, [active, intervalMs, isWindows]);
+  }, [active, isWindows]);
+
+  useEffect(() => {
+    if (!active || !window.electronAPI?.remoteDesktop) return;
+    return startVisibleInterval(() => refreshStatus.current?.(), intervalMs, { immediate: true, triggerOnResume: true });
+  }, [active, intervalMs]);
 
   const inactive = windowsSupport === 'stopped' || windowsSupport === 'mismatch' || windowsSupport === 'refused';
   const removeService = inactive || windowsSupport === 'ready' || serviceFailure === 'remove';
@@ -142,7 +145,6 @@ export function useRemoteDesktopSetting({
         if (revision.current === current) setDisconnectFailed(true);
       })
       .finally(() => {
-        if (revision.current !== current) return;
         changing.current = false;
         setBusy(false);
         refreshStatus.current?.();
