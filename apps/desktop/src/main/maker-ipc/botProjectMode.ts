@@ -1,9 +1,9 @@
 import type { ProjectAliasScope } from '../localDb/ipc/projectAliasesCore.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { MEMORY_STORAGE_MIGRATION_RECEIPT, parseFilename } from '@cindy/maker-core';
+import { MEMORY_STORAGE_MIGRATION_RECEIPT, MemoryError, type MemoryScopeDirectory, parseFilename } from '@cindy/maker-core';
 import { createSnapshotDetailed } from '../git-snapshot/gitSnapshotService.js';
 import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
@@ -14,6 +14,7 @@ import {
   hasTeammateUpgraded,
   TEAMMATE_MEMORY_MOVE_RECEIPT_FILE,
   legacyTeammateProjectMemoryDir,
+  type TeammateMemoryDir,
   teammateProjectMemoryDir,
   unlinkedTeammateProjectMemoryDir,
 } from './botProjectMemory.js';
@@ -65,7 +66,12 @@ async function besideDir(dir: string): Promise<string> {
   }
 }
 
-async function copyMemoryRecords(sourceDir: string, targetDir: string, assertWritable?: () => void): Promise<number> {
+async function copyMemoryRecords(source: TeammateMemoryDir, targetDir: string, assertWritable?: () => void): Promise<number> {
+  const sourceDir = typeof source === 'string' ? source : source.dir;
+  const checkSource = () => {
+    if (typeof source !== 'string' && !source.isCurrent()) throw new MemoryError('invalid-scope', 'Legacy memory directory changed during migration');
+  };
+  checkSource();
   const entries = await readEntries(sourceDir);
   let copied = 0;
   for (const entry of entries) {
@@ -74,12 +80,28 @@ async function copyMemoryRecords(sourceDir: string, targetDir: string, assertWri
     await fs.mkdir(targetDir, { recursive: true });
     try {
       assertWritable?.();
-      await fs.copyFile(path.join(sourceDir, entry.name), path.join(targetDir, entry.name), fsConstants.COPYFILE_EXCL);
+      const from = path.join(sourceDir, entry.name);
+      const to = path.join(targetDir, entry.name);
+      if (typeof source === 'string') {
+        await fs.copyFile(from, to, fsConstants.COPYFILE_EXCL);
+      } else {
+        checkSource();
+        const staged = path.join(targetDir, entry.name + '.' + process.pid + '.' + randomUUID() + '.tmp');
+        try {
+          await fs.copyFile(from, staged, fsConstants.COPYFILE_EXCL);
+          assertWritable?.();
+          checkSource();
+          await fs.copyFile(staged, to, fsConstants.COPYFILE_EXCL);
+        } finally {
+          await fs.rm(staged, { force: true });
+        }
+      }
       copied++;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
+  checkSource();
   return copied;
 }
 
@@ -211,7 +233,14 @@ export async function moveTeammateMemoryIntoProject(input: {
   const receipt = path.join(botProfileDir(input.ownerRoot, input.botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE);
   if (await fs.lstat(receipt).then(() => true, () => false)) return null;
   const target = unlinkedTeammateProjectMemoryDir(input.workspace);
-  const copied = await copyMemoryRecords(await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace), target, input.assertWritable);
+  let source: MemoryScopeDirectory | null;
+  try {
+    source = await legacyTeammateProjectMemoryDir(input.ownerRoot, input.workspace);
+  } catch (error) {
+    if (error instanceof MemoryError && error.code === 'invalid-scope') return null;
+    throw error;
+  }
+  const copied = source ? await copyMemoryRecords(source, target, input.assertWritable) : 0;
   input.assertWritable?.();
   await fs.mkdir(target, { recursive: true });
   input.assertWritable?.();

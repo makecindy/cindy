@@ -3,9 +3,10 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import DatabaseCtor from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import { buildMemoryScopeKey, memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+import { buildMemoryScopeKey, createConsoleLogger, MakerMemoryManager, memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'test-owner',
@@ -92,6 +93,46 @@ it.skipIf(process.platform === 'win32')('reads project memories for a filesystem
 
   expect(profile.used).toBe(true);
   expect(profile.block).toContain('filesystem root convention');
+});
+
+it('does not include a different repository in the canonical project profile', async () => {
+  const unrelated = path.join(fixture, 'repo-sub');
+  await writeProject(sub, 'another repository');
+  const profile = await collectLearnProfile(unrelated, () => owner);
+  expect(profile.used).toBe(false);
+  expect(profile.block).not.toContain('another repository');
+
+  const manager = new MakerMemoryManager({
+    basePath: owner, sqliteFactory: file => new DatabaseCtor(file), agents: {}, logger: createConsoleLogger(),
+    initialEnabled: true,
+  });
+  try {
+    await manager.write(unrelated, { type: 'project', name: 'rule', title: 'own rule', description: 'own rule', body: 'own rule' });
+  } finally {
+    manager.dispose();
+  }
+  const current = await collectLearnProfile(unrelated, () => owner);
+  expect(current.block).toContain('own rule');
+  expect(current.block).not.toContain('another repository');
+});
+
+it('drops a profile shard reassigned while the file is opening', async () => {
+  const dir = await writeProject(repo, 'initial rule');
+  const open = fs.open.bind(fs);
+  const target = await fs.realpath(path.join(dir, 'project_rule.md'));
+  let changed = false;
+  vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+    if (file === target) {
+      changed = true;
+      await fs.writeFile(path.join(dir, 'meta.json'), JSON.stringify({ absPath: path.join(fixture, 'other') }));
+      await fs.writeFile(target, 'another repository');
+    }
+    return open(file, flags, mode);
+  });
+  const profile = await collectLearnProfile(repo, () => owner);
+  expect(changed).toBe(true);
+  expect(profile.used).toBe(false);
+  expect(profile.block).not.toContain('another repository');
 });
 
 it('does not read a colliding legacy scope that belongs to a different project path', async () => {

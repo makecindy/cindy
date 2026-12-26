@@ -1,5 +1,5 @@
-import { existsSync, linkSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, linkSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -7,7 +7,7 @@ import DatabaseCtor from 'better-sqlite3';
 import type Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MakerMemoryManager } from './manager.js';
+import { MakerMemoryManager, MEMORY_STORAGE_MIGRATION_RECEIPT } from './manager.js';
 import { loadMemoryContext } from './context.js';
 import { buildBotMemoryScopeKey, memoryScopeDirName, USER_MEMORY_SCOPE_KEY } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
@@ -854,6 +854,238 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
   });
   afterEach(() => {
     manager.dispose();
+  });
+
+  it('keeps colliding projects separate through cold reads, restart, search and reset', async () => {
+    const a = path.join(rootB, 'app', 'server-tools');
+    const b = path.join(rootB, 'app-server', 'tools');
+    expect(memoryScopeDirName(a)).toBe(memoryScopeDirName(b));
+    await manager.write(a, record('project', 'amberfinch'));
+    const memoryRoot = path.join(rootA, 'maker-memory');
+    const cold = await loadMemoryContext({ manager, scopeKey: b });
+    expect(cold.index).not.toContain('amberfinch');
+    expect(await manager.getStore(b, { createIfMissing: false })).toBeNull();
+    expect(await readdir(memoryRoot)).toEqual([memoryScopeDirName(a)]);
+
+    await manager.write(b, record('project', 'silverpine'));
+    manager.dispose();
+    manager = createManager();
+    expect((await manager.listScopes()).filter(s => s.kind === 'project')).toEqual(expect.arrayContaining([
+      { scopeKey: a, kind: 'project', count: 1 },
+      { scopeKey: b, kind: 'project', count: 1 },
+    ]));
+    for (const [scopeKey, own, other] of [[a, 'amberfinch', 'silverpine'], [b, 'silverpine', 'amberfinch']] as const) {
+      const { index } = await loadMemoryContext({ manager, scopeKey });
+      expect(index).toContain(own);
+      expect(index).not.toContain(other);
+      const store = await manager.getStore(scopeKey);
+      expect(await store.search(other)).toEqual([]);
+      expect(await store.search(own)).toHaveLength(1);
+    }
+    await manager.resetWorkdir(b);
+    expect(await manager.getPromptIndex(a)).toContain('amberfinch');
+    expect(await manager.getPromptIndex(b)).not.toContain('silverpine');
+    expect(await manager.resetAll()).toEqual({ removedCount: 2 });
+    expect(await readdir(memoryRoot)).toEqual([]);
+  });
+
+  it.each([null, 'invalid', '{}'])('does not adopt existing records with missing or damaged owner metadata (%s)', async metadata => {
+    await manager.write(WORKDIR, record('project', 'kept'));
+    manager.dispose();
+    const dir = memoryDirFor(rootA);
+    const meta = path.join(dir, 'meta.json');
+    if (metadata === null) await rm(meta);
+    else await writeFile(meta, metadata);
+    const before = await readFile(path.join(dir, 'fts.db'));
+    manager = createManager();
+    const other = path.resolve(path.sep, 'repo-workdir');
+    expect(await manager.getStore(other, { createIfMissing: false })).toBeNull();
+    await expect(manager.getStore(other)).rejects.toMatchObject({ code: 'invalid-scope' });
+    await expect(manager.resetWorkdir(other)).rejects.toMatchObject({ code: 'invalid-scope' });
+    expect(await readFile(path.join(dir, 'fts.db'))).toEqual(before);
+    expect(await readFile(meta, 'utf8').catch(() => null)).toBe(metadata);
+  });
+
+  it('does not create a store on a cold read if another project claims the path during lookup', async () => {
+    await manager.write(WORKDIR, record('project', 'first'));
+    manager.dispose();
+    const staged = path.join(rootA, 'staged');
+    renameSync(memoryDirFor(rootA), staged);
+    manager = createManager();
+    const pending = manager.getStore(path.resolve(path.sep, 'repo-workdir'), { createIfMissing: false });
+    renameSync(staged, memoryDirFor(rootA));
+    expect(await pending).toBeNull();
+    expect(await readdir(path.join(rootA, 'maker-memory'))).toEqual([SCOPE_DIR]);
+    expect(await manager.getPromptIndex(WORKDIR)).toContain('title-first');
+  });
+
+  it('keeps a project listed if its own directory appears during a cold read', async () => {
+    await manager.write(WORKDIR, record('project', 'first'));
+    manager.dispose();
+    const staged = path.join(rootA, 'staged');
+    renameSync(memoryDirFor(rootA), staged);
+    manager = createManager();
+    const pending = manager.getStore(WORKDIR, { createIfMissing: false });
+    renameSync(staged, memoryDirFor(rootA));
+    expect(await pending).not.toBeNull();
+    expect(await manager.listScopes()).toContainEqual({ scopeKey: WORKDIR, kind: 'project', count: 1 });
+  });
+
+  it('invalidates cached and retained stores after a reset reassigns the directory', async () => {
+    const other = path.resolve(path.sep, 'repo-workdir');
+    const peer = createManager();
+    manager.dispose();
+    manager = new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: () => new DatabaseCtor(':memory:'), agents: {}, logger: noopLogger, initialEnabled: true,
+    });
+    try {
+      await manager.write(WORKDIR, record('project', 'first'));
+      const retained = await manager.getStore(WORKDIR);
+      expect(await peer.resetAll()).toEqual({ removedCount: 1 });
+      await peer.write(other, record('project', 'second'));
+      await expect(retained.list()).rejects.toMatchObject({ code: 'not-ready' });
+      await expect(retained.write(record('project', 'stale'))).rejects.toMatchObject({ code: 'not-ready' });
+      expect(await manager.getStore(WORKDIR, { createIfMissing: false })).toBeNull();
+      await manager.write(WORKDIR, record('project', 'fresh'));
+      expect(await manager.getPromptIndex(WORKDIR)).not.toContain('title-second');
+      expect(await peer.getPromptIndex(other)).not.toContain('title-fresh');
+    } finally {
+      peer.dispose();
+    }
+  });
+
+  it('does not treat a project directory ending in .md as a legacy root note', async () => {
+    const other = path.join(rootB, 'notes.md');
+    const root = path.parse(rootB).root;
+    await manager.write(other, record('project', 'other'));
+    await manager.write(root, record('project', 'top'));
+    expect(await manager.getPromptIndex(root)).toContain('title-top');
+    expect(await manager.getPromptIndex(other)).not.toContain('title-top');
+  });
+
+  it('does not merge a reassigned source after repository lookup', async () => {
+    const resolver = await import('./scope-resolver.js');
+    const repo = path.join(rootB, 'work');
+    const child = path.join(repo, 'app');
+    const other = path.join(rootB, 'work-app');
+    await mkdir(path.join(repo, '.git'), { recursive: true });
+    await mkdir(child);
+    await manager.write(child, record('project', 'keep'));
+    manager.dispose();
+    manager = createManager();
+    const source = path.join(rootA, 'maker-memory', memoryScopeDirName(child));
+    const lookup = vi.spyOn(resolver, 'resolveMemoryScopeKey').mockImplementationOnce(async () => {
+      await writeFile(path.join(source, 'meta.json'), JSON.stringify({ absPath: other }));
+      return repo;
+    });
+    try {
+      expect(await manager.getPromptIndex(repo)).not.toContain('title-keep');
+      expect(lookup).toHaveBeenCalledWith(child);
+      expect(await manager.listScopes()).toContainEqual({ scopeKey: other, kind: 'project', count: 1 });
+    } finally {
+      lookup.mockRestore();
+    }
+  });
+
+  it('lists and clears legacy filesystem-root notes separately from a hyphen project', async () => {
+    const root = path.parse(rootB).root;
+    const peer = path.join(root, '-');
+    const markdownProject = path.join(root, 'project_docs', 'notes.md');
+    const directory = path.join(rootA, 'maker-memory', memoryScopeDirName(root));
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, 'meta.json'), JSON.stringify({ absPath: root }));
+    await manager.write(root, record('project', 'first'));
+    await manager.write(root, { ...record('project', 'summary'), type: 'digest' });
+    await manager.write(peer, record('project', 'second'));
+    await manager.write(markdownProject, record('project', 'third'));
+    manager.dispose();
+    manager = createManager();
+    expect(await manager.listScopes()).toEqual(expect.arrayContaining([
+      { scopeKey: root, kind: 'project', count: 1 },
+      { scopeKey: peer, kind: 'project', count: 1 },
+    ]));
+    expect(await manager.resetDigests()).toEqual({ removedCount: 1 });
+    expect(await manager.getPromptIndex(root)).not.toContain('title-second');
+    expect(await manager.getPromptIndex(peer)).not.toContain('title-first');
+    await manager.resetWorkdir(root);
+    expect((await manager.listScopes()).map(entry => entry.scopeKey)).not.toContain(root);
+    expect(await manager.getPromptIndex(markdownProject)).toContain('title-third');
+    expect(await manager.resetAll()).toEqual({ removedCount: 3 });
+    expect(await manager.getStore(root, { createIfMissing: false })).toBeNull();
+    expect(await manager.getStore(peer, { createIfMissing: false })).toBeNull();
+  });
+
+  it.each([true, false])('keeps project folder memory usable with damaged legacy metadata (migration receipt: %s)', async receipt => {
+    const scope = path.join(rootB, 'workspace');
+    const target = path.join(scope, '.cindy', 'memory');
+    const migrated = () => new MakerMemoryManager({
+      basePath: rootA, sqliteFactory: trackingSqlite().factory, agents: {}, logger: noopLogger,
+      initialEnabled: true, isIndependentScope: key => key === scope,
+      resolveStorageDir: key => key === scope ? target : null,
+    });
+    await manager.write(scope, record('project', 'original'));
+    manager.dispose();
+    manager = migrated();
+    await manager.write(scope, record('project', 'current'));
+    manager.dispose();
+    const meta = path.join(rootA, 'maker-memory', memoryScopeDirName(scope), 'meta.json');
+    await writeFile(meta, '{}');
+    const marker = path.join(target, MEMORY_STORAGE_MIGRATION_RECEIPT);
+    if (!receipt) await rm(marker);
+    manager = migrated();
+    const store = await manager.getStore(scope, { createIfMissing: false });
+    expect((await store?.list())?.map(note => note.filename).sort()).toEqual(['project_current.md', 'project_original.md']);
+    expect(await readFile(meta, 'utf8')).toBe('{}');
+    expect(existsSync(marker)).toBe(receipt);
+  });
+
+  it('clears digests for a closed legacy project while its colliding peer is open', async () => {
+    const other = path.resolve(path.sep, 'repo-workdir');
+    for (const project of [WORKDIR, other]) {
+      await manager.write(project, { ...record('project', 'summary'), type: 'digest' });
+      await manager.write(project, record('project', 'note'));
+    }
+    manager.dispose();
+    manager = createManager();
+    await manager.getStore(other);
+    expect(await manager.resetDigests()).toEqual({ removedCount: 2 });
+    expect(existsSync(path.join(memoryDirFor(rootA), 'digest_summary.md'))).toBe(false);
+    expect(await manager.getPromptIndex(WORKDIR)).toContain('title-note');
+  });
+
+  it('isolates concurrent first writes from separate managers even with the same filename', async () => {
+    const a = path.join(rootB, 'part-one');
+    const b = path.join(rootB, 'part', 'one');
+    const second = createManager();
+    try {
+      await Promise.all([manager.write(a, record('project', 'same')), second.write(b, {
+        ...record('project', 'same'), body: 'second project',
+      })]);
+    } finally {
+      second.dispose();
+    }
+    manager.dispose();
+    manager = createManager();
+    expect((await (await manager.getStore(a)).read('project_same.md')).body.trim()).toBe('body of same');
+    expect((await (await manager.getStore(b)).read('project_same.md')).body.trim()).toBe('second project');
+  });
+
+  it.each(['list', 'store'])('merges old subdirectories into the correct colliding repository via %s', async entry => {
+    const { execFileSync } = await import('node:child_process');
+    const a = path.join(rootB, 'web-app');
+    const b = path.join(rootB, 'web', 'app');
+    const child = path.join(b, 'src');
+    await mkdir(child, { recursive: true });
+    await manager.write(a, record('project', 'keep'));
+    await manager.write(child, record('project', 'legacy'));
+    manager.dispose();
+    execFileSync('git', ['init', '-q', b]);
+    manager = createManager();
+    if (entry === 'list') expect(await manager.listScopes()).toContainEqual({ kind: 'project', scopeKey: b, count: 1 });
+    const target = await manager.getPromptIndex(b);
+    expect(target).toContain('title-legacy');
+    expect(target).not.toContain('title-keep');
+    expect(await manager.getPromptIndex(a)).not.toContain('title-legacy');
   });
 
   async function seedAllThree(): Promise<void> {

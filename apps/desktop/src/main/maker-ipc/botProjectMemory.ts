@@ -1,7 +1,7 @@
 import { lstatSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 
-import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, memoryScopeDirName, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
+import { CORE_MEMORY_INDEX_MAX_BYTES, MemoryError, type MemoryScopeDirectory, findMemoryScopeDirectory, readProjectCoreMemoryIndex, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 
 import { botProfileDir, botProfileMemoryDir } from './botProfileFolder.js';
@@ -21,8 +21,14 @@ export function teammateProjectMemoryDir(workspace: string): string {
   return path.join(workspace, ...TEAMMATE_PROJECT_MEMORY_SEGMENTS);
 }
 
-export async function legacyTeammateProjectMemoryDir(ownerRoot: string, workspace: string): Promise<string> {
-  return path.join(ownerRoot, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(workspace)));
+export type TeammateMemoryDir = string | MemoryScopeDirectory;
+
+function memorySource(source: TeammateMemoryDir): { dir: string; isCurrent?: () => boolean } {
+  return typeof source === 'string' ? { dir: source } : source;
+}
+
+export async function legacyTeammateProjectMemoryDir(ownerRoot: string, workspace: string): Promise<MemoryScopeDirectory | null> {
+  return findMemoryScopeDirectory(path.join(ownerRoot, 'maker-memory'), await resolveMemoryScopeKey(workspace));
 }
 
 function samePath(a: string, b: string): boolean {
@@ -69,19 +75,33 @@ export async function hasTeammateMemoryMoved(ownerRoot: string, botId: string): 
   return exists(path.join(botProfileDir(ownerRoot, botId), TEAMMATE_MEMORY_MOVE_RECEIPT_FILE));
 }
 
-export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean): Promise<string[]> {
+export async function teammateProjectMemoryDirs(ownerRoot: string, botId: string): Promise<TeammateMemoryDir[]> {
+  const workspace = teammateWorkspaceDir(ownerRoot, botId);
+  const dirs: TeammateMemoryDir[] = [unlinkedTeammateProjectMemoryDir(workspace)];
+  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) {
+    try {
+      const legacy = await legacyTeammateProjectMemoryDir(ownerRoot, workspace);
+      if (legacy) dirs.push(legacy);
+    } catch (error) {
+      if (!(error instanceof MemoryError && error.code === 'invalid-scope')) throw error;
+    }
+  }
+  return dirs;
+}
+
+export async function teammateMemoryDirs(ownerRoot: string, botId: string, projectMode: boolean): Promise<TeammateMemoryDir[]> {
   const old = botProfileMemoryDir(ownerRoot, botId);
   if (!projectMode) return [old];
-  const workspace = teammateWorkspaceDir(ownerRoot, botId);
-  const dirs = [unlinkedTeammateProjectMemoryDir(workspace)];
-  if (!await hasTeammateMemoryMoved(ownerRoot, botId)) dirs.push(await legacyTeammateProjectMemoryDir(ownerRoot, workspace));
+  const dirs = await teammateProjectMemoryDirs(ownerRoot, botId);
   if (!await hasTeammateUpgraded(ownerRoot, botId)) dirs.push(old);
   return dirs;
 }
 
-export async function readTeammateMemories(dirs: string[]): Promise<Array<{ filename: string; content: string }>> {
+export async function readTeammateMemories(dirs: TeammateMemoryDir[]): Promise<Array<{ filename: string; content: string }>> {
   const found = new Map<string, string>();
-  for (const dir of dirs) {
+  for (const source of dirs) {
+    const { dir, isCurrent } = memorySource(source);
+    if (isCurrent?.() === false) continue;
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
       if (error?.code === 'ENOENT') return [];
       throw error;
@@ -89,18 +109,23 @@ export async function readTeammateMemories(dirs: string[]): Promise<Array<{ file
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isFile() || !entry.name.endsWith('.md') || entry.name.startsWith('.') || DERIVED_MEMORY_FILES.has(entry.name)) continue;
       if (found.has(entry.name)) continue;
-      found.set(entry.name, await fs.readFile(path.join(dir, entry.name), 'utf8'));
+      const content = await fs.readFile(path.join(dir, entry.name), 'utf8');
+      if (isCurrent?.() === false) break;
+      found.set(entry.name, content);
     }
   }
   return [...found].map(([filename, content]) => ({ filename, content }));
 }
 
-export async function readTeammateMemory(dirs: string[], filename: string): Promise<string | null> {
-  for (const dir of dirs) {
+export async function readTeammateMemory(dirs: TeammateMemoryDir[], filename: string): Promise<string | null> {
+  for (const source of dirs) {
+    const { dir, isCurrent } = memorySource(source);
+    if (isCurrent?.() === false) continue;
     const file = path.join(dir, filename);
     try {
       if (!(await fs.lstat(file)).isFile()) continue;
-      return await fs.readFile(file, 'utf8');
+      const content = await fs.readFile(file, 'utf8');
+      if (isCurrent?.() !== false) return content;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     }

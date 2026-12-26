@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 
-import { memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
+import { MemoryError, type MemoryScopeDirectory, findMemoryScopeDirectory, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { isDialogueWorkdir } from '../dialogue-workspace-settings';
@@ -126,33 +126,6 @@ async function listShardFiles(dir: string, prefixes: string[]): Promise<Array<{ 
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
-async function matchesStoredScopePath(dir: string, expectedPath: string): Promise<boolean> {
-  try {
-    const bytes = await readBoundedFileNoFollow(path.join(dir, 'meta.json'), 16 * 1024, {
-      nonBlocking: true,
-      containWithin: dir,
-    });
-    if (!bytes) return false;
-    const meta: unknown = JSON.parse(bytes.toString('utf8'));
-    const absPath = meta && typeof meta === 'object' && 'absPath' in meta ? meta.absPath : undefined;
-    if (typeof absPath !== 'string' || !absPath) return false;
-    const storedDirName = memoryScopeDirName(absPath);
-    const expectedDirName = path.basename(dir);
-    const matchesDirName = process.platform === 'win32'
-      ? storedDirName.toLowerCase() === expectedDirName.toLowerCase()
-      : storedDirName === expectedDirName;
-    if (!matchesDirName) return false;
-    if (absPath.startsWith('ssh:') || expectedPath.startsWith('ssh:')) return absPath === expectedPath;
-    const storedPath = path.resolve(absPath);
-    const sourcePath = path.resolve(expectedPath);
-    return process.platform === 'win32'
-      ? storedPath.toLowerCase() === sourcePath.toLowerCase()
-      : storedPath === sourcePath;
-  } catch {
-    return false;
-  }
-}
-
 export function formatProfileBlock(shards: ProfileShard[]): string {
   if (shards.length === 0) return '';
   const sections: string[] = [];
@@ -183,27 +156,35 @@ export async function collectLearnProfile(
     const root = await fs.realpath(configuredRoot);
     const userFiles = await listShardFiles(path.join(root, 'user-memory'), ['user', 'feedback']);
 
-    const scopedFiles: Array<{ file: string; mtime: number }> = [];
+    const scopedFiles: Array<{ file: string; isCurrent: () => boolean }> = [];
     let scopedLabel = '';
     if (originWorkdir && !isDialogueWorkdir(originWorkdir)) {
       const key = await resolveMemoryScopeKey(originWorkdir);
       scopedLabel = path.basename(originWorkdir);
-      const canonicalDir = memoryScopeDirName(key);
-      const legacyDir = memoryScopeDirName(originWorkdir);
-      const scopeDirs = [{ name: canonicalDir, isLegacy: false }];
-      if (legacyDir !== canonicalDir) scopeDirs.push({ name: legacyDir, isLegacy: true });
+      const memoryRoot = path.join(root, 'maker-memory');
       const seenScopeDirs = new Set<string>();
-      for (const { name, isLegacy } of scopeDirs) {
-        const scopedDir = await resolveScopedMemoryDirectory(root, name);
+      for (const scope of new Set([key, originWorkdir])) {
+        let source: MemoryScopeDirectory | null;
+        try {
+          source = findMemoryScopeDirectory(memoryRoot, scope);
+          if (!source) continue;
+        } catch (error) {
+          if (!(error instanceof MemoryError)) log.warn('Cannot resolve Learn memory directory', { stage: 'lookup', code: 'io-error' });
+          continue;
+        }
+        const scopedDir = await resolveScopedMemoryDirectory(root, path.relative(memoryRoot, source.dir));
         if (!scopedDir) continue;
         const scopeIdentity = process.platform === 'win32' ? scopedDir.toLowerCase() : scopedDir;
         if (seenScopeDirs.has(scopeIdentity)) continue;
         seenScopeDirs.add(scopeIdentity);
-        if (isLegacy && !(await matchesStoredScopePath(scopedDir, originWorkdir))) continue;
         const isActive = await fs.lstat(path.join(scopedDir, SUBSCOPE_MERGE_RECEIPT)).then(
           () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
         );
-        if (isActive) scopedFiles.push(...(await listShardFiles(scopedDir, ['user', 'feedback', 'project'])));
+        if (isActive && source.isCurrent()) {
+          for (const { file } of await listShardFiles(scopedDir, ['user', 'feedback', 'project'])) {
+            scopedFiles.push({ file, isCurrent: source.isCurrent });
+          }
+        }
       }
     }
 
@@ -214,11 +195,12 @@ export async function collectLearnProfile(
       const shard = await readShard(file, type, '');
       if (shard) shards.push(shard);
     }
-    for (const { file } of scopedFiles) {
+    for (const { file, isCurrent } of scopedFiles) {
       if (shards.length >= PROFILE_MAX_SHARDS) break;
       const [type] = path.basename(file).split('_');
+      if (!isCurrent()) continue;
       const shard = await readShard(file, type, scopedLabel);
-      if (shard) shards.push(shard);
+      if (shard && isCurrent()) shards.push(shard);
     }
 
     const block = formatProfileBlock(shards);
