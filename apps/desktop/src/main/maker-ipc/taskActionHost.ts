@@ -466,20 +466,23 @@ export function createDesktopTaskActionAuthorizer(deps: {
             throw expired('Guest delegation was revoked.');
         };
         const assertSenderCurrent = privateReturn ? () => {
+          if (!sendingSession || !permission) throw expired('The task permission changed.');
           const current = deps.getSession(sessionId);
-          if (!current) return;
-          const stopping = current.stoppingDeliveryState;
-          if (current === sendingSession && !stopping) {
-            if (permission?.isCurrent?.() !== true) throw expired('The task permission changed.');
-            return;
-          }
-          const mode = stopping?.permission ?? current.stablePermissionModeState;
-          const plan = stopping?.plan ?? current.stablePlanModeState;
-          if (!permission || !mode || !plan ||
-            (mode.mode ?? 'ask') !== permission.permissionMode || plan.enabled !== permission.planModeEnabled ||
-            (current === sendingSession && (mode.generation !== permissionGeneration || plan.generation !== planGeneration))) {
-            throw expired('The task permission or plan mode changed.');
-          }
+          const check = (session: TaskActionSession) => {
+            const stopping = session.stoppingDeliveryState;
+            if (session === sendingSession && current === sendingSession && !stopping) {
+              if (permission.isCurrent?.() !== true) throw expired('The task permission changed.');
+              return;
+            }
+            const mode = stopping?.permission ?? session.stablePermissionModeState;
+            const plan = stopping?.plan ?? session.stablePlanModeState;
+            if (!mode || !plan || (mode.mode ?? 'ask') !== permission.permissionMode || plan.enabled !== permission.planModeEnabled ||
+              (session === sendingSession && (mode.generation !== permissionGeneration || plan.generation !== planGeneration))) {
+              throw expired('The task permission or plan mode changed.');
+            }
+          };
+          check(sendingSession);
+          if (current && current !== sendingSession) check(current);
         } : undefined;
         const verifyDelivery: TaskActionDeliveryGuard = () =>
           verifyLocalTaskActionDelivery({

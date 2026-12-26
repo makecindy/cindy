@@ -1368,7 +1368,9 @@ describe('private topic delivery ownership between bots', () => {
     },
   );
 
-  it.each(['closing', 'aborting', 'error'] as const)('rechecks queued returns while the sender is %s', async state => {
+  it.each(['closing', 'aborting', 'error', 'closed', 'replaced'].flatMap(state => [
+    { state, change: 'permission' }, { state, change: 'plan' },
+  ]))('rechecks a queued return after a $change change when the sender is $state', async ({ state, change }) => {
     const { harness, setCreator } = privateTopicHarness();
     setCreator(directCreator);
     const finish = Promise.withResolvers<void>();
@@ -1390,24 +1392,37 @@ describe('private topic delivery ownership between bots', () => {
     });
     const enqueue = async (receipt = false) => {
       const h = harness(session);
+      session.onStatusChange(status => {
+        if (status !== 'closed') return;
+        if (state === 'replaced') h.live['task-plain'] = { ...h.sender, instanceId: 'next' };
+        else delete h.live['task-plain'];
+      });
       if (!receipt) h.input.dispatcherSessionId = undefined;
       expect(await h.reply('a-thread-1', 'result')).toMatchObject({ ok: true });
       const deliver = taskActionInputGuard('a-thread-1', await h.buildQueuedItem(h.queued()))!;
       return { deliver, admission: h.deliveryGuard() };
     };
     const revoked = await enqueue();
-    await session.setPermissionMode('ask');
-    const previousPlan = await enqueue();
-    await session.setPlanMode(true);
-    await session.setPlanMode(false);
+    if (change === 'permission') {
+      await session.setPermissionMode('ask');
+      await session.setPermissionMode('auto');
+    } else {
+      await session.setPlanMode(true);
+      await session.setPlanMode(false);
+    }
     const admitted = await enqueue(true);
     const stopping = state === 'aborting' ? session.abort() : session.close();
     try {
       if (state === 'error') await expect(stopping).rejects.toThrow('close failed');
-      expect(session.getStatus()).toBe(state === 'closing' ? 'active' : state);
+      if (state === 'closed' || state === 'replaced') {
+        finish.resolve();
+        await stopping;
+        expect(session.getStatus()).toBe('closed');
+      } else {
+        expect(session.getStatus()).toBe(state === 'closing' ? 'active' : state);
+      }
       expect(session.stablePermissionModeState).toBeNull();
       await expect(revoked.deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
-      await expect(previousPlan.deliver()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
       await expect(admitted.admission.validate()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
       await expect(admitted.deliver()).resolves.toBeUndefined();
     } finally {
