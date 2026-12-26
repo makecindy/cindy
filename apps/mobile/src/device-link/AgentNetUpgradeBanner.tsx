@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Waypoints, X } from 'lucide-react-native';
@@ -20,7 +20,17 @@ export interface AgentNetUpgradeBannerProps {
 const BAR_ACTION_HIT_SLOP = { top: 8, bottom: 8, left: 4, right: 4 } as const;
 const DISMISS_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
 
-export function AgentNetUpgradeBanner({
+export function AgentNetUpgradeBanner(props: AgentNetUpgradeBannerProps) {
+  const hasOpenAction = Boolean(props.canOpenSettings && props.onOpenSettings);
+  return (
+    <AgentNetUpgradeBannerContent
+      key={`${props.mode}:${hasOpenAction}:${props.deviceName}`}
+      {...props}
+    />
+  );
+}
+
+function AgentNetUpgradeBannerContent({
   mode,
   variant,
   deviceName,
@@ -34,11 +44,6 @@ export function AgentNetUpgradeBanner({
   const styles = useThemedStyles(makeStyles);
   const [opening, setOpening] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'opened' | 'failed'; text: string } | null>(null);
-
-  useEffect(() => {
-    setFeedback(null);
-    setOpening(false);
-  }, [deviceName, mode]);
 
   const handleOpen = useCallback(async () => {
     if (!onOpenSettings || opening) return;

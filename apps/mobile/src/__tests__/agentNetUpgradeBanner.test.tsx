@@ -76,6 +76,42 @@ describe('AgentNetUpgradeBanner', () => {
     container.remove();
   });
 
+  it.each(['card', 'bar'] as const)('keeps the latest %s result after a rename and retry', async (variant) => {
+    let rejectFirst!: (error: Error) => void;
+    const first = new Promise<void>((_, reject) => { rejectFirst = reject; });
+    const onOpenSettings = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined);
+    const renderBanner = (deviceName: string) => act(() => {
+      root.render(createElement(AgentNetUpgradeBanner, {
+        mode: 'enable', variant, deviceName, canOpenSettings: true, onOpenSettings,
+      }));
+    });
+    const open = () => container.querySelector<HTMLButtonElement>('[data-testid="agentNetUpgrade.openSettings"]')!.click();
+
+    renderBanner('Old name');
+    act(open);
+    renderBanner('Office');
+    await act(async () => open());
+    expect(container.textContent).toContain('Opened Remote Connection settings on Office.');
+    await act(async () => rejectFirst(new Error('timeout')));
+    expect(container.textContent).toContain('Opened Remote Connection settings on Office.');
+  });
+
+  it('restores manual guidance when remote control is disabled after opening settings', async () => {
+    const onOpenSettings = vi.fn().mockResolvedValue(undefined);
+    const renderBar = (canOpenSettings: boolean) => act(() => {
+      root.render(createElement(AgentNetUpgradeBanner, {
+        mode: 'enable', variant: 'bar', deviceName: 'Office', canOpenSettings, onOpenSettings,
+      }));
+    });
+    renderBar(true);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="agentNetUpgrade.openSettings"]')!.click();
+    });
+    expect(container.textContent).toContain('Opened Remote Connection settings on Office.');
+    renderBar(false);
+    expect(container.textContent).toContain('Settings → Remote Connection');
+  });
+
   it('shows manual settings path guidance when remote navigation is unavailable', () => {
     for (const variant of ['card', 'bar'] as const) {
       act(() => {
