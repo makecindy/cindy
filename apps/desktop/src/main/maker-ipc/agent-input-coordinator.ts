@@ -2611,6 +2611,9 @@ export class AgentInputCoordinator {
       if (stopBoundary && !stopBoundary.preservedQueue) {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
+      if (this.hasPendingQueueItem(sessionId, item.clientId)) {
+        return { projection: this.getProjection(sessionId), delivery: 'queued' };
+      }
     }
     const projection = this.enqueue(sessionId, item, { ...opts, onDuplicate });
     return {

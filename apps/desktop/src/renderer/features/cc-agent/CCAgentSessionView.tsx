@@ -5487,7 +5487,7 @@ function CCAgentSessionContent({
       const authCatalogDeviceId = deliveryMode === 'queue' && agentSwitchIntent?.agentDeviceId !== undefined
         ? modelCatalogKey(agentSwitchIntent.agentDeviceId ?? undefined, controlledModelRoute.catalogHostDeviceId)
         : catalogDeviceId;
-      const pluginEngineRoute = deliveryMode === 'steer'
+      const pluginEngineRoute = deliveryMode === 'steer' || deliveryMode === 'auto'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
       const assignedDeviceRoute = deliveryMode === 'queue' &&

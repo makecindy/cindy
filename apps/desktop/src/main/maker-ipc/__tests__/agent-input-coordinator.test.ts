@@ -14866,6 +14866,46 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(h.onUserMessageBlocked).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['uncertain', new Error('Codex turn/steer did not acknowledge within 10000ms')],
+    ['image-rejected', new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' })],
+  ] as const)('auto-steer keeps a retained %s input without reporting a duplicate', async (kind, failure) => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(17);
+    h.steerToAgent.mockRejectedValueOnce(failure);
+    const sid = `auto-steer-retained-${kind}`;
+    const item = makeItem(`q-auto-retained-${kind}`, 'retained with materialized attachments');
+    const onDuplicate = vi.fn();
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item, { onDuplicate });
+    await flush();
+
+    expect(onDuplicate).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+    expect(latestProjection(h.projections).pendingQueue.map((row) => row.clientId)).toEqual([item.clientId]);
+  });
+
+  it('auto-steer still reports a genuine duplicate clientId to onDuplicate', async () => {
+    const h = createHarness();
+    h.setAgentKind('codex');
+    const sid = 'auto-steer-genuine-duplicate';
+    const paused = makeItem('q-auto-genuine', 'already queued');
+    h.coordinator.enqueue(sid, paused);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await flush();
+    const onDuplicate = vi.fn();
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, paused, { onDuplicate });
+    await flush();
+
+    expect(onDuplicate).toHaveBeenCalledOnce();
+    expect(result.projection.pendingQueue.map((row) => row.clientId)).toEqual([paused.clientId]);
+  });
+
   it('auto-steer with deferDrain persists the queue snapshot before steering to the provider', async () => {
     const order: string[] = [];
     const h = createHarness({
