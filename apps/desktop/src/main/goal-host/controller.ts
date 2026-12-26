@@ -324,6 +324,9 @@ interface TurnAccumulator {
   finalized: boolean;
   generation: number;
   rejectionRetryEpoch: number;
+  objectiveEditEpoch: number;
+  dispatchedObjective?: string;
+  dispatchedObjectiveEditEpoch?: number;
   cancelled: boolean;
   pendingPersistence: Promise<void> | null;
   pendingCompletion: Promise<void> | null;
@@ -345,6 +348,7 @@ function freshTurn(
     finalized: false,
     generation: 0,
     rejectionRetryEpoch: 0,
+    objectiveEditEpoch: 0,
     cancelled,
     pendingPersistence,
     pendingCompletion,
@@ -805,7 +809,15 @@ export class GoalController {
         }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
+      let objectiveEditRecorded = false;
+      const recordObjectiveEdit = () => {
+        if (objectiveChanged && !objectiveEditRecorded) {
+          objectiveEditRecorded = true;
+          operationBoundary.objectiveEditEpoch += 1;
+        }
+      };
       const markEditCommitted = () => {
+        recordObjectiveEdit();
         noteCommitted();
         if (rejectionFence && objectiveChanged) {
           this.dispatchRejectionRetries.delete(sessionId);
@@ -815,6 +827,7 @@ export class GoalController {
       let committed;
       try {
         committed = await this.commitEdit(operationBoundary, state, normalized, markEditCommitted, deadline);
+        recordObjectiveEdit();
       } catch (error) {
         const retryTargetIsCurrent = (): boolean =>
           rejectionFence &&
@@ -1662,6 +1675,8 @@ export class GoalController {
     turn.tokensThisTurn = 0;
     turn.continuationTokens = 0;
     turn.finalized = false;
+    turn.dispatchedObjective = undefined;
+    turn.dispatchedObjectiveEditEpoch = undefined;
     turn.generation += 1;
   }
 
@@ -1980,11 +1995,17 @@ export class GoalController {
         networkOutageResetAt = now + delay;
       }
     }
+    const parsedVerdict = origin === 'goal' ? parseVerdict(turn?.text ?? '') : null;
+    const objectiveReplaced =
+      origin === 'goal' &&
+      !errored &&
+      turn.objectiveEditEpoch > (turn.dispatchedObjectiveEditEpoch ?? 0) &&
+      (turn.dispatchedObjective === undefined || turn.dispatchedObjective !== state.objective);
     const outcome: TurnOutcome = {
       origin,
-      sawToolUse: turn?.sawToolUse ?? false,
+      sawToolUse: objectiveReplaced ? true : (turn?.sawToolUse ?? false),
       tokensThisTurn: turn?.tokensThisTurn ?? 0,
-      verdict: origin === 'goal' ? parseVerdict(turn?.text ?? '') : null,
+      verdict: objectiveReplaced ? { status: 'continue', reason: '' } : parsedVerdict,
       errored,
       errorMessage,
       errorReason,
@@ -2654,6 +2675,7 @@ export class GoalController {
       return;
     }
     if (!isCurrentLifecycle()) return;
+    const readObjectiveEditEpoch = lifecycleBoundary.objectiveEditEpoch;
     let state: GoalState | null;
     try {
       state = opts?.first?.state ?? await this.deps.storage.get(sessionId);
@@ -2775,6 +2797,8 @@ export class GoalController {
         this.resetTurn(sessionId);
         const accumulator = this.turns.get(sessionId);
         if (!accumulator) return;
+        accumulator.dispatchedObjective = state.objective;
+        accumulator.dispatchedObjectiveEditEpoch = readObjectiveEditEpoch;
         dispatchBoundary = accumulator;
         dispatchGeneration = accumulator.generation;
         const content =

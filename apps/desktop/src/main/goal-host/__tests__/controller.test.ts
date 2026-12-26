@@ -2250,7 +2250,7 @@ describe('GoalController', () => {
     }
   });
 
-  it('rejects a committed update when a turn refinement supersedes its objective', async () => {
+  it('preserves a committed objective update when an obsolete turn reports refined_objective during marker persistence', async () => {
     let requestedMarkerCalls = 0;
     let refinedMarkerCalls = 0;
     let releaseRequestedMarker!: () => void;
@@ -2281,11 +2281,15 @@ describe('GoalController', () => {
     expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseRequestedMarker();
 
-    await expect(updatePromise).rejects.toBeInstanceOf(GoalUpdateSupersededError);
-    expect(refinedMarkerCalls).toBe(1);
-    expect(await local.storage.get('s1')).toMatchObject({
-      objective: 'refined by turn',
+    await expect(updatePromise).resolves.toMatchObject({
+      objective: 'requested objective',
       turnsUsed: 1,
+    });
+    expect(refinedMarkerCalls).toBe(0);
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'requested objective',
+      turnsUsed: 1,
+      lastReason: null,
     });
   });
 
@@ -2709,6 +2713,189 @@ describe('GoalController', () => {
     const st = await h.storage.get('s1');
     expect(st?.tokensUsed).toBe(1050);
     expect(st?.status).toBe(type === 'error' ? 'blocked' : 'budgetLimited');
+  });
+
+  it.each(['complete', 'continue', 'blocked', 'waiting'] as const)(
+    'settles an in-flight goal turn as clean continue when the user replaced the objective before %s',
+    async (verdict) => {
+      await startGoal(h, 'first objective');
+      expect(h.session.sends[0].content).toContain('first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+      expect(await h.storage.get('s1')).toMatchObject({ status: 'active', objective: 'replacement objective' });
+      expect(h.session.sends).toHaveLength(1);
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 42,
+        verdictJson: `\`\`\`json\n${JSON.stringify({
+          goal_status: verdict,
+          reason: 'stale first-objective note',
+        })}\n\`\`\``,
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(h.updates.at(-1)?.goal).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        lastReason: null,
+      });
+      expect(h.updates.at(-1)?.goal?.waitingSince).toBeNull();
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 42,
+        lastReason: null,
+      });
+      expect(h.session.sends).toHaveLength(2);
+      expect(h.session.sends[1]?.content).toContain('replacement objective');
+      expect(h.session.sends[1]?.content).not.toContain('stale first-objective note');
+
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 18,
+        verdictJson: '```json\n{"goal_status":"complete","reason":"replacement done"}\n```',
+      });
+      await tick();
+      expect(await h.storage.get('s1')).toBeNull();
+      expect(h.completions).toHaveLength(1);
+      expect(h.completions[0].summary).toMatchObject({
+        turnsUsed: 2,
+        tokensUsed: 60,
+        reason: 'replacement done',
+      });
+    },
+  );
+
+  it('does not let an obsolete continue turn refined_objective overwrite a user-replaced objective or leak its reason', async () => {
+    await startGoal(h, 'first objective');
+    expect(h.session.sends[0].content).toContain('first objective');
+    await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+    const updatedMarkersAfterEdit = h.userMessages.filter((m) => m.updated === true).length;
+
+    h.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 30,
+      verdictJson:
+        '```json\n{"goal_status":"continue","reason":"old refinement reason","refined_objective":"first objective refined"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'active',
+      objective: 'replacement objective',
+      turnsUsed: 1,
+      tokensUsed: 30,
+      lastReason: null,
+    });
+    expect(h.userMessages.filter((m) => m.updated === true)).toHaveLength(updatedMarkersAfterEdit);
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.session.sends[1]?.content).toContain('replacement objective');
+    expect(h.session.sends[1]?.content).not.toContain('old refinement reason');
+  });
+
+  it('does not let an obsolete blocked verdict block a user-replaced objective, while blocking on the replacement turn still blocks', async () => {
+    await startGoal(h, 'first objective');
+    await h.controller.updateGoal('s1', { objective: 'replacement objective' });
+
+    h.session.emitGoalTurn({
+      toolUse: false,
+      tokens: 20,
+      verdictJson: '```json\n{"goal_status":"blocked","reason":"missing secret for first objective"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'active',
+      objective: 'replacement objective',
+      turnsUsed: 1,
+      tokensUsed: 20,
+      noProgressStreak: 0,
+      lastReason: null,
+    });
+    expect(h.session.sends).toHaveLength(2);
+    expect(h.session.sends[1]?.content).toContain('replacement objective');
+    expect(h.session.sends[1]?.content).not.toContain('missing secret for first objective');
+
+    h.session.emitGoalTurn({
+      toolUse: false,
+      tokens: 15,
+      verdictJson: '```json\n{"goal_status":"blocked","reason":"missing secret for replacement objective"}\n```',
+    });
+    await tick();
+
+    expect(await h.storage.get('s1')).toMatchObject({
+      status: 'blocked',
+      objective: 'replacement objective',
+      turnsUsed: 2,
+      tokensUsed: 35,
+      lastReason: 'missing secret for replacement objective',
+    });
+    expect(h.session.sends).toHaveLength(2);
+  });
+
+  it.each(['complete', 'blocked'] as const)(
+    'still enforces maxTurns and token budget when an obsolete %s turn finishes after objective replacement',
+    async (verdict) => {
+      await startGoal(h, 'first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective', maxTurns: 1 });
+      h.session.emitGoalTurn({
+        toolUse: true,
+        tokens: 42,
+        verdictJson: `\`\`\`json\n${JSON.stringify({ goal_status: verdict, reason: 'old outcome' })}\n\`\`\``,
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'budgetLimited',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 42,
+      });
+      expect(h.session.sends).toHaveLength(1);
+    },
+  );
+
+  it.each(['complete', 'none'] as const)(
+    'does not pause a newly replaced objective on noProgressLimit from an obsolete turn without tools (verdict: %s)',
+    async (verdictMode) => {
+      await startGoal(h, 'first objective');
+      await h.controller.updateGoal('s1', { objective: 'replacement objective', noProgressLimit: 1 });
+      h.session.emitGoalTurn({
+        toolUse: false,
+        tokens: 15,
+        ...(verdictMode === 'complete'
+          ? { verdictJson: '```json\n{"goal_status":"complete","reason":"first done without tools"}\n```' }
+          : {}),
+      });
+      await tick();
+      expect(h.completions).toHaveLength(0);
+      expect(await h.storage.get('s1')).toMatchObject({
+        status: 'active',
+        objective: 'replacement objective',
+        turnsUsed: 1,
+        tokensUsed: 15,
+        noProgressStreak: 0,
+        lastReason: null,
+      });
+      expect(h.session.sends).toHaveLength(2);
+      expect(h.session.sends[1]?.content).toContain('replacement objective');
+    },
+  );
+
+  it('keeps clarification-refined first turn completion unaffected when user did not replace objective via updateGoal', async () => {
+    await startGoal(h, '想想');
+    await h.controller.applyClarificationAnswer('s1', { q: '整理工作环境' }, [
+      { options: [{ label: '想想' }, { label: '整理工作环境' }] },
+    ]);
+    h.session.emitGoalTurn({
+      toolUse: true,
+      tokens: 25,
+      verdictJson: '```json\n{"goal_status":"complete","reason":"clarified done"}\n```',
+    });
+    await tick();
+    expect(await h.storage.get('s1')).toBeNull();
+    expect(h.completions).toHaveLength(1);
+    expect(h.completions[0].summary).toMatchObject({ turnsUsed: 1, tokensUsed: 25, reason: 'clarified done' });
   });
 
   it('on complete: persists a completion record, clears the row, emits null, no continuation', async () => {
