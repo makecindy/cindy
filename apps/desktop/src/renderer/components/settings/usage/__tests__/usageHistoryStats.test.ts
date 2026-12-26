@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
+import { usageEngineKey } from '../../../../../shared/usagePluginEngine';
 import {
   buildAgentRows,
   buildAuxiliaryRows,
   buildModelRows,
+  buildSubscriptionValues,
   buildSummary,
   cacheHitRate,
   chartUsageHistoryPayload,
@@ -288,6 +290,34 @@ describe('filterUsageHistoryPayload', () => {
     subscriptionEstimateMoney: zeroMoney,
     tokens: 0,
     ...over,
+  });
+
+  it('sums quotes once by engine and currency and distinguishes missing from zero', () => {
+    const priced = (amount: number, currency: 'USD' | 'CNY' = 'USD') =>
+      ({ amount, currency, approximate: true, kind: 'value-estimate' as const });
+    const acp = { agentKind: 'acp' as const, providerId: 'acp-plugin:demo:agy', tokens: 100 };
+    const today = '2026-08-22';
+    const yesterday = '2026-08-21';
+    const actual = { ...zeroMoney, amount: 47 };
+    const history = payload({ modelDaily: [
+      daily({ ...acp, day: today, acpHasEstimate: true, subscriptionEstimateMoney: priced(2) }),
+      daily({ ...acp, day: today, acpHasEstimate: true, acpMissingPrice: true, subscriptionEstimateMoney: priced(3, 'CNY') }),
+      daily({ ...acp, day: today, providerId: 'acp-plugin:demo:other', acpHasEstimate: true, subscriptionEstimateMoney: priced(0) }),
+      daily({ ...acp, day: yesterday, acpHasEstimate: false }),
+      daily({ day: today, tokens: 200, money: actual, apiMoney: actual }),
+      daily({ day: today, tokens: 100, subscriptionEstimateMoney: priced(1) }),
+      daily({ day: '2026-08-01', tokens: 100, subscriptionEstimateMoney: priced(90) }),
+    ] });
+    const values = buildSubscriptionValues(filterUsageHistoryPayload(history, '7d'));
+    expect(values?.total).toEqual({ amounts: { USD: 3, CNY: 3 }, missing: true });
+    expect(values?.byEngine).toEqual(new Map([
+      [usageEngineKey('acp', acp.providerId), { amounts: { USD: 2, CNY: 3 }, missing: true }],
+      [usageEngineKey('acp', 'acp-plugin:demo:other'), { amounts: { USD: 0 }, missing: false }],
+      ['codex', { amounts: { USD: 1 }, missing: false }],
+    ]));
+    expect(buildSubscriptionValues(filterUsageHistoryPayload(history, `day:${yesterday}`))?.total)
+      .toEqual({ amounts: {}, missing: true });
+    expect(buildSubscriptionValues(filterUsageHistoryPayload(history, 'day:2026-08-20'))).toBeUndefined();
   });
 
   const source = payload({
