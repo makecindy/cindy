@@ -22444,7 +22444,9 @@
       "railNav": {
         "pinned": "Épinglées",
         "projects": "Projets",
-        "dialogues": "Conversations"
+        "dialogues": "Conversations",
+        "allBots": "Tous les amis",
+        "noBots": "Aucun ami pour l’instant"
       },
       "railNavCount": "{{count}} tâches",
       "groupSummary": {
