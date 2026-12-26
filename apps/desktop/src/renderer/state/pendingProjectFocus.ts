@@ -16,8 +16,25 @@ let pending: PendingFocus | null = null;
 let nextNonce = 1;
 const listeners = new Set<() => void>();
 
+// A session-only focus request made before the remote catalog (or local session
+// list) has loaded has no device identity yet. Remember it so the pending
+// request can adopt the remote origin once it becomes known.
+let pendingImplicitSession: { nonce: number; sessionId: string } | null = null;
+let stopImplicitWatch: (() => void) | null = null;
+
 function emit(): void {
   for (const l of listeners) l();
+}
+
+function stopWatchingImplicitSession(): void {
+  stopImplicitWatch?.();
+  stopImplicitWatch = null;
+}
+
+function clearPending(): void {
+  pending = null;
+  pendingImplicitSession = null;
+  stopWatchingImplicitSession();
 }
 
 function resolveImplicitSessionDeviceId(sessionId: string): string | undefined {
@@ -29,23 +46,67 @@ function resolveImplicitSessionDeviceId(sessionId: string): string | undefined {
   });
 }
 
+function watchImplicitSession(nonce: number, sessionId: string): void {
+  pendingImplicitSession = { nonce, sessionId };
+  stopWatchingImplicitSession();
+  const refresh = (): void => {
+    if (!pendingImplicitSession || pendingImplicitSession.nonce !== nonce) return;
+    if (!pending || pending.nonce !== nonce) {
+      pendingImplicitSession = null;
+      stopWatchingImplicitSession();
+      return;
+    }
+    if (sessionsStore.findById(sessionId) !== null) {
+      // The session belongs to this machine, which matches a device-less focus.
+      pendingImplicitSession = null;
+      stopWatchingImplicitSession();
+      return;
+    }
+    const deviceId = resolveImplicitSessionDeviceId(sessionId);
+    if (deviceId === undefined) return;
+    pending = { ...pending, deviceId };
+    pendingImplicitSession = null;
+    stopWatchingImplicitSession();
+    emit();
+  };
+  const unsubscribeRemote = remoteProjectsStore.subscribe(refresh);
+  const unsubscribeLocal = sessionsStore.subscribe(refresh);
+  stopImplicitWatch = () => {
+    unsubscribeRemote();
+    unsubscribeLocal();
+  };
+}
+
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
   if (!workingDir && !options?.sessionId) return;
   const rawDeviceId = options?.deviceId;
   const sessionId = options?.sessionId;
-  const deviceId = rawDeviceId === 'local'
-    ? undefined
-    : rawDeviceId ?? (sessionId === undefined ? undefined : resolveImplicitSessionDeviceId(sessionId));
+  let deviceId: string | undefined;
+  let implicitUnresolved = false;
+  if (rawDeviceId === 'local') {
+    deviceId = undefined;
+  } else if (rawDeviceId !== undefined) {
+    deviceId = rawDeviceId;
+  } else if (sessionId !== undefined) {
+    deviceId = resolveImplicitSessionDeviceId(sessionId);
+    implicitUnresolved = deviceId === undefined && sessionsStore.findById(sessionId) === null;
+  }
   const focus: ProjectFocusOptions = sessionId !== undefined
     ? { sessionId, ...(deviceId === undefined ? {} : { deviceId }) }
     : { ...(options?.onlyIfVisible === undefined ? {} : { onlyIfVisible: options.onlyIfVisible }) };
   pending = { ...focus, workingDir, nonce: nextNonce++ };
+  if (implicitUnresolved && sessionId !== undefined) {
+    watchImplicitSession(pending.nonce, sessionId);
+  } else {
+    pendingImplicitSession = null;
+    stopWatchingImplicitSession();
+  }
   emit();
 }
 
 export function consumePendingProjectFocus(): void {
   if (!pending) return;
-  pending = null;
+  clearPending();
   emit();
 }
 
@@ -111,13 +172,13 @@ export function cancelSupersededSessionLocate(committedPath: string): void {
   if (!isSessionOnlyPending(pending)) return;
   const target = ordinarySessionTargetFromRoute(committedPath);
   if (!target) {
-    pending = null;
+    clearPending();
     emit();
     return;
   }
   if (target.sessionId !== pending.sessionId
     || (target.deviceId ?? undefined) !== (pending.deviceId ?? undefined)) {
-    pending = null;
+    clearPending();
     emit();
   }
 }
@@ -129,9 +190,11 @@ export function locateDirectSessionRoute(committedPath: string): void {
   const rawDevice = new URL(committedPath, 'https://cindy.invalid').searchParams.get('device');
   requestProjectFocus('', rawDevice === 'local'
     ? { sessionId: target.sessionId, deviceId: 'local' }
-    : target.deviceId === undefined
-      ? { sessionId: target.sessionId }
-      : { sessionId: target.sessionId, deviceId: target.deviceId });
+    : rawDevice
+      ? { sessionId: target.sessionId, deviceId: rawDevice }
+      : target.deviceId === undefined
+        ? { sessionId: target.sessionId }
+        : { sessionId: target.sessionId, deviceId: target.deviceId });
 }
 
 let automaticRestoredRoute: string | null = null;

@@ -201,6 +201,87 @@ describe('device-aware session locate requests', () => {
     }
   });
 
+  it('refreshes an implicit remote origin when the remote catalog loads after the request', () => {
+    requestProjectFocus('', { sessionId: 'late-remote-1' });
+    expect(getPendingProjectFocus()).toMatchObject({ sessionId: 'late-remote-1' });
+    expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+    try {
+      remoteProjectsStore.setDeviceSessions('device-late-1', 'Late device', [
+        remoteSession('late-remote-1'),
+      ]);
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'late-remote-1',
+        deviceId: 'device-late-1',
+      });
+      expect(pendingFocusMatchesSession(getPendingProjectFocus(), {
+        id: 'late-remote-1',
+        deviceLinkDeviceId: 'device-late-1',
+      })).toBe(true);
+      consumePendingProjectFocus();
+      expect(getPendingProjectFocus()).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice('device-late-1');
+    }
+  });
+
+  it('refreshes an implicit direct session route when the remote catalog loads later', () => {
+    locateDirectSessionRoute('/cc-agent/late-remote-2');
+    expect(getPendingProjectFocus()).toMatchObject({ sessionId: 'late-remote-2' });
+    expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+    try {
+      remoteProjectsStore.setDeviceSessions('device-late-2', 'Late device', [
+        remoteSession('late-remote-2'),
+      ]);
+      expect(getPendingProjectFocus()).toMatchObject({
+        sessionId: 'late-remote-2',
+        deviceId: 'device-late-2',
+      });
+      consumePendingProjectFocus();
+    } finally {
+      remoteProjectsStore.removeDevice('device-late-2');
+    }
+  });
+
+  it('notifies usePendingProjectFocus subscribers when the implicit origin resolves', () => {
+    const { result } = renderHook(() => usePendingProjectFocus());
+    act(() => {
+      requestProjectFocus('', { sessionId: 'late-remote-3' });
+    });
+    expect(result.current?.deviceId).toBeUndefined();
+    try {
+      act(() => {
+        remoteProjectsStore.setDeviceSessions('device-late-3', 'Late device', [
+          remoteSession('late-remote-3'),
+        ]);
+      });
+      expect(result.current).toMatchObject({ sessionId: 'late-remote-3', deviceId: 'device-late-3' });
+      act(() => {
+        consumePendingProjectFocus();
+      });
+      expect(result.current).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice('device-late-3');
+    }
+  });
+
+  it('keeps explicit local requests local when a remote session with the same id loads', () => {
+    locateDirectSessionRoute('/cc-agent/shared-1?device=local');
+    try {
+      remoteProjectsStore.setDeviceSessions('device-late-4', 'Late device', [
+        remoteSession('shared-1'),
+      ]);
+      expect(getPendingProjectFocus()).toMatchObject({ sessionId: 'shared-1' });
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+      consumePendingProjectFocus();
+
+      requestProjectFocus('', { sessionId: 'shared-1', deviceId: 'local' });
+      expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+      consumePendingProjectFocus();
+    } finally {
+      remoteProjectsStore.removeDevice('device-late-4');
+    }
+  });
+
   it('locates the displayed lead row for a worker route', () => {
     remoteProjectsStore.setDeviceSessions('device-1', 'Remote device', [
       remoteSession('remote-lead-1', { orcaRole: 'lead' }),
