@@ -100,6 +100,7 @@ import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
 import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { computeHash } from './downloader/integrity';
 import { deleteMeta, partPath, readMeta } from './downloader/resume';
 import {
@@ -1615,6 +1616,7 @@ function forceQuit(): void {
     hostPid: process.pid,
   });
   try { getGhostNodeRuntimeBroker().destroyAll(); } catch { }
+  try { handOffCompletedUnread(); } catch { }
   for (const win of BrowserWindow.getAllWindows()) {
     try { if (!win.isDestroyed()) win.destroy(); } catch { }
   }
