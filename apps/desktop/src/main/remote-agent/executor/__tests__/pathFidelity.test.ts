@@ -855,6 +855,30 @@ describe('remote provider file paths', () => {
         .toBe(`part=-backup; test -n "a b" && part=/sub; cat "${localWorkspace}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; [[ "a" == "a" ]] && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; [[ "a" == "a" ]] && part=/sub; cat "${localWorkspace}"$part/file`);
+      for (const condition of [
+        'test 9223372036854775808 -gt 0', '[ 9223372036854775808 -gt 0 ]',
+        '[[ 9223372036854775808 -gt 0 ]]', 'test -9223372036854775809 -lt 0',
+        '[ -9223372036854775809 -lt 0 ]', '[[ -9223372036854775809 -lt 0 ]]',
+      ]) expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; ${condition} && part=-backup; cat "${localWorkspace}"$part/file`);
+      for (const condition of ['test 9223372036854775807 -gt 0', 'test -9223372036854775808 -lt 0'])
+        expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+          .toBe(`part=/sub; ${condition} && part=-backup; cat "${localSibling}"$part/file`);
+      for (const condition of ['test 9223372036854775808 -lt 0', '[ -9223372036854775809 -lt 0 ]'])
+        expect(workspace.mapCommand(`part=-backup; ${condition} || part=/sub; cat "${SHADOW}"$part/file`))
+          .toBe(`part=-backup; ${condition} || part=/sub; cat "${localWorkspace}"$part/file`);
+      for (const condition of ['[[ 9223372036854775808 -ne 0 ]]', '[[ -9223372036854775809 -ne 0 ]]'])
+        expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+          .toBe(`part=/sub; ${condition} && part=-backup; cat "${localSibling}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; [[ 9223372036854775808 -eq -9223372036854775808 ]] && part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; [[ 9223372036854775808 -eq -9223372036854775808 ]] && part=-backup; cat "${localSibling}"$part/file`);
+      for (const condition of ['test ! 9223372036854775808 -gt 0', '[ ! 9223372036854775808 -gt 0 ]'])
+        expect(workspace.mapCommand(`part=/sub; ${condition} && part=-backup; cat "${SHADOW}"$part/file`))
+          .toBe(`part=/sub; ${condition} && part=-backup; cat "${localWorkspace}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; ! test 9223372036854775808 -gt 0 && part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; ! test 9223372036854775808 -gt 0 && part=-backup; cat "${localSibling}"$part/file`);
+      expect(workspace.mapCommand(`part=/sub; test 9223372036854775808 -o 0 || part=-backup; cat "${SHADOW}"$part/file`))
+        .toBe(`part=/sub; test 9223372036854775808 -o 0 || part=-backup; cat "${localWorkspace}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; [[ "a" == a* ]] && part=/sub; cat "${SHADOW}"$part/file`))
         .toBe(`part=-backup; [[ "a" == a* ]] && part=/sub; cat "${localSibling}"$part/file`);
       expect(workspace.mapCommand(`part=-backup; test 010 -eq 8 && part=/sub; cat "${SHADOW}"$part/file`))

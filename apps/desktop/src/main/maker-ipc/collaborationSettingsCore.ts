@@ -1,6 +1,7 @@
+import { isBotRotationSettings } from '../../shared/botRotationSettings.js';
 import path from 'node:path';
 import { parseRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
-import { collaborationSettingsDefaults, type CollaborationSettings } from '../maker-host/collaborationSettingsCore.js';
+import { collaborationSettingsDefaults, notifyBotRotationIntervalChanged, type CollaborationSettings } from '../maker-host/collaborationSettingsCore.js';
 import { createCollaborationSettingsStore } from '../maker-host/collaborationSettingsStoreCore.js';
 import { portableOverrideSettings, type PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -8,6 +9,11 @@ import { captureBotResourceRoot } from './botReadStateCore.js';
 
 type Key = keyof CollaborationSettings;
 function validate(key: Key, value: unknown, current: CollaborationSettings): CollaborationSettings[Key] {
+  if (key === 'botRotation') {
+    if (value === null) return undefined;
+    if (!isBotRotationSettings(value)) throwIpcError('INVALID_PARAMS', 'Invalid companion rotation limits');
+    return value;
+  }
   if (key === 'remoteWorkerModel') {
     if (value === null) return undefined;
     const model = parseRemoteWorkerDefault(value);
@@ -66,10 +72,13 @@ export function createCollaborationSettingsCommands(
         if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input)
           || Object.keys(input).some(key => key !== 'key' && key !== 'value')
           || !('key' in input) || typeof input.key !== 'string'
-          || (input.key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, input.key)) || !('value' in input))
+          || (input.key !== 'botRotation' && input.key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, input.key)) || !('value' in input))
           throwIpcError('INVALID_PARAMS', 'Invalid collaboration setting');
         const key = input.key as Key;
         await store.updateAtomic(current => ({ [key]: validate(key, input.value, current.value) }), { assertWritable: check });
+      }
+      if (command === 'reset' || (args[0] as { key: string }).key === 'botRotation') {
+        notifyBotRotationIntervalChanged(store.read());
       }
       assertDelivery();
       checkPath();

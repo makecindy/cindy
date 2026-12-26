@@ -16,6 +16,7 @@ import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
 import {
   JS_ERROR_NAMES,
+  MAX_JS_ERROR_FRAMES,
   safeJsErrorBundleSource,
   safeJsErrorComponent,
   safeJsErrorReason,
@@ -57,27 +58,13 @@ function compactMeta(entries: Record<string, string | number | boolean | null | 
 
 export type StructuredJsErrorKind = 'render' | 'uncaught';
 
-function formatJsErrorFrameStack(
-  fields: {
-    line1?: unknown;
-    column1?: unknown;
-    line2?: unknown;
-    column2?: unknown;
-    line3?: unknown;
-    column3?: unknown;
-  },
-): string | undefined {
+function formatJsErrorFrameStack(fields: Readonly<Record<string, unknown>>): string | undefined {
   const frames: string[] = [];
-  const pairs: readonly [unknown, unknown][] = [
-    [fields.line1, fields.column1],
-    [fields.line2, fields.column2],
-    [fields.line3, fields.column3],
-  ];
-  for (let index = 0; index < pairs.length; index += 1) {
-    const line = boundedCount(pairs[index]![0]);
-    const column = boundedCount(pairs[index]![1]);
+  for (let index = 1; index <= MAX_JS_ERROR_FRAMES; index += 1) {
+    const line = boundedCount(fields[`line${index}`]);
+    const column = boundedCount(fields[`column${index}`]);
     if (line === undefined || column === undefined) continue;
-    frames.push(`#${index + 1} ${line}:${column}`);
+    frames.push(`#${index} ${line}:${column}`);
   }
   return frames.length > 0 ? frames.join('\n') : undefined;
 }
@@ -221,7 +208,7 @@ export function buildLaunchJsCrashDiagnostic(
   now?: number,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
-  const stack = formatJsErrorFrameStack(record);
+  const stack = formatJsErrorFrameStack({ ...record });
   const stage = record.stage === 'runtime' ? 'runtime' : 'launch';
   const isLaunch = stage === 'launch';
   return {
@@ -489,7 +476,7 @@ const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
-  'mountedWebViewCount', 'openedTaskCount', 'storeRebuildMs', 'storeNotifyMs', 'homeBuildMs',
+  'mountedWebViewCount', 'openedTaskCount', 'longTaskMs', 'frameHandleMs', 'messageBuildMs', 'cryptoMs',
 ];
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
@@ -591,10 +578,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
-    if (signal.code === 'JS_STALL_BURST' && signal.storeNotifyMs !== undefined) {
+    if (signal.code === 'JS_STALL_BURST' && signal.frameHandleMs !== undefined) {
       delete fields.heapSizeMiBTotal;
       delete fields.externalMiBTotal;
       delete fields.gcCount;
+      delete fields.storeSubscriberCount;
     }
     return {
       level: 'warn',

@@ -1809,6 +1809,38 @@ describe('Desktop provider writers', () => {
     return null;
   }
 
+  const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
+    onDesktopSettingsCommitted: [
+      'assembly/device-link-settings-observation-runtime.ts', 'assembly/settings-observation-links.ts',
+      'device-link/settingsObservationLinksCore.ts',
+    ],
+    onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
+  };
+
+  function hostShareBoundaryProblem(rawFiles: ReadonlyMap<string, string>): string | null {
+    const files = normalizeHostFiles(rawFiles);
+    for (const [name, allowed] of Object.entries(HOST_SHARE_BOUNDARY_USERS)) {
+      const users = [...files.entries()].filter(([, text]) => new RegExp(`(?<![\\w-])${name}(?![\\w-])`).test(text)).map(([file]) => file).sort();
+      if (JSON.stringify(users) !== JSON.stringify(allowed)) return `${name} must stay within the dormant share boundary, got ${JSON.stringify(users)}`;
+    }
+    return null;
+  }
+
+  it('keep the two sources of the Host share boundary dormant until the sharing cutover', () => {
+    const files = readHostProductionFiles();
+    assert.equal(hostShareBoundaryProblem(files), null);
+    const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
+    assert.equal(hostShareBoundaryProblem(windowsPaths), null, 'Windows path separators must normalize identically');
+    const mutations: Record<string, [file: string, added: string]> = {
+      'main subscribes to desktop settings commits': ['main.ts', 'hostSettingsObservation.onDesktopSettingsCommitted(() => {});'],
+      'another module listens for the main window': ['assembly/wiring/index.ts', "import { onHostMainWindowConnected } from '../../ipc/document-lifetime.js';"],
+    };
+    for (const [name, [file, added]] of Object.entries(mutations)) {
+      assert.ok(files.has(file), file);
+      assert.notEqual(hostShareBoundaryProblem(new Map(files).set(file, `${files.get(file)}\n${added}\n`)), null, name);
+    }
+  });
+
   it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
     const files = readHostProductionFiles();
     assert.equal(hostGroupShareReadProblem(files), null);

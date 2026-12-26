@@ -161,6 +161,16 @@ describe('structured diagnostic events', () => {
     expect(uncaught?.stack).toBeUndefined();
   });
 
+  it('uploads every retained frame of a nested update loop without truncation or redaction', () => {
+    const frames = Array.from({ length: 16 }, (_, index) => [978_500 + index, 90 + index] as const);
+    const event = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'Error', component: 'group-reading', reason: 'react_error_185',
+      ...Object.fromEntries(frames.flatMap(([line, column], index) => [[`line${index + 1}`, line], [`column${index + 1}`, column]])),
+    }));
+    expect(event?.stack).toBe(frames.map(([line, column], index) => `#${index + 1} ${line}:${column}`).join('\n'));
+    expect(event?.meta).toMatchObject({ component: 'group-reading', reason: 'react_error_185' });
+  });
+
   it('classifies recovery failures with the shared sync codes and skips cancellations', () => {
     expect(sanitized(buildSyncFailureDiagnostic({ phase: 'history', errorCode: 'SYNC_INVOKE_TIMEOUT', elapsedMs: 812.4, count: 3 })!)).toMatchObject({
       category: 'sync-error',
@@ -318,18 +328,18 @@ describe('structured diagnostic events', () => {
   });
 });
 
-it('keeps peak work and live holder counts within the burst metadata budget', () => {
+it('keeps every peak work measurement within the burst metadata budget', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   const signal = {
     code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+    ...stallContext, longTaskMs: 2210.4, frameHandleMs: 140.4, messageBuildMs: 1030.7, cryptoMs: 0,
   };
   recordMobileHealth(signal, 0);
   expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
     appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
-    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+    heapMiBTotal: 1572, historyConsumerCount: 3, mountedWebViewCount: 1,
+    longTaskMs: 2210, frameHandleMs: 140, messageBuildMs: 1031, cryptoMs: 0,
   });
 });
 

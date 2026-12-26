@@ -408,6 +408,25 @@ describe('Excel 表头色带 / 斑马纹 / 数字格式', () => {
     expect(ws.getColumn(3).numFmt).toMatch(/%/);
   });
 
+  it('英文表头只按完整单词识别占比，时长和操作次数保留原单位', async () => {
+    const client = await connect();
+    const result = await callTool(client, 'make_xlsx', {
+      sheets: [{
+        name: 'Metrics',
+        header: ['Duration (s)', 'Operation Count', 'Shared files', 'Refund rate', 'CPUShare'],
+        rows: [[0.25, 1, 0, 0.25, { formula: '1/4', result: 0.25 }]],
+      }],
+      outPath: 'metrics.xlsx',
+    });
+    expect(result.ok).toBe(true);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(result.path as string);
+    const sheet = wb.getWorksheet('Metrics')!;
+    expect(sheet.getCell('A2').value).toBe(0.25);
+    expect(['A2', 'B2', 'C2', 'D2', 'E2'].map((ref) => sheet.getCell(ref).numFmt))
+      .toEqual(['#,##0.00', '#,##0', '#,##0', '0.0%', '0.0%']);
+  });
+
   it('zebra:false 时不打斑马纹', async () => {
     const client = await connect();
     const result = await callTool(client, 'make_xlsx', {
@@ -672,6 +691,16 @@ describe('表格与版式的数值不变量', () => {
     }
     expect(inferNumberFormat('汇率', [7.12, 7.3])).toBe('#,##0.00');
     expect(inferNumberFormat('订单数', [1284, 3921])).toBe('#,##0');
+  });
+
+  it('按分隔符和驼峰识别英文占比词，仍要求所有数值落在 0 到 1', () => {
+    for (const header of ['rate_pct', 'clickRate', 'CPUShare', 'errorRatio', 'PERCENTAGE', 'Rate %']) {
+      expect(inferNumberFormat(header, [0, 0.25, 1])).toBe('0.0%');
+      expect(inferNumberFormat(header, [0.25, 2])).toBe('#,##0.00');
+    }
+    for (const header of ['durationMs', 'ITERATION', 'Corporate', 'Shared']) {
+      expect(inferNumberFormat(header, [0.25, 1])).toBe('#,##0.00');
+    }
   });
 
   it('汇总行按结构判定 —— 公式占多数,不查「合计 / Total」词表', () => {

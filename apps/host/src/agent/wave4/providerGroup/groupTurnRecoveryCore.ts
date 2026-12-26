@@ -53,6 +53,7 @@ export interface HostGroupTurnRecovery {
   providerGroupSwitchCandidate: CandidateCallback;
   onUsageLimitedTurnError: UsageLimitedCallback;
   lease: HostGroupRecoveryLeasePorts;
+  retireRuns(): void;
   dispose(): void;
 }
 
@@ -63,6 +64,9 @@ interface Run {
   generation: number;
   alive: boolean;
   retired: boolean;
+  budgetHeld: boolean;
+  budget: HostGroupTurnRecoveryPorts['budget'];
+  pendingRun?: SchedulerRecoveryPending;
   stopTimer?: () => void;
 }
 
@@ -71,6 +75,9 @@ interface Preparation {
   holdReleased: boolean;
   waited: boolean;
   budgetHeld: boolean;
+  budgetReleased: boolean;
+  pendingSettled: boolean;
+  budget: HostGroupTurnRecoveryPorts['budget'];
   pendingRun?: SchedulerRecoveryPending;
   run?: Run;
   stopTimer?: () => void;
@@ -106,6 +113,18 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     if (ports.scheduler?.get(sessionId) !== pending || !pending.providerGroupPending) return;
     pending.providerGroupPending = false;
     ports.scheduler.notifyFailed(sessionId, pending.runId, pending.attemptToken);
+  };
+  const releaseRunBudget = (sessionId: string, run: Run) => {
+    if (!run.budgetHeld) return;
+    run.budgetHeld = false;
+    if (!current(run) && run.budget === ports.budget) return;
+    run.budget.release(sessionId);
+  };
+  const safeReleaseRunBudget = (sessionId: string, run: Run) => {
+    try { releaseRunBudget(sessionId, run); }
+    catch (error) {
+      ports.log.warn('provider group: releasing retired recovery budget failed', { sessionId, error: message(error) });
+    }
   };
 
   const lease: HostGroupRecoveryLeasePorts = {
@@ -148,7 +167,15 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
 
   const onUsageLimitedTurnError: UsageLimitedCallback = (sessionId, signals, item, candidateToken, providerGroupOnly) => {
     if (disposed) return;
-    const prep: Preparation = { holdId: null, holdReleased: false, waited: false, budgetHeld: providerGroupOnly === true };
+    const prep: Preparation = {
+      holdId: null,
+      holdReleased: false,
+      waited: false,
+      budgetHeld: providerGroupOnly === true,
+      budgetReleased: false,
+      pendingSettled: false,
+      budget: ports.budget,
+    };
     try {
       handleTurnError(sessionId, signals, item, candidateToken, providerGroupOnly, prep);
     } catch (error) {
@@ -157,12 +184,22 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     }
   };
 
+  const releasePrepBudget = (sessionId: string, prep: Preparation): void => {
+    if (prep.budgetReleased) return;
+    prep.budgetReleased = true;
+    prep.budgetHeld = false;
+    if (prep.run) prep.run.budgetHeld = false;
+    prep.budget.release(sessionId);
+  };
+
   const abandonPreparation = (sessionId: string, signals: Signals, candidateToken: number,
     providerGroupOnly: true | undefined, prep: Preparation): void => {
     prep.stopTimer?.();
+    const runStillHeld = prep.run ? prep.run.budgetHeld : true;
     if (prep.run) {
       prep.run.alive = false;
       prep.run.retired = true;
+      prep.run.budgetHeld = false;
       if (runs.get(sessionId) === prep.run) runs.delete(sessionId);
     }
     let holdId = prep.holdId;
@@ -174,20 +211,27 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
       }
     }
     if (holdId !== null) {
-      prep.budgetHeld = true;
+      if (!prep.budgetReleased) prep.budgetHeld = true;
       if (!prep.holdReleased) {
         prep.holdReleased = true;
         held.release(sessionId, holdId);
       }
     }
     if (prep.waited) return;
-    if (prep.budgetHeld) ports.budget.release(sessionId);
+    if (runStillHeld && prep.budgetHeld) releasePrepBudget(sessionId, prep);
     if (!providerGroupOnly) wait(sessionId, signals, candidateToken, undefined, prep.pendingRun);
-    else if (prep.pendingRun) ports.scheduler?.settleGroupPending(sessionId, prep.pendingRun, candidateToken);
+    else if (prep.pendingRun && !prep.pendingSettled) {
+      prep.pendingSettled = true;
+      try { ports.scheduler?.settleGroupPending(sessionId, prep.pendingRun, candidateToken); }
+      catch (error) {
+        ports.log.warn('provider group: settling abandoned scheduler run failed', { sessionId, error: message(error) });
+      }
+    }
   };
 
   const handleTurnError = (sessionId: string, signals: Signals, item: Item, candidateToken: number,
     providerGroupOnly: true | undefined, prep: Preparation): void => {
+    const budget = prep.budget;
     const origin = item.origin;
     const waitNow = (pending?: SchedulerRecoveryPending) => {
       prep.waited = true;
@@ -202,7 +246,7 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
       const holdId = ports.coordinator.getProviderGroupSwitchHoldId(sessionId);
       prep.holdId = holdId;
       releaseNow(holdId);
-      if (holdId !== null) ports.budget.release(sessionId);
+      if (holdId !== null) releasePrepBudget(sessionId, prep);
       waitNow();
       return;
     }
@@ -219,17 +263,20 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     prep.holdId = holdId;
     if (!executor || signals.providerGroupUsageLimit || !ports.canRetry(sessionId, signals, ports.isWorker(item))) {
       releaseNow(holdId);
-      if (holdId !== null || providerGroupOnly) ports.budget.release(sessionId);
+      if (holdId !== null || providerGroupOnly) releasePrepBudget(sessionId, prep);
       if (!providerGroupOnly) waitNow(pendingRun);
-      else if (pendingRun) ports.scheduler?.settleGroupPending(sessionId, pendingRun, candidateToken);
+      else if (pendingRun) {
+        prep.pendingSettled = true;
+        ports.scheduler?.settleGroupPending(sessionId, pendingRun, candidateToken);
+      }
       return;
     }
-    const claim = pendingRun && holdId === null ? ports.budget.claim : undefined;
-    const exhausted = claim ? !claim(sessionId) : ports.budget.isExhausted(sessionId);
+    const claim = pendingRun && holdId === null ? budget.claim : undefined;
+    const exhausted = claim ? !claim(sessionId) : budget.isExhausted(sessionId);
     if (claim && !exhausted) prep.budgetHeld = true;
     if (!providerGroupOnly && exhausted) {
       releaseNow(holdId);
-      if (holdId !== null || prep.budgetHeld) ports.budget.release(sessionId);
+      if (holdId !== null || prep.budgetHeld) releasePrepBudget(sessionId, prep);
       waitNow(pendingRun);
       return;
     }
@@ -239,8 +286,18 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
       previous.alive = false;
       previous.retired = true;
       previous.stopTimer?.();
+      safeReleaseRunBudget(sessionId, previous);
     }
-    const run: Run = { token: candidateToken, owner: ports.ownerKey(), generation: ports.holdGeneration(), alive: true, retired: false };
+    const run: Run = {
+      token: candidateToken,
+      owner: ports.ownerKey(),
+      generation: ports.holdGeneration(),
+      alive: true,
+      retired: false,
+      budgetHeld: holdId !== null || providerGroupOnly === true || prep.budgetHeld,
+      budget,
+      pendingRun,
+    };
     runs.set(sessionId, run);
     prep.run = run;
 
@@ -254,14 +311,16 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     const fallback = (token: number, recovery?: FallbackOptions) => {
       if (ended) return;
       end();
+      run.budgetHeld = false;
       if (!active(run)) return;
       if (!providerGroupOnly) wait(sessionId, signals, token, recovery, pendingRun);
     };
     let hooks: ProviderGroupTurnErrorHooks = {
       fallback,
-      continuing: () => { continued = true; stopTimer(); },
+      continuing: () => { continued = true; run.budgetHeld = false; stopTimer(); },
       resumed: () => {
         end();
+        run.budgetHeld = false;
         run.rearmedToken = undefined;
         if (holdId !== null && active(run)) held.discard(sessionId, holdId);
       },
@@ -282,6 +341,7 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
         timers.add(timer);
       };
       const transfer = (token: number) => {
+        run.budgetHeld = false;
         if (ended || !fresh(run)) return false;
         const done = ports.coordinator.resumeAfterProviderGroupDeclined(sessionId, token, signals,
           attemptToken => held.adopt(sessionId, holdId, attemptToken));
@@ -292,7 +352,7 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
         ...hooks,
         notHandled: transfer,
         ...(ports.acceptsAccountsExhausted(item) ? { accountsExhausted: transfer } : {}),
-        beforeFallback: () => { if (!ended && active(run)) held.release(sessionId, holdId); },
+        beforeFallback: () => { run.budgetHeld = false; if (!ended && active(run)) held.release(sessionId, holdId); },
         reconnecting: (attempt, maxAttempts, options) => {
           if (ended || !fresh(run)) return;
           armTimer();
@@ -317,13 +377,14 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     }
     pending.catch((error: unknown) => {
       ports.log.warn('provider group: handling a failed turn did not complete', { sessionId, error: message(error) });
-      if (continued || ended) return;
-      if (!active(run)) { end(); return; }
-      if (holdId !== null || providerGroupOnly || prep.budgetHeld) ports.budget.release(sessionId);
+      if (continued || ended) { run.budgetHeld = false; return; }
+      if (!active(run)) { end(); run.budgetHeld = false; return; }
+      releaseRunBudget(sessionId, run);
       fallback(run.token);
     }).finally(() => {
       stopTimer();
       run.alive = false;
+      run.budgetHeld = false;
       if (runs.get(sessionId) === run) runs.delete(sessionId);
       const live = active(run);
       if (pendingRun) {
@@ -334,16 +395,39 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     });
   };
 
+  const retireRuns = () => {
+    for (const timer of timers) ports.clearTimer(timer);
+    timers.clear();
+    const activeRuns = [...runs.entries()];
+    runs.clear();
+    for (const [, run] of activeRuns) {
+      run.alive = false;
+      run.retired = true;
+      run.stopTimer?.();
+    }
+    if (disposed) {
+      for (const [, run] of activeRuns) run.budgetHeld = false;
+      return;
+    }
+    for (const [sessionId, run] of activeRuns) {
+      safeReleaseRunBudget(sessionId, run);
+      if (run.pendingRun) {
+        try { endStaleSchedulerRun(sessionId, run.pendingRun); }
+        catch (error) {
+          ports.log.warn('provider group: settling retired scheduler run failed', { sessionId, error: message(error) });
+        }
+      }
+    }
+  };
+
   return {
     providerGroupSwitchCandidate,
     onUsageLimitedTurnError,
     lease,
+    retireRuns,
     dispose() {
       disposed = true;
-      for (const timer of timers) ports.clearTimer(timer);
-      timers.clear();
-      for (const run of runs.values()) { run.alive = false; run.retired = true; }
-      runs.clear();
+      retireRuns();
     },
   };
 }
