@@ -121,6 +121,7 @@ import {
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
   type AcpCindyClassifiedError,
+  type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -2806,7 +2807,11 @@ export class AcpSession {
     if (error instanceof AcpConnectionClosedError) {
       return this.connectionClosedOutcome(error.info);
     }
-    const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+    const promptQuota429 = error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\s+个人额度已耗尽|provider\.quota\s+HTTP 429\b)/i.test(error.peerMessage ?? '');
+    const classified: AcpCindyError | null = error instanceof AcpRpcError
+      ? readAcpCindyError(error.data) ?? (promptQuota429 ? { kind: 'usage-limit' } : null)
+      : null;
     if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/prompt') {
       logAcpActionRequired(this.logger, classified);
       return {
@@ -2835,6 +2840,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && promptQuota429 ? { errorStatus: 429 } : {}),
           ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
