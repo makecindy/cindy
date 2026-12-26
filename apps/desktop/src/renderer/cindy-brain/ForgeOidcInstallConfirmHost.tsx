@@ -8,7 +8,11 @@ export function ForgeOidcInstallConfirmHost() {
   const { confirm } = useConfirmDialog();
 
   useEffect(() => {
-    return window.electronAPI.ghosts.onForgeOidcInstallConfirmRequest((payload) => {
+    const pending = new Map<string, AbortController>();
+    const unsubscribeDismissed = window.electronAPI.ghosts.onForgeOidcInstallConfirmDismissed(({ requestId }) => {
+      pending.get(requestId)?.abort();
+    });
+    const unsubscribeRequest = window.electronAPI.ghosts.onForgeOidcInstallConfirmRequest((payload) => {
       if (
         !payload ||
         typeof payload.requestId !== 'string' ||
@@ -19,6 +23,8 @@ export function ForgeOidcInstallConfirmHost() {
       ) {
         return;
       }
+      const abort = new AbortController();
+      pending.set(payload.requestId, abort);
       const debug = payload.purpose === 'debug';
       void (async () => {
         let confirmed = false;
@@ -71,8 +77,10 @@ export function ForgeOidcInstallConfirmHost() {
             cancelText: t(debug
               ? 'settings.ghosts.forgeOidcInstallConfirm.debugCancel'
               : 'settings.ghosts.forgeOidcInstallConfirm.cancel'),
-          });
+          }, abort.signal);
+          confirmed = confirmed && !abort.signal.aborted;
         } finally {
+          pending.delete(payload.requestId);
           try {
             await window.electronAPI.ghosts.resolveForgeOidcInstallConfirm(
               payload.requestId,
@@ -83,6 +91,12 @@ export function ForgeOidcInstallConfirmHost() {
         }
       })();
     });
+    return () => {
+      unsubscribeRequest();
+      unsubscribeDismissed();
+      for (const abort of pending.values()) abort.abort();
+      pending.clear();
+    };
   }, [confirm, t]);
 
   return null;

@@ -719,6 +719,7 @@ const fanOutGhostFormDismissed = createIpcFanOut('ghosts:form-dismissed');
 const fanOutGhostModelPickerRequest = createIpcFanOut('ghosts:model-picker:request');
 const fanOutGhostModelPickerDismissed = createIpcFanOut('ghosts:model-picker:dismissed');
 const fanOutForgeOidcInstallConfirmRequest = createIpcFanOut('forge-oidc-install:confirm-request');
+const fanOutForgeOidcInstallConfirmDismissed = createIpcFanOut('forge-oidc-install:confirm-dismissed');
 const fanOutGhostInstallConsentRequest = createIpcFanOut('ghosts:install-consent:request');
 const fanOutGhostInstallConsentDismissed = createIpcFanOut('ghosts:install-consent:dismissed');
 const fanOutGhostPreviewOpen = createIpcFanOut('ghosts:preview-open');
@@ -1695,6 +1696,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resolveForm: (requestId: string, answer: import('../shared/ghostForm').GhostFormAnswer): Promise<{ handled: boolean }> =>
       ipcRenderer.invoke('ghosts:form:resolve', { requestId, answer }),
     onForgeOidcInstallConfirmRequest: fanOutForgeOidcInstallConfirmRequest,
+    onForgeOidcInstallConfirmDismissed: fanOutForgeOidcInstallConfirmDismissed,
     resolveForgeOidcInstallConfirm: (
       requestId: string,
       confirmed: boolean,
