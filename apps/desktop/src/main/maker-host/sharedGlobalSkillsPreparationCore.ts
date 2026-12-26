@@ -4,10 +4,7 @@ import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionS
 import { assertGhostSkillProjectionBoundaryStableForOwner, withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import { createLogger } from '../logger.js';
 import { measureTraceOperation } from '../performance-trace/measure.js';
-import {
-  builtInSkillsRoot,
-  sharedBuiltInSkillsRoot,
-} from './built-in-skill-activation.js';
+import { resolveBuiltInSkillsRoot } from './built-in-skill-activation.js';
 import {
   migrateBuiltInGlobalSkillLinks,
   prepareBuiltInSkills,
@@ -24,7 +21,7 @@ const BUILT_IN_ACTIVE_LINK = '.active';
 const SHARED_SKILLS_PREPARATION_TTL_MS = 60_000;
 
 async function builtInManifestFingerprint(userDataDir: string, appDataDir: string): Promise<string | null> {
-  const root = appDataDir ? sharedBuiltInSkillsRoot(appDataDir) : builtInSkillsRoot(userDataDir);
+  const root = resolveBuiltInSkillsRoot(userDataDir, appDataDir);
   if (!root) return null;
   const manifestPath = path.join(root, BUILT_IN_MANIFEST_FILE);
   const activePath = path.join(root, BUILT_IN_ACTIVE_LINK);

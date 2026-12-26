@@ -29,6 +29,7 @@ import {
 } from '../scanner';
 import type { Maker } from '@cindy/maker-core';
 import { registryService, type StoredInstall } from '../registry';
+import { configureAppDataDir, configureUserDataDir, getAppDataDir, getUserDataDir } from '../../userDataPath';
 
 const tempRoots: string[] = [];
 
@@ -312,6 +313,39 @@ describe('scanAllSkills', () => {
       scope: 'global',
       canUninstall: true,
     });
+  });
+
+  it('keeps shared-root built-ins read-only for an isolated profile', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-shared-built-in-'));
+    tempRoots.push(root);
+    const userDataDir = path.join(root, 'user-data');
+    const appDataDir = path.join(root, 'app-data');
+    const shared = path.join(appDataDir, 'Cindy', 'shared-system-skills', 'learn');
+    fs.mkdirSync(shared, { recursive: true });
+    fs.writeFileSync(path.join(shared, 'SKILL.md'), '---\nname: learn\ndescription: Learn\n---\nBody\n');
+    const previousUserDataDir = getUserDataDir();
+    const previousAppDataDir = getAppDataDir();
+    configureUserDataDir(userDataDir, { isolated: true });
+    configureAppDataDir(appDataDir);
+    const maker = { listCustomizations: vi.fn(async () => ({ errors: [], items: [{
+      engine: 'codex' as const,
+      kind: 'skill' as const,
+      scope: 'user' as const,
+      name: 'learn',
+      description: 'Learn',
+      absolutePath: shared,
+      mdPath: path.join(shared, 'SKILL.md'),
+      files: [],
+    }] })) } as unknown as Maker;
+
+    try {
+      const result = await scanAllSkills({}, maker, [], []);
+      expect(result.skills).toHaveLength(1);
+      expect(result.skills[0]).toMatchObject({ builtIn: true, canUninstall: false });
+    } finally {
+      configureUserDataDir(previousUserDataDir);
+      configureAppDataDir(previousAppDataDir);
+    }
   });
 
   it('lists only engines that actually discover the bundled Skill path', async () => {
