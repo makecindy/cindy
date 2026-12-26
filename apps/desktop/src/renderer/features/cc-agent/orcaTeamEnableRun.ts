@@ -34,7 +34,6 @@ export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCre
     const { label, progress } = snapshot.members[index];
     if (progress.status === 'created') createdWorkers.add(progress.workerId);
     else if (progress.status === 'uncertain') {
-      // 重试会先刷新名单，对账可能尚未完成或读取失败。沿用队列按唯一标签匹配的规则。
       const workerId = reconciledWorkers.get(id)
         ?? (label ? snapshot.roster?.find(worker => worker.label === label)?.workerId : undefined);
       if (workerId) createdWorkers.add(workerId);
