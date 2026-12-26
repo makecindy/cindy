@@ -162,6 +162,17 @@ it('leaves out a computer whose remote control is off', async () => {
   await settle();
   expect(h.last()).toMatchObject({ status: 'attention', count: 1 });
   expect(h.readsOf('b')).toBe(0);
+  receiveHostTaskActivity('a', report('a', 2, {}));
+  expect(h.writes.at(-1)?.state).toBeNull();
+  h.session.dispose();
+});
+
+it('still keeps the island when everything is answered but a computer with remote control on is offline', async () => {
+  const h = harness([device('a'), device('b', { online: false })]);
+  h.answer('a', report('a', 1, { waiting: 1 }));
+  await settle();
+  receiveHostTaskActivity('a', report('a', 2, {}));
+  expect(h.writes.map(({ state }) => state?.status ?? null)).toEqual(['attention']);
   h.session.dispose();
 });
 

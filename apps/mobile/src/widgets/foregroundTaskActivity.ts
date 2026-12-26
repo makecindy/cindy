@@ -193,7 +193,7 @@ export function startForegroundTaskActivity(source: ForegroundActivitySource, op
       return;
     }
     const hasSelected = options.ongoingOnly ? runningCount + attentionCount > 0 : Boolean(selected);
-    if (!hasSelected && (offline || devices.some(device => !peers.has(device.deviceId)))) return;
+    if (!hasSelected && (offline || devices.some(device => device.remoteControlEnabled && !peers.has(device.deviceId)))) return;
     if (stale && lastWrittenAttention !== undefined && attentionCount < lastWrittenAttention) {
       note('foreground activity held', 'attention', stale);
       return;
