@@ -122,6 +122,12 @@ it.each(['claude-code', 'codex'] as const)('keeps %s installs, updates and clean
   };
   expect(restarted.getReadyBinaryPath(kind)).toBe(ready);
   fs.renameSync(root, root + '-original');
+  try {
+    launch(kind);
+    throw new Error('expected unavailable directory');
+  } catch (error) {
+    expect(error).toMatchObject({ code: 'ENGINE_DIRECTORY_UNAVAILABLE' });
+  }
   fs.mkdirSync(path.dirname(ready), { recursive: true });
   fs.writeFileSync(ready, 'replacement', { mode: 0o755 });
   expect(() => launch(kind)).toThrow('engineRootUnavailable');

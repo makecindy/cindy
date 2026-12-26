@@ -370,6 +370,23 @@ describe('useVendorAuthGate 本机运行时轴', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
   });
 
+  it.each([
+    ['cc', 'claude-code', 'logic.confirm.ccBinaryMissingTitle'],
+    ['codex', 'codex', 'logic.confirm.codexBinaryMissingTitle'],
+  ] as const)('shows directory recovery for local %s and opens About', async (vendor, agent, title) => {
+    realReadiness = true;
+    const getStatus = vi.fn(async () => ({ binaryReady: false, authReady: false, binaryError: 'engine_directory_unavailable' }));
+    vi.stubGlobal('electronAPI', {
+      deviceLink: { invoke },
+      maker: { agent: { getStatus }, listProviders: async () => ({ providers: [provider({})] }) },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+    await expect(result.current.checkAndConfirm(vendor)).resolves.toEqual({ proceed: false });
+    expect(getStatus).toHaveBeenCalledWith(agent, { binaryOnly: true });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title, description: 'settings.about.storage.engineRootUnavailable' }));
+    expect(navigate).toHaveBeenCalledWith('/settings?tab=about');
+  });
+
   it('本机快照已就绪时复用来源并仅做 binaryOnly 检查，快照未就绪时仍实时探测', async () => {
     realReadiness = true;
     const getStatus = vi.fn(async () => ({ binaryReady: true, authReady: false }));

@@ -101,12 +101,20 @@ type SettingsTab = 'api-keys' | 'connections' | 'providers' | 'about';
 
 type CopyKey =
   | 'no-source'
+  | 'engine-directory-unavailable'
   | 'cc-binary-missing'
   | 'codex-binary-missing'
   | 'pi-binary-missing';
 
 function buildCopy(t: (key: string) => string): Record<CopyKey, DialogCopy> {
   return {
+    'engine-directory-unavailable': {
+      title: t('logic.confirm.ccBinaryMissingTitle'),
+      description: t('settings.about.storage.engineRootUnavailable'),
+      confirmText: t('logic.confirm.goToSettings'),
+      cancelText: t('logic.confirm.cancel'),
+      settingsTab: 'about',
+    },
     'no-source': {
       title: t('newChat.noProvider.title'),
       description: t('newChat.noProvider.description'),
@@ -143,6 +151,10 @@ function pickCopy(
   vendor: AgentKind,
   readiness: Readiness,
 ): DialogCopy | null {
+  if (readiness === 'engine-directory-unavailable') return {
+    ...copy['engine-directory-unavailable'],
+    title: vendor === 'codex' ? copy['codex-binary-missing'].title : copy['cc-binary-missing'].title,
+  };
   if (readiness === 'binary-missing' && vendor === 'cc') return copy['cc-binary-missing'];
   if (readiness === 'binary-missing' && vendor === 'codex') return copy['codex-binary-missing'];
   if (readiness === 'binary-missing' && vendor === 'pi') return copy['pi-binary-missing'];
