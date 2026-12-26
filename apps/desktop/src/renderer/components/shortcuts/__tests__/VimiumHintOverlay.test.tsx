@@ -381,6 +381,57 @@ describe('vimModePreference & VimiumHintOverlay', () => {
     expect(mainEl.scrollTop).toBe(300);
   });
 
+  it('keeps global Vim shortcuts reserved in Composer Visual mode while routing j/k to the editor', () => {
+    setVimModeEnabled(true);
+    const onAttention = vi.fn();
+    function AttentionListener() {
+      useAppShortcut('session-next-attention', onAttention);
+      return null;
+    }
+
+    const { getByTestId, queryByTestId } = render(
+      <>
+        <AttentionListener />
+        <button data-testid="nav-btn">Settings</button>
+        <main>
+          <div data-testid="main-scroll" style={{ overflowY: 'auto' }}>
+            content
+          </div>
+          <div
+            data-testid="composer-visual"
+            contentEditable
+            suppressContentEditableWarning
+            {...{ [VIM_MODE_DOM_ATTR]: 'visual' }}
+          />
+        </main>
+        <VimiumHintOverlay />
+      </>,
+    );
+    mockRect(getByTestId('nav-btn'), 20, 20);
+
+    const mainEl = getByTestId('main-scroll');
+    mockRect(mainEl, 240, 0, 800, 400);
+    Object.defineProperty(mainEl, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(mainEl, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(mainEl, 'scrollHeight', { value: 2000, configurable: true });
+    mainEl.scrollTop = 500;
+    const composer = getByTestId('composer-visual');
+
+    const downstreamJ = vi.fn();
+    document.addEventListener('keydown', downstreamJ);
+    fireEvent.keyDown(composer, { key: 'j' });
+    document.removeEventListener('keydown', downstreamJ);
+    expect(mainEl.scrollTop).toBe(500);
+    expect(downstreamJ).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(composer, { key: 'u', code: 'KeyU', ctrlKey: true });
+    expect(onAttention).not.toHaveBeenCalled();
+    expect(mainEl.scrollTop).toBe(300);
+
+    fireEvent.keyDown(composer, { key: 'f' });
+    expect(queryByTestId('vimium-hints-overlay')).not.toBeNull();
+  });
+
   it('clears pending composer Vim operator before handling global f, Ctrl+d, and ?', () => {
     setVimModeEnabled(true);
     const clearSpy = vi.fn();

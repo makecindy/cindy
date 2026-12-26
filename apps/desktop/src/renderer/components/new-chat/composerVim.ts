@@ -1,15 +1,14 @@
 import { Extension, type Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import type { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
-import {
-  VIM_MODE_DOM_ATTR,
-  registerComposerVimPendingClearer,
-} from '@/lib/vimModePreference';
+import { createLogger } from '@/lib/logger';
+import { isComposerVimImeKeyEvent, resolveComposerVimImeKey } from '@/lib/vimImeKeys';
+import { VIM_MODE_DOM_ATTR, registerComposerVimPendingClearer } from '@/lib/vimModePreference';
 
-export type ComposerVimMode = 'insert' | 'normal';
+export type ComposerVimMode = 'insert' | 'normal' | 'visual';
 export type ComposerVimOperator = 'd' | 'y' | 'c';
 
 export interface ComposerVimSnapshot {
@@ -25,6 +24,7 @@ interface ComposerVimPluginState {
   pendingPrefix: 'g' | null;
   operatorCountDigits: string;
   motionCountDigits: string;
+  visualAnchor: number | null;
 }
 
 interface ComposerVimMeta {
@@ -33,9 +33,16 @@ interface ComposerVimMeta {
   next?: Partial<ComposerVimPluginState>;
 }
 
+interface LinewiseListContent {
+  items: ProseMirrorNode[];
+  listType: string;
+  listAttrs: Record<string, unknown>;
+}
+
 interface YankBuffer {
   text: string;
   nodes: ProseMirrorNode[];
+  list: LinewiseListContent | null;
   linewise: boolean;
 }
 
@@ -53,36 +60,61 @@ const DEFAULT_PLUGIN_STATE: ComposerVimPluginState = {
   enabled: false,
   mode: 'insert',
   ...CLEARED_PENDING,
+  visualAnchor: null,
 };
 
 export const composerVimPluginKey = new PluginKey<ComposerVimPluginState>('composerVim');
 
-let sharedYankBuffer: YankBuffer = { text: '', nodes: [], linewise: false };
+let sharedYankBuffer: YankBuffer = { text: '', nodes: [], list: null, linewise: false };
 
 export function _resetComposerVimYankBufferForTests(): void {
-  sharedYankBuffer = { text: '', nodes: [], linewise: false };
+  sharedYankBuffer = { text: '', nodes: [], list: null, linewise: false };
+}
+
+const log = createLogger('composer-vim');
+
+const PASTE_FALLBACK_LOG_THROTTLE_MS = 60_000;
+const pasteFallbackLoggedAt = new Map<string, number>();
+
+export function _resetComposerVimPasteFallbackLogForTests(): void {
+  pasteFallbackLoggedAt.clear();
+}
+
+function reportComposerVimPasteFallback(
+  stage: 'wrap-list' | 'clone-nodes',
+  code: 'SCHEMA_CLONE_FAILED' | 'LIST_PASTE_TARGET_UNAVAILABLE',
+): void {
+  const now = Date.now();
+  const lastLoggedAt = pasteFallbackLoggedAt.get(code);
+  if (lastLoggedAt !== undefined && now - lastLoggedAt < PASTE_FALLBACK_LOG_THROTTLE_MS) return;
+  pasteFallbackLoggedAt.set(code, now);
+  log.warn('composer vim paste fallback', { operation: 'composer-vim-paste', stage, code });
 }
 
 export function getComposerVimYankBuffer(): { text: string; linewise: boolean } {
   return { text: sharedYankBuffer.text, linewise: sharedYankBuffer.linewise };
 }
 
-function writeYankBuffer(text: string, nodes: ProseMirrorNode[], linewise: boolean): void {
-  sharedYankBuffer = { text, nodes, linewise };
+function writeYankBuffer(
+  text: string,
+  nodes: ProseMirrorNode[],
+  linewise: boolean,
+  list: LinewiseListContent | null = null,
+): void {
+  sharedYankBuffer = { text, nodes, list, linewise };
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && text.length > 0) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
-  } catch {
-  }
+  } catch {}
 }
 
 function hasPendingVimInput(state: ComposerVimPluginState): boolean {
   return Boolean(
     state.pendingOperator ||
-      state.pendingPrefix ||
-      state.operatorCountDigits ||
-      state.motionCountDigits,
+    state.pendingPrefix ||
+    state.operatorCountDigits ||
+    state.motionCountDigits,
   );
 }
 
@@ -296,11 +328,7 @@ function wordGroup(kind: UnitKind, bigWord: boolean): string {
   return kind;
 }
 
-function findFlatIndexForCursor(
-  flat: FlatUnitRef[],
-  lineIndex: number,
-  unitIndex: number,
-): number {
+function findFlatIndexForCursor(flat: FlatUnitRef[], lineIndex: number, unitIndex: number): number {
   for (let i = 0; i < flat.length; i++) {
     const ref = flat[i];
     if (ref.lineIndex === lineIndex && ref.unitIndex === unitIndex) return i;
@@ -358,11 +386,7 @@ function stepWordForward(
   return { targetFlatIdx: i, toEndOfCurrentWord: false };
 }
 
-function stepWordEnd(
-  flat: FlatUnitRef[],
-  startFlatIdx: number,
-  bigWord: boolean,
-): number {
+function stepWordEnd(flat: FlatUnitRef[], startFlatIdx: number, bigWord: boolean): number {
   if (flat.length === 0) return 0;
   let i = Math.min(startFlatIdx + 1, flat.length - 1);
   if (startFlatIdx >= flat.length - 1) return flat.length - 1;
@@ -386,11 +410,7 @@ function stepWordEnd(
   return i;
 }
 
-function stepWordBackward(
-  flat: FlatUnitRef[],
-  startFlatIdx: number,
-  bigWord: boolean,
-): number {
+function stepWordBackward(flat: FlatUnitRef[], startFlatIdx: number, bigWord: boolean): number {
   if (flat.length === 0) return 0;
   let i = Math.min(startFlatIdx, flat.length) - 1;
   if (i < 0) return 0;
@@ -412,7 +432,8 @@ function stepWordBackward(
   return i;
 }
 
-type MotionKey = 'h' | 'l' | 'j' | 'k' | 'w' | 'W' | 'b' | 'B' | 'e' | 'E' | '0' | '^' | '$' | 'gg' | 'G';
+type MotionKey =
+  'h' | 'l' | 'j' | 'k' | 'w' | 'W' | 'b' | 'B' | 'e' | 'E' | '0' | '^' | '$' | 'gg' | 'G';
 
 interface MotionResult {
   cursorPos: number;
@@ -668,6 +689,65 @@ function buildTextFragmentNodes(state: EditorState, text: string): ProseMirrorNo
   return nodes;
 }
 
+function resolveLinewiseList(
+  doc: ProseMirrorNode,
+  lines: LogicalLine[],
+  firstIdx: number,
+  lastIdx: number,
+): LinewiseListContent | null {
+  let depth = -1;
+  let listStart = -1;
+  let sourceIndex = 0;
+  let from = 0;
+  let to = 0;
+  let list: ProseMirrorNode | null = null;
+
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const line = lines[i];
+    if (line.start !== line.blockContentStart || line.end !== line.blockContentEnd) return null;
+    const $block = doc.resolve(line.blockPos);
+    if ($block.parent.type.name !== 'listItem' || $block.parent.childCount !== 1) return null;
+    if (depth === -1) {
+      depth = $block.depth;
+      listStart = $block.start(depth - 1);
+      list = $block.node(depth - 1);
+      sourceIndex = $block.index(depth - 1);
+      from = $block.before(depth);
+    } else if ($block.depth !== depth || $block.start(depth - 1) !== listStart) {
+      return null;
+    }
+    to = $block.after(depth);
+  }
+
+  if (!list) return null;
+  const items: ProseMirrorNode[] = [];
+  doc.slice(from, to).content.forEach((item) => items.push(item));
+  return {
+    items,
+    listType: list.type.name,
+    listAttrs:
+      list.type.name === 'orderedList'
+        ? { ...list.attrs, start: Number(list.attrs.start) + sourceIndex }
+        : list.attrs,
+  };
+}
+
+function cloneNodeForSchema(node: ProseMirrorNode, schema: Schema): ProseMirrorNode | null {
+  if (node.type.schema === schema) return node;
+  try {
+    const clone = schema.nodeFromJSON(node.toJSON());
+    clone.check();
+    return clone;
+  } catch {
+    return null;
+  }
+}
+
+function cloneNodesForSchema(nodes: ProseMirrorNode[], schema: Schema): ProseMirrorNode[] | null {
+  const clones = nodes.map((node) => cloneNodeForSchema(node, schema));
+  return clones.every((node): node is ProseMirrorNode => node !== null) ? clones : null;
+}
+
 function applyLinewiseOperator(
   view: EditorView,
   operator: ComposerVimOperator,
@@ -684,12 +764,13 @@ function applyLinewiseOperator(
 
   const yanked = extractTextForRange(state.doc, firstLine.start, lastLine.end);
   const yankedNodes = extractInlineNodesForRange(state.doc, firstLine.start, lastLine.end);
-  writeYankBuffer(yanked, yankedNodes, true);
+  const list = resolveLinewiseList(state.doc, lines, firstIdx, lastIdx);
+  writeYankBuffer(yanked, yankedNodes, true, list);
 
   if (operator === 'y') {
     const nextMeta: ComposerVimMeta = {
       type: 'set-state',
-      next: CLEARED_PENDING,
+      next: { visualAnchor: null, ...CLEARED_PENDING },
     };
     view.dispatch(state.tr.setMeta(composerVimPluginKey, nextMeta));
     return true;
@@ -700,7 +781,7 @@ function applyLinewiseOperator(
     tr.setSelection(TextSelection.create(tr.doc, firstLine.start));
     tr.setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { mode: 'insert', ...CLEARED_PENDING },
+      next: { mode: 'insert', visualAnchor: null, ...CLEARED_PENDING },
     } satisfies ComposerVimMeta);
     view.dispatch(tr.scrollIntoView());
     return true;
@@ -725,7 +806,11 @@ function applyLinewiseOperator(
 
   if (lastLine.breakAfterPos !== null) {
     deleteTo = lastLine.breakAfterPos + 1;
-  } else if (firstIdx > 0 && lines[firstIdx - 1].blockIndex === firstLine.blockIndex && lines[firstIdx - 1].breakAfterPos !== null) {
+  } else if (
+    firstIdx > 0 &&
+    lines[firstIdx - 1].blockIndex === firstLine.blockIndex &&
+    lines[firstIdx - 1].breakAfterPos !== null
+  ) {
     deleteFrom = lines[firstIdx - 1].breakAfterPos!;
   } else if (
     firstLine.start === firstLine.blockContentStart &&
@@ -767,11 +852,15 @@ function applyRangeOperator(
   }
 
   if (operator === 'y') {
+    const nextPos = clampCursorAfterEdit(state.doc, safeFrom, 'normal');
     view.dispatch(
-      state.tr.setMeta(composerVimPluginKey, {
-        type: 'set-state',
-        next: CLEARED_PENDING,
-      } satisfies ComposerVimMeta),
+      state.tr
+        .setSelection(TextSelection.create(state.doc, nextPos))
+        .setMeta(composerVimPluginKey, {
+          type: 'set-state',
+          next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+        } satisfies ComposerVimMeta)
+        .scrollIntoView(),
     );
     return true;
   }
@@ -782,7 +871,7 @@ function applyRangeOperator(
   tr.setSelection(TextSelection.create(tr.doc, clampedPos));
   tr.setMeta(composerVimPluginKey, {
     type: 'set-state',
-    next: { mode: nextMode, ...CLEARED_PENDING },
+    next: { mode: nextMode, visualAnchor: null, ...CLEARED_PENDING },
   } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
   return true;
@@ -810,9 +899,10 @@ export function handleComposerVimKeyDown(
 ): boolean {
   const pluginState = composerVimPluginKey.getState(view.state);
   if (!pluginState || !pluginState.enabled) return false;
-  if (event.isComposing || event.keyCode === 229) return false;
 
+  const imeLike = isComposerVimImeKeyEvent(event);
   if (pluginState.mode === 'insert') {
+    if (imeLike) return false;
     if (
       event.key === 'Escape' &&
       !event.repeat &&
@@ -837,6 +927,7 @@ export function handleComposerVimKeyDown(
           type: 'set-state',
           next: {
             mode: 'normal',
+            visualAnchor: null,
             ...CLEARED_PENDING,
           },
         } satisfies ComposerVimMeta);
@@ -847,7 +938,27 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  if (event.key === 'Escape') {
+  const key = imeLike ? resolveComposerVimImeKey(event) : event.key;
+  if (key === null) {
+    event.preventDefault();
+    return true;
+  }
+
+  if (key === 'Escape') {
+    if (pluginState.mode === 'visual') {
+      event.preventDefault();
+      if (hasPendingVimInput(pluginState)) {
+        view.dispatch(
+          view.state.tr.setMeta(composerVimPluginKey, {
+            type: 'set-state',
+            next: CLEARED_PENDING,
+          } satisfies ComposerVimMeta),
+        );
+      } else {
+        exitVisualMode(view);
+      }
+      return true;
+    }
     if (hasPendingVimInput(pluginState)) {
       view.dispatch(
         view.state.tr.setMeta(composerVimPluginKey, {
@@ -861,14 +972,20 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  if (event.key === 'Enter' || event.key === 'Tab') return false;
+  if (key === 'Enter' || key === 'Tab') {
+    if (key === 'Enter' && pluginState.mode === 'visual') {
+      const range = getComposerVimVisualRange(view.state);
+      if (range) applyVisualRangeAsSelection(view, range);
+    }
+    return false;
+  }
 
   if (
     event.ctrlKey &&
     !event.metaKey &&
     !event.altKey &&
     !event.shiftKey &&
-    event.key.toLowerCase() === 'r'
+    key.toLowerCase() === 'r'
   ) {
     event.preventDefault();
     options.editor?.commands.redo();
@@ -876,11 +993,16 @@ export function handleComposerVimKeyDown(
     return true;
   }
 
-  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) {
+    if (pluginState.mode === 'visual' && (key === 'Backspace' || key === 'Delete')) {
+      const range = getComposerVimVisualRange(view.state);
+      if (range) applyVisualRangeAsSelection(view, range);
+    }
+    return false;
+  }
 
-  if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(event.key)) return false;
+  if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(key)) return false;
 
-  const key = event.key;
   const count = resolveEffectiveCount(pluginState);
   const { pendingOperator, pendingPrefix } = pluginState;
 
@@ -894,7 +1016,7 @@ export function handleComposerVimKeyDown(
     );
   };
 
-  if (key === 'f' && !pendingPrefix) {
+  if (key === 'f' && !pendingPrefix && pluginState.mode === 'normal') {
     clearPending();
     if (options.onTriggerHints) {
       event.preventDefault();
@@ -926,12 +1048,25 @@ export function handleComposerVimKeyDown(
   if (pendingPrefix === 'g') {
     event.preventDefault();
     if (key === 'g') {
-      const motion = resolveMotion(view.state.doc, view.state.selection.head, 'gg', count, pendingOperator);
+      const motion = resolveMotion(
+        view.state.doc,
+        view.state.selection.head,
+        'gg',
+        count,
+        pendingOperator,
+      );
       if (motion) {
         if (pendingOperator && motion.linewise) {
-          applyLinewiseOperator(view, pendingOperator, motion.linewise.firstLine, motion.linewise.lastLine);
+          applyLinewiseOperator(
+            view,
+            pendingOperator,
+            motion.linewise.firstLine,
+            motion.linewise.lastLine,
+          );
         } else if (pendingOperator) {
           applyRangeOperator(view, pendingOperator, motion.rangeFrom, motion.rangeTo);
+        } else if (pluginState.mode === 'visual') {
+          moveCursorVisual(view, motion.cursorPos, pluginState.visualAnchor);
         } else {
           moveCursorNormal(view, motion.cursorPos);
         }
@@ -985,7 +1120,12 @@ export function handleComposerVimKeyDown(
   const mappedMotion = motionMap[key];
   if (mappedMotion) {
     event.preventDefault();
-    if (!pendingOperator && (key === 'j' || key === 'k') && options.onBoundaryVerticalScroll) {
+    if (
+      !pendingOperator &&
+      pluginState.mode === 'normal' &&
+      (key === 'j' || key === 'k') &&
+      options.onBoundaryVerticalScroll
+    ) {
       const currentLines = extractLogicalLines(view.state.doc);
       const { lineIndex: curLineIdx } = locateCursor(currentLines, view.state.selection.head);
       const atBottomEdge = key === 'j' && curLineIdx >= currentLines.length - 1;
@@ -996,20 +1136,60 @@ export function handleComposerVimKeyDown(
         return true;
       }
     }
-    const motion = resolveMotion(view.state.doc, view.state.selection.head, mappedMotion, count, pendingOperator);
+    const motion = resolveMotion(
+      view.state.doc,
+      view.state.selection.head,
+      mappedMotion,
+      count,
+      pendingOperator,
+    );
     if (!motion) {
       clearPending();
       return true;
     }
     if (pendingOperator) {
       if (motion.linewise) {
-        applyLinewiseOperator(view, pendingOperator, motion.linewise.firstLine, motion.linewise.lastLine);
+        applyLinewiseOperator(
+          view,
+          pendingOperator,
+          motion.linewise.firstLine,
+          motion.linewise.lastLine,
+        );
       } else {
         applyRangeOperator(view, pendingOperator, motion.rangeFrom, motion.rangeTo);
       }
+    } else if (pluginState.mode === 'visual') {
+      moveCursorVisual(view, motion.cursorPos, pluginState.visualAnchor);
     } else {
       moveCursorNormal(view, motion.cursorPos);
     }
+    return true;
+  }
+
+  if (pluginState.mode === 'visual') {
+    event.preventDefault();
+    if (key === 'v') {
+      exitVisualMode(view);
+      return true;
+    }
+    if (key === 'o') {
+      if (pluginState.visualAnchor !== null) {
+        moveCursorVisual(view, pluginState.visualAnchor, view.state.selection.head);
+      }
+      return true;
+    }
+    if (key === 'd' || key === 'x' || key === 'y' || key === 'c' || key === 's') {
+      const range = resolveActiveVisualRange(view.state, pluginState);
+      if (!range) {
+        exitVisualMode(view);
+        return true;
+      }
+      const operator: ComposerVimOperator =
+        key === 'y' ? 'y' : key === 'c' || key === 's' ? 'c' : 'd';
+      applyRangeOperator(view, operator, range.from, range.to);
+      return true;
+    }
+    clearPending();
     return true;
   }
 
@@ -1037,6 +1217,11 @@ export function handleComposerVimKeyDown(
   const unitIdx = line ? clampNormalUnitIndex(line, rawUnitIdx) : 0;
 
   switch (key) {
+    case 'v': {
+      event.preventDefault();
+      enterVisualMode(view, curPos);
+      return true;
+    }
     case 'i': {
       event.preventDefault();
       enterInsertMode(view, curPos);
@@ -1044,8 +1229,7 @@ export function handleComposerVimKeyDown(
     }
     case 'a': {
       event.preventDefault();
-      const targetPos =
-        line && line.units.length > 0 ? line.units[unitIdx].to : curPos;
+      const targetPos = line && line.units.length > 0 ? line.units[unitIdx].to : curPos;
       enterInsertMode(view, targetPos);
       return true;
     }
@@ -1070,7 +1254,7 @@ export function handleComposerVimKeyDown(
       tr.setSelection(TextSelection.create(tr.doc, line.end + hardBreak.nodeSize));
       tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { mode: 'insert', ...CLEARED_PENDING },
+        next: { mode: 'insert', visualAnchor: null, ...CLEARED_PENDING },
       } satisfies ComposerVimMeta);
       view.dispatch(tr.scrollIntoView());
       return true;
@@ -1084,7 +1268,7 @@ export function handleComposerVimKeyDown(
       tr.setSelection(TextSelection.create(tr.doc, line.start));
       tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { mode: 'insert', ...CLEARED_PENDING },
+        next: { mode: 'insert', visualAnchor: null, ...CLEARED_PENDING },
       } satisfies ComposerVimMeta);
       view.dispatch(tr.scrollIntoView());
       return true;
@@ -1172,9 +1356,90 @@ function moveCursorNormal(view: EditorView, pos: number): void {
     .setSelection(TextSelection.create(view.state.doc, pos))
     .setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: CLEARED_PENDING,
+      next: { visualAnchor: null, ...CLEARED_PENDING },
     } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
+}
+
+function normalizeVisualPosition(doc: ProseMirrorNode, pos: number): number {
+  const lines = extractLogicalLines(doc);
+  if (lines.length === 0) return Math.max(0, Math.min(pos, doc.content.size));
+  const { lineIndex, unitIndex } = locateCursor(lines, pos);
+  const line = lines[lineIndex];
+  return line ? lineNormalPos(line, unitIndex) : pos;
+}
+
+function resolveVisualRange(
+  doc: ProseMirrorNode,
+  anchorPos: number | null,
+  cursorPos: number,
+): { from: number; to: number } | null {
+  if (anchorPos === null) return null;
+  const lines = extractLogicalLines(doc);
+  if (lines.length === 0) return null;
+  const anchor = locateCursor(lines, anchorPos);
+  const cursor = locateCursor(lines, cursorPos);
+  const anchorLine = lines[anchor.lineIndex];
+  const cursorLine = lines[cursor.lineIndex];
+  if (!anchorLine || !cursorLine) return null;
+
+  const anchorHasUnits = anchorLine.units.length > 0;
+  const cursorHasUnits = cursorLine.units.length > 0;
+  const anchorUnitIdx = clampNormalUnitIndex(anchorLine, anchor.unitIndex);
+  const cursorUnitIdx = clampNormalUnitIndex(cursorLine, cursor.unitIndex);
+  const anchorUnit = anchorHasUnits ? anchorLine.units[anchorUnitIdx] : null;
+  const cursorUnit = cursorHasUnits ? cursorLine.units[cursorUnitIdx] : null;
+  const anchorFrom = anchorUnit ? anchorUnit.from : anchorLine.start;
+  const anchorTo = anchorUnit ? anchorUnit.to : anchorLine.start;
+  const cursorFrom = cursorUnit ? cursorUnit.from : cursorLine.start;
+  const cursorTo = cursorUnit ? cursorUnit.to : cursorLine.start;
+
+  const anchorFirst =
+    anchor.lineIndex < cursor.lineIndex ||
+    (anchor.lineIndex === cursor.lineIndex && anchorUnitIdx <= cursorUnitIdx);
+  return anchorFirst ? { from: anchorFrom, to: cursorTo } : { from: cursorFrom, to: anchorTo };
+}
+
+function resolveActiveVisualRange(
+  state: EditorState,
+  pluginState: ComposerVimPluginState,
+): { from: number; to: number } | null {
+  const { selection } = state;
+  if (!selection.empty) {
+    return selection.from < selection.to ? { from: selection.from, to: selection.to } : null;
+  }
+  const range = resolveVisualRange(state.doc, pluginState.visualAnchor, selection.head);
+  return range && range.to > range.from ? range : null;
+}
+
+function enterVisualMode(view: EditorView, pos: number): void {
+  const anchor = normalizeVisualPosition(view.state.doc, pos);
+  const tr = view.state.tr
+    .setSelection(TextSelection.create(view.state.doc, anchor))
+    .setMeta(composerVimPluginKey, {
+      type: 'set-state',
+      next: { ...CLEARED_PENDING, mode: 'visual', visualAnchor: anchor },
+    } satisfies ComposerVimMeta);
+  view.dispatch(tr.scrollIntoView());
+}
+
+function moveCursorVisual(view: EditorView, pos: number, anchor: number | null): void {
+  const tr = view.state.tr
+    .setSelection(TextSelection.create(view.state.doc, pos))
+    .setMeta(composerVimPluginKey, {
+      type: 'set-state',
+      next: { ...CLEARED_PENDING, mode: 'visual', visualAnchor: anchor },
+    } satisfies ComposerVimMeta);
+  view.dispatch(tr.scrollIntoView());
+}
+
+function exitVisualMode(view: EditorView): void {
+  view.dispatch(
+    view.state.tr.setMeta(composerVimPluginKey, {
+      type: 'set-state',
+      next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+    } satisfies ComposerVimMeta),
+  );
 }
 
 function enterInsertMode(view: EditorView, pos: number): void {
@@ -1182,7 +1447,7 @@ function enterInsertMode(view: EditorView, pos: number): void {
     .setSelection(TextSelection.create(view.state.doc, pos))
     .setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { mode: 'insert', ...CLEARED_PENDING },
+      next: { mode: 'insert', visualAnchor: null, ...CLEARED_PENDING },
     } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
 }
@@ -1196,17 +1461,98 @@ function normalizeCursorInPlace(view: EditorView): void {
   }
 }
 
-function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void {
-  const { text, nodes, linewise } = sharedYankBuffer;
+function firstTextblockPos(doc: ProseMirrorNode, nodePos: number): number {
+  let pos = nodePos;
+  let node = doc.nodeAt(pos);
+  while (node && !node.isTextblock && node.firstChild) {
+    pos += 1;
+    node = node.firstChild;
+  }
+  return node?.isTextblock ? pos + 1 : pos;
+}
+
+interface ListPasteTarget {
+  insertPos: number;
+  content: ProseMirrorNode[];
+}
+
+function resolveListPasteTarget(
+  state: EditorState,
+  list: LinewiseListContent,
+  where: 'before' | 'after',
+  line: LogicalLine,
+): ListPasteTarget | null {
+  const items = cloneNodesForSchema(list.items, state.schema);
+  if (!items) return null;
+
+  const $head = state.doc.resolve(state.selection.head);
+  for (let depth = $head.depth; depth > 0; depth -= 1) {
+    if ($head.node(depth).type.name !== 'listItem') continue;
+    return {
+      insertPos: where === 'after' ? $head.after(depth) : $head.before(depth),
+      content: items,
+    };
+  }
+
+  const listType = state.schema.nodes[list.listType];
+  if (!listType) return null;
+  try {
+    return {
+      insertPos: where === 'after' ? line.blockEndPos : line.blockPos,
+      content: [listType.createChecked(list.listAttrs, items)],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function pasteLinewiseList(
+  view: EditorView,
+  list: LinewiseListContent,
+  where: 'before' | 'after',
+  line: LogicalLine,
+): boolean {
   const { state } = view;
-  const preservedNodes =
-    nodes.length > 0 && nodes.every((node) => node.type.schema === state.schema) ? nodes : null;
-  if (!preservedNodes && text.length === 0 && !linewise) return;
+  const target = resolveListPasteTarget(state, list, where, line);
+  if (!target) return false;
+
+  const tr = closeHistory(state.tr).insert(target.insertPos, target.content);
+  const landingPos = clampCursorAfterEdit(
+    tr.doc,
+    firstTextblockPos(tr.doc, target.insertPos),
+    'normal',
+  );
+  tr.setSelection(TextSelection.create(tr.doc, landingPos));
+  tr.setMeta(composerVimPluginKey, {
+    type: 'set-state',
+    next: CLEARED_PENDING,
+  } satisfies ComposerVimMeta);
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void {
+  const { text, nodes, list, linewise } = sharedYankBuffer;
+  const { state } = view;
 
   const lines = extractLogicalLines(state.doc);
   if (lines.length === 0) return;
   const { lineIndex, unitIndex: rawUnitIdx } = locateCursor(lines, state.selection.head);
   const line = lines[lineIndex];
+
+  let listPasteFailed = false;
+  if (linewise && list) {
+    if (pasteLinewiseList(view, list, where, line)) return;
+    listPasteFailed = true;
+  }
+
+  const preservedNodes = nodes.length > 0 ? cloneNodesForSchema(nodes, state.schema) : null;
+  if (listPasteFailed) {
+    reportComposerVimPasteFallback('wrap-list', 'LIST_PASTE_TARGET_UNAVAILABLE');
+  } else if (nodes.length > 0 && !preservedNodes) {
+    reportComposerVimPasteFallback('clone-nodes', 'SCHEMA_CLONE_FAILED');
+  }
+  if (!preservedNodes && text.length === 0 && !linewise) return;
   const unitIdx = clampNormalUnitIndex(line, rawUnitIdx);
   const contentNodes = preservedNodes ?? buildTextFragmentNodes(state, text);
 
@@ -1245,7 +1591,11 @@ function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void 
         : line.start;
   const tr = closeHistory(state.tr).insert(insertPos, contentNodes);
   const insertedSize = contentNodes.reduce((acc, n) => acc + n.nodeSize, 0);
-  const landingPos = clampCursorAfterEdit(tr.doc, Math.max(insertPos, insertPos + insertedSize - 1), 'normal');
+  const landingPos = clampCursorAfterEdit(
+    tr.doc,
+    Math.max(insertPos, insertPos + insertedSize - 1),
+    'normal',
+  );
   tr.setSelection(TextSelection.create(tr.doc, landingPos));
   tr.setMeta(composerVimPluginKey, {
     type: 'set-state',
@@ -1261,39 +1611,133 @@ function createEolCursorWidget(): HTMLElement {
   return span;
 }
 
+function buildSingleCursorDecoration(
+  state: EditorState,
+  lines: LogicalLine[],
+  pos: number,
+): Decoration | null {
+  const { lineIndex, unitIndex } = locateCursor(lines, pos);
+  const line = lines[lineIndex];
+  if (!line) return null;
+
+  const unit = line.units[unitIndex];
+  if (!unit) {
+    return Decoration.widget(pos, createEolCursorWidget, { side: 1 });
+  }
+  if (unit.kind === 'atom') {
+    return Decoration.node(unit.from, unit.to, { class: 'vim-normal-cursor-node' });
+  }
+  return Decoration.inline(unit.from, unit.to, { class: 'vim-normal-cursor' });
+}
+
 function buildNormalCursorDecorations(
   state: EditorState,
   pluginState: ComposerVimPluginState,
 ): DecorationSet {
-  if (!pluginState.enabled || pluginState.mode !== 'normal') return DecorationSet.empty;
-  if (!state.selection.empty) return DecorationSet.empty;
+  if (!pluginState.enabled) return DecorationSet.empty;
+  if (pluginState.mode === 'insert') return DecorationSet.empty;
 
-  const pos = state.selection.head;
   const lines = extractLogicalLines(state.doc);
   if (lines.length === 0) return DecorationSet.empty;
-  const { lineIndex, unitIndex } = locateCursor(lines, pos);
-  const line = lines[lineIndex];
-  if (!line) return DecorationSet.empty;
 
-  const unit = line.units[unitIndex];
-  if (!unit) {
-    return DecorationSet.create(state.doc, [
-      Decoration.widget(pos, createEolCursorWidget, { side: 1 }),
-    ]);
+  if (pluginState.mode === 'visual') {
+    const range = resolveActiveVisualRange(state, pluginState);
+    if (!range) return DecorationSet.empty;
+    const decorations: Decoration[] = [];
+    for (const line of lines) {
+      for (const unit of line.units) {
+        if (unit.from >= range.from && unit.to <= range.to) {
+          decorations.push(
+            Decoration.inline(unit.from, unit.to, {
+              class:
+                unit.kind === 'atom'
+                  ? 'vim-visual-selection vim-visual-selection-node'
+                  : 'vim-visual-selection',
+            }),
+          );
+        }
+      }
+    }
+    if (state.selection.empty) {
+      const cursorDecoration = buildSingleCursorDecoration(state, lines, state.selection.head);
+      if (cursorDecoration) decorations.push(cursorDecoration);
+    }
+    return DecorationSet.create(state.doc, decorations);
   }
-  if (unit.kind === 'atom') {
-    return DecorationSet.create(state.doc, [
-      Decoration.node(unit.from, unit.to, { class: 'vim-normal-cursor-node' }),
-    ]);
+
+  if (!state.selection.empty) return DecorationSet.empty;
+  const cursorDecoration = buildSingleCursorDecoration(state, lines, state.selection.head);
+  return cursorDecoration
+    ? DecorationSet.create(state.doc, [cursorDecoration])
+    : DecorationSet.empty;
+}
+
+export function getComposerVimVisualRange(state: EditorState): { from: number; to: number } | null {
+  const pluginState = composerVimPluginKey.getState(state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return null;
+  return resolveActiveVisualRange(state, pluginState);
+}
+
+function handleVisualClipboard(view: EditorView, event: ClipboardEvent, cut: boolean): boolean {
+  const pluginState = composerVimPluginKey.getState(view.state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return false;
+  if (cut && !view.editable) return false;
+  const clipboardData = event.clipboardData;
+  if (!clipboardData) return false;
+  const range = getComposerVimVisualRange(view.state);
+  if (!range) return false;
+
+  const { dom, text } = view.serializeForClipboard(view.state.doc.slice(range.from, range.to));
+  event.preventDefault();
+  clipboardData.clearData();
+  clipboardData.setData('text/html', dom.innerHTML);
+  clipboardData.setData('text/plain', text);
+
+  if (cut) {
+    const tr = closeHistory(view.state.tr).delete(range.from, range.to);
+    tr.setSelection(
+      TextSelection.create(tr.doc, clampCursorAfterEdit(tr.doc, range.from, 'normal')),
+    );
+    tr.setMeta(composerVimPluginKey, {
+      type: 'set-state',
+      next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+    } satisfies ComposerVimMeta);
+    view.dispatch(tr.scrollIntoView());
   }
-  return DecorationSet.create(state.doc, [
-    Decoration.inline(unit.from, unit.to, { class: 'vim-normal-cursor' }),
-  ]);
+  return true;
+}
+
+function applyVisualRangeAsSelection(view: EditorView, range: { from: number; to: number }): void {
+  const tr = view.state.tr.setMeta(composerVimPluginKey, {
+    type: 'set-state',
+    next: { mode: 'normal', visualAnchor: null, ...CLEARED_PENDING },
+  } satisfies ComposerVimMeta);
+  if (view.state.selection.empty) {
+    tr.setSelection(TextSelection.create(view.state.doc, range.from, range.to));
+  }
+  view.dispatch(tr);
+}
+
+function applyVisualRangeForPaste(view: EditorView, event: ClipboardEvent): boolean {
+  if (event.defaultPrevented || view.composing || !view.editable) return false;
+  const pluginState = composerVimPluginKey.getState(view.state);
+  if (!pluginState?.enabled || pluginState.mode !== 'visual') return false;
+  const clipboardData = event.clipboardData;
+  if (!clipboardData) return false;
+  if (!clipboardData.getData('text/html') && !clipboardData.getData('text/plain')) return false;
+  const range = getComposerVimVisualRange(view.state);
+  if (!range) return false;
+
+  applyVisualRangeAsSelection(view, range);
+  return false;
 }
 
 export interface ComposerVimExtensionOptions {
   enabled: boolean;
   onStateChange?: (snapshot: ComposerVimSnapshot) => void;
+  getEditor?: () => Editor | null;
+  onBoundaryVerticalScroll?: (direction: 'up' | 'down') => void;
+  shouldConsumeKey?: (key: string) => boolean;
 }
 
 export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions>({
@@ -1303,12 +1747,18 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
     return {
       enabled: false,
       onStateChange: undefined,
+      getEditor: undefined,
+      onBoundaryVerticalScroll: undefined,
+      shouldConsumeKey: undefined,
     };
   },
 
   addProseMirrorPlugins() {
     const initialEnabled = this.options.enabled;
     const onStateChange = this.options.onStateChange;
+    const getEditor = this.options.getEditor;
+    const onBoundaryVerticalScroll = this.options.onBoundaryVerticalScroll;
+    const shouldConsumeKey = this.options.shouldConsumeKey;
 
     return [
       new Plugin<ComposerVimPluginState>({
@@ -1321,26 +1771,37 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             };
           },
           apply(tr, prev) {
+            const mappedPrev =
+              tr.docChanged && prev.visualAnchor !== null
+                ? {
+                    ...prev,
+                    visualAnchor: Math.max(
+                      0,
+                      Math.min(tr.mapping.map(prev.visualAnchor), tr.doc.content.size),
+                    ),
+                  }
+                : prev;
             const meta = tr.getMeta(composerVimPluginKey) as ComposerVimMeta | undefined;
-            if (!meta) return prev;
+            if (!meta) return mappedPrev;
             if (meta.type === 'set-enabled') {
               const nextEnabled = Boolean(meta.enabled);
               if (!nextEnabled) {
                 return { ...DEFAULT_PLUGIN_STATE, enabled: false };
               }
-              return { ...prev, enabled: true };
+              return { ...mappedPrev, enabled: true };
             }
             if (meta.type === 'reset-insert') {
               return {
-                ...prev,
+                ...mappedPrev,
                 mode: 'insert',
+                visualAnchor: null,
                 ...CLEARED_PENDING,
               };
             }
             if (meta.type === 'set-state' && meta.next) {
-              return { ...prev, ...meta.next };
+              return { ...mappedPrev, ...meta.next };
             }
-            return prev;
+            return mappedPrev;
           },
         },
         props: {
@@ -1356,6 +1817,17 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
             if (!pluginState) return DecorationSet.empty;
             return buildNormalCursorDecorations(state, pluginState);
           },
+          handleDOMEvents: {
+            copy(view, event) {
+              return handleVisualClipboard(view, event, false);
+            },
+            cut(view, event) {
+              return handleVisualClipboard(view, event, true);
+            },
+            paste(view, event) {
+              return applyVisualRangeForPaste(view, event);
+            },
+          },
         },
         view(editorView) {
           let lastSnapshot = getComposerVimSnapshot(editorView.state);
@@ -1370,6 +1842,77 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
               } satisfies ComposerVimMeta),
             );
           });
+
+          const handleImeKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented) return;
+            if (!isComposerVimImeKeyEvent(event)) return;
+            if (!editorView.editable) return;
+            const current = composerVimPluginKey.getState(editorView.state);
+            if (!current?.enabled || current.mode === 'insert') return;
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const resolvedKey = resolveComposerVimImeKey(event);
+            if (!resolvedKey) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+            if (shouldConsumeKey?.(resolvedKey)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+            const synthetic = new KeyboardEvent('keydown', {
+              key: resolvedKey,
+              code: event.code,
+              shiftKey: event.shiftKey,
+              bubbles: true,
+              cancelable: true,
+            });
+            const handled = handleComposerVimKeyDown(editorView, synthetic, {
+              editor: getEditor?.() ?? null,
+              onBoundaryVerticalScroll,
+            });
+            if (handled) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          };
+
+          const handleVisualTabKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.key !== 'Tab') return;
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            const current = composerVimPluginKey.getState(editorView.state);
+            if (!current?.enabled || current.mode !== 'visual') return;
+            if (shouldConsumeKey?.(event.key)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+            const range = getComposerVimVisualRange(editorView.state);
+            if (range) applyVisualRangeAsSelection(editorView, range);
+          };
+
+          const handleCompositionInput = (event: Event) => {
+            const inputEvent = event as InputEvent;
+            const current = composerVimPluginKey.getState(editorView.state);
+            if (!current?.enabled || current.mode === 'insert') return;
+            if (
+              inputEvent.inputType === 'insertText' ||
+              inputEvent.inputType === 'insertCompositionText' ||
+              inputEvent.inputType === 'insertFromComposition' ||
+              inputEvent.inputType === 'deleteCompositionText' ||
+              (current.mode === 'visual' &&
+                typeof inputEvent.inputType === 'string' &&
+                inputEvent.inputType.startsWith('delete'))
+            ) {
+              event.preventDefault();
+            }
+          };
+
+          editorView.dom.addEventListener('keydown', handleImeKeyDown, true);
+          editorView.dom.addEventListener('keydown', handleVisualTabKeyDown, true);
+          editorView.dom.addEventListener('beforeinput', handleCompositionInput, true);
+
           return {
             update(view) {
               const pluginState = composerVimPluginKey.getState(view.state);
@@ -1385,6 +1928,9 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
               }
             },
             destroy() {
+              editorView.dom.removeEventListener('keydown', handleImeKeyDown, true);
+              editorView.dom.removeEventListener('keydown', handleVisualTabKeyDown, true);
+              editorView.dom.removeEventListener('beforeinput', handleCompositionInput, true);
               unregisterPendingClearer();
             },
           };
