@@ -102,6 +102,7 @@ export function SortableList<T>({
   const abortNextEndRef = useRef(false);
   const nativeDropDispositionRef = useRef<'internal' | 'external' | null>(null);
   const dragStartItemsRef = useRef<readonly T[] | null>(null);
+  const nativeDragStartedRef = useRef(false);
   const [dragFrozen, setDragFrozen] = useState(false);
 
   useEffect(() => {
@@ -140,6 +141,8 @@ export function SortableList<T>({
       onEnd: (evt: SortableEvent) => {
         const dragStartItems = dragStartItemsRef.current;
         dragStartItemsRef.current = null;
+        const nativeDragStarted = nativeDragStartedRef.current;
+        nativeDragStartedRef.current = false;
         setDragFrozen(false);
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
@@ -160,7 +163,8 @@ export function SortableList<T>({
           parent.insertBefore(evt.item, refNode);
         }
 
-        if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
+        const nativeGesture = nativeDragStarted || dropDisposition !== null;
+        if (aborted || (!forceFallback && nativeGesture && dropDisposition !== 'internal')) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
         const currentItems = dragStartItems ?? itemsRef.current;
@@ -186,6 +190,11 @@ export function SortableList<T>({
       nativeDropDispositionRef.current =
         target instanceof Node && el.contains(target) ? 'internal' : 'external';
     };
+    const markNativeDragStart = () => {
+      if (Sortable.active !== instance) return;
+      nativeDragStartedRef.current = true;
+    };
+    document.addEventListener('dragstart', markNativeDragStart, true);
     document.addEventListener('drop', markDropDisposition, true);
 
     const abortIfActive = () => {
@@ -206,6 +215,7 @@ export function SortableList<T>({
     return () => {
       window.removeEventListener('blur', abortIfActive);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('dragstart', markNativeDragStart, true);
       document.removeEventListener('drop', markDropDisposition, true);
       if (!Sortable.active || Sortable.active === instance) {
         document.body.classList.remove(SORTING_BODY_CLASS);

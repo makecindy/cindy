@@ -231,6 +231,23 @@ describe('project session manual reorder', () => {
     expect(ids).toEqual(['session-a', 'session-b', 'session-c', 'session-d']);
   });
 
+  it('saves the order when a touch drag ends through the fallback gesture without an HTML5 drop', () => {
+    const onReorder = vi.fn();
+    renderList(onReorder);
+    const instance = sortableMock.MockSortable.instances[0];
+    const list = instance.el;
+    const onStart = callback<() => void>(instance.options, 'onStart');
+    const onEnd = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+    const moved = list.children[0] as HTMLElement;
+
+    sortableMock.MockSortable.active = instance;
+    onStart();
+    list.append(moved);
+    onEnd({ item: moved, from: list, oldIndex: 0, newIndex: 2 });
+
+    expect(onReorder).toHaveBeenCalledWith([':b', ':c', ':a'], [':a', ':b', ':c']);
+  });
+
   it('renders plain rows without a sortable container when manual reordering is off', () => {
     const { container } = render(
       <SessionEntryList sessions={sessions} collapsible={false} {...sharedProps} />,
