@@ -378,7 +378,6 @@ describe('offline workspace relocation', () => {
       await requestWorkspaceMove(owner, bot, target, current);
       const { backup } = await workspaceMoveStatus(owner, bot);
       await copyTree(physicalSource, target);
-      // Older copies kept both alias paths verbatim. Before cutover they resolve outside the copy.
       for (const dir of [source, target]) {
         await fs.symlink(path.join(source, 'bridge', 'in.js'), path.join(dir, 'external-link'));
         await fs.symlink(path.join(source, 'none', 'x'), path.join(dir, 'dangling-link'));

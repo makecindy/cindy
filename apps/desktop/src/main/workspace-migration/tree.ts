@@ -61,7 +61,6 @@ async function internalAbsoluteLink(
       if (path.relative(dir, path.join(path.dirname(dir), name)) !== '') continue;
       const home = resolveApprovedUserDataRoot(path.dirname(dir));
       if (home.status === 'approved' && path.relative(home.physicalPath, path.dirname(logicalRoot)) === '') {
-        // After cutover the alias points at the new tree, even when inspecting the backup.
         const relative = path.relative(dir, raw);
         if (!relative) return '';
         candidate = path.join(realRoot, relative);
