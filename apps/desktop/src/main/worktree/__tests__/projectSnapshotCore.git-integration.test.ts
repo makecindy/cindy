@@ -71,7 +71,7 @@ describe('fixed project snapshot', () => {
     await expect(read('read', { path: 'src/test.ts', sha: previous })).rejects.toThrow();
   });
 
-  it('lists changed files at a shallow clone boundary commit', async () => {
+  it('reports unavailable history at a shallow boundary and still shows a true shallow root', async () => {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-shallow-'));
     const source = path.join(base, 'source');
     const shallow = path.join(base, 'shallow');
@@ -83,17 +83,29 @@ describe('fixed project snapshot', () => {
       g(source, 'config', 'user.email', 'test@example.invalid');
       g(source, 'config', 'commit.gpgsign', 'false');
       await fs.writeFile(path.join(source, 'a.txt'), 'one\n');
+      await fs.writeFile(path.join(source, 'd.txt'), 'deleted\n');
+      await fs.writeFile(path.join(source, 'keep.txt'), 'unchanged\n');
       g(source, 'add', '.');
       g(source, 'commit', '-qm', 'first');
+      const root = g(source, 'rev-parse', 'HEAD');
       await fs.writeFile(path.join(source, 'a.txt'), 'two\n');
       await fs.writeFile(path.join(source, 'b.txt'), 'new\n');
-      g(source, 'add', '.');
+      await fs.rm(path.join(source, 'd.txt'));
+      g(source, 'add', '-A');
       g(source, 'commit', '-qm', 'second');
       execFileSync('git', ['clone', '-q', '--depth=1', pathToFileURL(source).href, shallow], { encoding: 'utf8' });
       const head = g(shallow, 'rev-parse', 'HEAD');
       expect(g(shallow, 'rev-parse', '--is-shallow-repository')).toBe('true');
-      expect(JSON.parse(await readProjectSnapshot(shallow, head, 'snapshot_show', {})).items)
-        .toEqual([{ path: 'a.txt', status: 'A' }, { path: 'b.txt', status: 'A' }]);
+      expect(JSON.parse(await readProjectSnapshot(shallow, head, 'snapshot_show', {}))).toEqual({
+        commit: head, sha: head, error: 'Cannot determine changed files: the first parent is unavailable in shallow history.',
+      });
+      expect(JSON.parse(await readProjectSnapshot(source, head, 'snapshot_show', {})).items)
+        .toEqual([{ path: 'a.txt', status: 'M' }, { path: 'b.txt', status: 'A' }, { path: 'd.txt', status: 'D' }]);
+      const rootClone = path.join(base, 'root');
+      execFileSync('git', ['clone', '-q', '--depth=1', pathToFileURL(source).href, rootClone], { encoding: 'utf8' });
+      g(rootClone, 'fetch', '-q', '--depth=1', 'origin', root);
+      expect(JSON.parse(await readProjectSnapshot(rootClone, root, 'snapshot_show', {})).items)
+        .toEqual([{ path: 'a.txt', status: 'A' }, { path: 'd.txt', status: 'A' }, { path: 'keep.txt', status: 'A' }]);
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }

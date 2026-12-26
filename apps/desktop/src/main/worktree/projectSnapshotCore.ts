@@ -171,6 +171,12 @@ export async function readProjectSnapshot(
     if (resolved !== target || (parent !== undefined && (!sha.test(parent) || parent.length !== commit.length))) {
       throw new Error('Invalid snapshot parent');
     }
+    if (parent === undefined) {
+      const headers = (await git(['cat-file', 'commit', target])).split('\n\n', 1)[0];
+      if (headers.split('\n').some(line => line.startsWith('parent '))) {
+        return JSON.stringify({ commit, sha: target, error: 'Cannot determine changed files: the first parent is unavailable in shallow history.' });
+      }
+    }
     const revisions = [target];
     if (parent !== undefined) {
       await git(['merge-base', '--is-ancestor', parent, target]);
