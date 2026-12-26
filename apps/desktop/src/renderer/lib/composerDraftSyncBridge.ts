@@ -1136,6 +1136,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return current;
   }
 
+  function projectRemoteDraft(localKey: string, deviceId: string, text: JSONContent | null, updatedAt: number): void {
+    const key = scopedKey(localKey);
+    const existing = settledEditorSnapshot(localKey);
+    if (!existing) return;
+    const restored = restoredHostFallbacks.get(key);
+    const replacesFallback = restored && updatedAt >= restored.updatedAt &&
+      JSON.stringify(existing.text ?? null) === JSON.stringify(restored.text);
+    if (!replacesFallback && (text === null || existing.text)) return;
+    restoredHostFallbacks.delete(key);
+    adapter.applySyncedState(localKey, { op: 'hydrate', text, targetDeviceId: deviceId });
+  }
+
   function shouldClearHostProjection(localKey: string, clearedAt?: number): boolean {
     const current = settledEditorSnapshot(localKey);
     if (!current) return false;
@@ -1657,25 +1669,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           : snapshot.pendingClear
             ? Math.max(snapshot.updatedAt, snapshot.pendingClear.clearedAt)
             : snapshot.updatedAt;
-        const existing = settledEditorSnapshot(localKey);
-        const restored = restoredHostFallbacks.get(key);
-        const replacesFallback = Boolean(
-          restored && snapshotAt >= restored.updatedAt &&
-          JSON.stringify(existing?.text ?? null) === JSON.stringify(restored.text),
-        );
-        if (existing && (replacesFallback || (nextText !== null && !existing.text))) {
-          restoredHostFallbacks.delete(key);
-          adapter.applySyncedState(localKey, {
-            op: 'hydrate',
-            text: nextText,
-            targetDeviceId: snapshot.deviceId,
-          });
-        }
+        projectRemoteDraft(localKey, snapshot.deviceId, nextText, snapshotAt);
       }
     }
 
     const api = window.electronAPI!.composerDraft!;
     const localLegacy: PersistedComposerDraft[] = [];
+    let importFailure: 'missing-handler' | 'other' | undefined;
     const handoffCandidates: Array<{ item: PersistedComposerDraft; replayOnly: boolean }> = [
       ...[...legacy.values()].map(item => ({ item, replayOnly: false })),
       ...[...replayCandidates.values()].map(item => ({ item, replayOnly: true })),
@@ -1696,7 +1696,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             deferredLocalStagingConfirms.delete(key);
             knownRemoteDeviceByKey.set(key, remoteDeviceId);
             legacyRemoteDeviceByKey.set(key, { deviceId: remoteDeviceId, updatedAt: item.updatedAt });
-            restoredHostFallbacks.delete(key);
             if (!dirtyRemoteTextByKey.has(key)) {
               const plain = composerDocumentToPlainText(item.text);
               const textDoc = plain.trim() ? item.text : null;
@@ -1711,14 +1710,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                 updatedAt: item.updatedAt,
               });
               persistRemoteSnapshot(key, localKey, remoteDeviceId, remoteSessionKey);
-              const existing = settledEditorSnapshot(localKey);
-              if (textDoc && existing && !existing.text) {
-                adapter.applySyncedState(localKey, {
-                  op: 'hydrate',
-                  text: textDoc,
-                  targetDeviceId: remoteDeviceId,
-                });
-              }
+              projectRemoteDraft(localKey, remoteDeviceId, textDoc, item.updatedAt);
             }
           } else if (!replayOnly) {
             const clear = consumedHostClearByRevKey.get(hostRevisionKey(key));
@@ -1738,23 +1730,29 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }));
           if (!isOwnerGenerationCurrent(ownerId, generation)) return;
           const result = await invokeLocalDraftMutation(api, { op: 'importLegacy', entries }, localOwner);
-          if (result && isOwnerGenerationCurrent(ownerId, generation) &&
-            (!localOwner || isDataOwnerGenerationCurrent(localOwner))) {
+          if (result && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
             for (const item of localLegacy) clearMigratedComposerDraft(prefix + item.sessionId, item.updatedAt);
           }
         }
       }
     } catch (err) {
-      const missing = missingHostDraftHandler(err);
-      if ((missing || resumed) && isRequestOwnerCurrent(ownerId, generation, localOwner)) {
-        const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item.updatedAt]));
-        for (const item of localLegacy) {
-          if (remaining.get(item.sessionId) !== item.updatedAt) continue;
-          if (missing) failedLocalImports.set(prefix + item.sessionId, item);
-          else pendingLegacySessions.add(item.sessionId);
-        }
-      }
+      importFailure = missingHostDraftHandler(err) ? 'missing-handler' : 'other';
       log.warn('legacy composer draft migration failed', err);
+    }
+
+    if (!isOwnerGenerationCurrent(ownerId, generation)) return;
+    const staleImport = localOwner && !isDataOwnerGenerationCurrent(localOwner);
+    const missing = !staleImport && importFailure === 'missing-handler';
+    if (missing || (resumed && (staleImport || importFailure))) {
+      const remaining = new Map(readPersistedComposerDrafts(prefix).map(item => [item.sessionId, item.updatedAt]));
+      for (const item of localLegacy) {
+        if (remaining.get(item.sessionId) !== item.updatedAt) continue;
+        if (missing) failedLocalImports.set(prefix + item.sessionId, item);
+        else pendingLegacySessions.add(item.sessionId);
+      }
+      if (staleImport && pendingLegacySessions.size && captureLocalDraftOwner(ownerId)) {
+        return refreshOwnerDrafts(ownerId, prefix, 'reconnect');
+      }
     }
 
     if (scopedPeerSnapshots.length > 0) {

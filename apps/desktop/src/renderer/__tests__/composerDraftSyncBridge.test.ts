@@ -1451,6 +1451,45 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(sessionKey)).toEqual(mode === 'delete' ? undefined : original);
   });
 
+  it.each(['rejected', 'resolved', 'cleared', 'switched'])('handles a generation change during deferred native import: %s', async mode => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: false });
+    const sessionKey = 'deferred-native';
+    const text = plainTextToComposerDocument('saved');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, text)).toBe(true);
+    let local = false;
+    const bridge = createBridge({ isKnownLocalSession: () => local });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const pending = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(pending.promise);
+    local = true;
+    bridge.resumeLegacyDrafts();
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'importLegacy' }), { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
+    if (mode === 'cleared') await bridge.pushClear(sessionKey);
+    if (mode === 'switched') ownerId = 'user-2';
+    setDataOwnerGeneration(ownerId, 2);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    localMutate.mockImplementationOnce(async () => {
+      localList.mockResolvedValueOnce({ revision: 2, drafts: [
+        { sessionKey, text: 'saved', revision: 2, updatedAt: Date.now(), attachments: [] },
+      ] });
+      return { applied: true, revision: 2, draft: null };
+    });
+    if (mode === 'resolved') pending.resolve({ applied: true, revision: 2, draft: null });
+    else pending.reject(new Error('OWNER_CHANGED'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const retry = mode === 'rejected' || mode === 'resolved';
+    expect(localMutate.mock.calls.filter(([mutation]) => mutation.op === 'importLegacy')).toHaveLength(retry ? 2 : 1);
+    if (retry) expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'importLegacy', entries: [expect.objectContaining({ sessionKey, text: 'saved' })] }),
+      { dataOwnerId: ownerId, ownerGeneration: 2 },
+    );
+    expect(activeText.get(sessionKey)).toEqual(retry ? text : undefined);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toHaveLength(mode === 'switched' ? 1 : 0);
+  });
+
   it('rechecks pending ownership when native Desktop advances the same account generation', async () => {
     setDataOwnerGeneration(ownerId, 1);
     const sessionKey = 'pending-native';
@@ -2138,9 +2177,12 @@ describe('composerDraftSyncBridge', () => {
     let device: string | null = null;
     const bridge = createBridge({ isKnownLocalSession: () => false, resolveRemoteSessionDeviceId: () => device });
     await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(replay);
+    activeText.set(sessionKey, { ...replay });
     device = 'mac-mini';
     bridge.resumeLegacyDrafts();
     const text = offset >= 0 ? replay : legacy;
+    expect(activeText.get(sessionKey)).toEqual(text);
     expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([{ snapshot: { text, dirtyText: true } }]);
     await bridge.syncRemoteDraft(device, sessionKey);
     expect(remoteInvoke).toHaveBeenCalledWith(device, COMPOSER_DRAFT_MUTATE_CHANNEL,
