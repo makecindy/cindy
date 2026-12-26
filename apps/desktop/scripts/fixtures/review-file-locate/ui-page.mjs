@@ -6,9 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 const files = ['scripts/Game/Coach.lua', 'scripts/Menu/Coach.lua', 'scripts/Old.lua'];
-const searchFile = 'notes.txt';
-const searchLines = Array.from({ length: 160 }, (_, i) =>
-  i === 2 || i === 139 ? 'needle ' + (i + 1) : 'entry ' + (i + 1));
+const searchFiles = {
+  'notes.txt': Array.from({ length: 160 }, (_, i) =>
+    i === 2 || i === 139 ? 'needle ' + (i + 1) : 'entry ' + (i + 1)),
+  'other.txt': ['intro', 'needle 2'],
+};
 const root = path.join(realpathSync(os.tmpdir()), 'cindy-review-file-locate-' + process.pid);
 const git = (workdir, ...args) => execFileSync('git', ['-C', workdir, ...args], { encoding: 'utf8' });
 const patch = files.map((file, index) => [
@@ -59,10 +61,11 @@ async function bridge(page, workdir) {
     if (op === 'search') {
       assert.equal(request.query, 'needle');
       const searchId = 'notes';
-      const matches = searchLines.flatMap((lineText, index) => lineText.startsWith(request.query) ? [{
-        type: 'match', searchId, relPath: searchFile, lineNumber: index + 1, lineText,
-        submatches: [{ start: 0, end: request.query.length }],
-      }] : []);
+      const matches = Object.entries(searchFiles).flatMap(([relPath, lines]) =>
+        lines.flatMap((lineText, index) => lineText.startsWith(request.query) ? [{
+          type: 'match', searchId, relPath, lineNumber: index + 1, lineText,
+          submatches: [{ start: 0, end: request.query.length }],
+        }] : []));
       return { ok: true, searchId, replay: [...matches, { type: 'end', searchId, truncated: false }] };
     }
     if (op === 'stat') return metadata(target, relPath);
@@ -102,7 +105,9 @@ export default {
     const workdir = ui.data.workdir;
     const repo = await setup(workdir, ui.case === 'worktree', ui.case === 'symlink');
     try {
-      if (ui.case === 'search-line') await fs.writeFile(path.join(workdir, searchFile), searchLines.join('\n'));
+      if (ui.case === 'search-line') {
+        for (const [file, lines] of Object.entries(searchFiles)) await fs.writeFile(path.join(workdir, file), lines.join('\n'));
+      }
       await bridge(page, workdir);
       const cardFile = page.getByRole('button').filter({ hasText: files[0] });
       if (ui.case === 'detached-edits' || ui.case === 'detached-empty') {
@@ -139,9 +144,9 @@ export default {
       if (ui.case === 'search-line') {
         await page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.projectTree'), exact: true }).click();
         const search = page.getByRole('button', { name: await ui.t('ccAgent.workdirBrowse.searchPanel.searchFiles'), exact: true });
-        for (const line of [140, 3]) {
+        for (const [index, line] of [140, 3, 2, 140].entries()) {
           await search.click();
-          if (line === 140) await page.locator('[data-workdir-search-input]:visible').fill('needle');
+          if (index === 0) await page.locator('[data-workdir-search-input]:visible').fill('needle');
           await page.getByTitle('Line ' + line, { exact: true }).click();
           await page.waitForFunction(expected => {
             const hit = document.querySelector('.cm-doc-search-active');
@@ -150,7 +155,7 @@ export default {
             return hit?.closest('.cm-line')?.textContent === expected && bounds && rect &&
               rect.top >= bounds.top && rect.bottom <= bounds.bottom;
           }, 'needle ' + line);
-          await ui.capture('search-line-' + line);
+          await ui.capture(index === 3 ? 'cached-return' : 'search-line-' + line);
         }
         return;
       }

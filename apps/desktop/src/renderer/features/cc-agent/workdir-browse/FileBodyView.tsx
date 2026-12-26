@@ -285,6 +285,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setSearchTotal(0);
     setSearchTruncated(false);
     editorRef.current?.search.clear();
+    searchRunRef.current = null;
     lastJumpKeyRef.current = null;
     setMenuPos(null);
     lastInitRelPathRef.current = null;

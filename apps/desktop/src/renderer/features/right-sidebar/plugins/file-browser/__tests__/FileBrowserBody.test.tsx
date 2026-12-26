@@ -42,22 +42,26 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
   return render(<Tab />);
 }
 
-it('opens the selected project search line and moves between results in the same editor', async () => {
+it('locates project search hits in the same editor and across cached files', async () => {
   const relPath = 'notes.txt';
   const content = 'key one\nmiddle\nkey two';
+  const readFile = vi.fn(async ({ relPath: path }: { relPath: string }) => {
+    const text = path === relPath ? content : 'intro\nkey other';
+    return { ok: true, data: { relPath: path, content: text, size: text.length, mtimeMs: 1, truncated: false } };
+  });
   const searchId = 'notes';
   const replay = [
     ...[1, 3].map(lineNumber => ({
       type: 'match', searchId, relPath, lineNumber, lineText: content.split('\n')[lineNumber - 1],
       submatches: [{ start: 0, end: 3 }],
     })),
+    { type: 'match', searchId, relPath: 'other.txt', lineNumber: 2, lineText: 'key other', submatches: [{ start: 0, end: 3 }] },
     { type: 'end', searchId, truncated: false },
   ];
   vi.stubGlobal('electronAPI', {
     fileBrowser: {
-      listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {},
-      readFile: async () => ({ ok: true, data: { relPath, content, size: content.length, mtimeMs: 1, truncated: false } }),
-      cachePut: vi.fn(),
+      listDir: async () => [], startWatch: async () => ({ ok: true }), stopWatch: vi.fn(), onEvent: () => () => {},
+      readFile, cachePut: vi.fn(),
     },
     search: { onEvent: () => () => {}, start: async () => ({ ok: true, searchId, replay }) },
     onSelectionContextMenuAddToChat: () => () => {},
@@ -76,6 +80,13 @@ it('opens the selected project search line and moves between results in the same
     fireEvent.change(input, { target: { value: ' key ' } });
     fireEvent.click(await view.findByTitle('Line 3'));
     await waitFor(() => expect(activeLine()).toBe('key two'));
+    openSearch();
+    fireEvent.click(view.getByTitle('Line 2'));
+    await waitFor(() => expect(activeLine()).toBe('key other'));
+    openSearch();
+    fireEvent.click(view.getByTitle('Line 3'));
+    await waitFor(() => expect(activeLine()).toBe('key two'));
+    expect(readFile).toHaveBeenCalledTimes(2);
     const editor = view.container.querySelector('.cm-editor');
     act(() => { dispatchForwardedAppShortcut('find-in-page'); });
     fireEvent.keyDown(window, { key: 'Escape' });
