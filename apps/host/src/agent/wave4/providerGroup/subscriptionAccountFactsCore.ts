@@ -59,7 +59,7 @@ export interface SubscriptionAccountFactsOwner {
 }
 
 export interface HostSubscriptionAccountFactsSource {
-  facts(provider: SubscriptionProvider, accountId: string, check: Check): Promise<HostSubscriptionAccountFacts | null>;
+  facts(provider: SubscriptionProvider, accountId: string, check: Check, fresh?: boolean): Promise<HostSubscriptionAccountFacts | null>;
   known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
   credentialOf?(provider: SubscriptionProvider, accountId: string): string | undefined;
   invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
@@ -268,7 +268,7 @@ export function createHostSubscriptionAccountFacts(
     readers.signingIn(provider, accountId) ? { ...facts, signingIn: true } : { ...facts };
 
   return {
-    async facts(provider, accountId, check) {
+    async facts(provider, accountId, check, fresh = false) {
       check();
       live();
       const key = keyOf(provider, accountId);
@@ -278,7 +278,7 @@ export function createHostSubscriptionAccountFacts(
         return { ...(cached && current(key, cached.stamp) ? cached.facts : { authenticated: false }), signingIn: true };
       }
       const cached = cache.get(key);
-      if (cached && current(key, cached.stamp) && now() - cached.at < cached.ttl) return withSigningIn(provider, accountId, cached.facts);
+      if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl) return withSigningIn(provider, accountId, cached.facts);
       for (let attempt = 0; attempt < 2; attempt++) {
         const { stamp, promise } = flight(provider, accountId, key);
         const entry = await promise;

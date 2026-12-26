@@ -5,24 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { eq } from 'drizzle-orm';
-
 import { configureHostOwner } from './claude-auth.mjs';
-import { createHostContextRecoveryRollover } from './context-recovery-assembly.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostProviderConfig } from './provider-config.ts';
-import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { createHostAgentGraph } from './runtime.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { subscriptionAccountTasks } from '../test-support/subscription-account-tasks.ts';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { resetClaudeCliLoginStatusForTest } from '../../../desktop/src/main/maker-host/claude-native-cli-status.ts';
 import { bindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
@@ -137,18 +133,6 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     .filter(call => call.kind === kind);
   const launchedAs = () => calls('launch').map(call => call.configDir === '' ? MAIN
     : ids.find(id => id !== 'default' && directoryOf(id) === call.configDir) ?? call.configDir);
-  const runTask = async (id: string, providerId: string, extra: object = {}) => {
-    const session = await graph.maker.createSession({ id, agentKind: 'claude-code', model: MODEL, workingDir: project, providerId, ...extra } as never);
-    const finished = new Promise<void>((resolve, reject) => {
-      session.onEvent((event: { type: string; data?: unknown }) => {
-        if (event.type === 'done') resolve();
-        else if (event.type === 'error') reject(new Error(JSON.stringify(event.data)));
-      });
-    });
-    await session.send('hello');
-    await finished;
-    return session;
-  };
   const editStore = (name: string, edit: (text: string) => string) => {
     const file = ownerScopedUserDataPath(name);
     fs.writeFileSync(file, edit(fs.readFileSync(file, 'utf8')));
@@ -164,50 +148,9 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     ].map(row => JSON.stringify({ ...row, sessionId, isSidechain: false, cwd: project, timestamp: '2026-01-01T00:00:00.000Z' })).join('\n') + '\n');
   };
   const fork = () => graph.agent!.forkSdkSession({ sourceSdkSessionId: HISTORY, upToMessageId: undefined, model: MODEL, providerId: 'anthropic', workingDir: project });
-  const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  const taskRow = async (id: string) => (await client.drizzle.select().from(sessions).where(eq(sessions.id, id)))[0]!;
-  const startedTask = async (id: string, providerId: string) => {
-    const session = await runTask(id, providerId);
-    const sdkSessionId = session.sdkSessionId as string;
-    await session.close();
-    writeHistory(readAccountBinding(`task:${id}`, 'anthropic')!.accountId, sdkSessionId);
-    await client.drizzle.update(sessions).set({ sdkSessionId, contextTokens: 5_000 }).where(eq(sessions.id, id));
-    await client.drizzle.insert(messages).values((['user', 'assistant'] as const).map((role, index) => (
-      { id: `${id}-${role}`, clientId: `${id}-${role}`, sessionId: id, role, content: JSON.stringify(`First ${role} message`), createdAt: index + 1 })));
-    return sdkSessionId;
-  };
-  const rollover = createHostContextRecoveryRollover({
-    getMaker: () => graph.maker, publish() {}, codexHistory: {}, persistMessage: async () => {}, log: quiet,
-    resolveVerifiedWindow: () => 200_000, resolveHandoffWindow: async () => 200_000, pendingHandoff: { set() {}, readGeneration: () => 0 },
-  } as never, { assertCurrent() {}, drainHistories: async () => {}, coordinator: { clearError() {} }, resetWireNotes() {}, noteRebuilt() {},
-    behindDurableWrites: async (_id: string, _label: string, write: () => Promise<void>) => write() } as never);
-  const sendNext = async (id: string) => {
-    await rollover.prepareUnhealthySession(id, `${id}-next`);
-    const { providerId, sdkSessionId } = await taskRow(id);
-    await runTask(id, providerId!, sdkSessionId ? { resumeSessionId: sdkSessionId } : {});
-  };
-  const chooseConnection = (id: string, providerId: string) =>
-    client.drizzle.update(sessions).set({ providerId }).where(eq(sessions.id, id));
-  const routeTo = async (id: string, target: { providerId: string; accountId?: string }, crossAccount: boolean) => {
-    const selection = createHostRuntimeSelection({
-      getMaker: () => graph.maker, getMakerIfReady: () => graph.maker, publish() {}, createDbMessage: async () => {}, log: quiet,
-      pendingHandoff: { set() {}, readGeneration: () => 0 }, listProviderViews: async () => config.publicViews(),
-      resolveConfiguredContextWindow: () => 200_000, readStoredSessionContextWindowBudget: async () => null,
-      contextWindowBudgetChangesEffectiveWindow: () => false, codexProxyAuthInjectionState: () => null,
-      inputQueue: { contextRecoveryRollover: () => rollover, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc',
-        isTurnRunning: () => false, isHeldForDesktop: () => held, profileRouteStartupSignal: () => new AbortController().signal,
-        wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
-      modelGroups: { projectBinding: () => null, readBeforeSendSessionRow: taskRow, describeTurnSwitchCause: () => 'source unavailable', commitTurnRoutePick() {},
-        evaluateTurnRouting: async (_id: string, _current: unknown, turn: { excludedCandidateKeys?: ReadonlySet<string> }) => turn.excludedCandidateKeys?.size
-          ? { action: 'keep', reason: 'no-alternative' }
-          : { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'smart' }, groupName: 'Smart', fromLabel: 'Main', toLabel: 'Other',
-            crossEngine: false, crossLocation: false, ...(crossAccount ? { crossAccount: true } : {}),
-            target: { agentKind: 'cc', model: MODEL, agentDeviceId: null, ...target } } },
-    } as never);
-    await selection.applyPendingAgentSwitch(id);
-  };
-  return { config, graph, historyOf, writeHistory, fork, setAccount, launchedAs, runTask, calls, editStore,
-    taskRow, startedTask, sendNext, chooseConnection, routeTo, hold: (value: boolean) => { held = value; } };
+  const tasks = subscriptionAccountTasks({ client, graph, config, project, agentKind: 'claude-code', model: MODEL, held: () => held,
+    started: (id, sdkSessionId) => writeHistory(readAccountBinding(`task:${id}`, 'anthropic')!.accountId, sdkSessionId) });
+  return { config, graph, historyOf, writeHistory, fork, setAccount, launchedAs, calls, editStore, ...tasks, hold: (value: boolean) => { held = value; } };
 }
 
 test('a task on a separately added Claude account starts Claude in that account\'s folder and stays bound to it', unix, async t => {
@@ -312,6 +255,22 @@ test('a task on a separate connection that no longer exists is refused, not move
   await assert.rejects(f.runTask('new-task', 'anthropic-sub-bbbbbbbb'));
 
   assert.deepEqual(f.launchedAs(), []);
+});
+
+test('an account linked to another Claude login stops before the next message once that login changes', unix, async t => {
+  const f = await fixture(t);
+  const linked = path.join(process.env.HOME!, 'other-claude');
+  await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.map(account => account.id !== SECOND ? account
+    : { ...account, linkedLogin: { directory: linked, identity: `${SECOND}@example.com` } }) }));
+  f.setAccount(SECOND);
+  await writeAccountBindings(['task:first', 'task:second'], 'anthropic', SECOND);
+
+  const running = await f.runTask('first', 'anthropic');
+  fs.cpSync(path.join(accountDirectory('anthropic', THIRD), 'fake-account.json'), path.join(linked, 'fake-account.json'));
+
+  await assert.rejects(running.send('next'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  await assert.rejects(f.runTask('second', 'anthropic'), /SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED/);
+  assert.deepEqual(f.launchedAs(), [SECOND]);
 });
 
 test('a paused account keeps its old tasks and takes no new ones', unix, async t => {

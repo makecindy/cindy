@@ -22,6 +22,7 @@ export interface HostSubscriptionAccountFactsDeps extends SubscriptionAccountFac
   claude: Pick<ClaudeNativeCli, 'refreshClaudeCliLoginStatus' | 'readClaudeCliPlanUsage'>;
   codexRateLimits: Pick<HostCodexRateLimitsPorts, 'readRateLimits'>;
   legacyCodexProvider?(providerId: string): { authenticated: boolean; errorReason?: string };
+  discoverModels?(accountId: string, accountKey: string): Promise<readonly { id: string }[] | undefined>;
   signingIn(provider: SubscriptionProvider, accountId: string): boolean;
 }
 
@@ -81,7 +82,8 @@ export function createHostSubscriptionAccountFactsSource(deps: HostSubscriptionA
       return { codexUsage: providerGroupCodexUsageFromReads(null, raw, now()), codexResetCreditExpiries: codexResetCreditExpiries(raw) };
     },
     async readModels(accountId, accountKey) {
-      return (await restoreCodexModelSnapshot(accountId, accountKey))?.models.map(model => model.id);
+      const models = (await restoreCodexModelSnapshot(accountId, accountKey))?.models ?? await deps.discoverModels?.(accountId, accountKey);
+      return models?.map(model => model.id);
     },
     unreachable: isAccountServiceUnreachable,
   }, deps);

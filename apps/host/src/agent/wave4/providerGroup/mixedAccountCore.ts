@@ -53,7 +53,7 @@ export interface MixedCoolingStore extends SubscriptionAccountCoolingStore {
 
 export interface MixedAccountPorts {
   kind?: SubscriptionProvider;
-  subscription?(accountId: string, check: Check): Promise<MixedSubscriptionFacts | null>;
+  subscription?(accountId: string, check: Check, fresh?: boolean): Promise<MixedSubscriptionFacts | null>;
   knownSubscription?(accountId: string): MixedSubscriptionFacts | null;
   coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
@@ -464,7 +464,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     syncEpoch();
     if (saves.size || removals.size) flush();
     const ref = resolveSubscriptionPoolProvider(providerId);
-    if (!ref || ref.kind !== kind || (kind === 'openai' && (!model || control)) || options.includeApiKeys !== true) refused();
+    if (!ref || ref.kind !== kind || (kind === 'openai' && options.keepBound !== true && (!model || control)) || options.includeApiKeys !== true) refused();
     const pool = readPool(kind) ?? refused();
     const found = keys.map(key => readAccountBinding(key, kind)).filter(entry => entry !== undefined);
     let binding: (typeof found)[number] | undefined = found[0];
@@ -486,12 +486,12 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       ref, model, keys, agent: options.agent, remote: options.remote, ownComputer: options.ownComputer,
       resuming: options.resuming, exclude: new Set(options.exclude), reservePercent: options.reservePercent ?? 0,
       ...(accountId ? { accountId } : {}), ...(binding ? { binding } : {}),
-      selectionProvider, needsModels: kind === 'openai' && !options.resuming, creditsFallback: kind === 'openai',
+      selectionProvider, needsModels: kind === 'openai' && !options.resuming && !control && !!model, creditsFallback: kind === 'openai',
       control, keepBound: options.keepBound === true,
     };
   }
 
-  async function readFacts(request: Request, check: Check) {
+  async function readFacts(request: Request, check: Check, dispatching = false) {
     const pool = readPool(kind) ?? refused();
     const target = request.accountId ?? request.binding?.accountId;
     const scoped = scopedAccounts(pool.accounts, request.selectionProvider, request.ref).filter(account => !apiKeyPoolMember(account.id));
@@ -510,7 +510,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         }
       }
       const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(kind, pool)
-        ? { authenticated: false } : await read(id, check)));
+        ? { authenticated: false } : await read(id, check, dispatching && pool.accounts.some(account => account.id === id && account.linkedLogin !== undefined))));
       check();
       live();
       const latest = readPool(kind);
@@ -731,7 +731,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
       ...(linked ? {
         async verifyLinkedLogin() {
           assertCurrent();
-          const info = ports.subscription ? await ports.subscription(selected, check) : null;
+          const info = ports.subscription ? await ports.subscription(selected, check, true) : null;
           check();
           assertCurrent();
           assertIdentity(remember(selected, info));
@@ -803,7 +803,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const acquire = async (providerId: string, model: string, keys: string[], control: boolean, options: AcquireOptions, check: Check): Promise<MixedAccountLease> => {
     check();
     const request = prepare(providerId, model, keys, options, control);
-    const facts = await readFacts(request, check);
+    const facts = await readFacts(request, check, true);
     const { selected, pinned, step } = plan(request, facts).pick();
     check();
     live();

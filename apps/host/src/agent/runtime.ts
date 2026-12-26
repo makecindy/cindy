@@ -16,6 +16,8 @@ import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { SubscriptionAccountRouting } from '../../../desktop/src/main/subscription-accounts/agentCore.js';
+import { effectiveSourceIdForModel } from '@cindy/model-providers';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -28,7 +30,7 @@ import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
-import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import type { AgentDeps, AgentKind, BaseAgent, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { createPluginHarnessModelProxyOpener } from '../../../desktop/src/main/maker-host/pluginHarnessModelProxy.js';
@@ -976,13 +978,21 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         scanLocalCustomizations: undefined,
       }))
     : null;
-  const agent = claudeAgent && (config.claudeAccounts?.wrap(claudeAgent, {
-    getState: claudeAuth.getState, readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount,
-  }) ?? claudeAgent);
+  const { subscriptionAccounts } = config;
+  subscriptionAccounts?.attachCodex(codex);
+  const onAccounts = <T extends BaseAgent>(agent: T, routing: SubscriptionAccountRouting): T => subscriptionAccounts?.wrap(agent, {
+    readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount, ...routing,
+  }) ?? agent;
+  const agent = claudeAgent && onAccounts(claudeAgent, { getState: claudeAuth.getState });
   const agents = {
     ...(agent ? { 'claude-code': agent } : {}),
-    ...(codex ? { codex } : {}),
-    ...(pi ? { pi } : {}),
+    ...(codex ? { codex: onAccounts(codex, {
+      getState: codexAuth.getState,
+      resolveCodexHistoryHome: async threadId => (await options.codexRuntime?.codexHistory.readCodexThreadStorageReadOnly(threadId))?.historyHome,
+      resolveDefaultProvider: async model => model
+        ? effectiveSourceIdForModel(await config.publicViews(Boolean(options.gateway?.credential)), null, model, 'codex') : null,
+    }) } : {}),
+    ...(pi ? { pi: onAccounts(pi, { getState: piAuth.getState }) } : {}),
   };
   options.providerConfig.codexAccounts.setCodexAccountRetirement(id => retireHostCodexAccountUsage(id, async () => {
     if (id === 'openai') await codex?.disposeLocalHostForCredentialChange('Host OpenAI credentials changed');

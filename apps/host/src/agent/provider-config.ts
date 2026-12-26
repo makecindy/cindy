@@ -43,7 +43,7 @@ import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/co
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
 import { bindHostCodexUsageHolds } from './codexAccountUsageCore.js';
-import { createHostClaudeAccounts } from '../assembly/claude-accounts.js';
+import { createHostSubscriptionAccounts } from '../assembly/subscription-accounts.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
@@ -145,13 +145,16 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
   const profileHeld = () => options.isProfileHeld?.() === true;
   const refuseWhenHeld = (): void => { if (profileHeld()) throw new CustomProviderMigrationHeldError(); };
   const holdGeneration = () => options.profileHoldGeneration?.() ?? 0;
-  const claudeAccounts = createHostClaudeAccounts({
+  const subscriptionAccounts = createHostSubscriptionAccounts({
     claude: claudeNative, held: profileHeld, holdGeneration,
+    codexHome: () => path.join(options.profileDir, 'codex-home'),
+    legacyCodexProvider: id => codexAccounts.codexAccountState(id),
+    outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
-    changed: () => {
+    changed: providerId => {
       if (!isCurrent()) return;
-      options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: 'anthropic' });
-      options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
+      options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
+      options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId });
     },
   });
   const captureMigrationGuard = (): (() => void) => {
@@ -254,7 +257,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     return value === null ? null : parseCustomProviderHeaders(value);
   };
   const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
-    if (readPool('anthropic')) return claudeAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
+    if (readPool('anthropic')) return subscriptionAccounts.connected('anthropic') ?? hasClaudeNativeLoginReadOnly();
     if (readOnly()) return hasClaudeNativeLoginReadOnly();
     if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
     await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
@@ -293,14 +296,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       };
     },
-    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, claudeAccounts, cancelLogins,
+    recipeSecretIo: holdRecipeSecrets(oauthStorage, () => options.isProfileHeld?.() === true), codexAccounts, claudeNative, subscriptionAccounts, cancelLogins,
     async publicViewsReadOnly(gatewayConnected = false) {
       return api.publicViews(gatewayConnected, { readOnly: true });
     },
     currentViews: () => api.publicViews(options.gatewayConnected?.() ?? false),
     async close() {
       closed = true;
-      await Promise.all([claudeAccounts.close(), cancelLogins()]);
+      await Promise.all([subscriptionAccounts.close(), cancelLogins()]);
     },
     remoteBridgeToken() {
       const physical = key(REMOTE_MCP_BRIDGE_TOKEN_STORAGE_KEY);
@@ -346,7 +349,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           log.warn(`provider connection read failed for ${label}`, { error: String(error) }); return fallback;
         }
       };
-      if (!readOnly()) await claudeAccounts.warm();
+      if (!readOnly()) await subscriptionAccounts.warm();
       const service = createProviderService({
         getCatalog: getActiveCatalog,
         getProviderConnectionIcons: readProviderConnectionIcons,
@@ -357,6 +360,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
           xd: () => gatewayConnected,
           anthropic: () => safeReadAsync('anthropic', () => readClaudeConnection(readOnly), false),
           openai: () => safeReadAsync('openai', async () => {
+            const pooled = readPool('openai') ? subscriptionAccounts.connected('openai') : undefined;
+            if (pooled !== undefined) return pooled;
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
             const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });
             return bound && state.authenticated && state.authSource === 'oauth';
@@ -366,8 +371,8 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         customApiKeyConnected: provider => safeRead('custom provider', () => hasCustomProviderCredential(provider, readKey), false),
         genericOAuthConnected: id => safeRead('generic OAuth', () => oauth.hasGenericOAuthLogin(storedCustomProviderId(id)), false),
         codexAccountConnected: id => safeRead('Codex account', () => codexAccounts.codexAccountState(id).authenticated, false),
-        subscriptionPoolConnected: id => claudeAccounts.connected(id) ?? false,
-        subscriptionReadUnavailable: claudeAccounts.unreadable,
+        subscriptionPoolConnected: id => subscriptionAccounts.connected(id) ?? false,
+        subscriptionReadUnavailable: subscriptionAccounts.unreadable,
         subscriptionAccountConnected: id => safeRead('subscription account', () => getActiveCatalog().providers.find(p => p.id === id)?.auth.native === 'xai'
           && hasGrokLogin(id), false),
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),

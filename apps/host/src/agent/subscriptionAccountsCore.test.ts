@@ -5,12 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 
+import { NATIVE_SUBSCRIPTION_ACCOUNT, type BaseAgent, type StartSessionOptions } from '@cindy/maker-core';
+
 import { configureHostOwner } from './claude-auth.mjs';
-import { claudeAccountStatus, createHostClaudeAccountsCore } from './claudeAccountsCore.js';
+import type { HostChatgptAccounts } from './chatgptAccountsCore.js';
+import { createHostSubscriptionAccountsCore, subscriptionAccountStatus } from './subscriptionAccountsCore.js';
 import { createMixedAccountAllocator } from './wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFacts } from './wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readAccountBinding, updatePool, writeAccountBindings } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -27,7 +31,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 async function fixture(context: TestContext, accounts: (Partial<SubscriptionAccountConfig> & { facts?: HostSubscriptionAccountFacts })[],
   { disconnected = false } = {}) {
   const t = lifoCleanup(context);
-  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-claude-accounts-core-')));
+  const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-subscription-accounts-core-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const profile = path.join(tmp, 'profile');
   fs.mkdirSync(profile);
@@ -63,7 +67,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     routeAllows: () => false, legacyCanRun: () => false, assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
   });
   t.after(() => allocator.close());
-  const core = createHostClaudeAccountsCore({ facts, allocator, held: () => state.held, holdGeneration: () => state.generation,
+  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, held: () => state.held, holdGeneration: () => state.generation,
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
@@ -118,7 +122,7 @@ test('an account chosen just before the desktop app takes over cannot be started
   assert.throws(() => lease!.account!.assertCurrent());
   assert.throws(() => lease!.assertDispatchable());
   await assert.rejects(async () => lease!.account!.readState());
-  assert.equal(await f.core.read(f.ids[0]!), null);
+  assert.equal(await f.core.read('anthropic', f.ids[0]!), null);
   await assert.rejects(async () => f.start('t2'));
 
   f.state.held = false;
@@ -133,8 +137,8 @@ test('a known account answers at once; a later sign-in change is announced once 
   const gate = deferred<HostSubscriptionAccountFacts | null>();
   f.next.set(id!, gate.promise);
 
-  assert.equal((await f.core.read(id!))?.authenticated, true);
-  assert.equal((await f.core.read(id!))?.authenticated, true);
+  assert.equal((await f.core.read('anthropic', id!))?.authenticated, true);
+  assert.equal((await f.core.read('anthropic', id!))?.authenticated, true);
   assert.equal(f.state.reads, 1, 'reads of one account share the refresh in flight');
   assert.equal(f.state.changed, 0);
   gate.resolve(signedOut);
@@ -143,7 +147,7 @@ test('a known account answers at once; a later sign-in change is announced once 
   assert.equal(f.state.changed, 1);
   assert.equal(f.core.connected('anthropic'), false);
 
-  await f.core.read(id!);
+  await f.core.read('anthropic', id!);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state.changed, 1);
 });
@@ -154,7 +158,7 @@ test('a slow first read shows the account as unknown, then announces the result'
   const gate = deferred<HostSubscriptionAccountFacts | null>();
   f.next.set(id!, gate.promise);
 
-  assert.equal(await f.core.read(id!), null);
+  assert.equal(await f.core.read('anthropic', id!), null);
   assert.equal(f.core.connected('anthropic'), undefined);
   gate.resolve(signedIn('a'));
   await gate.promise;
@@ -173,9 +177,23 @@ test('a disconnected main account does not count as connected, and an unreadable
   assert.equal(g.core.unreadable('anthropic'), true);
 });
 
+test('a connection that is just an API key starts the way it always did', async t => {
+  const f = await fixture(t, [{ facts: signedIn('a') }]);
+  await updatePool('openai', () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT }] }));
+  await saveApiKeyPoolMembers('work-key', [{ connectionId: 'work-key' }], () => {});
+  const started: StartSessionOptions[] = [];
+  const agent = f.core.wrap({ kind: 'codex', async startSession(options: StartSessionOptions) { started.push(options); return { id: 'thread' }; } } as unknown as BaseAgent,
+    { getState: async () => ({ authenticated: false }) });
+
+  await agent.startSession({ sessionId: 'task', providerId: 'work-key', model: 'gpt-5.4', workingDir: '/' } as StartSessionOptions);
+  await assert.rejects(agent.startSession({ sessionId: 'mixed', providerId: 'openai', model: 'gpt-5.4', workingDir: '/' } as StartSessionOptions));
+
+  assert.deepEqual(started.map(options => [options.sessionId, options.providerId, options[NATIVE_SUBSCRIPTION_ACCOUNT]]), [['task', 'work-key', undefined]]);
+});
+
 test('account status names the reason an account cannot run', () => {
-  assert.equal(claudeAccountStatus(signedIn('a')), 'ready');
-  assert.equal(claudeAccountStatus(signedIn('a', 100)), 'limited');
-  assert.equal(claudeAccountStatus(signedOut), 'signed-out');
-  assert.equal(claudeAccountStatus({ ...signedOut, unavailable: true }), 'unavailable');
+  assert.equal(subscriptionAccountStatus('anthropic', signedIn('a')), 'ready');
+  assert.equal(subscriptionAccountStatus('anthropic', signedIn('a', 100)), 'limited');
+  assert.equal(subscriptionAccountStatus('anthropic', signedOut), 'signed-out');
+  assert.equal(subscriptionAccountStatus('anthropic', { ...signedOut, unavailable: true }), 'unavailable');
 });
