@@ -3347,15 +3347,20 @@ const hostScheduler = createHostScheduler({
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
-  scriptBroker: createHostSchedulerScriptBroker({
-    plugins: () => plugins,
-    restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
-    listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
-    usage: {
-      deviceLink: () => deviceLink, held: () => inputQueue.isHeldForDesktop(),
-      holdGeneration: () => inputQueue.profileHoldGeneration(), selfDeviceId: () => currentDeviceId,
-    },
-  }),
+  get scriptBroker() {
+    const ownerId = runtime.owner;
+    if (!ownerId) throw new Error('The Host account is not ready');
+    return createHostSchedulerScriptBroker({
+      scriptStateDir: ownerScopedPath(profileDir, ownerId, 'automation-state'),
+      plugins: () => plugins,
+      restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+      listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId })).providers,
+      usage: {
+        deviceLink: () => deviceLink, held: () => inputQueue.isHeldForDesktop(),
+        holdGeneration: () => inputQueue.profileHoldGeneration(), selfDeviceId: () => currentDeviceId,
+      },
+    });
+  },
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),

@@ -67,6 +67,7 @@ async function readRecentChats(installs: readonly ScriptGhostInstallFixture[], a
   };
   const broker = createHostSchedulerScriptBroker({
     plugins: () => plugins as never,
+    scriptStateDir: '',
     listProviders: async () => [],
     restoreArchivedSessionForSend: async () => {},
     usage: { deviceLink: () => null, held: () => false, holdGeneration: () => 0, selfDeviceId: () => null },
@@ -134,7 +135,7 @@ test('the Host broker reads subscription usage from another computer through the
       return { ok: true as const, result: { accounts: [] } };
     },
   };
-  const base = { plugins: () => null, listProviders: async () => [], restoreArchivedSessionForSend: async () => {} };
+  const base = { plugins: () => null, scriptStateDir: '', listProviders: async () => [], restoreArchivedSessionForSend: async () => {} };
   const wired = createHostSchedulerScriptBroker({ ...base, usage: {
     deviceLink: () => deviceLink, held: () => false, holdGeneration: () => 0, selfDeviceId: () => 'host-self',
   } });

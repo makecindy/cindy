@@ -6,7 +6,7 @@ export type ScheduleAgentKind = AgentKind | 'acp';
 export type ScheduleStatus = 'active' | 'paused' | 'expired';
 export type ScheduleWorkspaceKind = 'project' | 'dialogue';
 export type ScheduleExecutionMode = 'agent' | 'script';
-export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read';
+export type ScriptCapability = 'github.read' | 'jira.read' | 'jira.comment' | 'sessions.dispatch' | 'feishu.read' | 'settings.read' | 'usage.read' | 'state.get' | 'state.set' | 'notify';
 
 export const SCHEDULER_RUN_ID_VENDOR_OPTION = '__cindySchedulerRunId';
 
@@ -92,6 +92,9 @@ export const SCRIPT_CAPABILITIES: readonly ScriptCapability[] = [
   'feishu.read',
   'settings.read',
   'usage.read',
+  'state.get',
+  'state.set',
+  'notify',
 ];
 
 export interface ScriptExecutionConfig {

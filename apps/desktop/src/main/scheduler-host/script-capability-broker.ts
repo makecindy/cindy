@@ -13,6 +13,7 @@ import type { GhostToolCallResult } from '../../shared/ghost.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { validateFsRelPath } from '../cindy-brain/fsSlot.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy';
+import { type ScriptStateStoreShape } from './script-state-store.js';
 import { isManagedScheduledTarget } from './restore-target';
 import { runProviderSharingRequest, type ProviderSharingPorts } from '../mcp-integrations/providerSharingTools.js';
 import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrations/providerReadTools.js';
@@ -40,6 +41,8 @@ export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   readInputDeliveryReceipts?: typeof import('../localDb/agentInputQueueSnapshots.js').readInputDeliveryReceipts;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
+  scriptStateStore?: ScriptStateStoreShape | (() => ScriptStateStoreShape | undefined);
+  notifyUser?: (input: { schedule: Schedule; title: string; body: string }) => void | Promise<void>;
   subscriptionUsage?: SchedulerScriptSubscriptionUsage;
   settings?: SchedulerScriptSubscriptionUsage & {
     usage: typeof import('../subscription-accounts/runtime.js').readSubscriptionUsage;
@@ -59,6 +62,22 @@ function fail(code: string, message: string): never {
   const error = new Error(message) as BrokerError;
   error.code = code;
   throw error;
+}
+
+const resolvedScriptStores = new WeakMap<
+  object,
+  ScriptStateStoreShape | null
+>;
+
+function resolveScriptStateStore(
+  runtime: Pick<SchedulerScriptRuntime, 'scriptStateStore'>,
+): ScriptStateStoreShape | undefined {
+  const cached = resolvedScriptStores.get(runtime);
+  if (cached !== undefined) return cached ?? undefined;
+  const raw = runtime.scriptStateStore;
+  const store = typeof raw === 'function' ? raw() : raw;
+  resolvedScriptStores.set(runtime, store ?? null);
+  return store ?? undefined;
 }
 
 function requireCapability(
@@ -181,6 +200,9 @@ async function callJira(
   return result.result;
 }
 
+const NOTIFICATION_LIMIT = 10;
+const NOTIFICATION_WINDOW_MS = 60 * 60 * 1000;
+
 const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   method: string;
   capability: ScriptCapability | null;
@@ -201,10 +223,14 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
   { method: 'sessions.delivery_status', capability: 'sessions.dispatch', params: '{idempotency_key, target_session_id?, delivery_id?}', description: '只读查询本自动化向指定任务投递的记录，unknown 不代表可以重发' },
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
+  { method: 'state.get', capability: 'state.get', params: '{key}', description: '读本自动化自己状态文件里的一个键（文件缺失或键不存在返回 null）；与其他自动化完全隔离' },
+  { method: 'state.set', capability: 'state.set', params: '{key,value}', description: '合并写入本自动化状态文件的一个键；原子写入，整个文件上限 256 KB，超限整体拒绝且原状态不变' },
+  { method: 'notify', capability: 'notify', params: '{title,body}', description: '为启用了桌面通知的自动化发送通知，标题包含自动化名称。同一自动化的所有运行在任意一小时内共可发送 10 条' },
 ];
 
 export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   private readonly activeScriptCallIds = new Map<string, Set<string>>();
+  private readonly notifyTimestamps = new Map<string, number[]>();
 
   constructor(private readonly deps: {
     projectForNewTask?: ScheduleProjectLookup;
@@ -273,7 +299,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.hostReads(entry.method))
               && (entry.method !== 'sessions.delivery_status' || !!this.runtime.readInputDeliveryReceipts)
-              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
+              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
+              && (!entry.capability.startsWith('state.') || !!resolveScriptStateStore(this.runtime))
+              && (entry.capability !== 'notify' || !!this.runtime.notifyUser)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -538,6 +566,48 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           target_last_user_send_at: result.targetLastUserSendAt,
           worktree_path: result.worktreePath,
         };
+      }
+      case 'state.get': {
+        requireCapability(granted, 'state.get');
+        const store = resolveScriptStateStore(this.runtime);
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        const state = store.read(context.schedule.id);
+        const found = Object.prototype.hasOwnProperty.call(state, key);
+        return { key, found, value: found ? (state[key] ?? null) : null };
+      }
+      case 'notify': {
+        requireCapability(granted, 'notify');
+        const notifyUser = this.runtime.notifyUser;
+        if (!notifyUser) fail('UNSUPPORTED_CAPABILITY', 'Notifications are unavailable on this host');
+        const title = requireString(params, 'title').trim();
+        const body = requireString(params, 'body');
+        if (!title) fail('INVALID_ARGS', 'title must not be empty');
+        const now = Date.now();
+        const isRecent = (at: number) => now - at < NOTIFICATION_WINDOW_MS;
+        for (const [scheduleId, timestamps] of this.notifyTimestamps) {
+          if (!timestamps.some(isRecent)) this.notifyTimestamps.delete(scheduleId);
+        }
+        const scheduleId = context.schedule.id;
+        const recent = (this.notifyTimestamps.get(scheduleId) ?? []).filter(isRecent);
+        if (!context.schedule.notify.desktop) return { delivered: false, remaining: NOTIFICATION_LIMIT - recent.length };
+        if (recent.length >= NOTIFICATION_LIMIT) {
+          fail('RATE_LIMITED', `notify limit exceeded: at most ${NOTIFICATION_LIMIT} notifications per automation per hour`);
+        }
+
+        recent.push(now);
+        this.notifyTimestamps.set(scheduleId, recent);
+        await notifyUser({ schedule: context.schedule, title, body });
+        return { delivered: true, remaining: NOTIFICATION_LIMIT - recent.length };
+      }
+      case 'state.set': {
+        requireCapability(granted, 'state.set');
+        const store = resolveScriptStateStore(this.runtime);
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        if (!('value' in params)) fail('INVALID_ARGS', 'value is required');
+        store.set(context.schedule.id, key, params.value);
+        return { key, written: true };
       }
       default:
         fail('METHOD_NOT_FOUND', `script capability method not available: ${request.method}`);

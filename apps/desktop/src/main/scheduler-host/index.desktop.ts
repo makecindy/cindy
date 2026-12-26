@@ -5,7 +5,7 @@ import {
   resolveDesktopBoundScheduleModelGroup,
 } from '../model-groups/sessionStart.desktop.js';
 import { hasModelGroup } from '../model-groups/store.js';
-import { app } from 'electron';
+import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
@@ -15,7 +15,10 @@ import type { FeishuIM } from '@cindy/im';
 
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
-import { getDbClient } from '../localDb/client/current';
+import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { ScriptStateStore } from './script-state-store.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
@@ -238,10 +241,19 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         cancelAutoResume: cancelSchedulerAutoResume,
       },
     });
+    const ownerId = getCurrentDbClientUserId();
+    if (!ownerId) throw new Error('Scheduler script state requires an active database owner');
+    const scriptStateDir = ownerScopedPath(getUserDataDir(), ownerId, 'automation-state');
+    const showAutomationNotification = (title: string, body: string): void => {
+      if (!Notification.isSupported() || !getDesktopNotificationsEnabled()) return;
+      new Notification({ title, body }).show();
+    };
     const scriptRunner = new ScriptScheduleRunner({
       broker: new SchedulerScriptCapabilityBroker({
         projectForNewTask,
         resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+        notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
+        scriptStateStoreFactory: () => new ScriptStateStore(scriptStateDir),
       }),
       logger: deps.logger,
       notifier,
