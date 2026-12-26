@@ -857,6 +857,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ...(resolvedDeviceId ? { agentDeviceId: resolvedDeviceId } : {}),
       });
     } catch (error) {
+      if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -4284,6 +4285,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
+                if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
                 throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
               }
             }

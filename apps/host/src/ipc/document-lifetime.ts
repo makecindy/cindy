@@ -113,6 +113,25 @@ export function getHostDocumentLifetime(context: object) {
   return life.signal;
 }
 
+type MainWindowWatch = Readonly<{ instance: string; listener: () => void }>;
+const mainWindowWatches = new Set<MainWindowWatch>();
+const mainWindowInstances = new Set<string>();
+
+function mainWindowConnected(instance: string, watches: Iterable<MainWindowWatch> = [...mainWindowWatches]) {
+  mainWindowInstances.add(instance);
+  for (const watch of watches) {
+    if (watch.instance !== instance || !mainWindowWatches.has(watch)) continue;
+    try { watch.listener(); } catch {}
+  }
+}
+
+export function onHostMainWindowConnected(instance: string, listener: () => void): () => void {
+  const watch = { instance, listener };
+  mainWindowWatches.add(watch);
+  if (mainWindowInstances.has(instance)) mainWindowConnected(instance, [watch]);
+  return () => { mainWindowWatches.delete(watch); };
+}
+
 const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
 
 export function requireSignedNativeWindow(context: object) {
@@ -422,6 +441,7 @@ export function createHostDocumentRegistry(now = Date.now) {
         }
       }, { once: true, signal: next.abort.signal });
       arm(id, next, born + DOCUMENT_LIFETIME_MS);
+      if (windowBinding?.windowRole === 'main' && !isCaptureTrafficWindowBinding(windowBinding)) mainWindowConnected(scope.instance);
       return next.ticket;
     },
     bind(context: object, scope: Scope, ticket: unknown, checkOwner: () => boolean, writable: boolean, args: unknown[], packet?: unknown, reply?: ReplyTransport) {

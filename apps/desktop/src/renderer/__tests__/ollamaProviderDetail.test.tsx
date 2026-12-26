@@ -751,6 +751,39 @@ describe('Ollama requests that outlive a generation of the same account', () => 
     expect(pull).toHaveBeenCalledWith(model.libraryName);
   };
 
+  it('keeps waiting for cancellation cleanup after the same account reloads', async () => {
+    const running = deferred<{ stopped: 'cancel' }>();
+    const cleanup = deferred<void>();
+    const retryAttempt = deferred<{ ok: true }>();
+    pull.mockReturnValueOnce(running.promise).mockReturnValueOnce(retryAttempt.promise);
+    abort.mockReturnValueOnce(cleanup.promise);
+    await mount();
+    const input = document.querySelector('#ollama-manual-download')!;
+    fireEvent.change(input, { target: { value: model.libraryName } });
+    fireEvent.click(screen.getAllByText(downloadLabel).at(-1)!);
+    expect(pull).toHaveBeenCalledWith(model.libraryName);
+    act(() => onProgress(progress(25)));
+    fireEvent.click(button('cancel')!);
+    expect(abort).toHaveBeenCalledWith('cancel', model.libraryName);
+    await act(async () => {
+      onProgress({ ...progress(25, 'cancelled'), done: true });
+      running.resolve({ stopped: 'cancel' });
+    });
+    await act(async () => renew());
+    const manual = screen.getAllByText(downloadLabel).at(-1)!.closest('button')!;
+    expect(manual.disabled).toBe(true);
+    fireEvent.click(manual);
+    expect(pull).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status').getAttribute('aria-label')).toBe('settings.providers.local.cancelDownload');
+    list.mockResolvedValue(snapshot());
+    await act(async () => cleanup.resolve());
+    const retry = screen.getAllByText(downloadLabel).at(-1)!.closest('button')!;
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    expect(pull).toHaveBeenCalledTimes(2);
+    expect(pull).toHaveBeenLastCalledWith(model.libraryName);
+  });
+
   it.each([
     ['pause', 'resolves', 'before'],
     ['pause', 'resolves', 'after'],
