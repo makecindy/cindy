@@ -245,6 +245,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
         },
         changed: () => {
           appAccessGeneration++;
+          getSharedGhCliTokenSource().invalidate();
+          pulls.invalidateStatuses();
           watches.pause();
           watches.resume();
           deps.changed(ctx.owner);
