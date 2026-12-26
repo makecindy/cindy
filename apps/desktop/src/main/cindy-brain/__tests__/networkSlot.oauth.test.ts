@@ -235,4 +235,365 @@ describe('networkSlot · oauth 凭证注入', () => {
     expect(init.headers.Authorization).toBeUndefined();
     expect(getFreshAccessToken).not.toHaveBeenCalled();
   });
+
+  it('AUTH_EXPIRED 携带失效账号信息时指明具体记录并提示切换默认账号或重连(#14555)', async () => {
+    const { slot: labeledDefaultSlot, fetchImpl: labeledFetch } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: 'acc-work',
+          accountLabel: 'work@example.com',
+          isDefault: true,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const labeledRes = await labeledDefaultSlot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(labeledRes.ok).toBe(false);
+    if (!labeledRes.ok) {
+      expect(labeledRes.message).toContain('默认账号「work@example.com」');
+      expect(labeledRes.message).toContain('1 条已连接账号');
+      expect(labeledRes.message).toContain('切换默认账号');
+      expect(labeledRes.message).toContain('重新连接');
+    }
+    expect(labeledFetch).not.toHaveBeenCalled();
+
+    const { slot: unlabeledDefaultSlot } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: '12345678-aaaa-bbbb',
+          accountLabel: null,
+          isDefault: true,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const unlabeledRes = await unlabeledDefaultSlot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(unlabeledRes.ok).toBe(false);
+    if (!unlabeledRes.ok) {
+      expect(unlabeledRes.message).toContain('默认账号（记录 12345678）');
+      expect(unlabeledRes.message).toContain('切换默认账号');
+    }
+
+    const { slot: explicitSlot } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: 'acc-old',
+          accountLabel: 'old@example.com',
+          isDefault: false,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const explicitRes = await explicitSlot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      authAccount: 'acc-old',
+    });
+    expect(explicitRes.ok).toBe(false);
+    if (!explicitRes.ok) {
+      expect(explicitRes.message).toContain('账号「old@example.com」');
+      expect(explicitRes.message).toContain('改用已连接账号');
+      expect(explicitRes.message).not.toContain('切换默认账号');
+    }
+
+    const { slot: explicitDefaultSlot } = makeSlot({
+      oauthTokens: {
+        getFreshAccessToken: vi.fn(async () => ({
+          ok: false as const,
+          error: 'AUTH_EXPIRED' as const,
+          accountId: 'acc-work',
+          accountLabel: 'work@example.com',
+          isDefault: true,
+          otherConnectedCount: 1,
+        })),
+        invalidateAccessToken: vi.fn(),
+      },
+    });
+    const explicitDefaultRes = await explicitDefaultSlot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      authAccount: 'acc-work',
+    });
+    expect(explicitDefaultRes.ok).toBe(false);
+    if (!explicitDefaultRes.ok) {
+      expect(explicitDefaultRes.message).toContain('work@example.com');
+      expect(explicitDefaultRes.message).toContain('改用已连接账号');
+      expect(explicitDefaultRes.message).toContain('重新连接');
+      expect(explicitDefaultRes.message).not.toContain('切换默认账号');
+    }
+  });
+
+  it('pins in-flight 401 retries to the initially resolved account when default switches mid-flight (#14555)', async () => {
+    const data = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-a',
+        accounts: [{ id: 'acc-a', label: 'a@example.com', status: 'connected', createdAt: 1 }],
+      })],
+      ['g-oauth\u0000acct-rt-acc-a', 'rt-a'],
+    ]);
+    const vault = {
+      read: (id: string, key: string) => data.get(`${id}\u0000${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\u0000${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\u0000${key}`); },
+    };
+    let aExpired = false;
+    const tokenFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      if (body.includes('rt-a')) {
+        if (aExpired) {
+          return new Response(JSON.stringify({ error: 'invalid_grant' }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ access_token: 'at-a-1', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ access_token: 'at-b-1', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const manager = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: tokenFetch as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      sleep: async () => undefined,
+    });
+    const apiFetch = vi.fn(async () => {
+      aExpired = true;
+      data.set('g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-b',
+        accounts: [
+          { id: 'acc-a', label: 'a@example.com', status: 'expired', createdAt: 1 },
+          { id: 'acc-b', label: 'b@example.com', status: 'connected', createdAt: 2 },
+        ],
+      }));
+      data.set('g-oauth\u0000acct-rt-acc-b', 'rt-b');
+      return fakeResponse(401, '{"error":"unauthorized"}');
+    });
+    const { slot } = makeSlot({ fetchImpl: apiFetch, oauthTokens: manager });
+
+    const res = await slot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      method: 'POST',
+      body: '{"op":"delete-item"}',
+    });
+    expect(res.ok).toBe(false);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [, firstInit] = apiFetch.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(firstInit.headers.Authorization).toBe('Bearer at-a-1');
+    if (!res.ok) {
+      expect(res.message).toContain('a@example.com');
+      expect(res.message).not.toContain('切换默认账号');
+    }
+
+    const healthyData = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-a',
+        accounts: [
+          { id: 'acc-a', label: 'a@example.com', status: 'connected', createdAt: 1 },
+          { id: 'acc-b', label: 'b@example.com', status: 'connected', createdAt: 2 },
+        ],
+      })],
+      ['g-oauth\u0000acct-rt-acc-a', 'rt-a'],
+      ['g-oauth\u0000acct-rt-acc-b', 'rt-b'],
+    ]);
+    let aTokenSeq = 0;
+    const healthyManager = new GhostOauthAccountManager({
+      vault: {
+        read: (id, key) => healthyData.get(`${id}\u0000${key}`) ?? null,
+        store: (id, key, value) => { healthyData.set(`${id}\u0000${key}`, value); return true; },
+        remove: (id, key) => { healthyData.delete(`${id}\u0000${key}`); },
+      },
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = String(init?.body ?? '');
+        const token = body.includes('rt-a') ? `at-a-${++aTokenSeq}` : 'at-b-unexpected';
+        return new Response(JSON.stringify({ access_token: token, expires_in: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    const healthyApiFetch = vi.fn(async () => {
+      if (healthyApiFetch.mock.calls.length === 1) {
+        healthyManager.setDefaultAccount('g-oauth', 'acct', 'acc-b');
+        return fakeResponse(401, '{"error":"expired"}');
+      }
+      return fakeResponse(200, '{"ok":true}');
+    });
+    const { slot: healthySlot } = makeSlot({ fetchImpl: healthyApiFetch, oauthTokens: healthyManager });
+
+    const healthyRes = await healthySlot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      method: 'POST',
+      body: '{"op":"update"}',
+    });
+    expect(healthyRes.ok).toBe(true);
+    expect(healthyApiFetch).toHaveBeenCalledTimes(2);
+    const [, retryInit] = healthyApiFetch.mock.calls[1] as unknown as [string, { headers: Record<string, string> }];
+    expect(retryInit.headers.Authorization).toBe('Bearer at-a-2');
+  });
+
+  it('pins redirect hops to the initially resolved account when default switches mid-flight (#14555)', async () => {
+    const data = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-a',
+        accounts: [{ id: 'acc-a', label: 'a@example.com', status: 'connected', createdAt: 1 }],
+      })],
+      ['g-oauth\u0000acct-rt-acc-a', 'rt-a'],
+    ]);
+    const vault = {
+      read: (id: string, key: string) => data.get(`${id}\u0000${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\u0000${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\u0000${key}`); },
+    };
+    const tokenFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      const token = body.includes('rt-a') ? 'at-a-1' : 'at-b-1';
+      return new Response(JSON.stringify({ access_token: token, expires_in: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const manager = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: tokenFetch as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    const apiFetch = vi.fn(async () => {
+      data.set('g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-b',
+        accounts: [
+          { id: 'acc-a', label: 'a@example.com', status: 'expired', createdAt: 1 },
+          { id: 'acc-b', label: 'b@example.com', status: 'connected', createdAt: 2 },
+        ],
+      }));
+      data.delete('g-oauth\u0000acct-rt-acc-a');
+      data.set('g-oauth\u0000acct-rt-acc-b', 'rt-b');
+      return {
+        status: 307,
+        headers: new Headers({ location: 'https://api.example.com/v1/redirected' }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      } as unknown as Response;
+    });
+    const { slot } = makeSlot({ fetchImpl: apiFetch, oauthTokens: manager });
+
+    const res = await slot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      method: 'POST',
+      body: '{"op":"write"}',
+    });
+    expect(res.ok).toBe(false);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [, firstInit] = apiFetch.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(firstInit.headers.Authorization).toBe('Bearer at-a-1');
+
+    const stayConnectedData = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-a',
+        accounts: [
+          { id: 'acc-a', label: 'a@example.com', status: 'connected', createdAt: 1 },
+          { id: 'acc-b', label: 'b@example.com', status: 'connected', createdAt: 2 },
+        ],
+      })],
+      ['g-oauth\u0000acct-rt-acc-a', 'rt-a'],
+      ['g-oauth\u0000acct-rt-acc-b', 'rt-b'],
+    ]);
+    const stayConnectedManager = new GhostOauthAccountManager({
+      vault: {
+        read: (id, key) => stayConnectedData.get(`${id}\u0000${key}`) ?? null,
+        store: (id, key, value) => { stayConnectedData.set(`${id}\u0000${key}`, value); return true; },
+        remove: (id, key) => { stayConnectedData.delete(`${id}\u0000${key}`); },
+      },
+      fetchImpl: tokenFetch as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    const redirectFetch = vi.fn(async (targetUrl: string) => {
+      if (targetUrl === API_URL) {
+        stayConnectedManager.setDefaultAccount('g-oauth', 'acct', 'acc-b');
+        return {
+          status: 307,
+          headers: new Headers({ location: 'https://api.example.com/v1/redirected' }),
+          arrayBuffer: async () => new ArrayBuffer(0),
+        } as unknown as Response;
+      }
+      return fakeResponse(200, '{"ok":true}');
+    });
+    const { slot: redirectSlot } = makeSlot({ fetchImpl: redirectFetch, oauthTokens: stayConnectedManager });
+    const redirectRes = await redirectSlot.handleFetchRequest('g-oauth', {
+      type: 'fetch-request',
+      url: API_URL,
+      method: 'POST',
+      body: '{"op":"write"}',
+    });
+    expect(redirectRes.ok).toBe(true);
+    expect(redirectFetch).toHaveBeenCalledTimes(2);
+    const [, hop2Init] = redirectFetch.mock.calls[1] as unknown as [string, { headers: Record<string, string> }];
+    expect(hop2Init.headers.Authorization).toBe('Bearer at-a-1');
+  });
+
+  it('失效默认与已连接账号并存时不静默切号，手动切默认后不删旧记录即恢复(#14555)', async () => {
+    const data = new Map<string, string>([
+      ['g-oauth\u0000acct-client-id', 'cid'],
+      ['g-oauth\u0000acct-accounts', JSON.stringify({
+        defaultAccountId: 'acc-expired-1',
+        accounts: [
+          { id: 'acc-expired-1', label: null, status: 'expired', createdAt: 1 },
+          { id: 'acc-live-2', label: null, status: 'connected', createdAt: 2 },
+        ],
+      })],
+      ['g-oauth\u0000acct-rt-acc-live-2', 'rt-live'],
+    ]);
+    const vault = {
+      read: (id: string, key: string) => data.get(`${id}\u0000${key}`) ?? null,
+      store: (id: string, key: string, value: string) => { data.set(`${id}\u0000${key}`, value); return true; },
+      remove: (id: string, key: string) => { data.delete(`${id}\u0000${key}`); },
+    };
+    const tokenFetch = vi.fn(async () =>
+      new Response(JSON.stringify({ access_token: 'at-live-2', expires_in: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const manager = new GhostOauthAccountManager({ vault, fetchImpl: tokenFetch, openExternal: vi.fn() });
+    const apiFetch = vi.fn(async () => fakeResponse(200, '{"ok":true}'));
+    const { slot } = makeSlot({ fetchImpl: apiFetch, oauthTokens: manager });
+
+    const beforeSwitch = await slot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(beforeSwitch.ok).toBe(false);
+    if (!beforeSwitch.ok) {
+      expect(beforeSwitch.message).toContain('默认账号（记录 acc-expi）');
+      expect(beforeSwitch.message).toContain('1 条已连接账号');
+      expect(beforeSwitch.message).toContain('切换默认账号');
+    }
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    expect(manager.setDefaultAccount('g-oauth', 'acct', 'acc-live-2')).toBe(true);
+    const afterSwitch = await slot.handleFetchRequest('g-oauth', { type: 'fetch-request', url: API_URL });
+    expect(afterSwitch.ok).toBe(true);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [, init] = apiFetch.mock.calls[0] as unknown as [string, { headers: Record<string, string> }];
+    expect(init.headers.Authorization).toBe('Bearer at-live-2');
+    expect(manager.listAccounts('g-oauth', 'acct')).toHaveLength(2);
+  });
 });

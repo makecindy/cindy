@@ -497,7 +497,7 @@ type CommandListResult = {
 };
 interface PendingIpcFlight<T> {
   result: Promise<T>;
-  queued: boolean;
+  queuedLoad?: () => Promise<T>;
 }
 const pendingDesktopCommands = new WeakMap<object, Map<string, PendingIpcFlight<CommandListResult>>>();
 const pendingAgentCommands = new WeakMap<object, Map<string, PendingIpcFlight<CommandListResult>>>();
@@ -516,14 +516,19 @@ function loadPendingIpc<T extends { success: boolean }>(
     store.set(owner, pending);
   }
   const existing = pending.get(key);
-  if (existing && (!forceReload || existing.queued)) return existing.result;
+  if (existing && !forceReload) return existing.result;
+  if (existing?.queuedLoad) {
+    existing.queuedLoad = load;
+    return existing.result;
+  }
   const generation = getDataOwnerGeneration();
   const start = () => {
-    flight.queued = false;
-    return isDataOwnerGenerationCurrent(generation) ? load() : Promise.resolve({ success: false } as T);
+    const queuedLoad = flight.queuedLoad!;
+    flight.queuedLoad = undefined;
+    return isDataOwnerGenerationCurrent(generation) ? queuedLoad() : Promise.resolve({ success: false } as T);
   };
   const flight: PendingIpcFlight<T> = {
-    queued: !!existing,
+    queuedLoad: existing ? load : undefined,
     result: (existing ? existing.result.then(start) : load()).catch(() => ({ success: false } as T)).finally(() => {
       if (pending.get(key) === flight) pending.delete(key);
     }),
@@ -694,6 +699,10 @@ export async function loadAllCommands(
         opts?.forceReload === true,
         () => api.listDesktopCommands(deviceId ? { deviceId } : undefined),
       );
+  const refreshParams = skillAgentKind === 'pi' && opts?.forceReload && !sharedTaskGuest
+    && !opts.skipAgentCommands && !opts.skipAgentSkills && opts.allowManagedPiPackagePreview !== false
+    ? { paletteRefreshId: crypto.randomUUID() }
+    : {};
   const builtinP: Promise<CommandListResult> = opts?.skipAgentCommands || sharedTaskGuest
     ? Promise.resolve({ success: true, commands: [] })
     : loadPendingIpc(
@@ -713,6 +722,7 @@ export async function loadAllCommands(
               ...(
                 opts?.sessionId || opts?.allowManagedPiPackagePreview !== undefined || opts?.forceReload !== undefined
                   ? [{
+                      ...refreshParams,
                       ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
                       ...(opts?.allowManagedPiPackagePreview !== undefined
                         ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
@@ -723,6 +733,7 @@ export async function loadAllCommands(
               ),
             ]) as Promise<CommandListResult>)
           : api.listAgentCommands(agentKind, {
+              ...refreshParams,
               ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),
               ...(opts?.allowManagedPiPackagePreview !== undefined
                 ? { allowManagedPiPackagePreview: opts.allowManagedPiPackagePreview }
@@ -732,6 +743,7 @@ export async function loadAllCommands(
       );
   const shouldLoadSkills = !opts?.skipAgentSkills && !sharedTaskGuest;
   const skillParams = {
+    ...refreshParams,
     ...(workingDir ? { workingDir } : {}),
     ...(opts?.forceReload !== undefined ? { forceReload: opts.forceReload } : {}),
     ...(opts?.sessionId ? { sessionId: opts.sessionId } : {}),

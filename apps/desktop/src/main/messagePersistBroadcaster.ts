@@ -87,6 +87,27 @@ function stripNulChars(text: string): string {
   return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
 }
 
+function parseBashTerminalExitCode(summary: string | undefined): string | undefined {
+  const text = summary?.trimEnd();
+  if (!text) return undefined;
+  const plain = text.match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i);
+  if (plain) return plain[1];
+
+  const end = text.endsWith('.') ? text.length - 2 : text.length - 1;
+  if (text[end] !== ')') return undefined;
+  let depth = 1;
+  for (let i = end - 1; i >= 0; i--) {
+    if (text[i] === ')') {
+      depth++;
+      if (depth > 2) return undefined;
+    } else if (text[i] === '(') {
+      depth--;
+      if (depth === 0) return text.slice(i + 1).match(/^\s*exit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4}):/i)?.[1];
+    }
+  }
+  return undefined;
+}
+
 export interface MessagePersistencePorts {
   onPersistenceError?: (error: unknown) => void;
   assistantSamplingSettlements: typeof assistantSamplingSettlements;
@@ -1153,7 +1174,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const { parentToolUseId, taskId } = update;
       if (update.provider !== 'claude-code' || !parentToolUseId || !status) return false;
       const clearBoundary = clearBoundaryBySession.get(sessionId);
-      const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i)?.[1];
+      const exitCode = parseBashTerminalExitCode(update.summary);
       enqueueWrite(sessionId, 'background_bash_terminal', async (ownerScope) => {
         const current = () => isOwnerScopeCurrent(ownerScope) && clearBoundaryBySession.get(sessionId) === clearBoundary;
         if (!current()) return;
