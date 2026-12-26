@@ -296,6 +296,7 @@ function readDeviceSessionListMembershipEpoch(deviceId: string): number {
 const newMakerWorktreePreferences = new Map<string, RemoteNewMakerWorktreePreference>();
 const orcaWorkerActivityHosts = new Set<string>();
 const offlineInboxHold = createOfflineInboxSignalHold();
+const lastCompletionTokens = new Map<string, string>();
 const startingSessions = createSessionStartingTracker((sessionId) => {
   noteSessionStartingChanged(sessionId);
   emit();
@@ -1259,8 +1260,21 @@ function noteSessionStartingChanged(sessionId: string): void {
   bumpSessionRunning(sessionId);
 }
 
-function settleSessionStarting(sessionId: string, completionToken?: string): boolean {
-  const settled = startingSessions.settle(sessionId, completionToken);
+function settleSessionStarting(sessionId: string): boolean {
+  const settled = startingSessions.settle(sessionId);
+  if (settled) noteSessionStartingChanged(sessionId);
+  return settled;
+}
+
+function settleSessionStartingResult(sessionId: string, completionToken: string | undefined): boolean {
+  const settled = startingSessions.settleResult(sessionId, completionToken);
+  if (settled) noteSessionStartingChanged(sessionId);
+  return settled;
+}
+
+function settleSessionStartingTurnEnd(sessionId: string, userSendAt: unknown, turnEndedAtMs: number): boolean {
+  const sentAtMs = typeof userSendAt === 'string' ? Date.parse(userSendAt) : Number.NaN;
+  const settled = startingSessions.settleTurnEnd(sessionId, sentAtMs, turnEndedAtMs);
   if (settled) noteSessionStartingChanged(sessionId);
   return settled;
 }
@@ -4272,6 +4286,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 }
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
+  lastCompletionTokens.delete(sessionId);
   pendingInteractionReads.delete(sessionId);
   prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
@@ -5194,7 +5209,13 @@ export const remoteSessionStore = {
     }
     let shouldReseedAfterPatch = false;
     const turnEnded = historyTurnEnded(shard.sessions[idx], patch);
-    if (turnEnded) settleSessionStarting(sessionId);
+    if (turnEnded) {
+      settleSessionStartingTurnEnd(
+        sessionId,
+        Object.prototype.hasOwnProperty.call(patch, 'userSendAt') ? patch.userSendAt : shard.sessions[idx].userSendAt,
+        patch.lastTurnEndedAt as number,
+      );
+    }
     if (patch.status === 'deleted' || patch.status === 'archived') {
       shard.sessions = shard.sessions.filter((s) => s.id !== sessionId);
       cleanupRemovedSession(deviceId, sessionId);
@@ -6748,7 +6769,7 @@ export const remoteSessionStore = {
       }
     } else {
       if (phase === 'error' || payload.attention === true) {
-        changed = settleSessionStarting(sessionId, completionToken) || changed;
+        changed = settleSessionStartingResult(sessionId, completionToken) || changed;
       }
       const suppression = suppressedSessionActivity.get(sessionId);
       const candidate: RemoteSessionLiveActivity = {
@@ -7323,6 +7344,7 @@ export const remoteSessionStore = {
     }
     releaseInboxSignalsWhere(() => true);
     startingSessions.reset();
+    lastCompletionTokens.clear();
     errorLiveActivityExpiresAt.clear();
     clearErrorLiveActivityExpiryTimer();
     suppressedSessionActivity.clear();
@@ -7692,7 +7714,12 @@ export const remoteSessionStore = {
 
   markSessionStarting(sessionId: string, clientId: string): void {
     if (!sessionId || !clientId || sessionRunning.get(sessionId) === true) return;
-    if (!startingSessions.mark(sessionId, clientId, sessionLiveActivity.get(sessionId)?.completionToken)) return;
+    const sentAt = sessionById(sessionId)?.userSendAt;
+    const baseline = {
+      completionToken: sessionLiveActivity.get(sessionId)?.completionToken ?? lastCompletionTokens.get(sessionId),
+      userSendAtMs: (typeof sentAt === 'string' ? Date.parse(sentAt) : 0) || 0,
+    };
+    if (!startingSessions.mark(sessionId, clientId, baseline)) return;
     noteSessionStartingChanged(sessionId);
     emit();
   },
@@ -8093,6 +8120,7 @@ function writeSessionLiveActivity(
   evidence: Parameters<typeof resolveSessionErrorAttentionDeadline>[0] = {},
 ): boolean {
   const current = sessionLiveActivity.get(sessionId);
+  if (next.completionToken) lastCompletionTokens.set(sessionId, next.completionToken);
   if (next.phase === 'error' && next.attention === true && !next.errorAttention) {
     next = { ...next, errorAttention: resolveSessionErrorAttentionDeadline(evidence, next.errorAttention ?? current?.errorAttention) };
   }

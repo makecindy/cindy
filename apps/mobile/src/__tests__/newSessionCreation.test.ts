@@ -986,6 +986,20 @@ describe('newSessionCreation pipeline', () => {
     expect(remoteSessionStore.isSessionRunningOrStarting('starting-new')).toBe(false);
   });
 
+  it.each([
+    ['dismissed', false, false],
+    ['handed to the background outbox', true, true],
+  ])('%s: a task whose creation is abandoned stops counting as starting unless the outbox keeps delivering', async (_name, keep, stays) => {
+    const maker = makeMaker();
+    maker.input.enqueue.mockImplementation(() => new Promise(() => undefined));
+    startNewSessionCreation(makeParams('abandoned-new', maker));
+    await flushPipeline();
+    expect(remoteSessionStore.isSessionStarting('abandoned-new')).toBe(true);
+    dismissNewSessionCreation('abandoned-new', keep ? { keepBackgroundDelivery: true } : {});
+    expect(remoteSessionStore.isSessionStarting('abandoned-new')).toBe(stays);
+    remoteSessionStore.clearSessionStarting('abandoned-new');
+  });
+
   it('dialogue 会话 getSession 失败时,queued.createOpts.workingDir 用 createSession 返回的分配目录兜底', async () => {
     const maker = makeMaker({
       createSession: vi.fn(async (opts: { id?: string }) => ({ sessionId: opts.id, workDir: '/allocated/dialogue-dir' })),

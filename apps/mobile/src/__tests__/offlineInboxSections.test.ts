@@ -437,9 +437,27 @@ describe('a message just sent from this phone', () => {
   it.each(['idle', 'failed'])('puts the %s task back when the message cannot be sent', async (id) => {
     const { refuse, result } = await send(id);
     expect(sectionOf(id)).toBe('working');
-    refuse(new Error('NOT_CONNECTED'));
-    await expect(result).rejects.toThrow('NOT_CONNECTED');
+    refuse(new Error('PRECONDITION_FAILED'));
+    await expect(result).rejects.toThrow('PRECONDITION_FAILED');
     expect(sectionOf(id)).toBe('inbox');
+  });
+
+  it('keeps the task in Working when the reply is lost, since the computer may have accepted it', async () => {
+    const { refuse, result } = await send('idle');
+    refuse(new Error('INVOKE_TIMEOUT'));
+    await expect(result).rejects.toThrow('INVOKE_TIMEOUT');
+    expect(sectionOf('idle')).toBe('working');
+    vi.advanceTimersByTime(SESSION_STARTING_TTL_MS);
+    expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('leaves the task in Pending when the computer holds it with an execution pause', async () => {
+    const paused = await send('idle');
+    paused.accept({
+      sessionId: 'idle', pendingQueue: [], queuePaused: false, queueInteractionLocks: ['execution-pause'], error: null,
+    });
+    await paused.result;
+    expect(sectionOf('idle')).toBe('inbox');
   });
 
   it('keeps a brand-new task in Working when the computer announces it before the first run', async () => {
@@ -486,15 +504,34 @@ describe('a message just sent from this phone', () => {
     expect(sectionOf('unread')).toBe('inbox');
   });
 
-  it('ignores a replay of the previous result but follows a turn that ended unseen', async () => {
+  it('ignores replays and late reports of the previous turn but follows the new turn ending unseen', async () => {
     const previous = { sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'previous-result' };
     remoteSessionStore.applySessionActivity(MAC, previous);
     await send('idle');
     remoteSessionStore.applySessionActivity(MAC, previous);
+    remoteSessionStore.applySessionActivity(MAC, { sessionId: 'idle', phase: 'completed', attention: true });
+    expect(sectionOf('idle')).toBe('working');
+
+    remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW - 5_000 });
+    expect(sectionOf('idle')).toBe('working');
+    noteSendOnComputer('idle');
+    remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW - 1_000 });
     expect(sectionOf('idle')).toBe('working');
 
     remoteSessionStore.applySessionPatch(MAC, 'idle', { lastTurnEndedAt: NOW + 1 });
     expect(sectionOf('idle')).toBe('inbox');
+  });
+
+  it('does not take a result seen before the send for the new run, even after the live activity was cleared', async () => {
+    remoteSessionStore.applySessionActivity(MAC, {
+      sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'seen-before',
+    });
+    remoteSessionStore.applySessionActivity(MAC, { sessionId: 'idle', phase: 'idle', attention: false });
+    await send('idle');
+    remoteSessionStore.applySessionActivity(MAC, {
+      sessionId: 'idle', phase: 'completed', attention: true, completionToken: 'seen-before',
+    });
+    expect(sectionOf('idle')).toBe('working');
   });
 
   it('returns to Pending when stopped, or when the run never starts', async () => {

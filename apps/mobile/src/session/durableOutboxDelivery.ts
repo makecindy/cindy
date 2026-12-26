@@ -3,7 +3,7 @@ import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
 import type { remoteSessionStore } from "./remoteSessionStore";
-import { cancelSessionStart } from "./sessionStarting";
+import { cancelSessionStart, cancelSessionStartAfterError } from "./sessionStarting";
 import {
   canDiscardUncreatedSession,
   createDurableOutbox,
@@ -631,7 +631,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
                 return record;
               })
             : await deps.createMissingDialogue?.(record);
-          if (!created) return;
+          if (!created) {
+            cancelSessionStart(record.item.sessionId, record.item.clientId);
+            return;
+          }
         } else if (found?.id !== record.item.sessionId) {
           return;
         } else if (found.status === 'deleted') {
@@ -651,7 +654,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           error: undefined,
           ...(archived ? { state: 'failed' } : {}),
         });
-        if (archived) return;
+        if (archived) {
+          cancelSessionStart(record.item.sessionId, record.item.clientId);
+          return;
+        }
         stage('createSession');
         justCreatedHostSession = true;
       }
@@ -669,6 +675,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         beginPhase('policy');
         const policy = await deps.sessionPolicy(record);
         if (!current(record)) return;
+        if (policy === 'wait' || policy === 'discard') cancelSessionStart(record.item.sessionId, record.item.clientId);
         if (policy === 'wait') {
           if (record.historyConfirmation === 'requested') await holdForHistoryConfirmation();
           return;
@@ -1164,7 +1171,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       });
     } catch (error) {
       if (!current(record)) return;
-      cancelSessionStart(record.item.sessionId, record.item.clientId);
+      cancelSessionStartAfterError(record.item.sessionId, record.item.clientId, error);
       if (resending || (record.state === "confirming" && !record.cancelRequested
         && !record.retrySafe && hasSendAttempt(record) && !deps.retryable(error))) {
         await holdForHistoryConfirmation().catch(() => undefined);

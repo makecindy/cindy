@@ -339,6 +339,16 @@ describe('createMobileOutboxCreationHandlers', () => {
     remoteSessionStore.clearSessionStarting('sess-1');
   });
 
+  it('stops counting the task as starting when the creation is cancelled while the computer creates it', async () => {
+    const harness = makeMockHarness(makeRecord());
+    harness.host.createSession.mockImplementationOnce(async () => {
+      harness.stored = { ...harness.stored, cancelRequested: true };
+      return { sessionId: 'sess-1', session: { id: 'sess-1', workingDir: '/repo/app', status: 'active', source: null } };
+    });
+    expect(await harness.handlers.createMissingSession(harness.stored, harness.updateRecord)).toBe(false);
+    expect(remoteSessionStore.isSessionStarting('sess-1')).toBe(false);
+  });
+
   it('silently falls back to the project folder when deferred worktree detection is ineligible', async () => {
     const record = makeRecord({
       originalWorkingDir: '/plain/folder',

@@ -1,16 +1,23 @@
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import type { InputProjection } from '@/session/types';
 
 export const SESSION_STARTING_TTL_MS = 120_000;
 
+export interface StartingBaseline {
+  completionToken: string | undefined;
+  userSendAtMs: number;
+}
+
 interface StartingSession {
   clientId: string;
-  previousCompletionToken: string | undefined;
+  baseline: StartingBaseline;
   timer: ReturnType<typeof setTimeout>;
 }
 
 export function isInputHeldByHost(projection: Partial<InputProjection> | null | undefined): boolean {
   return projection?.accepted === false
-    || projection?.queuePaused === true
+    || isQueueEffectivelyPaused(projection ?? {})
     || !!projection?.error
     || !!projection?.credentialSwitchWait
     || !!projection?.usageLimitWait;
@@ -39,6 +46,10 @@ export function cancelSessionStart(sessionId: string, clientId?: string): void {
   sink?.clear(sessionId, clientId);
 }
 
+export function cancelSessionStartAfterError(sessionId: string, clientId: string, error: unknown): void {
+  if (!isTransientRemoteError(error)) cancelSessionStart(sessionId, clientId);
+}
+
 export async function trackSessionStart<T>(
   sessionId: string,
   clientId: string,
@@ -51,7 +62,7 @@ export async function trackSessionStart<T>(
     if (isHeld(result)) cancelSessionStart(sessionId, clientId);
     return result;
   } catch (error) {
-    cancelSessionStart(sessionId, clientId);
+    cancelSessionStartAfterError(sessionId, clientId, error);
     throw error;
   }
 }
@@ -65,11 +76,11 @@ export function createSessionStartingTracker(onExpire: (sessionId: string) => vo
     return starting.delete(sessionId);
   };
   return {
-    mark(sessionId: string, clientId: string, previousCompletionToken: string | undefined): boolean {
+    mark(sessionId: string, clientId: string, baseline: StartingBaseline): boolean {
       const added = !clear(sessionId);
       starting.set(sessionId, {
         clientId,
-        previousCompletionToken,
+        baseline,
         timer: setTimeout(() => {
           if (clear(sessionId, clientId)) onExpire(sessionId);
         }, SESSION_STARTING_TTL_MS),
@@ -77,10 +88,17 @@ export function createSessionStartingTracker(onExpire: (sessionId: string) => vo
       return added;
     },
     clear,
-    settle(sessionId: string, completionToken: string | undefined): boolean {
+    settle(sessionId: string): boolean {
+      return clear(sessionId);
+    },
+    settleResult(sessionId: string, completionToken: string | undefined): boolean {
       const entry = starting.get(sessionId);
-      if (!entry) return false;
-      if (completionToken !== undefined && completionToken === entry.previousCompletionToken) return false;
+      if (!entry || !completionToken || completionToken === entry.baseline.completionToken) return false;
+      return clear(sessionId);
+    },
+    settleTurnEnd(sessionId: string, userSendAtMs: number, turnEndedAtMs: number): boolean {
+      const entry = starting.get(sessionId);
+      if (!entry || !(userSendAtMs > entry.baseline.userSendAtMs) || !(turnEndedAtMs >= userSendAtMs)) return false;
       return clear(sessionId);
     },
     has: (sessionId: string): boolean => starting.has(sessionId),

@@ -383,7 +383,10 @@ export function dismissNewSessionCreation(
   if (!task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
-  if (!opts.keepBackgroundDelivery) task.params.endBackgroundDelivery?.();
+  if (!opts.keepBackgroundDelivery) {
+    task.params.endBackgroundDelivery?.();
+    cancelSessionStart(sessionId, task.firstMessageClientId);
+  }
   tasks.delete(sessionId);
   if (opts.removeSyntheticRow) {
     remoteSessionStore.applySessionPatch(task.deviceId, sessionId, { status: 'deleted' });
@@ -1197,6 +1200,7 @@ function cancelStaleOwnerTask(task: InternalTask): void {
   if (tasks.get(task.sessionId) !== task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   tasks.delete(task.sessionId);
   const session = remoteSessionStore.getSessions().find(
     (item) => item.id === task.sessionId && item.pendingLocalCreation === true,
