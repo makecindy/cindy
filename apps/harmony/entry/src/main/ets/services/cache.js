@@ -57,6 +57,10 @@ export async function openCache(context) {
         } catch (error) { db.rollBack(); throw error; }
       });
     },
+    clearRebuildable(account) {
+      return enqueue(() => db.executeSql(
+        "DELETE FROM entries WHERE account=? AND name IN ('history','companion-avatar')", [account]));
+    },
     forget(account, host) {
       return enqueue(() => host
         ? db.executeSql('DELETE FROM entries WHERE account=? AND host=?', [account, host])

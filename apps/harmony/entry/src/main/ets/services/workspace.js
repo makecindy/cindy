@@ -95,6 +95,7 @@ export class Workspace {
     this.state = { ...hostView, ...companionDisplayDefaults, shareLabel: '', shareText: '', shareFiles: [], pushStatus: '', pushEnabled: false, ssoWaiting: false, ssoMethods: [], verification: '', accounts: [], account: '', relay: '', devices: [], error: '' };
   }
   show(patch, errorSource) {
+    this.settings.recordChanges(this.state, patch);
     const previousFilter = this.home?.listStatus;
     if ('error' in patch) this.errorSource = errorSource;
     if ('model' in patch || 'provider' in patch || 'agent' in patch || 'agentDeviceId' in patch || 'modelGroupId' in patch) {
@@ -309,6 +310,12 @@ export class Workspace {
   async refreshHome() { await this.home?.sync(true); }
   voiceDictionary(updated) { return this.home.voiceDictionary(updated); }
   homeProject(host, id) { return this.home.projectEditor(host, id); }
+  async setHomeProjectMuted(item, mute) {
+    const row = this.home.peers.get(item.host)?.rows.get(item.id);
+    if (!row || typeof mute !== 'boolean' || homeTask(row).project !== item.project ||
+        (row.remoteHostId || '') !== (item.remoteHostId || '')) throw feedbackError('action_unavailable');
+    await this.homeProject(item.host, item.id).setNotificationsMuted(mute);
+  }
   homeTaskLink(host, id) { return buildTaskDeepLink(id, host); }
   async homeTaskActions(host, id) {
     if (!this.session || !this.available(host)) throw new Error('请连接任务所在的电脑');
@@ -1826,9 +1833,16 @@ export class Workspace {
   }
   async changePrompts(enabled) {
     const prefs = homeDisplayPreferences(this.context);
+    const previous = prefs.getSync('prompt-enabled', true);
     prefs.putSync('prompt-enabled', enabled);
+    try {
+      await prefs.flush();
+    } catch (error) {
+      prefs.putSync('prompt-enabled', previous);
+      await prefs.flush();
+      throw error;
+    }
     this.show({ promptEnabled: enabled });
-    await prefs.flush();
   }
   dismissPrompt() {
     this.suggestion?.consume();
@@ -3873,9 +3887,35 @@ export class Workspace {
     this.dismissShare();
     await this.flushDraft();
   }
+  startHeldVoice() {
+    if (this.recording || !this.session || this.backgrounded || this.state.cards.length || this.state.transfer || this.state.delivery) return false;
+    const empty = !this.state.draft && !this.state.attachments.length && !this.state.uploadPending && !this.editing;
+    this.startVoice();
+    if (!this.recording) return false;
+    this.heldVoice = { take: this.voiceTake, version: this.version, owner: this.session.id, epoch: this.authEpoch,
+      task: this.state.task, host: this.state.device, empty };
+    return true;
+  }
+  async finishHeldVoice(autoSend, submit) {
+    const held = this.heldVoice;
+    if (!held || !this.recording || this.voiceTake !== held.take || this.voiceFinished || held.finishing) return;
+    held.finishing = true;
+    const ready = this.state.voice === '录音中' && held.empty && !this.state.draft;
+    if (!await this.finishVoice() || !autoSend || !ready || !held.text || held.text !== this.state.draft || held.text.startsWith('/')) return;
+    if (held.take === this.voiceTake && held.version === this.version && held.owner === this.session?.id && held.epoch === this.authEpoch &&
+        held.task === this.state.task && held.host === this.state.device && this.state.linked && !this.backgrounded &&
+        !this.state.attachments.length && !this.state.transfer && !this.state.uploadPending && !this.state.delivery &&
+        !this.state.cards.length && !this.editing && !this.state.shareLabel) await submit();
+  }
   startVoice(start = this.state.draft.length, end = start) {
     if ((!this.newDraft && (!this.ready || !this.state.task)) || !this.state.linked || this.recording) return;
-    const v = this.version, take = ++this.voiceTake;
+    const v = this.version, take = ++this.voiceTake, epoch = this.authEpoch, owner = this.session?.id;
+    const current = () => {
+      if (take !== this.voiceTake) return false;
+      if (v === this.version && epoch === this.authEpoch && owner === this.session?.id) return true;
+      this.cancelVoice();
+      return false;
+    };
     const original = this.state.draft;
     const from = Math.max(0, Math.min(start, end, original.length));
     const to = Math.max(from, Math.min(Math.max(start, end), original.length));
@@ -3891,13 +3931,17 @@ export class Workspace {
     if (this.errorSource === 'dictation') starting.error = '';
     this.show(starting);
     this.recording = this.native.dictation(this.context, (voice, preview) => {
-      if (v !== this.version || take !== this.voiceTake) return;
+      if (!current()) return;
       if (preview !== undefined) partial = preview.trim();
       this.show({ voice, ...insert(partial) });
     }, (text, error) => {
-      if (v !== this.version || take !== this.voiceTake) return;
+      if (!current()) return;
       this.recording = null;
       const final = text?.trim() || (error ? partial : '');
+      if (this.heldVoice?.take === take) {
+        if (this.state.draft === original && !error) this.heldVoice.text = final;
+        this.heldVoice = undefined;
+      }
       const result = insert(final);
       if (final) this.editDraft(result.voicePreview);
       const finished = { voice: '', voicePreview: '', voiceCaret: result.voiceCaret };
@@ -3923,6 +3967,7 @@ export class Workspace {
     this.voiceFinishReply = null;
   }
   cancelVoice() {
+    this.heldVoice = undefined;
     const recording = this.recording;
     if (!recording) return;
     this.voiceTake++;

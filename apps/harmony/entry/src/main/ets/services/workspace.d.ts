@@ -203,6 +203,7 @@ export class Workspace {
   addReference(task: string, id: string): void;
   answerCards(): import('./richCards').TaskAnswerCards | undefined;
   visibleHomePr(host:string,id:string,on:boolean):void;
+  setHomeProjectMuted(item: Row, mute: boolean): Promise<void>;
   homeProject(host: string, id:string): import('./taskActions').ProjectEditor;
   homeTaskLink(host: string, id: string): string;
   homeTaskActions(host: string, id: string): Promise<import('./taskActions').TaskActions>;
@@ -261,6 +262,8 @@ export class Workspace {
   previewUrl(path: string, preferInline?: boolean): Promise<string>;
   removeFile(id: string): Promise<void>;
   cancelTransfer(): void;
+  startHeldVoice(): boolean;
+  finishHeldVoice(autoSend: boolean, submit: () => Promise<void>): Promise<void>;
   startVoice(start?: number, end?: number): void;
   finishVoice(): Promise<boolean | undefined>;
   finishVoiceForSend(): Promise<boolean>;

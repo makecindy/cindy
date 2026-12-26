@@ -4,7 +4,8 @@ import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
-import { ProjectSettings } from './taskActions';
+import { feedbackError } from './interfaceFeedback';
+import { ProjectSettings, supportsProjectMute } from './taskActions';
 import { isHomeTaskListSession, homeTask, matchesHomeDisplay } from './homeList';
 
 function scheduleIndex(bindings, snapshot) {
@@ -212,8 +213,10 @@ export class HomeDevices {
         peer.refreshProjects = () => {
           if (peer.projectFlight) return peer.projectFlight;
           peer.projectFlight = this.pool.run(async () => {
+            const previous = peer.projects;
             const snap = parseHostProjectAliasesSnapshot(await optional(PROJECT_ALIASES_GET_CHANNEL, []));
             guard();
+            if (previous !== peer.projects) return;
             peer.projects = snap?.ownerStamp?.dataOwnerId === peer.owner ? snap : undefined;
             await this.publish(peer);
           }).catch(() => {}).finally(() => { peer.projectFlight = undefined; });
@@ -483,12 +486,25 @@ export class HomeDevices {
     const current = snapshots.filter(Boolean);
     return { rows: buildMobileVoiceDictionaryEntryViews(current), available: current.length > 0 };
   }
+  async applyProjectSnapshot(peer, snapshot) {
+    if (this.peers.get(peer.id) !== peer || peer.owner !== this.app.session?.id || peer.client !== this.app.client ||
+        snapshot.ownerStamp?.dataOwnerId !== peer.owner) throw feedbackError('action_unavailable');
+    peer.projects = snapshot;
+    await this.publish(peer).catch(error => { if (this.peers.get(peer.id) === peer) this.app.report(error); });
+  }
   projectEditor(host, id) {
     const peer = this.peers.get(host);
     const row = peer?.rows.get(id);
     const path = row && homeTask(row).project;
-    if (!path || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
-    return new ProjectSettings(path, row.remoteHostId, peer.owner, peer.call, () => peer.refreshProjects());
+    if (!path || row.workspaceKind === 'dialogue' || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
+    const remote = row.remoteHostId;
+    const call = (channel, args) => {
+      const current = peer.rows.get(id);
+      if (this.peers.get(host) !== peer || !current || current.workspaceKind === 'dialogue' ||
+          homeTask(current).project !== path || current.remoteHostId !== remote) throw feedbackError('action_unavailable');
+      return peer.call(channel, args);
+    };
+    return new ProjectSettings(path, remote, peer.owner, call, (_, snapshot) => this.applyProjectSnapshot(peer, snapshot));
   }
   activeWorkerIndex() {
     const sessions = [];
@@ -511,7 +527,8 @@ export class HomeDevices {
       item.projectName = snap.aliases.find(a => projectAliasComparisonKey(a.projectKey, snap.platform) === comparison)?.alias;
       const icon = resolveProjectIcon(snap, key);
       item.projectIcon = PROJECT_EMOJIS.includes(icon) ? icon : parseProjectLetters(icon)?.text;
-      item.projectSettings = !!snap.settingsSupported;
+      item.projectSettings = row.workspaceKind !== 'dialogue' && !!snap.settingsSupported;
+      item.allowProjectMute = item.projectSettings && supportsProjectMute(snap);
       if (row.workspaceKind !== 'dialogue' && resolveProjectNotificationsMuted(snap, key)) item.projectMuted = true;
     }
     item.localDraft = peer.drafts?.has(row.id) || false;

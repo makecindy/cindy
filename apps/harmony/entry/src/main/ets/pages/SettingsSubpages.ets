@@ -1,11 +1,11 @@
+import { managementText } from '../services/homeManagement';
+import { AppWallpaper } from './AppWallpaper';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { ChoiceRow, IconAction, OptionRow, PillAction } from './Controls';
 import {
   changeBooleanPreference,
   changeStringPreference,
-  VoiceLanguage,
-  voiceLanguages,
   WallpaperChoice,
   wallpaperChoices,
   WallpaperMotion,
@@ -22,6 +22,8 @@ import {
   ProviderShareMember,
   ProviderSharePicker,
   ProviderShareRequest,
+  UnusedShareLink,
+  shareExpiry,
   SettingsService,
   ShareableProvider,
 } from '../services/settingsService';
@@ -243,6 +245,8 @@ export struct WallpaperSheet {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await changeStringPreference(ctx, 'appWallpaper', 'none', choice);
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') });
     } finally {
       this.saving = false;
     }
@@ -254,6 +258,8 @@ export struct WallpaperSheet {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await changeStringPreference(ctx, 'wallpaperMotion', 'subtle', next);
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') });
     } finally {
       this.saving = false;
     }
@@ -263,6 +269,7 @@ export struct WallpaperSheet {
     Scroll() {
       Column({ space: 8 }) {
         Text($r('app.string.settings_wallpaper')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%').constraintSize({ minHeight: 44 }).padding({ right: 56 }).margin({ bottom: 4 })
+        AppWallpaper().width('100%').height(104).borderRadius(12).clip(true)
         ForEach(wallpaperChoices, (choice: WallpaperChoice) => {
           ChoiceRow({
             label: this.labelFor(choice),
@@ -290,8 +297,9 @@ export struct WallpaperSheet {
 export struct VoiceSettingsSheet {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
   @StorageProp('voiceAutoSend') private autoSend: boolean = false;
-  @StorageProp('voiceLanguage') private voiceLang: VoiceLanguage = 'auto';
-  @StorageProp('speakerFilterEnabled') private speakerFilter: boolean = false;
+  @State private search: string = '';
+  @State private changingSend: boolean = false;
+  @State private sendRevision: number = 0;
   service?: SettingsService;
   dictionary: () => Promise<DictionaryView> = async () => ({ rows: [], available: false });
   @State private subpage: string = 'main';
@@ -310,17 +318,14 @@ export struct VoiceSettingsSheet {
     if (this.hosts.length && !this.targetHostId) this.targetHostId = this.hosts[0].id;
   }
 
-  private langLabel(lang: VoiceLanguage): ResourceStr {
-    switch (lang) {
-      case 'zh': return '中文';
-      case 'en': return 'English';
-      case 'ja': return '日本語';
-      case 'ko': return '한국어';
-      default: return $r('app.string.settings_system_default');
-    }
+  private matchingTerms(): VoiceTerm[] {
+    const query = this.search.trim().toLowerCase();
+    return query ? this.terms.filter((term: VoiceTerm) => term.text.toLowerCase().includes(query) ||
+      term.aliases.some((alias: string) => alias.toLowerCase().includes(query))) : this.terms;
   }
 
   private async openDictionary(): Promise<void> {
+    if (this.dictBusy) return;
     this.subpage = 'dictionary';
     this.hosts = this.service ? this.service.onlineHosts() : [];
     if (this.hosts.length && !this.hosts.some((h: OnlineHostItem) => h.id === this.targetHostId)) {
@@ -381,15 +386,18 @@ export struct VoiceSettingsSheet {
     }
   }
 
-  private async togglePref(key: string, value: boolean): Promise<void> {
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    await changeBooleanPreference(ctx, key, value);
-  }
-
-  private async pickLang(lang: VoiceLanguage): Promise<void> {
-    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    await changeStringPreference(ctx, 'voiceLanguage', 'auto', lang);
-    this.subpage = 'main';
+  private async changeSend(value: boolean): Promise<void> {
+    if (this.changingSend || this.autoSend === value) return;
+    this.changingSend = true;
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await changeBooleanPreference(ctx, 'voiceAutoSend', value);
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') });
+    } finally {
+      this.changingSend = false;
+      this.sendRevision++;
+    }
   }
 
   build() {
@@ -401,8 +409,6 @@ export struct VoiceSettingsSheet {
         }
         Text(
           this.subpage === 'dictionary' ? $r('app.string.settings_dictionary') :
-          this.subpage === 'speaker' ? $r('app.string.voice_speaker_filter') :
-          this.subpage === 'lang' ? $r('app.string.voice_language') :
           $r('app.string.settings_voice')
         ).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1)
       }.width('100%').constraintSize({ minHeight: 44 }).padding({ right: 56 })
@@ -416,36 +422,29 @@ export struct VoiceSettingsSheet {
           Column({ space: 8 }) {
             Row({ space: 12 }) {
               Text($r('app.string.voice_auto_send')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
-              Toggle({ type: ToggleType.Switch, isOn: this.autoSend }).id('voice-auto-send').selectedColor($r('app.color.action'))
-                .onChange((v: boolean) => { this.togglePref('voiceAutoSend', v); })
+              ForEach([this.sendRevision], (_revision: number) => {
+                Toggle({ type: ToggleType.Switch, isOn: this.autoSend }).id('voice-auto-send').selectedColor($r('app.color.action'))
+                  .accessibilityText($r('app.string.voice_auto_send')).enabled(!this.changingSend)
+                  .onChange((v: boolean) => { this.changeSend(v); })
+              }, (rev: number) => rev.toString())
             }.width('100%').constraintSize({ minHeight: 50 })
             Divider().strokeWidth('1px').color($r('app.color.line'))
-            OptionRow({ label: $r('app.string.voice_language'), value: this.langLabel(this.voiceLang), control: 'voice-lang-row',
-              action: () => { this.subpage = 'lang'; } })
+            Row({ space: 12 }) {
+              Text($r('app.string.voice_language')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
+              Text($r('app.string.settings_chinese')).fontSize(16 * this.uiScale).fontColor($r('app.color.muted'))
+            }.id('voice-lang-row').width('100%').constraintSize({ minHeight: 50 })
             Divider().strokeWidth('1px').color($r('app.color.line'))
             OptionRow({ label: $r('app.string.settings_dictionary'), value: '', control: 'voice-dict-row',
               action: () => { this.openDictionary(); } })
-            Divider().strokeWidth('1px').color($r('app.color.line'))
-            OptionRow({ label: $r('app.string.voice_speaker_filter'),
-              value: this.speakerFilter ? $r('app.string.mode_active') : '',
-              control: 'voice-speaker-row', action: () => { this.subpage = 'speaker'; } })
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
-      } else if (this.subpage === 'lang') {
-        ForEach(voiceLanguages, (lang: VoiceLanguage) => {
-          ChoiceRow({ label: this.langLabel(lang), group: 'voice-lang', control: 'voice-lang-' + lang,
-            selected: this.voiceLang === lang, action: () => { this.pickLang(lang); } })
-        }, (lang: VoiceLanguage) => lang)
-      } else if (this.subpage === 'speaker') {
-        Column({ space: 12 }) {
-          Row({ space: 12 }) {
-            Text($r('app.string.voice_speaker_filter')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.speakerFilter }).id('speaker-filter-switch').selectedColor($r('app.color.action'))
-              .onChange((v: boolean) => { this.togglePref('speakerFilterEnabled', v); })
-          }.width('100%').constraintSize({ minHeight: 50 })
-          Text($r('app.string.voice_speaker_filter_hint')).fontSize(14 * this.uiScale).lineHeight(20 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
-        }.width('100%')
       } else if (this.subpage === 'dictionary') {
+        Row({ space: 8 }) {
+          Search({ value: this.search, placeholder: $r('app.string.search') }).layoutWeight(1)
+            .id('voice-dict-search').onChange((value: string) => { this.search = value; })
+          IconAction({ icon: $r('sys.symbol.arrow_clockwise'), label: $r('app.string.refresh'),
+            controlId: 'voice-dict-refresh', available: !this.dictBusy, onTap: () => { this.openDictionary(); } })
+        }.width('100%')
         if (this.hosts.length > 1) {
           Scroll() {
             Row({ space: 8 }) {
@@ -480,13 +479,13 @@ export struct VoiceSettingsSheet {
           LoadingProgress().width(24).height(24).margin(8)
         } else {
           List() {
-            if (!this.terms.length) {
+            if (!this.matchingTerms().length) {
               ListItem() {
                 Text(this.dictAvailable ? $r('app.string.settings_dictionary_count', 0) : $r('app.string.settings_dictionary_unavailable'))
                   .fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).padding(12)
               }
             }
-            ForEach(this.terms, (term: VoiceTerm) => {
+            ForEach(this.matchingTerms(), (term: VoiceTerm) => {
               ListItem() {
                 Row({ space: 8 }) {
                   Column({ space: 2 }) {
@@ -522,11 +521,16 @@ export struct ProviderSharesSheet {
   @State private loading: boolean = true;
   @State private busy: boolean = false;
   @State private groups: ProviderShareGroup[] = [];
+  @State private listRevision: number = 0;
   @State private selectedShare?: ProviderShareItem = undefined;
   @State private pickDeviceId: string = '';
   @State private pickDeviceName: string = '';
   @State private providers: ShareableProvider[] = [];
+  @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
   @State private createdLink: string = '';
+  @State private createdExpiry: number = 0;
+  @State private now: number = Date.now();
+  private timer: number = -1;
   @State private failure: string = '';
   @State private readFailure: string = '';
   private picker?: ProviderSharePicker;
@@ -540,7 +544,56 @@ export struct ProviderSharesSheet {
     this.loadList();
   }
 
-  aboutToDisappear(): void { this.picker?.dispose(); this.picker = undefined; }
+  private watchExpiry(visible: boolean): void {
+    clearInterval(this.timer);
+    if (!visible) return;
+    this.now = Date.now();
+    this.timer = setInterval(() => {
+      if ((this.subpage === 'detail' && this.selectedShare?.links.length) ||
+          (this.subpage === 'pick' && this.createdExpiry > this.now)) this.now = Date.now();
+    }, 1000);
+  }
+
+  aboutToDisappear(): void {
+    this.picker?.dispose();
+    this.picker = undefined;
+    clearInterval(this.timer);
+    this.selectedShare = undefined;
+  }
+
+  private createdLabel(link: UnusedShareLink): string {
+    return managementText(this.locale, 'providerShare.manage.link.createdAt', { time: new Date(link.createdAt).toLocaleString(this.locale) });
+  }
+
+  private confirmRevoke(link: UnusedShareLink): void {
+    const share = this.selectedShare;
+    if (!share || this.busy || this.loading) return;
+    const revoke = managementText(this.locale, 'providerShare.manage.link.revoke');
+    this.getUIContext().showAlertDialog({
+      title: revoke,
+      message: share.providerName + '\n' + this.createdLabel(link),
+      primaryButton: { value: $r('app.string.cancel'), action: () => {} },
+      secondaryButton: { value: revoke, action: () => {
+        if (this.subpage === 'detail' && this.selectedShare === share) this.revokeLink(share, link);
+      } }
+    });
+  }
+
+  private async revokeLink(share: ProviderShareItem, link: UnusedShareLink): Promise<void> {
+    if (!this.service || this.busy || this.loading || link.expiresAt <= Date.now()) return;
+    this.busy = true;
+    this.failure = '';
+    try {
+      await this.service.revokeProviderShareLink(share.deviceId, link.linkId);
+      share.links = share.links.filter((item: UnusedShareLink) => item.linkId !== link.linkId);
+      this.getUIContext().getPromptAction().showToast({ message: managementText(this.locale, 'providerShare.manage.link.revoked') });
+      await this.loadList();
+    } catch (e) {
+      this.failure = (e as Error).message || '';
+    } finally {
+      this.busy = false;
+    }
+  }
 
   private async loadList(): Promise<void> {
     if (!this.service) return;
@@ -552,6 +605,7 @@ export struct ProviderSharesSheet {
         .map((g: ProviderShareGroup): ProviderShareGroup =>
           g.error ? (this.groups.find((old: ProviderShareGroup) => old.deviceId === g.deviceId) || g) : g)
         .filter((g: ProviderShareGroup) => !g.error);
+      this.listRevision++;
       this.readFailure = groups.filter((g: ProviderShareGroup) => !!g.error)
         .map((g: ProviderShareGroup) => g.deviceName + ': ' + g.error).join('\n');
       if (this.selectedShare) {
@@ -575,6 +629,7 @@ export struct ProviderSharesSheet {
     this.pickDeviceName = group.deviceName;
     this.providers = [];
     this.createdLink = '';
+    this.createdExpiry = 0;
     this.subpage = 'pick';
     this.busy = true;
     this.failure = '';
@@ -591,7 +646,11 @@ export struct ProviderSharesSheet {
     this.busy = true;
     this.failure = '';
     const res = await picker.createLink(this.pickDeviceId, providerId, {
-      onLink: (link: string) => { this.createdLink = link; },
+      onLink: (link: string, expiresAt: number) => {
+        this.now = Date.now();
+        this.createdLink = link;
+        this.createdExpiry = expiresAt;
+      },
       copyLink: (link: string) => pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, link)),
       onCopied: () => { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') }); },
       refresh: () => this.loadList(),
@@ -639,6 +698,7 @@ export struct ProviderSharesSheet {
                 if (this.picker?.cancel()) this.busy = false;
                 this.providers = [];
                 this.createdLink = '';
+                this.createdExpiry = 0;
               }
               this.subpage = 'list';
               this.failure = '';
@@ -691,14 +751,17 @@ export struct ProviderSharesSheet {
                   })
                 }
               }.width('100%').padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
-            }, (group: ProviderShareGroup) => group.deviceId)
+            }, (group: ProviderShareGroup) => group.deviceId + ':' + this.listRevision)
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
       } else if (this.subpage === 'pick') {
         Scroll() {
           Column({ space: 8 }) {
             Text(this.pickDeviceName).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
-            if (this.createdLink) {
+            if (this.createdExpiry) {
+              Text(shareExpiry(this.locale, this.createdExpiry - this.now)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
+            }
+            if (this.createdLink && (!this.createdExpiry || this.createdExpiry > this.now)) {
               Text(this.createdLink).fontSize(13 * this.uiScale).fontFamily('monospace').fontColor($r('app.color.ink'))
                 .copyOption(CopyOptions.InApp).width('100%').padding(10).backgroundColor($r('app.color.chip')).borderRadius(8)
             }
@@ -719,6 +782,22 @@ export struct ProviderSharesSheet {
           Column({ space: 12 }) {
             Text(this.selectedShare.deviceName + ' · ' + this.selectedShare.providerName)
               .fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
+            if (this.selectedShare.links.length) {
+              Text(managementText(this.locale, 'providerShare.manage.link.unusedTitle'))
+                .fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+              ForEach(this.selectedShare.links, (link: UnusedShareLink) => {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(this.createdLabel(link)).fontSize(15 * this.uiScale).fontColor($r('app.color.ink'))
+                    Text(shareExpiry(this.locale, link.expiresAt - this.now)).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  if (link.expiresAt > this.now) {
+                    PillAction({ label: managementText(this.locale, 'providerShare.manage.link.revoke'),
+                      available: !this.busy && !this.loading, onTap: () => this.confirmRevoke(link) })
+                  }
+                }.width('100%')
+              }, (link: UnusedShareLink) => link.linkId)
+            }
             if (this.selectedShare.requests.length) {
               Text($r('app.string.provider_shares_requests')).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
               ForEach(this.selectedShare.requests, (req: ProviderShareRequest) => {
@@ -750,11 +829,12 @@ export struct ProviderSharesSheet {
                   controlId: 'pshare-rm-' + m.id, available: !this.busy,
                   onTap: () => this.updateMember(m, 'remove-member') })
               }.width('100%')
-            }, (m: ProviderShareMember) => m.id)
+            }, (m: ProviderShareMember) => m.id + ':' + m.status + ':' + m.name)
           }.width('100%')
         }.layoutWeight(1).width('100%').align(Alignment.Top)
       }
     }.width('100%').height('100%').padding(16)
+      .onVisibleAreaChange([0], (visible: boolean) => this.watchExpiry(visible))
   }
 }
 
@@ -764,10 +844,14 @@ export struct DeveloperSettingsSheet {
   @StorageProp('diagnosticsEnabled') private diagEnabled: boolean = false;
   service?: SettingsService;
   @State private rows: DiagnosticRow[] = [];
+  @State private log: string = '';
+  @State private toggleRevision: number = 0;
+  @StorageProp('interfaceLocale') private locale: string = 'zh-CN';
   @State private busy: boolean = false;
 
   aboutToAppear(): void {
     this.rows = this.service ? this.service.diagnosticSummary() : [];
+    this.log = this.service?.diagnosticLog() || '';
   }
 
   private async copyValue(value: string): Promise<void> {
@@ -777,7 +861,18 @@ export struct DeveloperSettingsSheet {
 
   private async toggleDiagnostics(v: boolean): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    await changeBooleanPreference(ctx, 'diagnosticsEnabled', v);
+    if (this.busy || this.diagEnabled === v) return;
+    this.busy = true;
+    try {
+      await changeBooleanPreference(ctx, 'diagnosticsEnabled', v);
+      this.service?.setDiagnostics(v);
+      this.log = this.service?.diagnosticLog() || '';
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.settings_save_failed') });
+    } finally {
+      this.busy = false;
+      this.toggleRevision++;
+    }
   }
 
   private async clearCache(): Promise<void> {
@@ -786,6 +881,8 @@ export struct DeveloperSettingsSheet {
     try {
       await this.service.clearLocalCache();
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.developer_cache_cleared') });
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.operation_failed') });
     } finally {
       this.busy = false;
     }
@@ -797,9 +894,22 @@ export struct DeveloperSettingsSheet {
         Text($r('app.string.settings_developer')).fontSize(18 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%').constraintSize({ minHeight: 44 }).padding({ right: 56 })
         Row({ space: 12 }) {
           Text($r('app.string.developer_local_logs')).fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.diagEnabled }).id('dev-logs-switch').selectedColor($r('app.color.action'))
-            .onChange((v: boolean) => { this.toggleDiagnostics(v); })
+          ForEach([this.toggleRevision], (_revision: number) => {
+            Toggle({ type: ToggleType.Switch, isOn: this.diagEnabled }).id('dev-logs-switch').selectedColor($r('app.color.action'))
+              .accessibilityText($r('app.string.developer_local_logs')).enabled(!this.busy)
+              .onChange((v: boolean) => { this.toggleDiagnostics(v); })
+          }, (rev: number) => rev.toString())
         }.width('100%').constraintSize({ minHeight: 50 })
+        if (this.log) {
+          Text(this.log.split('\n').slice(-5).join('\n')).fontFamily('monospace').fontSize(12 * this.uiScale)
+            .fontColor($r('app.color.muted')).width('100%').id('dev-logs-recent')
+          Row({ space: 12 }) {
+            PillAction({ label: managementText(this.locale, 'copy'), onTap: () => this.copyValue(this.log) }).id('dev-logs-copy')
+            PillAction({ label: managementText(this.locale, 'clearLocalLogs'), onTap: () => {
+              this.service?.clearDiagnostics(); this.log = '';
+            } }).id('dev-logs-clear')
+          }.width('100%')
+        }
         Divider().strokeWidth('1px').color($r('app.color.line'))
         ForEach(this.rows, (row: DiagnosticRow) => {
           Row({ space: 8 }) {
