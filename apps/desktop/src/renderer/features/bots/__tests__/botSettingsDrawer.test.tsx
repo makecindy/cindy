@@ -32,9 +32,13 @@ const devices = vi.hoisted(() => ({ rows: null as null | Array<{ deviceId: strin
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({ useDeviceLinkDeviceList: () => devices.rows }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [{ id: 'remote-bot', deviceId: 'other-mac', name: 'Remote' }] }));
 vi.mock('../RemoteTeammateSettings', () => ({ RemoteTeammateSettings: ({ bot, initialPage, controlOff }: { bot: { deviceId: string }; initialPage?: string; controlOff?: boolean }) => <div data-control-off={controlOff} data-testid="remote-settings" data-initial-page={initialPage}>{bot.deviceId}</div> }));
+const rules = vi.hoisted(() => ({ getStatus: vi.fn(), getSession: vi.fn() }));
+vi.mock('@/lib/sessionService', () => ({ get: rules.getSession }));
 vi.mock('../botStore', () => ({
+  canonicalBotSessionId: (bot: { canonicalSessionId?: string }) => bot.canonicalSessionId,
   useBotProfiles: () => [
     { id: 'bot-1', name: 'Filo', status: 'active', sessions: [], capabilities: {}, skills: [] },
+    { id: 'bot-project', name: 'Project', status: 'active', canonicalSessionId: 'project-chat', sessions: [], capabilities: { projectMode: true }, skills: [] },
     { id: 'bot-paused', name: 'Paused', status: 'paused', sessions: [], capabilities: {}, skills: [] },
   ],
 }));
@@ -46,9 +50,13 @@ vi.mock('../BotsHomeView', async () => {
     BotSettings: ({
       beforeCloseRef,
       initialPage,
+      onOpenWorkRules,
+      onRetryWorkRules,
     }: {
       beforeCloseRef: { current: (() => Promise<boolean>) | null };
       initialPage?: string;
+      onOpenWorkRules?: () => Promise<void>;
+      onRetryWorkRules?: () => void;
     }) => {
       useEffect(() => {
         beforeCloseRef.current = guard;
@@ -58,6 +66,8 @@ vi.mock('../BotsHomeView', async () => {
       }, [beforeCloseRef]);
       return (
         <div data-testid="simple-bot-settings" data-initial-page={initialPage}>
+          {onOpenWorkRules && <button>Open work rules</button>}
+          {onRetryWorkRules && <button>Retry work rules</button>}
           <Popover>
             <PopoverTrigger>Choose model</PopoverTrigger>
             <PopoverContent>
@@ -384,4 +394,43 @@ it.each([true, false])('uses live home presence (%s) for the cloud-only settings
   render(<RouterProvider router={router} />);
   expect(screen.getByTestId('remote-settings').getAttribute('data-control-off')).toBe(String(online));
   expect(screen.queryByTestId('simple-bot-settings')).toBeNull();
+});
+
+describe('work rules workspace check', () => {
+  afterEach(() => { Reflect.deleteProperty(window, 'electronAPI'); });
+
+  async function renderWorkRules(workingDir: string, source: string) {
+    rules.getStatus.mockReset().mockResolvedValue({ workspaceAvailable: true, source });
+    rules.getSession.mockReset().mockResolvedValue({
+      id: 'project-chat', status: 'active', source: 'bot', workspaceKind: 'project',
+      companion: { id: 'bot-project', role: 'canonical' }, workingDir,
+    });
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { localDb: { bots: { workspaceMigration: { getStatus: rules.getStatus } } } },
+    });
+    render(<RouterProvider router={createMemoryRouter([{ path: '*', element: <BotSettingsDrawer /> }], {
+      initialEntries: ['/bots/bot-project?settings=1'],
+    })} />);
+    await screen.findByRole('button', { name: /work rules/ });
+  }
+
+  it.each([
+    ['stored slashes and native backslashes', 'C:/Teammates/project', 'C:\\Teammates\\project'],
+    ['a different drive letter case', 'c:/Teammates/project', 'C:\\Teammates\\project'],
+    ['identical POSIX paths', '/data/teammates/project', '/data/teammates/project'],
+  ])('enables the entry for %s', async (_name, workingDir, source) => {
+    await renderWorkRules(workingDir, source);
+    expect(screen.getByRole('button', { name: 'Open work rules' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry work rules' })).toBeNull();
+  });
+
+  it.each([
+    ['another Windows directory', 'C:/Teammates/other', 'C:\\Teammates\\project'],
+    ['POSIX paths that differ only in case', '/data/Teammates/project', '/data/teammates/project'],
+  ])('keeps the entry unavailable for %s', async (_name, workingDir, source) => {
+    await renderWorkRules(workingDir, source);
+    expect(screen.getByRole('button', { name: 'Retry work rules' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open work rules' })).toBeNull();
+  });
 });

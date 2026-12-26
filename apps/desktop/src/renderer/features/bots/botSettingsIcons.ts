@@ -1,8 +1,9 @@
-import { AudioLines, Brain, Clock3, FolderOpen, History, Image, Info, MessageCircle, Settings2, Sparkles, UserRound, type LucideIcon } from 'lucide-react';
+import { AudioLines, Brain, Clock3, FileText, FolderOpen, History, Image, Info, MessageCircle, Settings2, Sparkles, UserRound, type LucideIcon } from 'lucide-react';
 
 export const botSettingsIcons = {
   profile: Info,
   personality: UserRound,
+  workRules: FileText,
   wallpaper: Image,
   memory: Brain,
   projects: FolderOpen,
