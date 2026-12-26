@@ -61,7 +61,6 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
     if (!mounted.current) return;
-    // A header touch can begin while the last settled snap is still queued on JS.
     if (id !== gestureId.value && (
       target === 'collapse' || id !== settledGestureId.value || target !== settledSnap.value
     )) return;
