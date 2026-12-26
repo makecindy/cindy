@@ -1,5 +1,14 @@
 import { LoaderCircle, Search, SlidersHorizontal, X } from "lucide-react-native";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { useLayoutEffect, useRef } from "react";
+import {
+  ActivityIndicator,
+  Dimensions,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  type TextInputInstance,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
 import { FilterReminderDot } from "@/components/FilterReminderDot";
@@ -58,6 +67,13 @@ export function HomeSearchBar({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const reduceMotion = useReduceMotionEnabled();
+  const inputRef = useRef<TextInputInstance>(null);
+  const refocusAfterClear = useRef(false);
+  useLayoutEffect(() => {
+    if (!refocusAfterClear.current) return;
+    refocusAfterClear.current = false;
+    if (autoFocus && !query) inputRef.current?.focus();
+  }, [autoFocus, query]);
   const trimmed = query.trim();
   const nativeFilter = Boolean(filterActions && onFilterAction);
   const filterButton = (
@@ -106,6 +122,7 @@ export function HomeSearchBar({
           />
         )}
         <TextInput
+          ref={inputRef}
           accessibilityLabel={t("devices.list.search.placeholder")}
           autoCapitalize="none"
           autoCorrect={false}
@@ -128,6 +145,9 @@ export function HomeSearchBar({
             hitSlop={6}
             onPress={() => {
               if (trimmed) {
+                const screen = Platform.OS === "android" ? Dimensions.get("screen") : null;
+                refocusAfterClear.current =
+                  screen !== null && Math.min(screen.width, screen.height) >= 600;
                 onChangeQuery("");
                 return;
               }
