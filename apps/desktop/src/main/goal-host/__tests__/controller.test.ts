@@ -6100,3 +6100,110 @@ it('settles a reservation acquired after a dispatch-window edit', async () => {
     await local.controller.dispose();
   }
 });
+
+it('rejects both concurrent busy /goal requests that share a usageLimited entry boundary', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const local = makeController({ now: () => Date.now() });
+  try {
+    await local.storage.set(seededGoal({
+      status: 'usageLimited',
+      usageResetAt: 2_000,
+      lastReason: 'usage limit reached',
+    }));
+    await local.controller.resumeActiveGoals();
+    local.session.running = true;
+    local.session.generation = 1;
+    const read = local.storage.get.bind(local.storage);
+    let started = 0;
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(local.storage, 'get').mockImplementation(async (sessionId) => {
+      started += 1;
+      await gate.promise;
+      return read(sessionId);
+    });
+    const first = local.controller.setGoal({ sessionId: 's1', objective: 'first objective' });
+    const second = local.controller.setGoal({ sessionId: 's1', objective: 'second objective' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toBe(2);
+    gate.resolve();
+    const results = await Promise.allSettled([first, second]);
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+    for (const result of results) {
+      expect(result.status === 'rejected' ? String(result.reason) : '').toContain('still running');
+    }
+    expect(await local.storage.get('s1')).toMatchObject({
+      status: 'usageLimited',
+      objective: 'old objective',
+    });
+    local.session.running = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await local.storage.get('s1')).toMatchObject({ status: 'active', objective: 'old objective' });
+    expect(local.session.sends).toHaveLength(1);
+  } finally {
+    await local.controller.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps a busy manual Resume queued when /goal rejects the deferred boundary it shares', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  let sessionInTurn = true;
+  const ensureGate = Promise.withResolvers<void>();
+  let ensureStarted = false;
+  const local = makeController({
+    isSessionInTurn: () => sessionInTurn,
+    ensureSession: async () => {
+      if (!ensureStarted) {
+        ensureStarted = true;
+        await ensureGate.promise;
+      }
+      return local.session;
+    },
+    now: () => Date.now(),
+  });
+  try {
+    await local.storage.set(seededGoal({
+      status: 'usageLimited',
+      usageResetAt: 500_000,
+      lastReason: 'usage limit reached',
+    }));
+    await local.controller.resumeActiveGoals();
+    await local.controller.resumeGoal('s1');
+    expect((await local.storage.get('s1'))?.status).toBe('usageLimited');
+
+    const goal = local.controller.setGoal({ sessionId: 's1', objective: 'new objective' });
+    const goalRejected = expect(goal).rejects.toThrow('still running');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ensureStarted).toBe(true);
+
+    const read = local.storage.get.bind(local.storage);
+    const resumeGetGate = Promise.withResolvers<void>();
+    const resumeGetStarted = Promise.withResolvers<void>();
+    vi.spyOn(local.storage, 'get').mockImplementationOnce(async (sessionId) => {
+      resumeGetStarted.resolve();
+      await resumeGetGate.promise;
+      return read(sessionId);
+    });
+    const resumed = local.controller.resumeGoal('s1');
+    await resumeGetStarted.promise;
+
+    ensureGate.resolve();
+    await goalRejected;
+    resumeGetGate.resolve();
+    await resumed;
+    expect((await local.storage.get('s1'))?.status).toBe('usageLimited');
+
+    sessionInTurn = false;
+    await local.controller.maybeContinueActiveGoal('s1');
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    expect((await local.storage.get('s1'))?.status).toBe('active');
+    expect(local.session.sends).toHaveLength(1);
+  } finally {
+    ensureGate.resolve();
+    await local.controller.dispose();
+    vi.useRealTimers();
+  }
+});

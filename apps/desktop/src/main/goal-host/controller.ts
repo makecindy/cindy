@@ -435,6 +435,16 @@ export class GoalController {
   }
 
   async setGoal(input: SetGoalInput): Promise<GoalState | null> {
+    const sharedBoundary = this.turns.get(input.sessionId);
+    if (sharedBoundary) sharedBoundary.adoptedByLifecycle += 1;
+    try {
+      return await this.setGoalEntry(input);
+    } finally {
+      if (sharedBoundary) this.releaseAdoptedBoundary(sharedBoundary);
+    }
+  }
+
+  private async setGoalEntry(input: SetGoalInput): Promise<GoalState | null> {
     this.assertActive();
     const sessionId = input.sessionId;
     const objective = input.objective.trim();
@@ -1185,28 +1195,34 @@ export class GoalController {
     let state: GoalState | null | undefined;
     if (existingBoundary?.cancelled) {
       if (opts?.auto) return;
-      await this.awaitPendingLifecycle(existingBoundary);
-      if (this.turns.get(sessionId) !== existingBoundary) return;
-      state = await this.deps.storage.get(sessionId);
-      if (this.turns.get(sessionId) !== existingBoundary) return;
-      const wakingRetry =
-        state?.status === 'active' && this.waitingSessions.has(state.sessionId);
-      if (
-        !state ||
-        (state.status !== 'paused' &&
-          state.status !== 'blocked' &&
-          state.status !== 'usageLimited' &&
-          !wakingRetry)
-      ) {
-        this.cancelDeferredManualResume(sessionId);
-        return;
+      const cancelledBoundary = existingBoundary;
+      cancelledBoundary.adoptedByLifecycle += 1;
+      try {
+        await this.awaitPendingLifecycle(cancelledBoundary);
+        if (this.turns.get(sessionId) !== cancelledBoundary) return;
+        state = await this.deps.storage.get(sessionId);
+        if (this.turns.get(sessionId) !== cancelledBoundary) return;
+        const wakingRetry =
+          state?.status === 'active' && this.waitingSessions.has(state.sessionId);
+        if (
+          !state ||
+          (state.status !== 'paused' &&
+            state.status !== 'blocked' &&
+            state.status !== 'usageLimited' &&
+            !wakingRetry)
+        ) {
+          this.cancelDeferredManualResume(sessionId);
+          return;
+        }
+        if (this.isBusy(sessionId)) {
+          this.deferManualResumeUntilIdle(sessionId, cancelledBoundary, state);
+          return;
+        }
+        this.turns.delete(sessionId);
+        existingBoundary = undefined;
+      } finally {
+        this.releaseAdoptedBoundary(cancelledBoundary);
       }
-      if (this.isBusy(sessionId)) {
-        this.deferManualResumeUntilIdle(sessionId, existingBoundary, state);
-        return;
-      }
-      this.turns.delete(sessionId);
-      existingBoundary = undefined;
     }
     const lookupBoundary = existingBoundary ?? freshTurn();
     const ownsLookupBoundary = existingBoundary === undefined;
