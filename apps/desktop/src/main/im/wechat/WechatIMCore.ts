@@ -813,8 +813,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return true;
   }
 
-  sendMarkdownText(userId: string, markdown: string): Promise<{ messageId: string }> {
-    return this.sendText(userId, filterWechatMarkdown(markdown));
+  async sendMarkdownText(userId: string, markdown: string): Promise<{ messageId: string }> {
+    const epoch = this.#epoch;
+    const assertCurrent = () => {
+      if (this.#epoch !== epoch) throw new Error('WECHAT_NO_ACTIVE_CONTEXT');
+    };
+    const text = filterWechatMarkdown(markdown);
+    const [first = '', ...rest] = Array.from(text).length <= MAX_WECHAT_TEXT_CODE_POINTS
+      ? [text] : chunkWechatText(text);
+    let sent = await this.sendText(userId, first, { assertCurrent });
+    for (const chunk of rest) sent = await this.sendText(userId, chunk, { assertCurrent });
+    return sent;
   }
 
   async sendFile(
@@ -2481,6 +2490,7 @@ function acceptedPollTaskIds(
   return new Set(result.insertedTaskIds.filter((taskId) => !rejected.has(taskId)));
 }
 
+const MAX_WECHAT_TEXT_CODE_POINTS = 3_500;
 export const MAX_REPLY_IMAGES = 4;
 
 const PERMANENT_OUTBOX_ERROR_CODES = new Set([
