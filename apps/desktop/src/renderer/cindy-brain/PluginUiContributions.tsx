@@ -254,15 +254,57 @@ export function PluginUiMessageMenuItem({ entry, sessionId, clientId, disabled, 
 }
 
 export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string | null, value?: string, workingDir?: string,
-  input?: PluginActionMessage): Promise<void> {
+  input?: PluginActionMessage, selection?: string): Promise<void> {
   const action = entry.contribution;
   value ??= entry.item?.id;
   if (action.view) return openPluginUiView(entry.instanceId, action.view, sessionId,
-    { ...action.arguments, ...(value === undefined ? {} : { value }) }, workingDir);
+    { ...action.arguments, ...(value === undefined ? {} : { value }), ...(selection === undefined ? {} : { selection }) }, workingDir);
   if (!action.tool) return;
   const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action',
-    instanceId: entry.instanceId, id: action.id, value, ...(input ? { input } : {}) });
+    instanceId: entry.instanceId, id: action.id, value, ...(input ? { input } : {}),
+    ...(selection === undefined ? {} : { selection }) });
   if (result && typeof result === 'object' && 'isError' in result && result.isError) throw new Error('MCP_APP_ACTION_FAILED');
+}
+
+export function PluginUiSelectionActions({ sessionId, selection, onDone }: {
+  sessionId: string; selection: string; onDone(): void;
+}) {
+  const entries = useEntries('message.selection', { sessionId, role: 'assistant' });
+  if (!entries.length) return null;
+  return <>{entries.map(entry => <PluginUiSelectionAction key={`${entry.instanceId}:${entry.contribution.id}`}
+    entry={entry} sessionId={sessionId} selection={selection} onDone={onDone} />)}</>;
+}
+
+function PluginUiSelectionAction({ entry, sessionId, selection, onDone }: {
+  entry: PluginUiEntry; sessionId: string; selection: string; onDone(): void;
+}) {
+  const { t } = useTranslation();
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const interest = useMemo(() => ({ instanceId: entry.instanceId, id: entry.contribution.id, sessionId }),
+    [entry.instanceId, entry.contribution.id, sessionId]);
+  const state = usePluginUiControl(interest, entry.ghost);
+  if (state?.visible === false) return null;
+  const title = state?.title ?? entry.contribution.title;
+  return <Button variant="secondary" size="sm" compact type="button" disabled={pending || state?.disabled}
+    onClick={async () => {
+      if (pending || state?.disabled) return;
+      setPending(true);
+      try {
+        await runPluginUiEntry(entry, sessionId, undefined, undefined, undefined, selection);
+        if (!mounted.current) return;
+        setPending(false);
+        onDone();
+      } catch {
+        if (!mounted.current) return;
+        setPending(false);
+        toast.error(t('pluginUi.actionFailed'));
+      }
+    }}>
+    <Puzzle className="h-3.5 w-3.5" />
+    {title}
+  </Button>;
 }
 
 export async function runPluginUiLauncher(entry: PluginUiLauncher, sessionId: string | null): Promise<void> {
