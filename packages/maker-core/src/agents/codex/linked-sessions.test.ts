@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Stats } from 'node:fs';
-import { promises as realFs } from 'node:fs';
+import * as realFs from 'node:fs/promises';
 import os from 'node:os';
 import realPath from 'node:path';
 
