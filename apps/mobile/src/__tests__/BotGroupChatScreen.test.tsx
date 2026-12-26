@@ -9632,7 +9632,7 @@ describe('Topic Mode interactive UI flows', () => {
     expect(h.keyboardDismiss).toHaveBeenCalled();
   });
 
-  it.each(['reopened topic', 'standard chat'])('does not blur the %s editor when the previous topic send finishes', async (editor) => {
+  it.each(['reopened topic', 'standard chat', 'another screen'])('does not blur the %s editor when the previous topic send finishes', async (editor) => {
     h.platform.OS = 'android';
     h.chat.server = true;
     let finishSend: () => void = () => {};
@@ -9666,14 +9666,19 @@ describe('Topic Mode interactive UI flows', () => {
 
     h.inputBlur.mockClear();
     h.keyboardDismiss.mockClear();
-    if (editor === 'reopened topic') {
-      await click('botGroup.composer.newTopic');
+    if (editor === 'another screen') {
+      h.focused = false;
+      await render(data, 'ready', undefined, '');
     } else {
-      await render({ ...data, chatMode: 'standard' }, 'ready', undefined, '');
+      if (editor === 'reopened topic') {
+        await click('botGroup.composer.newTopic');
+      } else {
+        await render({ ...data, chatMode: 'standard' }, 'ready', undefined, '');
+      }
+      await act(async () => {
+        h.row.onFocus();
+      });
     }
-    await act(async () => {
-      h.row.onFocus();
-    });
     await act(async () => {
       finishSend();
     });

@@ -190,6 +190,12 @@ export function BotGroupComposer({
   const titleInput = useTopicTitleInput(title, updateTitle);
   const topicComposerOpenRef = useRef(topicComposerOpen);
   const topicEditorEpochRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!screenFocused) return;
+    return () => {
+      topicEditorEpochRef.current += 1;
+    };
+  }, [screenFocused]);
   const updateTopicComposerOpen = (open: boolean) => {
     if (open && !topicComposerOpenRef.current) topicEditorEpochRef.current += 1;
     topicComposerOpenRef.current = open;
