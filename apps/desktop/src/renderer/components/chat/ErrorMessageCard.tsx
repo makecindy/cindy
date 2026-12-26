@@ -38,7 +38,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { providerLimitFromMessage } from '@/utils/quotaError';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
@@ -161,12 +161,11 @@ export function ErrorMessageCard({
   const isInvalidEncrypted = !isProviderSafetyRefusal && isInvalidEncryptedContentError(decoded);
   const isAccountUsageLimit = !isProviderSafetyRefusal
     && (reason === 'acp-usage-limit' || isAccountUsageLimitReachedText(decoded));
-  const isExternalQuota = !isProviderSafetyRefusal
+  const providerLimit = !isProviderSafetyRefusal
     && !isAccountUsageLimit
     && !geminiGuidance
     && !accountGuidance
-    && (providerId?.trim() || null) !== 'xd'
-    && isQuotaExhaustedErrorMessage(decoded);
+    ? providerLimitFromMessage(decoded) : undefined;
 
   const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !accountGuidance;
   let showRetry = false;
@@ -260,7 +259,9 @@ export function ErrorMessageCard({
         ? t('chat.errorBanner.usageLimitReachedWithProvider', { provider: externalProviderName })
         : t('chat.errorBanner.usageLimitReached');
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
-  } else if (isExternalQuota && !remoteGuidance && !localizedReasonError) {
+  } else if (providerLimit === 'RATE_LIMITED' && !remoteGuidance && (!localizedReasonError || reason === 'turn-failed')) {
+    fallbackText = t('providerError.RATE_LIMITED');
+  } else if (providerLimit === 'QUOTA_EXCEEDED' && providerId?.trim() !== 'xd' && !remoteGuidance && !localizedReasonError) {
     fallbackText = externalProviderName
       ? t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: externalProviderName })
       : t('providerError.QUOTA_EXCEEDED');
