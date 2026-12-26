@@ -172,7 +172,6 @@ export async function writeMigratedTranscript(
     ancestor = path.dirname(ancestor);
     original = namedDir(ancestor);
   }
-  // Windows pins retain ordinary paths, so their boundary cannot be inferred from the name.
   const allowSymlinkAncestor =
     !options?.pinned && ancestor !== dir && !isInsidePinnedRoot(ancestor) && Boolean(original?.isSymbolicLink());
   const originalTarget = allowSymlinkAncestor
