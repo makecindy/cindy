@@ -47,6 +47,43 @@ it('locates a rejected create between readable components without enabling actio
   expect(screen.queryByRole('button')).toBeNull();
 });
 
+it('recovers rejected source verbatim without executing it and hides recovery for valid blocks', async () => {
+  const start = line(1, { op: 'create', id: 'first', kind: 'text', props: { text: 'Before' } });
+  const end = line(3, { op: 'create', id: 'child', parent: 'group', kind: 'text', props: { text: '<img src=x>' } }) +
+    line(4, { op: 'create', id: 'last', kind: 'text', props: { text: 'After' } });
+  const source = start + '{"seq":2,\n' + end;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  try {
+    const { container, rerender } = render(
+      <RichAnswer source={source} stateKey="broken" complete renderMarkdown={text => text} />,
+    );
+    expect(screen.getByText('Before')).toBeTruthy();
+    expect(screen.getByText('After')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toMatch(/Line 2.*Line 3/);
+    expect(container.querySelector('pre')).toBeNull();
+    fireEvent.click(screen.getByText('richAnswer.viewSource'));
+    const copy = await screen.findByRole('button', { name: 'richAnswer.copySource' });
+    expect(container.querySelector('pre')?.textContent).toBe(source);
+    expect(container.querySelector('img')).toBeNull();
+    await act(async () => { fireEvent.click(copy); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(source);
+    expect(screen.getByText('chat.messageActionBar.copied')).toBeTruthy();
+    writeText.mockRejectedValueOnce(new Error('Clipboard unavailable'));
+    await act(async () => { fireEvent.click(copy); });
+    expect(screen.getByText('richAnswer.copySourceFailed')).toBeTruthy();
+    expect(container.querySelector('pre')?.closest('[data-chat-copy-exclude]')).toBeNull();
+    const valid = start + line(2, { op: 'create', id: 'group', kind: 'stack' }) + end;
+    rerender(<RichAnswer source={valid} stateKey="valid" complete renderMarkdown={text => text} />);
+    expect(screen.getByText('<img src=x>')).toBeTruthy();
+    expect(screen.queryByText('richAnswer.viewSource')).toBeNull();
+  } finally {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
 it('renders CSS-wrapped choices once and still measures their folding previews', () => {
   vi.useFakeTimers();
   const source =

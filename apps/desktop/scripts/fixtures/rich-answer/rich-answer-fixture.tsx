@@ -10,6 +10,12 @@ const nodes = [
   { id: 'send', kind: 'button', props: { label: '请帮我安排', send: { op: 'concat', args: ['请安排周末去', { ref: 'where' }, '。', { ref: 'note' }] } } },
 ];
 function answerSource(scenario: string) {
+  if (scenario === 'recovery') return [
+    '{"version":1,"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"First paragraph"}}',
+    '{"seq":2,',
+    '{"seq":3,"op":"create","id":"b","parent":"lost","kind":"text","props":{"text":"Missing paragraph"}}',
+    '{"seq":4,"op":"create","id":"c","kind":"text","props":{"text":"Last paragraph"}}',
+  ].join('\n');
   if (scenario === 'range') return JSON.stringify({
     version: 1, seq: 1, op: 'create', id: 'progress', kind: 'range',
     props: { label: '进度', min: 0, max: 100, default: 9, suffix: '%' },
