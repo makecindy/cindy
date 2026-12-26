@@ -6932,8 +6932,14 @@ describe('native account assignment on the executing computer', () => {
       const message = `${prefix}{"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
       expect(lease!.observeFailure({ message, errorStatus }, model, 'run')).toBe(true);
       lease?.release();
+      const expectedCooling = errorStatus === 402
+        ? {
+            '': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS,
+            'model:__account_billing_limit__': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS,
+          }
+        : { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS };
       expect(h.writeCooling).toHaveBeenCalledWith(expect.objectContaining({
-        openai: { default: { 'model:gpt-6.1-sol': now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } },
+        openai: { default: expectedCooling },
       }));
       vi.setSystemTime(now + 2 * 60_000);
       const during = await acquireSubscriptionAccount('openai', model, []);
