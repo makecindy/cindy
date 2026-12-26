@@ -346,6 +346,7 @@ test('relocate accepts a fresh selection after a registered directory is recreat
 
 test('relocate accepts the folder just picked in the original window and consumes the selection once', { timeout }, async t => {
   const f = await relocation(t);
+  assert.equal(f.route.manifest().relocationSelections, true);
   const [selection] = await f.a.pick(f.sessionId, f.workingDir);
   assert.equal(selection?.root.path, f.workingDir);
   const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],

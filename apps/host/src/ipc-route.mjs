@@ -306,11 +306,13 @@ export function createHostIpcRoute(deps) {
       return documents.authenticated(streamId, documentId, stamp, () => ownerIsCurrent(stamp));
     },
     manifest() {
+      const relocate = 'local-db:session-import:relocate';
       return {
         protocol: HOST_IPC_PROTOCOL,
         instanceId: deps.instanceId ?? '',
         ...(byChannel.has(HOST_IPC_FOCUS_CHANNEL) && !unsupported.has(HOST_IPC_FOCUS_CHANNEL)
           ? { focusConfirmation: true } : {}),
+        ...(byChannel.has(relocate) && !unsupported.has(relocate) ? { relocationSelections: true } : {}),
         entries: entries
           .filter(entry => !unsupported.has(entry.channel) && entry.audience.includes('local'))
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),

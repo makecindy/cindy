@@ -448,7 +448,7 @@ it('logs controlled diagnostics without full paths when recent project capture f
   expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(baseDir);
 });
 
-it('a connected native window forwards only the folder its own picker recorded for session import relocation', async () => {
+it.each([true, undefined])('forwards matching session import picks only with relocationSelections=%s', async relocationSelections => {
   const dir = await directory();
   const other = await directory();
   const registered = findHostIpcEntry('local-db:session-import:relocate');
@@ -461,7 +461,7 @@ it('a connected native window forwards only the folder its own picker recorded f
     async fetch(url, options) {
       const pathname = decodeURIComponent(new URL(String(url)).pathname);
       const body = JSON.parse(String(options?.body));
-      if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ relocationSelections, protocol: 1, instanceId: 'host',
         entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
       if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
       calls.push(body);
@@ -489,6 +489,11 @@ it('a connected native window forwards only the folder its own picker recorded f
   await recordClientWritablePick(captureClientWritablePick(window(), sessionId), other, window);
   await invoke(event, { sessionId, workingDir: dir });
   await invoke(event, { sessionId, workingDir: other });
+  if (!relocationSelections) {
+    expect(calls).toHaveLength(5);
+    for (const call of calls) expect(call).not.toHaveProperty('writableSelections');
+    return;
+  }
   expect(calls.map(call => call.writableSelections?.map(item => [item.sessionId, item.root.path])))
     .toEqual([[['session-import', dir]], [], [], [], [['session-import', other]]]);
 });

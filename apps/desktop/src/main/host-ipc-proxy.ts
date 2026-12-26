@@ -150,7 +150,7 @@ class ReattachNeeded extends Error {
 }
 
 interface Reply { readonly status: number; readonly body: unknown }
-type NegotiatedHost = { entries: Map<string, string>; focusConfirmation?: boolean };
+type NegotiatedHost = { entries: Map<string, string>; focusConfirmation?: boolean; relocationSelections?: boolean };
 
 function legacyProviderCatalogResult(input: unknown, result: unknown): unknown {
   if (!result || typeof result !== 'object' || !('complete' in result) || result.complete !== true) return result;
@@ -629,7 +629,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const load = (async () => {
       const reply = await post(HOST_IPC_MANIFEST_PATH, null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance });
       const body = reply.body as {
-        protocol?: unknown; instanceId?: unknown; entries?: unknown; error?: unknown; focusConfirmation?: unknown;
+        protocol?: unknown; instanceId?: unknown; entries?: unknown; error?: unknown; focusConfirmation?: unknown; relocationSelections?: unknown;
       } | null;
       if (reply.status === 409 && body?.error === HOST_IPC_REJECTION.instanceChanged) throw new ReattachNeeded('Host instance changed', instance);
       if (reply.status === 503 && body?.error === HOST_STOPPING) throw new ReattachNeeded('Host is stopping', instance);
@@ -656,7 +656,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       for (const item of body.entries as Array<{ channel?: unknown; fingerprint?: unknown }>) {
         if (typeof item?.channel === 'string' && typeof item.fingerprint === 'string') offered.set(item.channel, item.fingerprint);
       }
-      return { entries: offered, focusConfirmation: body.focusConfirmation === true };
+      return {
+        entries: offered,
+        focusConfirmation: body.focusConfirmation === true,
+        relocationSelections: body.relocationSelections === true,
+      };
     })();
     manifest = { instanceId: instance, load };
     load.catch(() => { if (manifest?.load === load) manifest = null; });
@@ -794,7 +798,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
+    const { entries: offered, focusConfirmation, relocationSelections } = await negotiated(instance).catch(error => {
       if ((entry.channel.startsWith('billing:') && entry.access === 'write') ||
           entry.channel === 'maker:create-session' || entry.channel === 'maker:persist-turn-error-deferred') {
         document?.signal.throwIfAborted();
@@ -975,9 +979,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         } else if (entry.channel === 'local-db:session-import:relocate') {
           const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
           if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {
-            lifetime.writableSelections = takeClientDirectorySelections({
+            const selections = takeClientDirectorySelections({
               instance, document: document.wireId, sessionId: request.sessionId, owner,
             }, caller.signal, [request.workingDir]);
+            if (relocationSelections) lifetime.writableSelections = selections;
           }
         }
       }
