@@ -17,6 +17,8 @@ import { Input, Textarea } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/components/ui/toast';
 import { cn } from '@/lib/utils';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { extractIpcError } from '@/utils/ipcError';
 import {
   BOT_MEMORY_BODY_MAX_BYTES,
@@ -29,6 +31,15 @@ import {
 
 const SEARCH_DEBOUNCE_MS = 200;
 const SAVE_DEBOUNCE_MS = 800;
+
+interface MemoryDraft {
+  title: string;
+  body: string;
+  baseUpdatedAt: string;
+}
+const memoryDrafts = createOwnerScopedLruCache<string, MemoryDraft>(32);
+const backgroundSaves = createOwnerScopedLruCache<string, Promise<void>>(32);
+const draftKeyOf = (sourceKey: string, filename: string) => `${sourceKey}\0${filename}`;
 
 type View =
   { kind: 'list' } | { kind: 'detail'; filename: string } | { kind: 'edit'; filename: string };
@@ -59,6 +70,14 @@ const isConflict = (error: unknown) => {
 const normalizeTitle = (title: string) => title.replace(/\s+/g, ' ').trim();
 const bodyTooLong = (body: string) =>
   new TextEncoder().encode(body.trim()).length > BOT_MEMORY_BODY_MAX_BYTES;
+const isDirtyFromSaved = (
+  content: { title: string; body: string },
+  saved: { title: string; body: string },
+) =>
+  normalizeTitle(content.title) !== saved.title ||
+  content.body.trim() !== saved.body;
+const isValidContent = (content: { title: string; body: string }) =>
+  Boolean(content.title.trim() && content.body.trim()) && !bodyTooLong(content.body);
 
 function useSourceRef(source: MemoryEntriesSource) {
   const ref = useRef(source);
@@ -130,7 +149,7 @@ export function MemoryEntryDetailPane({
     return () => {
       flushRef.current = null;
     };
-  }, [flushRef, editing]);
+  }, [flushRef]);
 
   const handleSaved = useCallback((next: BotMemoryDetail) => {
     setDetail(next);
@@ -443,14 +462,16 @@ function MemoryDetail({
   preloadedRef.current = initialDetail;
 
   useEffect(() => {
-    if (reload === 0 && preloadedRef.current && preloadedRef.current.filename === filename) {
+    const saving = backgroundSaves.get(draftKeyOf(source.key, filename));
+    if (!saving && reload === 0 && preloadedRef.current && preloadedRef.current.filename === filename) {
       setDetail(preloadedRef.current);
       setFailed(false);
       return;
     }
     let cancelled = false;
-    sourceRef.current
-      .read(filename)
+    const load = () => sourceRef.current.read(filename);
+    if (saving) setDetail(null);
+    (saving ? saving.then(load) : load())
       .then((next) => {
         if (cancelled) return;
         setDetail(next);
@@ -574,28 +595,45 @@ function MemoryEditor({
   const { t } = useTranslation();
   const sourceRef = useSourceRef(source);
   const { confirm } = useConfirmDialog();
-  const [title, setTitle] = useState(initial.title);
-  const [body, setBody] = useState(initial.body);
-  const [state, setState] = useState<SaveState>('idle');
-  const [latest, setLatest] = useState<BotMemoryDetail | null>(null);
+  const owner = useRef(getDataOwnerGeneration()).current;
+  const draftKey = draftKeyOf(source.key, initial.filename);
+  const cachedDraft = useMemo(() => {
+    const cached = memoryDrafts.get(draftKey, owner);
+    return cached && isDirtyFromSaved(cached, initial) ? cached : undefined;
+  }, [draftKey, owner]);
+  const staleDraft = Boolean(cachedDraft && cachedDraft.baseUpdatedAt !== initial.updatedAt);
+  const initialDraft = cachedDraft
+    ? { title: cachedDraft.title, body: cachedDraft.body }
+    : { title: initial.title, body: initial.body };
+  const [title, setTitle] = useState(initialDraft.title);
+  const [body, setBody] = useState(initialDraft.body);
+  const [restored, setRestored] = useState(Boolean(cachedDraft));
+  const [state, setState] = useState<SaveState>(staleDraft ? 'conflict' : 'idle');
+  const [latest, setLatest] = useState<BotMemoryDetail | null>(staleDraft ? initial : null);
   const saved = useRef(initial);
-  const draft = useRef({ title: initial.title, body: initial.body });
+  const draft = useRef(initialDraft);
   const shown = useRef(draft.current);
+  const unmounted = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlight = useRef<Promise<boolean> | null>(null);
-  const blocked = useRef(false);
+  const blocked = useRef(staleDraft);
   const composing = useRef(false);
   const fieldsRef = useRef<HTMLDivElement>(null);
 
   const titleMissing = !title.trim();
   const bodyMissing = !body.trim();
   const invalid = titleMissing || bodyMissing || bodyTooLong(body);
-  const isDirty = () =>
-    normalizeTitle(draft.current.title) !== saved.current.title ||
-    draft.current.body.trim() !== saved.current.body;
-  const isValid = () =>
-    Boolean(draft.current.title.trim() && draft.current.body.trim()) &&
-    !bodyTooLong(draft.current.body);
+  const isDirty = () => isDirtyFromSaved(draft.current, saved.current);
+  const isValid = () => isValidContent(draft.current);
+  const write = (content: { title: string; body: string }) => {
+    if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Data owner changed');
+    return sourceRef.current.update({
+      filename: saved.current.filename,
+      title: content.title,
+      body: content.body,
+      expectedUpdatedAt: saved.current.updatedAt,
+    });
+  };
 
   const save = useCallback(async (): Promise<boolean> => {
     if (timer.current) {
@@ -604,37 +642,38 @@ function MemoryEditor({
     }
     if (inFlight.current) return inFlight.current;
     if (blocked.current) return false;
-    if (!isDirty()) return true;
+    if (!isDirty()) {
+      memoryDrafts.delete(draftKey, owner);
+      return true;
+    }
     if (!isValid()) return false;
     const run = (async () => {
       setState('saving');
       try {
         while (isDirty()) {
           if (!isValid()) {
-            setState('idle');
+            if (!unmounted.current) setState('idle');
             return false;
           }
-          const next = { ...draft.current };
-          const result = await sourceRef.current.update({
-            filename: saved.current.filename,
-            title: next.title,
-            body: next.body,
-            expectedUpdatedAt: saved.current.updatedAt,
-          });
+          const result = await write(draft.current);
           saved.current = result;
+          if (unmounted.current) return true;
           onSaved(result);
         }
+        if (unmounted.current) return true;
         setState('saved');
+        setRestored(false);
+        memoryDrafts.delete(draftKey, owner);
         return true;
       } catch (error) {
+        if (unmounted.current) return false;
         if (isConflict(error)) {
           blocked.current = true;
           setState('conflict');
-          setLatest(
-            await sourceRef.current
-              .read(saved.current.filename)
-              .catch(() => null),
-          );
+          const nextLatest = await sourceRef.current
+            .read(saved.current.filename)
+            .catch(() => null);
+          if (!unmounted.current) setLatest(nextLatest);
         } else {
           setState('error');
         }
@@ -647,17 +686,29 @@ function MemoryEditor({
     } finally {
       inFlight.current = null;
     }
-  }, [source.key, onSaved]);
+  }, [draftKey, onSaved, owner, source.key]);
 
   const settle = useCallback(async (): Promise<boolean> => {
     if (await save()) return true;
-    return confirm({
+    const discard = await confirm({
       title: t('bots.memory.unsavedTitle'),
       description: t('bots.memory.unsavedDescription'),
       confirmText: t('bots.memory.discard'),
       cancelText: t('bots.memory.continueEditing'),
     });
-  }, [confirm, save, t]);
+    if (discard) {
+      blocked.current = false;
+      memoryDrafts.delete(draftKey, owner);
+      draft.current = { title: saved.current.title, body: saved.current.body };
+      shown.current = draft.current;
+      setTitle(saved.current.title);
+      setBody(saved.current.body);
+      setRestored(false);
+      setLatest(null);
+      setState('idle');
+    }
+    return discard;
+  }, [confirm, draftKey, owner, save, t]);
   useEffect(() => {
     editorRef.current = { flush: settle };
     return () => {
@@ -665,6 +716,35 @@ function MemoryEditor({
       if (timer.current) clearTimeout(timer.current);
     };
   }, [editorRef, settle]);
+  useEffect(() => () => {
+    unmounted.current = true;
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!isDirtyFromSaved(draft.current, saved.current)) {
+      memoryDrafts.delete(draftKey, owner);
+      return;
+    }
+    const pendingDraft: MemoryDraft = {
+      ...draft.current,
+      baseUpdatedAt: saved.current.updatedAt,
+    };
+    if (!memoryDrafts.set(draftKey, pendingDraft, owner)) return;
+    const flight = inFlight.current;
+    if (!flight && (blocked.current || !isValidContent(pendingDraft))) return;
+    const saving = (async () => {
+      await flight;
+      pendingDraft.baseUpdatedAt = saved.current.updatedAt;
+      if (blocked.current || !isValidContent(pendingDraft)) return;
+      if (isDirtyFromSaved(pendingDraft, saved.current)) await write(pendingDraft);
+      if (memoryDrafts.get(draftKey, owner) === pendingDraft) memoryDrafts.delete(draftKey, owner);
+    })().catch(() => undefined).finally(() => {
+      if (backgroundSaves.get(draftKey, owner) === saving) backgroundSaves.delete(draftKey, owner);
+    });
+    backgroundSaves.set(draftKey, saving, owner);
+  }, [draftKey, owner]);
 
   const edit = (patch: Partial<{ title: string; body: string }>) => {
     shown.current = { ...shown.current, ...patch };
@@ -700,11 +780,13 @@ function MemoryEditor({
     const next = await resolveLatest();
     if (!next) return;
     blocked.current = false;
+    memoryDrafts.delete(draftKey, owner);
     saved.current = next;
     draft.current = { title: next.title, body: next.body };
     shown.current = draft.current;
     setTitle(next.title);
     setBody(next.body);
+    setRestored(false);
     onSaved(next);
     setLatest(null);
     setState('idle');
@@ -720,6 +802,14 @@ function MemoryEditor({
 
   return (
     <div className="flex flex-col gap-3 pt-2">
+      {restored ? (
+        <p
+          className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3 text-12 text-[var(--text-secondary)]"
+          role="status"
+        >
+          {t('bots.memory.draftRestored')}
+        </p>
+      ) : null}
       {state === 'conflict' ? (
         <div
           className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
