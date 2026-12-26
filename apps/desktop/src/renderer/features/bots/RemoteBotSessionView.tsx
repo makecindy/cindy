@@ -360,8 +360,10 @@ function RemoteBotSessionGate() {
     localReloadInFlight.current = true;
     void ensureBotProfilesLoaded(true).catch(() => undefined).finally(() => { localReloadInFlight.current = false; });
   };
+  const taskInGrace = homeUnresponsive && homeAway && liveChat && validatedSessionId === requestedSessionId && !homeAwayLong;
   const redirectToTask = requestedSessionId && deviceId
-    && (originalTask || failed || homeUnavailable || !bot?.online || bot.sessionId !== requestedSessionId);
+    && (originalTask || failed || homeUnreachable || (homeUnresponsive && !taskInGrace)
+      || !bot?.online || bot.sessionId !== requestedSessionId);
   const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
     && !recoveryHere && !cloud.demotedBotIds.includes(botId!) && profileLoadState === 'ready';
   const offlineActor = !requestedSessionId && (recoveryHere || recoveryHydrationPending) ? homeActor : cloudActor;

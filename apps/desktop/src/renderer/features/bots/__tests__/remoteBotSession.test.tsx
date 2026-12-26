@@ -1062,6 +1062,43 @@ it('preserves the original task when the companion home is unresponsive while th
   expect(h.invoke).not.toHaveBeenCalled();
 });
 
+it.each(['recovers', 'stays unresponsive'])('keeps a validated cloud task chat during the grace period when the home %s', async outcome => {
+  h.requestedSessionId = 'new-canonical';
+  h.rosterSessionId = 'new-canonical';
+  h.online = true;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  render(<RemoteBotSessionView />);
+  const conversation = await screen.findByText('remote-conversation');
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(CLOUD_HOME_GRACE_MS - 1); });
+    expect(screen.getByText('remote-conversation')).toBe(conversation);
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: true }));
+    expect(h.navigate).not.toHaveBeenCalled();
+    if (outcome === 'recovers') {
+      act(() => { unresponsiveDevicesStore.apply('home', false); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(CLOUD_HOME_GRACE_MS); });
+      expect(screen.getByText('remote-conversation')).toBe(conversation);
+      expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+      expect(h.navigate).not.toHaveBeenCalled();
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.getByText('original-task')).toBeTruthy();
+      expect(h.navigate).toHaveBeenLastCalledWith({
+        to: '/cc-agent/new-canonical?keep=1&device=home',
+        state: { searchJump: { messageClientId: 'reply' } }, replace: true,
+      });
+    }
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('waits for an in-flight unreachable retry to settle before scheduling the next retry', async () => {
   h.online = true;
   h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
