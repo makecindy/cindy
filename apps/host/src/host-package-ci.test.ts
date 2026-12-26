@@ -143,6 +143,7 @@ test('Host package target list includes win32-arm64 and validates Windows PE mac
   assert.equal(isSupportedHostPackageTarget('win32-arm64'), true);
   assert.equal(isSupportedHostPackageTarget('win32-x64'), true);
   assert.equal(isSupportedHostPackageTarget('linux-x64'), true);
+  assert.equal(isSupportedHostPackageTarget('linux-arm64'), true);
   assert.equal(isSupportedHostPackageTarget('darwin-arm64'), true);
   assert.equal(isSupportedHostPackageTarget('win32-ia32'), false);
 

@@ -76,7 +76,7 @@ function packageName(label: string, region: Region) {
   return `cindy-host-${label}-${target}-${region}`;
 }
 
-export const HOST_PACKAGE_TARGETS = ['linux-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64'] as const;
+export const HOST_PACKAGE_TARGETS = ['linux-x64', 'linux-arm64', 'darwin-arm64', 'win32-x64', 'win32-arm64'] as const;
 export type HostPackageTarget = typeof HOST_PACKAGE_TARGETS[number];
 
 export function isSupportedHostPackageTarget(value: string): value is HostPackageTarget {
@@ -212,7 +212,10 @@ async function build(output: string, commit: string) {
   const vecFile = platform === 'linux' ? 'vec0.so' : platform === 'darwin' ? 'vec0.dylib' : 'vec0.dll';
   const vec = path.join(repo, 'apps/desktop/native/sqlite-vec', target, vecFile);
   if (platform === 'linux') {
-    assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
+    const binary = await readFile(vec);
+    assert.equal(binary.subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
+    const expectedMachine = process.arch === 'arm64' ? 0xb7 : 0x3e;
+    assert.equal(binary.readUInt16LE(18), expectedMachine, `sqlite-vec must target ${process.arch}`);
   } else if (platform === 'darwin') {
     run('lipo', sqliteVecLipoArgs(vec), repo);
   } else {
