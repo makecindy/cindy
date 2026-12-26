@@ -245,6 +245,7 @@ import { PiAgent, pickSupportedEffort } from "../index.js";
 import { PiRpcRequestTimeoutError } from "../rpc-client.js";
 import {
   PiNativeProviderProxyNotReadyError,
+  PiByomModelAbsentError,
   PiByomRouteAbsentError,
   MAIN_OWNED_SEND_CONTEXT,
   type AgentDeps,
@@ -6866,17 +6867,22 @@ describe("Pi provider-aware model routing", () => {
         throw new Error("safeStorage temporarily unavailable");
       }),
     );
-    await expect(
-      agent.startSession({
-        sessionId: "byom-resolve-fail",
-        workingDir: cwd,
-        model: "local-model",
-        providerId: "my-local",
-      }),
-    ).rejects.toMatchObject({
+    let caught: { cause?: unknown } | undefined;
+    const rejection = agent.startSession({
+      sessionId: "byom-resolve-fail",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "my-local",
+    }).catch((error: { cause?: unknown }) => {
+      caught = error;
+      throw error;
+    });
+    await expect(rejection).rejects.toMatchObject({
       message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
     });
+    expect(caught?.cause).not.toBeInstanceOf(PiByomRouteAbsentError);
+    expect(caught?.cause).not.toBeInstanceOf(PiByomModelAbsentError);
     expect(captured.args).toEqual([]);
   });
 
@@ -6895,16 +6901,25 @@ describe("Pi provider-aware model routing", () => {
         env: {},
       })),
     );
-    await expect(
-      agent.startSession({
-        sessionId: "byom-model-removed",
-        workingDir: cwd,
-        model: "local-model",
-        providerId: "my-local",
-      }),
-    ).rejects.toMatchObject({
+    let caught: { cause?: unknown } | undefined;
+    const rejection = agent.startSession({
+      sessionId: "byom-model-removed",
+      workingDir: cwd,
+      model: "local-model",
+      providerId: "my-local",
+    }).catch((error: { cause?: unknown }) => {
+      caught = error;
+      throw error;
+    });
+    await expect(rejection).rejects.toMatchObject({
       message: expect.stringMatching(/cannot serve model 'local-model'.*refusing to fall back/s),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
+    });
+    expect(caught?.cause).toBeInstanceOf(PiByomModelAbsentError);
+    expect(caught?.cause).toMatchObject({
+      name: "PiByomModelAbsentError",
+      providerId: "my-local",
+      modelId: "local-model",
     });
     expect(captured.args).toEqual([]);
   });

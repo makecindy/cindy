@@ -672,6 +672,7 @@ interface ModelWindowSwitchTarget {
   confirmedTargetPressure?: boolean;
   allowPersistedColdPiHandoff?: boolean;
   forceRebuildWhenUsageUnknown?: boolean;
+  currentModelMissing?: boolean;
   onConfirmationRequired?: (contextTokens: number) => void;
   assertCanCommit?: () => void;
   beforeClose?: () => void;
@@ -1129,7 +1130,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const forceUnknownUsageRebuild =
       forceMissingSourceRebuild &&
       contextTokens === 0 &&
-      !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
+      (target.currentModelMissing === true ||
+        !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow));
     if (
       !target.rebuildFreshSwitchHandoff &&
       contextTokens === 0 &&
