@@ -39,7 +39,7 @@ export async function inventory(directory: string) {
     } else if (stat.isDirectory()) {
       if (relative.endsWith('.app')) bundles.push(relative);
       rows.push([relative, 'dir', stat.mode & 0o111]);
-      for (const name of readdirSync(file).sort()) await visit(path.join(relative, name));
+      for (const name of readdirSync(file).sort()) await visit(path.posix.join(relative, name));
     } else {
       assert(stat.isFile(), 'Unexpected payload entry');
       const { digest, macho } = await inspectFile(file);

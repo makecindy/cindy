@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { BotSessionTaskCard, BotSessionTaskMessageTrace } from '../BotCollaborationCard';
+import { BotSessionTaskCard, BotSessionTaskMessageTrace, BotTaskCard } from '../BotCollaborationCard';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/components/chat/SessionQuickSendContext';
 import { useChatSessionFile } from '@/components/chat/ChatSessionFileContext';
 import type { BotCollaborationMeta } from '../../../../shared/botCollaboration';
@@ -395,4 +395,14 @@ it('keeps expanded child result controls read-only inside a writable parent', as
   expect((submit as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(submit);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('renders an elevated bordered card wrapper when surface="elevated" is requested', async () => {
+  const { container } = render(<BotTaskCard card={card} sessionId="parent" surface="elevated" />);
+  const trigger = await screen.findByRole('button', { name: 'Current title' });
+  const wrapper = container.querySelector('[data-bot-task-card]');
+  expect(wrapper?.className).toContain('rounded-xl');
+  expect(wrapper?.className).toContain('border-[var(--border-default)]');
+  expect(wrapper?.className).toContain('bg-[var(--surface-elevated)]');
+  expect(trigger.className).toContain('bg-[var(--surface)]');
 });

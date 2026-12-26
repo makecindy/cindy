@@ -840,4 +840,84 @@ describe('Feishu credential connection semantics', () => {
     expect(mocks.stop).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
   });
+
+  it('rolls back cancelled registration transport and clears storage only when rollback guard allows', async () => {
+    vi.useFakeTimers();
+    for (const rollbackAllowed of [true, false]) {
+      vi.clearAllMocks();
+      mocks.getCurrentStatus.mockReturnValue('idle');
+      mocks.readCredentials.mockReturnValue(null);
+      mocks.stop.mockImplementation(async (opts?: { beforeTeardown?: () => void; afterTeardown?: () => void }) => {
+        opts?.beforeTeardown?.();
+        opts?.afterTeardown?.();
+      });
+      const connecting = deferred<'connected'>();
+      mocks.start.mockReturnValueOnce(connecting.promise as never);
+      mocks.writeCredentials.mockImplementation(((creds: {
+        appId: string;
+        appSecret: string;
+        service: 'feishu' | 'lark';
+      }) => {
+        mocks.readCredentials.mockReturnValue(creds as never);
+        return true;
+      }) as never);
+      mocks.requestRegistration.mockResolvedValue({
+        deviceCode: 'device-code',
+        userCode: 'user-code',
+        verificationUrl: 'https://example.test',
+        interval: 1,
+        expiresIn: 600,
+      });
+      mocks.pollRegistration.mockResolvedValueOnce({
+        status: 'success',
+        result: {
+          clientId: `cli_rb_${rollbackAllowed ? 'ok' : 'held'}`,
+          clientSecret: 'rb-secret',
+          tenantBrand: 'feishu',
+          ownerOpenId: 'ou_rb_owner',
+        },
+      });
+      let runOpen = true;
+      const begin = handlers.get('feishuBot:registration-begin');
+      await expect(Promise.resolve(begin?.({
+        service: 'feishu',
+        assertWritable: () => { if (!runOpen) throw new Error('RUN_CANCELLED'); },
+        assertRollback: () => { if (!rollbackAllowed) throw new Error('HELD'); },
+      }))).resolves.toMatchObject({ ok: true });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+
+      runOpen = false;
+      cancelAppRegistration();
+      connecting.resolve('connected');
+      await vi.runAllTimersAsync();
+
+      expect(mocks.stop).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason: 'registration-cancelled',
+          clearOwnerBeforeIdle: false,
+          discardPendingTopicLeases: true,
+          announceOffline: false,
+        }),
+      );
+      if (rollbackAllowed) {
+        expect(mocks.clearOwner).toHaveBeenCalledOnce();
+        expect(mocks.clearAll).toHaveBeenCalledOnce();
+        expect(mocks.emitRendererStatus).toHaveBeenCalledOnce();
+        expect(mocks.stop.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+          mocks.clearOwner.mock.invocationCallOrder[0]!,
+        );
+        expect(mocks.clearOwner.mock.invocationCallOrder[0]!).toBeLessThan(
+          mocks.clearAll.mock.invocationCallOrder[0]!,
+        );
+        expect(mocks.clearAll.mock.invocationCallOrder[0]!).toBeLessThan(
+          mocks.emitRendererStatus.mock.invocationCallOrder[0]!,
+        );
+      } else {
+        expect(mocks.clearOwner).not.toHaveBeenCalled();
+        expect(mocks.clearAll).not.toHaveBeenCalled();
+      }
+    }
+  });
 });

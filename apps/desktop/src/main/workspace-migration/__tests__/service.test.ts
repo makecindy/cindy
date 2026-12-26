@@ -19,6 +19,7 @@ import {
   subscribeWorkspaceMigrationStartupProgress,
 } from '../startupState.js';
 import * as processIdentity from '../../desktopProcessIdentity.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 let temporary: string;
 let owner: string;
@@ -110,7 +111,6 @@ describe('offline workspace relocation', () => {
     saved.value.pid = 2147483000;
     saved.value.processToken = saved.value.processToken.replace(/:[^:]+$/, ':previous-process');
     await fs.writeFile(saved.file, JSON.stringify(saved.value));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
     await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
       throw new Error('stale proof');
     })).rejects.toThrow('stale proof');
@@ -124,8 +124,72 @@ describe('offline workspace relocation', () => {
     expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
     const done = await receipt();
     await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
+      throw new Error('stale proof');
+    })).rejects.toThrow('stale proof');
     expect((await receipt()).value.backupRemaining).toBe(true);
+  });
+
+  it('holds a managed receipt without exit proof and runs it once the Host verifies a handover proven by the old tree exit', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const hold = vi.fn(async () => 'hold' as const);
+    const verified = vi.fn(async () => {});
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('pending');
+    const saved = await receipt();
+    const livePeer = { ...saved.value, pid: process.ppid, processToken: saved.value.processToken.replace(/:[^:]+$/, ':live-peer') };
+    await fs.writeFile(saved.file, JSON.stringify(livePeer));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await receipt()).value).toEqual(livePeer);
+    await recoverWorkspaceMovesAtStartup(owner, false, undefined, hold);
+    expect((await receipt()).value).toEqual(livePeer);
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    const exited = { ...livePeer, pid: 2147483000 };
+    await fs.writeFile(saved.file, JSON.stringify(exited));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(exited);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'pending',
+      startupWarning: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
+      workspaceAvailable: true,
+    });
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    await fs.writeFile(path.join(target, 'after-move.txt'), 'kept');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value.phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'after-move.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('keeps an interrupted managed move and its backup untouched until a verified handover arrives, then recovers it like an ordinary receipt', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const saved = await receipt();
+    const interrupted = {
+      ...saved.value,
+      pid: 2147483000,
+      processToken: saved.value.processToken.replace(/:[^:]+$/, ':crashed-successor'),
+      phase: 'copying',
+    };
+    await fs.writeFile(saved.file, JSON.stringify(interrupted));
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(interrupted);
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    const done = await receipt();
+    const retained = { ...done.value, backupRemaining: true };
+    await fs.writeFile(done.file, JSON.stringify(retained));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => 'hold' as const);
+    expect((await receipt()).value).toEqual(retained);
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await receipt()).value.backupRemaining).toBe(false);
   });
 
   it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {
@@ -780,6 +844,29 @@ describe('offline workspace relocation', () => {
       expect(events.at(-1)).toBeNull();
     } finally {
       unsubscribe();
+    }
+  });
+
+  it('writes workspace migration journals under a startup-approved linked userData root', async () => {
+    const previousUserDataDir = getUserDataDir();
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const physicalRoot = path.join(temporary, 'linked-physical');
+    const linkedRoot = path.join(temporary, 'linked-userdata');
+    const linkedOwner = path.join(linkedRoot, 'owners', 'linked-owner');
+    const linkedTarget = path.join(temporary, 'data-disk', 'linked-buddy');
+    await fs.mkdir(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace'), { recursive: true });
+    await fs.writeFile(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace', 'script.js'), 'linked-script');
+    await fs.symlink(physicalRoot, linkedRoot, linkType);
+    configureUserDataDir(linkedRoot);
+    try {
+      const requested = await requestWorkspaceMove(linkedOwner, bot, linkedTarget, current);
+      expect(requested.phase).toBe('pending');
+      expect((await workspaceMoveStatus(linkedOwner, bot)).phase).toBe('pending');
+      const journalDir = path.join(physicalRoot, 'owners', 'linked-owner', 'workspace-migrations');
+      const files = (await fs.readdir(journalDir)).filter((name) => name.endsWith('.json'));
+      expect(files).toHaveLength(1);
+    } finally {
+      configureUserDataDir(previousUserDataDir);
     }
   });
 });

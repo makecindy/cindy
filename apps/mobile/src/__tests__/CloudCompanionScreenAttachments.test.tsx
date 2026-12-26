@@ -29,8 +29,13 @@ const h = vi.hoisted(() => ({
   homeDeviceNames: new Map<string, string>(),
   setHome: vi.fn(),
   t: vi.fn((key: string, _opts?: Record<string, unknown>) => key),
+  deleteCompanion: vi.fn(async () => undefined),
+  backToTaskList: vi.fn(),
   availabilityVersion: 0,
   revoked: new Set<string>(),
+  conversationVisible: [] as boolean[],
+  conversationHomes: [] as string[],
+  actors: [] as Array<{ id: string; name: string; avatar: null; homeDeviceId: string }>,
 }));
 vi.mock('react-native', async () => {
   const { createElement: el, useImperativeHandle } = await import('react');
@@ -65,7 +70,7 @@ vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }))
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
-vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], deviceNames: h.homeDeviceNames, setHome: h.setHome, refresh: vi.fn() }) }));
+vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: h.actors, deviceNames: h.homeDeviceNames, setHome: h.setHome, deleteCompanion: h.deleteCompanion, refresh: vi.fn() }) }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList, availabilityVersion: h.availabilityVersion }) }));
 vi.mock('@/device-link/devices', async () => ({ toDeviceListItems: (await import('@cindy/maker-shared/device-list')).toDeviceListItems }));
@@ -80,9 +85,29 @@ vi.mock('@/theme/WallpaperBackdrop', () => ({ WallpaperBackdrop: () => null }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(),
   useWallpaper: () => ({ selected: h.selected, appearance: { visibility: 100, blur: 0 } }),
+  useClearCompanionWallpaper: () => vi.fn(async () => undefined),
 }));
 vi.mock('@/theme/userBubblePreference', () => ({ useUserBubbleAppearance: () => ({ colors: null }) }));
-vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => vi.fn() }));
+vi.mock('@/utils/useTaskListBack', () => ({
+  useTaskListBack: () => h.backToTaskList,
+  useTaskListNativeBackMatchesHome: () => true,
+}));
+vi.mock('@/platform/chrome', () => ({
+  NativeSwitch: ({ value, onValueChange, accessibilityLabel, disabled }: any) => createElement('input', {
+    type: 'checkbox',
+    'aria-label': accessibilityLabel,
+    checked: value,
+    disabled,
+    onChange: (event: any) => onValueChange?.(event.target.checked),
+  }),
+}));
+vi.mock('@/components/MobilePrimitives', () => ({
+  MainWindowActionButton: ({ action }: any) => createElement('button', {
+    'data-tone': action?.tone,
+    onClick: action?.onPress,
+    disabled: action?.disabled,
+  }, action?.label),
+}));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
@@ -109,7 +134,7 @@ vi.mock('@/session/CompanionCardButton', () => ({
   CompanionCardButton: ({ testID, label, onPress, busy }: any) => createElement('button', { 'data-testid': testID, onClick: onPress, disabled: busy }, label),
 }));
 vi.mock('@/session/CompanionSettingsRow', () => ({
-  CompanionSettingsRow: ({ testID, label }: any) => createElement('button', { 'data-testid': testID }, label),
+  CompanionSettingsRow: ({ testID, label, trailing }: any) => createElement('div', { 'data-testid': testID }, label, trailing),
 }));
 vi.mock('@/session/CompanionSheet', () => ({
   CompanionSheet: ({ visible, onClose, testID, title, children }: any) => visible
@@ -126,6 +151,11 @@ vi.mock('@/session/BotGroupMessageAttachments', async () => {
     return el('div', { 'data-kind': 'strip', 'data-message': props.messageId });
   } };
 });
+vi.mock('@/session/partnerConversationVisits', () => ({
+  usePartnerConversationVisit: ({ enabled, deviceId }: { enabled: boolean; deviceId: string }) => {
+    h.conversationVisible.push(enabled); h.conversationHomes.push(deviceId);
+  },
+}));
 import { CloudCompanionScreen } from '@/session/CloudCompanionScreen';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -143,7 +173,8 @@ beforeEach(() => {
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
   h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
-  h.homeDeviceNames.clear();
+  h.homeDeviceNames.clear(); h.conversationVisible.length = 0; h.conversationHomes.length = 0;
+  h.actors = [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }];
   container = document.createElement('div'); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
@@ -513,4 +544,56 @@ it.each(['', '另一台电脑'])('prefers the current directory name over saved 
   } finally {
     act(() => { remoteSessionStore.clear(); });
   }
+});
+
+it('deletes an offline companion directly from the banner with a single keepLocalProject toggle', async () => {
+  h.deleteCompanion.mockClear();
+  h.backToTaskList.mockClear();
+  await render();
+  const deleteTrigger = container.querySelector('[data-testid="cloudCompanion.delete"]') as HTMLButtonElement | null;
+  expect(deleteTrigger).toBeTruthy();
+
+  await act(async () => { deleteTrigger!.click(); });
+  const sheet = container.querySelector('[data-testid="cloudCompanion.deleteSheet"]');
+  expect(sheet).toBeTruthy();
+  const toggle = sheet!.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+  expect(toggle?.checked).toBe(false);
+
+  await act(async () => { toggle!.click(); });
+  const confirmButton = sheet!.querySelector('button[data-tone="danger"]') as HTMLButtonElement | null;
+  await act(async () => { confirmButton!.click(); });
+
+  expect(h.deleteCompanion).toHaveBeenCalledWith(id(1), { keepLocalProject: true });
+});
+
+it('counts the cloud conversation as seen only while its history is on screen in the foreground', async () => {
+  const seen = () => h.conversationVisible.at(-1);
+  h.room.status = 'loading';
+  await render();
+  expect(seen()).toBe(false);
+  h.room.status = 'error';
+  await render();
+  expect(seen()).toBe(false);
+  h.room.status = 'ready';
+  await render();
+  expect(seen()).toBe(false);
+
+  h.room.messages = [savedHistory];
+  await render();
+  expect(seen()).toBe(true);
+  await setScreenVisible('background', false);
+  expect(seen()).toBe(false);
+  await setScreenVisible('background', true);
+  expect(seen()).toBe(true);
+  await setScreenVisible('blur', false);
+  expect(seen()).toBe(false);
+});
+
+it('counts the cloud conversation as seen on the computer the companion currently lives on', async () => {
+  h.room.messages = [savedHistory];
+  await render();
+  expect(h.conversationHomes.at(-1)).toBe('mac');
+  h.actors = [{ id: id(1), name: 'Mia', avatar: null, homeDeviceId: 'mac-mini' }];
+  await render();
+  expect(h.conversationHomes.at(-1)).toBe('mac-mini');
 });

@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 export function resolveBundledNativePath(fileName: string): string | null {
   const modulePath = fileURLToPath(import.meta.url);
+  if (process.platform === 'darwin' && path.basename(modulePath) === 'CindyRemoteDaemon') {
+    return path.resolve(path.dirname(modulePath), '../Resources/tools/remote-desktop', fileName);
+  }
   if (path.basename(modulePath) !== 'daemon.mjs') return null;
   return path.join(path.dirname(modulePath), 'native', fileName);
 }

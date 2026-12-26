@@ -17,6 +17,7 @@ type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: 
 
 export interface SshTunnelForwarderPorts {
   invoke(deviceId: string, request: SshTunnelRequest): Promise<InvokeResult>;
+  onLinkClosed?(deviceId: string, listener: () => void): () => void;
   log: { info(message: string): void; warn(message: string): void };
 }
 
@@ -54,6 +55,8 @@ export function createSshTunnelForwarders(ports: SshTunnelForwarderPorts): SshTu
     let writing = false;
     let opened = false;
     let closed = false;
+    let linkClosed = false;
+    let offLinkClosed: (() => void) | undefined;
     let seq = 0;
     let offset = 0;
     let settle!: () => void;
@@ -62,8 +65,10 @@ export function createSshTunnelForwarders(ports: SshTunnelForwarderPorts): SshTu
     const finish = () => {
       if (closed) return;
       closed = true;
+      offLinkClosed?.();
+      offLinkClosed = undefined;
       socket.destroy();
-      if (opened) void ports.invoke(deviceId, { action: 'close', tunnelId }).catch(() => undefined);
+      if (opened && !linkClosed) void ports.invoke(deviceId, { action: 'close', tunnelId }).catch(() => undefined);
       settle();
     };
 
@@ -149,8 +154,15 @@ export function createSshTunnelForwarders(ports: SshTunnelForwarderPorts): SshTu
     });
     socket.on('error', finish);
     socket.on('close', finish);
+    const unsubscribeLinkClosed = ports.onLinkClosed?.(deviceId, () => {
+      linkClosed = true;
+      finish();
+    });
+    if (closed) unsubscribeLinkClosed?.();
+    else offLinkClosed = unsubscribeLinkClosed;
 
     void (async () => {
+      if (closed) return;
       try {
         if (!parseSshTunnelOpenReply(await call(deviceId, { action: 'open', tunnelId }), tunnelId)) throw new Error('unexpected open reply');
       } catch (error) {
@@ -160,7 +172,7 @@ export function createSshTunnelForwarders(ports: SshTunnelForwarderPorts): SshTu
       }
       opened = true;
       if (closed) {
-        void ports.invoke(deviceId, { action: 'close', tunnelId }).catch(() => undefined);
+        if (!linkClosed) void ports.invoke(deviceId, { action: 'close', tunnelId }).catch(() => undefined);
         return;
       }
       socket.resume();

@@ -13,6 +13,7 @@ import { createDedicatedKey, loadDedicatedKey, type DedicatedKey } from './dedic
 import { DEVICE_KNOWN_HOSTS_SETTING, chooseDeviceAlias, deviceHostKeyAlias } from './deviceHostNames.js';
 import { KnownHostsFileError, updateCindyKnownHosts } from './knownHostsFile.js';
 import { sshKeyFingerprint } from './sshAccessRecord.js';
+import { isBenchmarkFakeIp } from './sshdProbe.js';
 import {
   SSH_DEVICE_ACCESS_MAX_TARGETS,
   SSH_DEVICE_TUNNEL_HOSTNAME,
@@ -53,7 +54,7 @@ export type DeviceHostRenameOutcome = 'renamed' | 'missing' | 'alias-taken' | 'i
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
 
 export interface SshAccessControllerPorts {
-  ownerScope(): string | null;
+  ownerScope(phase?: 'capture'): string | null;
   recordPath(): string | null;
   keyDir(): string | null;
   selfDeviceId(): string | null;
@@ -69,6 +70,9 @@ export interface SshAccessControllerPorts {
   renameHost(fromAlias: string, spec: DeviceHostSpec): Promise<DeviceHostRenameOutcome>;
   generateKeyPair(comment: string): Promise<OpenSshKeyPair>;
   tunnels: SshTunnelForwarders;
+  enqueueRetry?(retry: () => void): void;
+  runForPeer?(id: string, task: () => Promise<void>): Promise<void>;
+  afterHostPublished?(): Promise<void>;
   onChanged?(): void;
   now?(): number;
   random?(): number;
@@ -151,7 +155,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   }
 
   function adoptScope(): string | null {
-    const next = ports.ownerScope();
+    const next = ports.ownerScope('capture');
     if (next === scope) return scope;
     scope = next;
     generation += 1;
@@ -204,10 +208,20 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return loaded;
   }
 
-  async function mutate(captured: Captured, apply: (current: SshDeviceAccessRecord) => SshDeviceAccessRecord | null): Promise<SshDeviceAccessRecord> {
+  async function mutate(
+    captured: Captured,
+    apply: (current: SshDeviceAccessRecord) => SshDeviceAccessRecord | null,
+    check?: () => void,
+    scopeCheck?: () => void,
+  ): Promise<SshDeviceAccessRecord> {
     const file = ports.recordPath();
     if (!file) throw new AccountChangedError();
-    const next = await updateSshDeviceAccessRecord(file, apply, () => assertCurrent(captured));
+    const next = await updateSshDeviceAccessRecord(file, apply, () => {
+      check?.();
+      scopeCheck?.();
+      assertCurrent(captured);
+    });
+    scopeCheck?.();
     assertCurrent(captured);
     record = next;
     changed();
@@ -219,6 +233,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     deviceId: string,
     patch: (current: SshDeviceTargetRecord) => Partial<SshDeviceTargetRecord> | null,
     create = false,
+    check?: () => void,
+    scopeCheck?: () => void,
   ): Promise<SshDeviceAccessRecord> {
     return mutate(captured, (current) => {
       const existing = current.targets[deviceId];
@@ -227,7 +243,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       const change = patch(base);
       if (!change && existing) return null;
       return { ...current, targets: { ...current.targets, [deviceId]: { ...base, ...change, updatedAt: now() } } };
-    });
+    }, check, scopeCheck);
   }
 
   function ensureKey(captured: Captured, forDevice: string): Promise<DedicatedKey> {
@@ -235,12 +251,12 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       const dir = ports.keyDir();
       const self = ports.selfDeviceId();
       if (!dir || !self) throw new AccountChangedError();
-      let key = await loadDedicatedKey(dir);
+      let key = await loadDedicatedKey(dir, () => assertCurrent(captured));
       assertCurrent(captured);
       const madeFor = record?.keyDeviceId ?? null;
       const replaced = !!key || Object.values(record?.targets ?? {}).some((target) => target.enrolledFingerprint);
       if (!key || (madeFor !== null && madeFor !== self)) {
-        key = await createDedicatedKey(dir, (comment) => ports.generateKeyPair(comment), KEY_COMMENT);
+        key = await createDedicatedKey(dir, (comment) => ports.generateKeyPair(comment), KEY_COMMENT, () => assertCurrent(captured));
         ports.log.info(`ssh-access controller created its dedicated key ${key.fingerprint}`);
         if (replaced) repairAfterNewKey(forDevice);
       }
@@ -253,10 +269,22 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return ready;
   }
 
+  function refreshInBackground(deviceId: string, epoch: number): void {
+    const refresh = () => {
+      if (active && generation === epoch) schedule(deviceId, { kind: 'refresh' });
+    };
+    try { refresh(); }
+    catch {
+      if (ports.enqueueRetry) ports.enqueueRetry(refresh);
+      else scheduleRetry(deviceId);
+    }
+  }
+
   function repairAfterNewKey(except: string): void {
+    const epoch = generation;
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
       if (deviceId !== except && target.hostAdded && !target.userDeleted) {
-        queueMicrotask(() => schedule(deviceId, { kind: 'refresh' }));
+        queueMicrotask(() => refreshInBackground(deviceId, epoch));
       }
     }
   }
@@ -278,7 +306,11 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     entry.attempts += 1;
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      schedule(deviceId, { kind: 'refresh' });
+      const retry = () => {
+        if (retries.get(deviceId) === entry && !entry.timer) schedule(deviceId, { kind: 'refresh' });
+      };
+      if (ports.enqueueRetry) ports.enqueueRetry(retry);
+      else retry();
     }, delay);
     (entry.timer as { unref?: () => void }).unref?.();
     retries.set(deviceId, entry);
@@ -343,6 +375,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     return target.endpoint?.transport !== 'tunnel' || ports.tunnels.port(deviceId) === target.endpoint.port;
   }
 
+  function hasFakeIpDirectEndpoint(target: SshDeviceTargetRecord): boolean {
+    return target.endpoint?.transport === 'direct' && isBenchmarkFakeIp(target.endpoint.hostname);
+  }
+
   function tunnelWanted(deviceId: string, port: number): boolean {
     const target = record?.targets[deviceId];
     return running.has(deviceId) || (active && !!target && target.status === 'ready' && target.hostAdded && !target.userDeleted
@@ -353,11 +389,17 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     ports.tunnels.retain(tunnelWanted);
   }
 
-  function restoreTunnels(): void {
+  function restoreTunnels(startup?: Captured): void {
     for (const [deviceId, target] of Object.entries(record?.targets ?? {})) {
-      if (target.status === 'ready' && target.hostAdded && !target.userDeleted && !running.has(deviceId)
-        && !controlOff.has(deviceId) && !tunnelCurrent(deviceId, target)) {
-        schedule(deviceId, { kind: 'refresh' });
+      if (target.userDeleted) continue;
+      if (ports.peer(deviceId)?.desktop && ports.controlDisabled(deviceId)) {
+        if (!controlOff.has(deviceId)) { controlOff.add(deviceId); changed(); }
+        continue;
+      }
+      if (target.status === 'ready' && target.hostAdded && !running.has(deviceId)
+        && !controlOff.has(deviceId) && (!tunnelCurrent(deviceId, target) || hasFakeIpDirectEndpoint(target))) {
+        if (startup) refreshInBackground(deviceId, startup.generation);
+        else schedule(deviceId, { kind: 'refresh' });
       }
     }
   }
@@ -366,7 +408,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const endpoint = status.endpoint!;
     const hostKeyAlias = deviceHostKeyAlias(deviceId);
     const hostKey = pinnedHostKey(endpoint.hostKeys);
-    const reachable = await Promise.all(endpoint.addresses.map(async (address) =>
+    const candidates = endpoint.addresses.filter((address) => !isBenchmarkFakeIp(address.host));
+    const reachable = await Promise.all(candidates.map(async (address) =>
       (await ports.probeAddress(address.host, endpoint.port)) ? address.host : null));
     assertCurrent(captured);
     const hostname = reachable.find((host): host is string => host !== null);
@@ -391,7 +434,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return;
     }
     try {
-      await updateCindyKnownHosts(ports.homeDir(), [{ hostKeyAlias, hostKeys: facts.hostKeys }]);
+      await updateCindyKnownHosts(ports.homeDir(), [{ hostKeyAlias, hostKeys: facts.hostKeys }], () => assertCurrent(captured));
     } catch (error) {
       if (!(error instanceof KnownHostsFileError)) throw error;
       ports.log.warn(`ssh-access controller could not update cindy_known_hosts: ${error.message}`);
@@ -412,7 +455,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
   async function followRename(captured: Captured, deviceId: string, target: SshDeviceTargetRecord, key: DedicatedKey): Promise<void> {
     const hostKey = target.endpoint ? pinnedHostKey(target.endpoint.hostKeys) : null;
     if (!target.endpoint || !hostKey || target.status !== 'ready' || target.enrolledFingerprint !== key.fingerprint
-      || !tunnelCurrent(deviceId, target)) return;
+      || !tunnelCurrent(deviceId, target) || hasFakeIpDirectEndpoint(target)) return;
     await writeHost(captured, deviceId, target.endpoint, hostKey, {}, key);
   }
 
@@ -478,6 +521,8 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       return;
     }
     await patchTarget(captured, deviceId, () => ({ ...ready, alias, hostAdded: true, displayName: name ?? alias }));
+    assertCurrent(captured);
+    await ports.afterHostPublished?.();
   }
 
   async function reusableHost(known: ReadonlyMap<string, string | null>, hostKeyAlias: string, key: DedicatedKey): Promise<string | null> {
@@ -496,7 +541,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       .filter(([, target]) => target.status === 'ready' && target.hostAdded && !target.userDeleted && target.alias);
     const dir = ports.keyDir();
     if (!listed.length || !dir) return;
-    const key = await loadDedicatedKey(dir);
+    const key = await loadDedicatedKey(dir, () => assertCurrent(captured));
     assertCurrent(captured);
     if (!key) return;
     for (const [deviceId, target] of listed) {
@@ -505,7 +550,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       if (file && file !== key.privateKeyPath && !(await ports.keyFileExists(file))) {
         ports.log.info(`ssh-access controller: the host for ${deviceId.slice(0, 8)} names a key that is gone; writing this computer's key`);
         keyRepairs.add(deviceId);
-        schedule(deviceId, { kind: 'refresh' });
+        refreshInBackground(deviceId, captured.generation);
       }
     }
   }
@@ -518,8 +563,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     let target: SshDeviceTargetRecord | undefined = loaded.targets[deviceId];
     if (trigger.kind === 'rename') {
       if (!target || !nameStale(deviceId, target) || target.needsUpdateVersion || ports.controlDisabled(deviceId)) return;
-      await followRename(captured, deviceId, target, await ensureKey(captured, deviceId));
-      return;
+      if (target.status !== 'ready' || !hasFakeIpDirectEndpoint(target)) {
+        await followRename(captured, deviceId, target, await ensureKey(captured, deviceId));
+        return;
+      }
     }
     if (announce) lastAnnounce.set(deviceId, announce);
     if (target?.needsUpdateVersion) {
@@ -546,7 +593,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     const key = await ensureKey(captured, deviceId);
     const stale = target.enrolledFingerprint !== key.fingerprint;
     if (announce && announce.authorized && !stale && !repairing && announce.revision === target.revision
-      && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target)) {
+      && target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) && !hasFakeIpDirectEndpoint(target)) {
       if (nameStale(deviceId, target)) await followRename(captured, deviceId, target, key);
       return;
     }
@@ -584,9 +631,13 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
     }
     const captured = capture();
     if (!captured) return;
-    const run = processTarget(deviceId, trigger, captured)
+    const process = () => processTarget(deviceId, trigger, captured);
+    const run = (ports.runForPeer ? ports.runForPeer(deviceId, process) : process())
       .catch((error: unknown) => {
-        if (error instanceof AccountChangedError) return;
+        if (error instanceof AccountChangedError) {
+          if (ports.enqueueRetry && active && generation === captured.generation) scheduleRetry(deviceId);
+          return;
+        }
         ports.log.warn(`ssh-access controller (${deviceId.slice(0, 8)}) failed: ${error instanceof Error ? error.message : String(error)}`);
         if (isCurrent(captured)) scheduleRetry(deviceId);
       })
@@ -606,7 +657,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       : target.userDeleted ? 'user-deleted'
         : controlOff.has(deviceId) ? 'control-off'
           : unavailable ? 'unavailable'
-            : target.status === 'ready' && target.hostAdded ? 'ready'
+            : target.status === 'ready' && target.hostAdded && tunnelCurrent(deviceId, target) ? 'ready'
               : target.status === 'error' ? 'error' : 'pending';
     return {
       deviceId,
@@ -652,7 +703,7 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       background(async (captured) => {
         changed();
         await recheckHostKeys(captured);
-        restoreTunnels();
+        restoreTunnels(captured);
       });
     },
     deactivate(): void {
@@ -707,10 +758,10 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
       if (!active) return;
       for (const deviceId of [...controlOff]) {
         if (ports.controlDisabled(deviceId)) continue;
-        controlOff.delete(deviceId);
-        changed();
         const announce = lastAnnounce.get(deviceId);
         schedule(deviceId, announce ? { kind: 'announce', announce } : { kind: 'refresh' });
+        controlOff.delete(deviceId);
+        changed();
       }
       syncTunnels();
       restoreTunnels();
@@ -721,16 +772,25 @@ export function createSshAccessController(ports: SshAccessControllerPorts) {
         if (entry) await patchTarget(captured, entry[0], () => ({ userDeleted: true, hostAdded: false }));
       });
     },
-    async restoreHost(deviceId: string): Promise<SshDeviceHostView[]> {
+    async restoreHost(deviceId: string, check?: () => void, scopeCheck?: () => void): Promise<SshDeviceHostView[]> {
+      check?.();
+      scopeCheck?.();
       const captured = capture();
       if (!captured) return [];
+      const scopeGuard = () => { scopeCheck?.(); assertCurrent(captured); };
+      const current = () => { check?.(); scopeGuard(); };
       const loaded = await loadRecord(captured);
+      current();
       if (loaded?.targets[deviceId]?.userDeleted) {
-        await patchTarget(captured, deviceId, () => ({ userDeleted: false, hostAdded: false, revision: null }));
+        await patchTarget(captured, deviceId, () => ({ userDeleted: false, hostAdded: false, revision: null }), false, current, scopeGuard);
+        scopeGuard();
         resetRetries(deviceId);
         schedule(deviceId, { kind: 'refresh' });
       }
-      return readState();
+      current();
+      const result = await readState();
+      current();
+      return result;
     },
     readState,
     deviceHostFor(hostId: string): { deviceId: string; available: boolean } | null {

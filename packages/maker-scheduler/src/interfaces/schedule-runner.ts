@@ -20,6 +20,7 @@ export interface ChildRunInput {
 export interface FireContext {
   runId: string;
   firedAt: number;
+  sleepCatchUpPlannedAt?: number;
   timed?: boolean;
   assertFireContext?: () => void;
   resumeSessionId?: string;
@@ -40,6 +41,7 @@ export interface FireContext {
   acquireExecutionSlot?: () => boolean;
   onQueueWaitStart?: () => void;
   endQueueWait?: (reclaimSlot: boolean) => boolean;
+  tryQuietRecheckDispatchFailure?: (sessionId: string, error: string) => Promise<boolean>;
   onRunnerNotified?: (kind: 'success' | 'failure') => void;
   onProgress?: () => void;
 }
@@ -55,6 +57,7 @@ export interface FireResult {
   skipped?: boolean;
   nextCheckAt?: number;
   preRunCheckSucceeded?: boolean;
+  permissionBlocked?: { count: number; tools: string[] };
 }
 
 export interface ScheduleRunner {

@@ -65,6 +65,27 @@ describe('private video task download disk budget', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('observes a final settlement before reporting expired or unavailable media content', async () => {
+    const observeBilling = vi.fn(async () => undefined);
+    fetch.mockResolvedValue(new Response(null, { status: 410, headers: {
+      'X-Xindong-Billing-Mode': 'final',
+      'X-Xindong-Settlement-Ref': 'ref',
+      'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'CNY',
+      'X-Xindong-Charged-Amount': '0',
+      'X-Xindong-Settlement-Id': 'id',
+      'X-Xindong-Settlement-Outcome': 'timeout',
+    } }));
+    await expect(fetchVideoTaskContent(connection, 'paid-task', undefined, undefined, { observeBilling }))
+      .rejects.toMatchObject({ code: 'MEDIA_DOWNLOAD_UNAVAILABLE' });
+    expect(observeBilling).toHaveBeenCalledExactlyOnceWith({
+      mode: 'final', settlement: { ref: 'ref', state: 'complete', currency: 'CNY', chargedAmount: '0',
+        settlementId: 'id', outcome: 'timeout' },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(directories).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, '/renders/{taskId}/output'])('allows a complete stream at %s within the budget and disposes the private file', async contentPath => {
     const content = new Uint8Array(8).fill(7);
     fetch.mockResolvedValue(new Response(content, { headers: { 'content-type': 'video/mp4' } }));

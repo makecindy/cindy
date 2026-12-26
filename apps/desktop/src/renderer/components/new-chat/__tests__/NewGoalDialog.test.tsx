@@ -8,7 +8,28 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { NewGoalDialog } from '../NewGoalDialog';
 import { WorktreeCreatingOverlay } from '../WorktreeCreatingOverlay';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async () => {
+  const { default: enCommon } = await import('../../../i18n/locales/en/common.json');
+  const hasLocaleKey = (key: string): boolean => {
+    let cursor: unknown = enCommon;
+    for (const part of key.split('.')) {
+      if (!cursor || typeof cursor !== 'object' || !(part in cursor)) return false;
+      cursor = (cursor as Record<string, unknown>)[part];
+    }
+    return typeof cursor === 'string';
+  };
+  return {
+    useTranslation: () => ({
+      t: (key: string, options?: { defaultValue?: string }) =>
+        hasLocaleKey(key)
+          ? key
+          : key.startsWith('ipcError.') && key !== 'ipcError.INTERNAL'
+            ? 'ipcError.INTERNAL'
+            : (options?.defaultValue ?? key),
+      i18n: { exists: hasLocaleKey },
+    }),
+  };
+});
 vi.mock('@/lib/makerTransport', () => ({ goalApiFor: vi.fn(), readBackgroundTaskOutputTailFor: vi.fn() }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: vi.fn() }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
@@ -29,6 +50,52 @@ it.each([
   expect(await screen.findByText(expected)).toBeTruthy();
   expect(screen.queryByText(error.message)).toBeNull();
   expect(setGoal).toHaveBeenCalledOnce();
+});
+
+it('shows localized copy instead of an Electron IPC error prefix on local duplicate goal rejection', async () => {
+  vi.mocked(getStickySessionDeviceId).mockReturnValue(undefined);
+  const rawMessage =
+    "Error invoking remote method 'maker:goal:set': Error: [PRECONDITION_FAILED] goal changed while the update was being saved; review the latest state and try again";
+  const setGoal = vi.fn().mockRejectedValue(new Error(rawMessage));
+  vi.mocked(goalApiFor).mockReturnValue({
+    setGoal, clearGoal: vi.fn(), pauseGoal: vi.fn(), resumeGoal: vi.fn(),
+    updateGoal: vi.fn(), getGoalStatus: vi.fn(),
+  });
+  render(<NewGoalDialog open sessionId="local-session" onOpenChange={vi.fn()} initialObjective="Duplicate goal" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'goal.newGoalDialog.start' }));
+  expect(await screen.findByText('ipcError.PRECONDITION_FAILED')).toBeTruthy();
+  expect(screen.queryByText(/Error invoking remote method|\[PRECONDITION_FAILED\]|goal changed while/)).toBeNull();
+  expect(setGoal).toHaveBeenCalledOnce();
+});
+
+it.each([
+  [
+    new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_BUSY] remote busy"),
+    'ipcError.DEVICE_LINK_BUSY',
+    /Error invoking remote method|\[DEVICE_LINK_BUSY\]|remote busy/,
+  ],
+  [
+    new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_TIMEOUT] invoke timed out"),
+    'goal.newGoalDialog.failed',
+    /ipcError\.DEVICE_LINK_TIMEOUT|Error invoking remote method|invoke timed out/,
+  ],
+  [
+    new Error("Error invoking remote method 'maker:goal:set': Error: [PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP: desktop holds profile"),
+    'logic.errors.hostProfileInUseByDesktopRetry',
+    /HOST_PROFILE_IN_USE_BY_DESKTOP|Error invoking remote method/,
+  ],
+  [
+    new Error('Worktree branch already exists'),
+    'Worktree branch already exists',
+    /goal\.newGoalDialog\.failed/,
+  ],
+])('handles draft onCreate failure display as expected: %s -> %s', async (error, expected, forbidden) => {
+  const create = vi.fn().mockRejectedValue(error);
+  render(<NewGoalDialog open onOpenChange={vi.fn()} onCreate={create} initialObjective="Draft goal" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'goal.newGoalDialog.start' }));
+  expect(await screen.findByText(expected)).toBeTruthy();
+  expect(screen.queryByText(forbidden)).toBeNull();
+  expect(create).toHaveBeenCalledOnce();
 });
 
 it('shows a new goal creation error even while directory recovery remains visible', async () => {

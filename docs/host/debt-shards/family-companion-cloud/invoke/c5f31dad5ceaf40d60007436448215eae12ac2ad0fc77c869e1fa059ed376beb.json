@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:companion-cloud:profile-snapshot",
+  "row": "| `maker:companion-cloud:profile-snapshot` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

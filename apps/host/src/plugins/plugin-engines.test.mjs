@@ -12,13 +12,17 @@ import { createHostAgentGraph } from '../agent/runtime.ts';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.ts';
 import { createHostDeviceLink } from '../device-link.ts';
 import { createHostService } from '../service.mjs';
-import { createHostNodeRuntimeBroker } from './node-process.ts';
+import { createHostNodeRuntimeBroker, createNodePluginProcessFactory } from './node-process.ts';
 import { createHostPluginEngines } from './plugin-engines.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import {
+  cleanupPluginProcessCwd,
+  resolvePluginProcessCwd,
+} from '../../../desktop/src/main/cindy-brain/nodeRuntimeProcessAdapter.ts';
 import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
 import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/runtime/ghostPageHandler.ts';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.ts';
@@ -418,13 +422,15 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   const availabilityPolicy = createAvailabilityPolicy(async () => {});
   const pluginEngines = createHostPluginEngines({
     availabilityPolicy,
-    publish: (channel, payload) => pushed.push({ channel, payload }),
+    publish: (channel, payload, ownerStamp) => pushed.push({ channel, payload, ownerStamp }),
   });
   t.after(() => pluginEngines.dispose());
 
   await pluginEngines.setPrefs({ key: engineKey, name: 'Host DeepSeek', models: { ids: ['demo-mini'], disabled: true } });
   await pluginEngines.setRemoteUse({ key: engineKey, enabled: true });
-  assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED));
+  const enginePushes = pushed.filter(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED);
+  assert.ok(enginePushes.length > 0);
+  for (const push of enginePushes) assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
   assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_CHANGED_CHANNEL && JSON.stringify(p.payload) === '{}'));
 
   const localList = pluginEngines.list();
@@ -791,4 +797,178 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   assert.equal(await pluginRuntime.resumeAfterDesktop(), true);
   assert.equal(getPluginHarnessRegistry().list().length, 1);
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+});
+
+test('Host plugin runtime reports lifecycle admission rejections with fixed stage and reason through its log', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-lifecycle-log-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const ownerId = 'owner-lifecycle-log';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  configureAppDataDir(path.join(profile, 'app-data'));
+
+  const pluginDir = path.join(profile, 'plugin-lifecycle-log');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'main.js'), '// logic');
+  fs.writeFileSync(path.join(pluginDir, 'worker.js'), '// unused worker');
+  fs.writeFileSync(path.join(pluginDir, 'acp.js'), '');
+
+  const ghost = makeHarnessGhost(pluginDir, { namespace: 'local' });
+  const ghostKey = installedGhostStoragePart(ghost);
+  const harnessKey = `${ghostKey}:engine`;
+  const packageSha256 = 'a'.repeat(64);
+  const trust = { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false };
+  const manager = {
+    list: () => [ghost],
+    listAsync: async () => [ghost],
+    listNotificationCandidatesAsync: async () => [],
+    findInstalledInstance: (id) => (id === ghostKey ? ghost : null),
+    hasPendingMutationRecovery: () => false,
+    startupUninstallRejection: () => null,
+    readApprovedInstallReceipt: () => ({ id: ghost.manifest.id, namespace: 'local', packageSha256, trust }),
+    update: async () => ({ ghost }),
+    setEnabled: async (_relId, next) => ({ ghost: { ...ghost, enabled: next } }),
+  };
+
+  const warnings = [];
+  const log = { trace() {}, debug() {}, info() {}, warn: (message, fields) => warnings.push({ message, fields }), error() {}, fatal() {}, child() { return log; } };
+  const pluginRuntime = await createHostPluginRuntime({
+    profileDir: profile,
+    ownerId,
+    manager,
+    log,
+    credentials: { read: () => null, write: () => {}, remove: () => true },
+    getLoginEmail: () => null,
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { uiLocale: 'en' } }),
+    getSession: () => undefined,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
+    publish() {},
+    assets: {
+      nodeWorker: path.join(profile, 'unused-node-worker.cjs'),
+      libraryWorker: path.join(profile, 'unused-library-worker.mjs'),
+      bridgeSource: '',
+      executablePath: null,
+      close: async () => {},
+    },
+  });
+  t.after(() => pluginRuntime.close());
+  await pluginRuntime.reconcile();
+  warnings.length = 0;
+
+  const releaseHold = pluginRuntime.builtinChanges.hold(ghostKey);
+  try {
+    await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /PLUGIN_LIFECYCLE_INVALIDATED/);
+  } finally {
+    releaseHold();
+  }
+  const admissionWarnings = warnings.filter(entry => entry.message === 'plugin lifecycle admission rejected');
+  assert.deepEqual(admissionWarnings, [{
+    message: 'plugin lifecycle admission rejected',
+    fields: { stage: 'plugin-admission', reason: 'admission-held' },
+  }]);
+  assert.deepEqual(Object.keys(admissionWarnings[0].fields).sort(), ['reason', 'stage']);
+});
+
+test('Host spawnHarness uses validated workingDir only for local harnesses and keeps invalid, plugin-root, remote, and ordinary workers on isolated plugin cwd', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-harness-cwd-'));
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-cwd-'));
+  const regularFile = path.join(projectDir, 'file.txt');
+  fs.writeFileSync(regularFile, 'not a dir');
+  const missingDir = path.join(projectDir, 'missing');
+  t.after(() => {
+    cleanupPluginProcessCwd();
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-harness-cwd' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+
+  const pluginDir = path.join(profile, 'plugin-cwd-acp');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'main.js'), 'export {};');
+  fs.writeFileSync(path.join(pluginDir, 'worker.js'), 'process.stdout.write(process.cwd() + "\\n");');
+  fs.writeFileSync(path.join(pluginDir, 'acp.js'), `
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\\n')) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.writeFixture && process.cwd() === msg.writeFixture) {
+          process.getBuiltinModule('node:fs').writeFileSync('legacy-output.txt', 'sample', { flag: 'wx' });
+        }
+        process.stdout.write(JSON.stringify({ id: msg.id, cwd: process.cwd() }) + '\\n');
+      }
+    });
+  `);
+
+  const ghost = makeHarnessGhost(pluginDir);
+  const ghostKey = installedGhostStoragePart(ghost);
+  const broker = createHostNodeRuntimeBroker(path.join(pluginDir, 'worker.js'), {
+    getGhost: (id) => (id === ghostKey ? ghost : null),
+    ownerScope: { capture: () => 'owner-harness-cwd', isCurrent: (v) => v === 'owner-harness-cwd', isStable: (v) => v === 'owner-harness-cwd' },
+    readSecret: () => null,
+    secretSaved: () => false,
+    sendToGhost: () => {},
+    log: { info() {}, warn() {}, error() {} },
+  });
+  t.after(() => broker.destroyAll());
+
+  const readHarnessCwd = async (options, writeFixture) => {
+    const proc = await broker.spawnHarness(ghostKey, 'engine', options);
+    const transport = createAcpProcessTransport(proc, { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } });
+    try {
+      const reply = new Promise((resolve) => transport.onLine((line) => resolve(JSON.parse(line))));
+      transport.write(JSON.stringify({ id: 1, method: 'cwd', writeFixture }));
+      return fs.realpathSync((await reply).cwd);
+    } finally {
+      await transport.close();
+    }
+  };
+
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realProject = fs.realpathSync(projectDir);
+  const realPluginDir = fs.realpathSync(pluginDir);
+  const realIsolated = fs.realpathSync(resolvePluginProcessCwd());
+  assert.notEqual(realIsolated, realTmp);
+  assert.notEqual(realIsolated, realPluginDir);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir }, realProject), realProject);
+  assert.equal(fs.readFileSync(path.join(projectDir, 'legacy-output.txt'), 'utf8'), 'sample');
+  assert.equal(fs.existsSync(path.join(pluginDir, 'legacy-output.txt')), false);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, guestWorkspace: true }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: projectDir, hostToolsOnly: true }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: pluginDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: missingDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ workingDir: regularFile }), realIsolated);
+  assert.equal(await readHarnessCwd(undefined), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, workingDir: projectDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, guestWorkspace: true, workingDir: projectDir }), realIsolated);
+  assert.equal(await readHarnessCwd({ remoteWorkspace: true, hostToolsOnly: true, workingDir: projectDir }), realIsolated);
+
+  const factory = createNodePluginProcessFactory(path.join(pluginDir, 'worker.js'));
+  const workerProc = factory(path.join(pluginDir, 'worker.js'), projectDir, ghostKey);
+  workerProc.on('error', () => {});
+  const workerExited = new Promise((resolve) => workerProc.once('exit', resolve));
+  try {
+    const workerCwd = await new Promise((resolve, reject) => {
+      let out = '';
+      workerProc.stdout.setEncoding('utf8');
+      workerProc.stdout.on('data', (chunk) => {
+        out += chunk;
+        const nl = out.indexOf('\n');
+        if (nl >= 0) resolve(out.slice(0, nl).trim());
+      });
+      workerProc.once('exit', () => reject(new Error('worker exited before reporting cwd')));
+    });
+    assert.equal(fs.realpathSync(workerCwd), realIsolated);
+  } finally {
+    workerProc.kill();
+    await workerExited;
+  }
 });

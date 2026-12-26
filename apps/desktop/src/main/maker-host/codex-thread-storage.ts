@@ -1,7 +1,7 @@
 import { activeOwnerScopeKey, getActiveAppSession } from '../appSessionState.js';
 import { codexAccountHome } from './codex-account-auth.desktop.js';
 import { getCodexHome } from './codex-home-path.js';
-import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareCodexRolloutForResume, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
+import { locateChildRollout, readCodexThreadStorageForArchiveAsync, prepareExternalCodexSessionForResume } from './codex-local-sessions.js';
 import { CodexThreadLocations } from './codex-thread-locations.js';
 import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import { createCodexThreadStorage } from './codexThreadStorageCore.js';
@@ -14,7 +14,7 @@ const storage = createCodexThreadStorage({
   CodexThreadLocations,
   locateDamagedCodexIndex: desktopCodexLocalSessions.locateDamagedCodexIndex,
   readCodexThreadStorageForArchiveAsync: (...args) => readCodexThreadStorageForArchiveAsync(...args),
-  prepareCodexRolloutForResume: (...args) => prepareCodexRolloutForResume(...args),
+  prepareCodexRolloutForResume: (...args) => desktopCodexLocalSessions.prepareCodexRolloutForResume(...args),
   prepareExternalCodexSessionForResume: (...args) => prepareExternalCodexSessionForResume(...args),
 });
 
@@ -33,11 +33,13 @@ export async function locateCodexChild(parent: string, child: string) {
   return storage && locateChildRollout(storage, child);
 }
 
-export async function prepareCodexResumeSession(threadId: string): Promise<string | undefined> {
-  return storage.prepareCodexResumeSession(threadId);
+export async function prepareCodexResumeSession(
+  threadId: string, context?: Parameters<typeof storage.prepareCodexResumeSession>[1],
+): Promise<string | undefined> {
+  return storage.prepareCodexResumeSession(threadId, context);
 }
 
-export async function resolveCodexThreadStorage(threadId: string, options?: { readOnly?: boolean }) {
+export async function resolveCodexThreadStorage(threadId: string, options?: Parameters<typeof storage.resolveCodexThreadStorage>[1]) {
   return storage.resolveCodexThreadStorage(threadId, options);
 }
 

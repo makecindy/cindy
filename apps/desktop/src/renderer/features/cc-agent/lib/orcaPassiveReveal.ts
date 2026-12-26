@@ -1,5 +1,6 @@
 export interface OrcaPassiveRevealDecisionInput {
   collabEnabled: boolean;
+  suppressPassiveReveal: boolean;
   ownsRoute: boolean;
   isCompactRail: boolean;
   hasExplicitReveal: boolean;
@@ -15,6 +16,7 @@ function canPassivelyRevealOrcaWorkers(
 ): boolean {
   return (
     input.collabEnabled &&
+    !input.suppressPassiveReveal &&
     input.ownsRoute &&
     !input.isCompactRail &&
     !input.hasExplicitReveal &&

@@ -4,7 +4,7 @@ import path from 'node:path';
 // eslint-disable-next-line no-restricted-imports -- Foreign SQLite reads run off the Electron main thread.
 import { Worker } from 'node:worker_threads';
 import { resolveBetterSqliteNativeBinding } from '../../localDb/betterSqliteFactory';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 
 export function archiveDirectory(connection: string, origin: string): string {
   if (!/^[a-f0-9]{12}$/.test(connection)) throw Error('IMESSAGE_ARCHIVE_UNAVAILABLE');

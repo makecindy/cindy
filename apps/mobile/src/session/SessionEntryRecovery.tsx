@@ -14,8 +14,8 @@ const EMPTY_ENTRY_HEADER_OPTIONS = {
   headerRight: undefined,
 } as const;
 
-export function SessionEntryStatus({ title, copy, loading, resetHeader = false, children }: {
-  title: string; copy: string; loading?: boolean; resetHeader?: boolean; children?: ReactNode;
+export function SessionEntryStatus({ title, copy, loading, resetHeader = false, onBack, children }: {
+  title: string; copy: string; loading?: boolean; resetHeader?: boolean; onBack?: () => void; children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -32,7 +32,7 @@ export function SessionEntryStatus({ title, copy, loading, resetHeader = false, 
             {children}
             <MainWindowActionButton action={{
               label: t('session.entry.back'), testID: 'session.entryBack',
-              onPress: () => goBackGuarded(router),
+              onPress: () => (onBack ? onBack() : goBackGuarded(router)),
             }} numberOfLines={0} />
           </View>
         </MainWindowEmptyState>

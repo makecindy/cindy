@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import {
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
@@ -24,7 +25,7 @@ vi.mock('@/components/ui/tooltip', () => ({
   ),
 }));
 
-import { PermissionPrompt } from '../PermissionPrompt';
+import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
 
@@ -264,5 +265,100 @@ describe('PermissionPrompt 的插件安装确认', () => {
     expect(screen.queryByRole('button', { name: /alwaysAllow/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /confirmInstall/ }));
     expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow' });
+  });
+
+  it('本地开发插件确认卡在允许持久授权时展示始终允许按钮并回传精确 suggestion', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'req-forge-update',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.1.0', operation: 'update', origin: 'forge' },
+          title: '更新插件「Dev」？',
+          description: '从 1.0.0 更新到 1.1.0\n本次更新将新增：\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={onRespond}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /viewDetails/ }));
+    const alwaysButton = screen.getByRole('button', { name: /alwaysAllowForgePlugin/ });
+    expect(screen.getByTestId('tip-text').textContent).toBe('newChat.permissionPrompt.alwaysAllowForgePluginHint');
+    fireEvent.click(alwaysButton);
+    expect(onRespond).toHaveBeenCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+      decisionClassification: 'user_permanent',
+    });
+
+    cleanup();
+    const guestRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        allowPersistentGrant={false}
+        permission={{
+          requestId: 'req-forge-install',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.0.0', operation: 'install', origin: 'forge' },
+          title: '安装插件「Dev」？',
+          description: '版本 1.0.0\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={guestRespond}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+  });
+});
+
+describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
+  const longBatch = {
+    saved_team_id: 'team-favorite-1',
+    workers: Array.from({ length: 12 }, (_, idx) => ({
+      role: `reviewer-${idx}`,
+      label: `member-${idx}`,
+      agent: 'codex',
+      model: 'gpt-5-codex',
+    })),
+  };
+  const expectedJson = JSON.stringify(longBatch, null, 2);
+
+  it('keeps full JSON for flat and strict call_tool start_team and create_workers batches', () => {
+    expect(expectedJson.length).toBeGreaterThan(500);
+    expect(formatToolInput('mcp__cindy_orca__start_team', longBatch)).toBe(expectedJson);
+    expect(formatToolInput('mcp__cindy_orca__create_workers', longBatch)).toBe(expectedJson);
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['start_team', 'create_workers']) {
+        expect(formatToolInput(toolName, { name: inner, args: longBatch })).toBe(expectedJson);
+      }
+    }
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'start_team', args: longBatch },
+    })).toBe(expectedJson);
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolParams: { name: 'create_workers', args: longBatch },
+    })).toBe(expectedJson);
+  });
+
+  it('falls back to bounded preview for malformed or non-matching call_tool payloads', () => {
+    for (const [toolName, payload] of [
+      ['mcp__cindy_orca__call_tool', { name: ' start_team', args: longBatch }],
+      ['mcp__cindy_orca__call_tool', { name: 'start_team', args: longBatch, extra: true }],
+      ['mcp__cindy_orca__call_tool', { name: 'send_to_worker', args: longBatch }],
+      ['mcp__other__call_tool', { name: 'start_team', args: longBatch }],
+      ['mcp:cindy_orca', { serverName: 'other', toolName: 'call_tool', toolParams: { name: 'start_team', args: longBatch } }],
+      ['mcp:cindy_orca', { serverName: 'cindy_orca', toolName: 'list_workers', toolParams: { name: 'start_team', args: longBatch } }],
+    ] as const) {
+      const formatted = formatToolInput(toolName, payload as Record<string, unknown>);
+      expect(formatted.endsWith('...')).toBe(true);
+      expect(formatted).not.toBe(expectedJson);
+      expect(formatted.length).toBeLessThan(expectedJson.length);
+    }
   });
 });

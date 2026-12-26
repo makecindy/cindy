@@ -68,6 +68,20 @@ describe('create_worker tool', () => {
     expect(result).toMatchObject({working_dir: '/repo/.cindy-worktrees/new/apps/web', worktree: {path: '/repo/.cindy-worktrees/new', branch: 'cindy/new'}});
   });
 
+  it('reports unknown execution availability when the host recovers an attached remote Worker', async () => {
+    const { registry, createWorker } = setup();
+    createWorker.mockResolvedValueOnce({
+      ok: true, workerId: 'original-worker', workerSessionId: 'attached-proxy',
+      executionDeviceId: 'worker-desktop', recovered: true,
+    });
+    const result = parse(await registry.call('create_worker', {
+      role: 'developer', agent: 'codex', label: 'dev', execution_device_id: 'worker-desktop',
+      working_dir: '/repo', new_worktree: {},
+    }));
+    expect(result).toMatchObject({ ok: true, worker_id: 'original-worker', worker_session_id: 'attached-proxy',
+      execution_availability: 'unknown' });
+  });
+
   it.each([null, true, {source_branch: ''}, {source_branch: '-unsafe'}, {source_branch: 'bad\nbranch'}, {unknown: true}])('rejects malformed new_worktree %j before host creation', async new_worktree => {
     const {registry, createWorker} = setup();
     const result = await registry.call('create_worker', {role: 'developer', agent: 'codex', label: 'worker', new_worktree});

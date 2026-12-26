@@ -1,5 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import { pinDirectory, publishPinnedSibling } from '../utils/pinnedDirectory.js';
+import { readBoundedFileNoFollowSyncWithStat } from '../utils/readBoundedFile.js';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
@@ -82,7 +85,7 @@ function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is D
   const identity = value as { dev?: unknown; ino?: unknown };
   return typeof identity.dev === 'number' && Number.isFinite(identity.dev) &&
     typeof identity.ino === 'number' && Number.isFinite(identity.ino) &&
-    (identity.ino > 0 || (allowZeroInode && identity.ino === 0));
+    (identity.ino !== 0 || allowZeroInode);
 }
 
 export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
@@ -121,32 +124,77 @@ export async function assertLibraryMetaOwner(root: string, ownerId: string, prio
   if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) throw new Error('library meta belongs to a different plugin');
 }
 
-async function writeLibraryMetadata(
-  file: string,
-  value: Record<string, unknown>,
-  assertCurrent: () => void,
-  assertMetaUnchanged: () => Promise<void>,
-): Promise<void> {
+export function libraryFileStamp(stat: fs.BigIntStats, contents: string | Buffer) {
+  return [stat.dev, stat.ino, stat.birthtimeNs, createHash('sha256').update(contents).digest('hex')].join(':');
+}
+
+export function assertLibraryFileVersion(file: string, stamp: string) {
+  const read = readBoundedFileNoFollowSyncWithStat(file, 8 * 1024 * 1024);
+  const entry = fs.lstatSync(file, { bigint: true });
+  if (!entry.isFile() || entry.dev !== read?.stat.dev || entry.ino !== read.stat.ino) throw new Error('Library file replaced');
+  if (read.stat.nlink !== 1n || !read.stat.ino || libraryFileStamp(read.stat, read.bytes) !== stamp)
+    throw new Error('Library file changed before publication');
+}
+
+export async function publishLibraryFile(
+  file: string, contents: string, assertCurrent: () => void, beforePublish?: () => Promise<void>,
+  expected?: string | null, synchronous = false,
+): Promise<string> {
+  const dir = path.dirname(file);
   const temporary = file + '.' + randomUUID() + '.tmp';
-  try {
+  assertCurrent();
+  const pin = process.platform === 'win32' && beforePublish ? undefined : pinDirectory(dir, dir, { allowChildChanges: true });
+  const parent = pin ?? { path: dir, stat: fs.lstatSync(dir, { bigint: true }) };
+  const pinned = path.join(parent.path, path.basename(temporary));
+  let created: fs.BigIntStats | undefined;
+  const ours = (name: string) => {
+    if (!created || created.ino === 0n) return false;
+    const stat = fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
+    return stat?.isFile() && stat.dev === created.dev && stat.ino === created.ino && stat.birthtimeNs === created.birthtimeNs;
+  };
+  const check = () => {
     assertCurrent();
+    const now = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (!now?.isDirectory() || now.dev !== parent.stat.dev || now.ino !== parent.stat.ino)
+      throw Object.assign(new Error('Library directory replaced'), { code: 'LIBRARY_META_CHANGED' });
+    if (!ours(pinned) || fs.lstatSync(pinned, { bigint: true }).nlink !== 1n) throw new Error('library temporary file changed');
+  };
+  try {
     const handle = await fs.promises.open(temporary, 'wx', 0o600);
     try {
-      assertCurrent();
-      await handle.writeFile(JSON.stringify(value), 'utf8');
-      assertCurrent();
+      created = fs.fstatSync(handle.fd, { bigint: true });
+      check();
+      await handle.writeFile(contents, 'utf8');
+      check();
       await handle.sync();
-      assertCurrent();
     } finally {
       await handle.close();
     }
-    await assertMetaUnchanged();
-    assertCurrent();
-    await fs.promises.rename(temporary, file);
-    await syncDirectory(path.dirname(file));
+    await beforePublish?.();
+    check();
+    const target = path.join(parent.path, path.basename(file));
+    if (expected === null) {
+      await publishPinnedSibling(pinned, target, created.ino);
+      if (ours(pinned)) fs.unlinkSync(pinned);
+    } else {
+      if (expected !== undefined) assertLibraryFileVersion(target, expected);
+      if (synchronous) fs.renameSync(pinned, target);
+      else await fs.promises.rename(temporary, file);
+    }
+    await syncDirectory(parent.path);
+    return libraryFileStamp(created, contents);
   } finally {
-    await fs.promises.rm(temporary, { force: true });
+    try {
+      if (ours(pinned)) fs.unlinkSync(pinned);
+      else if (ours(temporary)) fs.unlinkSync(temporary);
+    } finally { pin?.close(); }
   }
+}
+
+function writeLibraryMetadata(
+  file: string, value: Record<string, unknown>, assertCurrent: () => void, assertMetaUnchanged: () => Promise<void>,
+) {
+  return publishLibraryFile(file, JSON.stringify(value), assertCurrent, assertMetaUnchanged);
 }
 
 export async function relocateLibraryMetaOwner(
@@ -359,13 +407,31 @@ interface BindingFileAccess {
 export class LibraryBindingStore {
   private static writeChain: Promise<unknown> = Promise.resolve();
 
+  private readonly originals = new WeakMap<LibraryBindingFileData, string | null>();
+  private readonly operation = new AsyncLocalStorage<() => void>();
+
   constructor(private readonly deps: LibraryBindingDeps) {}
+
+  withWriteGuard<T>(guard: () => void, run: () => Promise<T>): Promise<T> {
+    const outer = this.operation.getStore();
+    return this.operation.run(() => { outer?.(); guard(); }, run);
+  }
+
+  assertLocation(file: string, id: string, defaultRoot: string): void {
+    if (file !== this.deps.getFile() || defaultRoot !== this.deps.getDefaultRoot(id))
+      throw new Error('Library store location changed');
+  }
+
+  readSnapshot(): Promise<LibraryBindingFileData> {
+    return this.runSerialized(access => this.readData(access, true, true), false);
+  }
 
   private get now(): number {
     return this.deps.now?.() ?? Date.now();
   }
 
   private assertOwnerFile(file: string): void {
+    this.operation.getStore()?.();
     this.deps.assertCurrent?.();
     if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
   }
@@ -396,12 +462,17 @@ export class LibraryBindingStore {
     return next;
   }
 
-  private async readData({ file, lockHeld }: BindingFileAccess, strict = false): Promise<LibraryBindingFileData> {
+  private async readData({ file, lockHeld }: BindingFileAccess, strict = false, snapshot = false): Promise<LibraryBindingFileData> {
     this.assertOwnerFile(file);
+    strict ||= !!this.operation.getStore();
     let data: LibraryBindingFileData;
     let hasRelocation = false;
+    const initial = lockHeld ? fs.lstatSync(file, { bigint: true, throwIfNoEntry: false }) : undefined;
+    if (initial && (!initial.isFile() || !initial.ino || initial.nlink !== 1n)) throw new Error('Invalid binding file');
+    let contents: string | undefined;
     try {
-      const raw = JSON.parse(await fs.promises.readFile(file, 'utf8')) as LibraryBindingFileData;
+      contents = await fs.promises.readFile(file, 'utf8');
+      const raw = JSON.parse(contents) as LibraryBindingFileData;
       hasRelocation = typeof raw === 'object' && raw !== null && 'pendingRelocation' in raw;
       if (typeof raw === 'object' && raw !== null && raw.version === 1 &&
           typeof raw.bindings === 'object' && raw.bindings !== null && !Array.isArray(raw.bindings)) {
@@ -424,6 +495,12 @@ export class LibraryBindingStore {
       data = { version: 1, bindings: {} };
     }
     this.assertOwnerFile(file);
+    if (lockHeld) {
+      if (!!initial !== (contents !== undefined)) throw new Error('Binding file changed while reading');
+      this.originals.set(data, initial ? libraryFileStamp(initial, contents!) : null);
+    }
+    if (snapshot) return data;
+    if (this.operation.getStore() && data.pendingRelocation !== undefined) throw new Error('Library recovery required');
     if (data.pendingRelocation !== undefined && !lockHeld) throw new RelocationNeedsLock();
     return this.recoverRelocation(data, file);
   }
@@ -432,17 +509,10 @@ export class LibraryBindingStore {
     this.assertOwnerFile(file);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     this.assertOwnerFile(file);
-    const tmp = `${file}.${randomUUID()}.tmp`;
-    const handle = await fs.promises.open(tmp, 'wx', 0o600);
-    try {
-      await handle.writeFile(JSON.stringify(data, null, 2), 'utf8');
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    this.assertOwnerFile(file);
-    await fs.promises.rename(tmp, file);
-    await syncDirectory(path.dirname(file));
+    const expected = this.originals.get(data);
+    const stamp = await publishLibraryFile(file, JSON.stringify(data, null, 2), () => this.assertOwnerFile(file),
+      undefined, expected, !!this.operation.getStore());
+    if (expected !== undefined) this.originals.set(data, stamp);
   }
 
   private async assertRelocationRoot(pending: LibraryBindingRelocation): Promise<void> {
@@ -511,7 +581,11 @@ export class LibraryBindingStore {
     ghostId: string,
     candidate: string,
     getDiskFreeBytes?: (root: string) => Promise<number | null>,
-    opts?: { allowInsideManagedRoot?: boolean },
+    opts?: {
+      allowInsideManagedRoot?: boolean;
+      libraryReady?: boolean;
+      assertRecord?(record: LibraryBindingRecord | null): void;
+    },
   ): Promise<{ ok: true; record: LibraryBindingRecord; warnings: string[] } | LocationValidationFailure> {
     if (!isLibraryOwnerId(ghostId)) {
       return { ok: false, errorCode: 'PATH_INVALID', message: 'ghostId 非法' };
@@ -520,7 +594,10 @@ export class LibraryBindingStore {
       const validation = await validateLibraryCandidateLocation({
         candidate,
         ghostId,
-        deps: this.deps,
+        deps: this.operation.getStore() ? {
+          getFile: () => access.file, getManagedRoots: () => this.deps.getManagedRoots(),
+          getDefaultRoot: id => this.deps.getDefaultRoot(id), assertCurrent: () => this.assertOwnerFile(access.file),
+        } : this.deps,
         getDiskFreeBytes,
         allowInsideManagedRoot: opts?.allowInsideManagedRoot,
       });
@@ -540,13 +617,14 @@ export class LibraryBindingStore {
       }
       const data = await this.readData(access);
       const prev = data.bindings[ghostId];
+      opts?.assertRecord?.(prev ?? null);
       const record: LibraryBindingRecord = {
         root: candidate,
         realPathAtGrant: realRoot,
         identity,
         grantedAt: this.now,
         generation: (prev?.generation ?? 0) + 1,
-        libraryReady: false,
+        libraryReady: opts?.libraryReady === true,
       };
       data.bindings[ghostId] = record;
       await this.writeData(data, access.file);
@@ -636,7 +714,10 @@ export class LibraryBindingStore {
   }
 
   async resolveLibraryRoot(ghostId: string): Promise<LibraryLocationResolution> {
-    const record = await this.getBinding(ghostId);
+    return this.resolveSnapshotRoot(ghostId, await this.getBinding(ghostId));
+  }
+
+  async resolveSnapshotRoot(ghostId: string, record: LibraryBindingRecord | null): Promise<LibraryLocationResolution> {
     if (!record) return { kind: 'default', root: this.deps.getDefaultRoot(ghostId) };
     let realRoot: string;
     let st: fs.BigIntStats;

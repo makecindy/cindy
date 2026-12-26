@@ -244,14 +244,14 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
     seedBundledCodexAccount('gpt-5.4-mini');
     expect(models('openai', 'codex').find((m) => m.id === 'gpt-5.4-mini')).toMatchObject({
       supportsFastMode: true,
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(
       models('openai', 'claude-code').find((m) => m.id === 'chatgpt/gpt-5.4-mini'),
     ).toMatchObject({
       supportsFastMode: false,
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(getModelPlaneWarnings().filter((warning) => warning.modelId === 'gpt-5.4-mini')).toEqual(
       [],
@@ -294,7 +294,7 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
     },
   );
 
-  it('missing defaults retain returned roots and aliases using supported medium intent', () => {
+  it('missing defaults retain returned roots and aliases using supported high intent', () => {
     setActiveCatalog(
       baseCatalog([
         gpt6Entry({ defaultEffort: undefined }),
@@ -306,10 +306,10 @@ describe('registry overlay 只作用于账号返回的型号(xAI 无账号快照
       ]),
     );
     seedCodexAccount('gpt-6');
-    expect(models('openai', 'codex')).toMatchObject([{ id: 'gpt-6', defaultEffort: 'medium' }]);
+    expect(models('openai', 'codex')).toMatchObject([{ id: 'gpt-6', defaultEffort: 'high' }]);
     expect(models('openai', 'claude-code')).toMatchObject([
-      { id: 'chatgpt/gpt-6', defaultEffort: 'medium' },
-      { id: 'chatgpt/gpt-6[1m]', defaultEffort: 'medium' },
+      { id: 'chatgpt/gpt-6', defaultEffort: 'high' },
+      { id: 'chatgpt/gpt-6[1m]', defaultEffort: 'high' },
     ]);
     expect(getModelPlaneWarnings()).toEqual([]);
   });

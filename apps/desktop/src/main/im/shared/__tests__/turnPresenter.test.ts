@@ -695,6 +695,107 @@ describe('createTurnPresenter — cindy-ui rendering capability boundary', () =>
 });
 
 describe('createTurnPresenter — task plan progress metadata and multi-turn events', () => {
+  it.each(['deliver', 'retry', 'stop'] as const)(
+    'preserves queued plan removal across asynchronous %s',
+    async (outcome) => {
+      const frames: Array<{ text: string; meta?: TurnProgressMeta }> = [];
+      const settlers: Array<{ resolve: () => void; reject: () => void }> = [];
+      let current: TurnProgressMeta = {
+        textWithoutPlan: '',
+        plan: { title: '检查文件', items: [{ content: '检查文件', status: 'in_progress' }] },
+      };
+      const emitter = createProgressEmitter(
+        (frame, meta) => {
+          frames.push({ text: frame, meta });
+          return new Promise<void>((resolve, reject) => {
+            settlers.push({ resolve, reject: () => reject(new Error('delivery failed')) });
+          });
+        },
+        () => (current.plan ? '检查文件' : ''),
+        DEFAULT_PRESENTER_POLICY,
+        () => current,
+      );
+      try {
+        emitter.flush();
+        current = { textWithoutPlan: '', plan: null };
+        emitter.flush();
+        expect(frames).toHaveLength(1);
+        if (outcome === 'stop') emitter.stop();
+        settlers[0].resolve();
+        await Promise.resolve();
+        if (outcome === 'stop') {
+          expect(frames).toHaveLength(1);
+          return;
+        }
+        expect(frames[1]).toEqual({ text: '', meta: current });
+        if (outcome === 'retry') {
+          settlers[1].reject();
+          await Promise.resolve();
+          emitter.flush();
+          expect(frames[2]).toEqual({ text: '', meta: current });
+          settlers[2].resolve();
+        } else settlers[1].resolve();
+        await Promise.resolve();
+        emitter.flush();
+        expect(frames).toHaveLength(outcome === 'retry' ? 3 : 2);
+      } finally {
+        emitter.stop();
+      }
+    },
+  );
+
+  it.each(['flush', 'schedule', 'ticker'] as const)(
+    'clears a plan-only progress frame through %s without emitting an initial placeholder',
+    (trigger) => {
+      vi.useFakeTimers();
+      try {
+        const frames: Array<{ text: string; meta?: TurnProgressMeta }> = [];
+        const p = createTurnPresenter({
+          mode: 'finalized-segments',
+          onProgress: (frame, meta) => void frames.push({ text: frame, meta }),
+        });
+        const updatePlan = (plan: Array<{ step: string; status: string }>) =>
+          p.applyToolUse({
+            type: 'tool_use',
+            data: { toolName: 'update_plan', input: { plan } },
+          } as unknown as AgentEvent);
+        const publish = () => {
+          if (trigger === 'flush') p.flushProgress();
+          else if (trigger === 'schedule') {
+            p.scheduleProgress();
+            vi.advanceTimersByTime(PROGRESS_THROTTLE_MS);
+          } else {
+            p.ensureProgressTicker();
+            vi.advanceTimersByTime(5000 + PROGRESS_THROTTLE_MS);
+          }
+        };
+
+        updatePlan([]);
+        publish();
+        expect(frames).toEqual([]);
+        updatePlan([{ step: '检查文件', status: 'in_progress' }]);
+        publish();
+        expect(frames).toHaveLength(1);
+        expect(frames[0].meta?.plan?.items).toEqual([
+          { content: '检查文件', status: 'in_progress' },
+        ]);
+
+        updatePlan([]);
+        publish();
+        expect(frames).toHaveLength(2);
+        expect(frames[1]).toEqual({ text: '', meta: { textWithoutPlan: '', plan: null } });
+        publish();
+        expect(frames).toHaveLength(2);
+        p.stopProgress();
+        updatePlan([{ step: '已停止', status: 'pending' }]);
+        publish();
+        expect(frames).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('emits full distinct markdown in text and structured plan + textWithoutPlan in meta', () => {
     vi.useFakeTimers();
     try {

@@ -1,6 +1,8 @@
 import { copyFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import type { ChatFileStatResult } from '../../shared/chatFileStat.js';
+import { extractIpcError } from '../../shared/ipcError.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
 import type { FetchProgressFn, RemoteFileIdentity } from './remote-file-cache.js';
 import { deviceSshCachePathIdentity, fetchRemoteFileToCache, findStaleCached } from './remote-file-cache.js';
@@ -104,7 +106,7 @@ export function buildDevicePathUrl(
   );
 }
 
-export type ChatFileStatVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
+export type ChatFileStatVerdict = ChatFileStatResult['verdict'];
 
 function errorSummary(err: unknown): string {
   return String((err as Error & { code?: string })?.code ?? '') + ' ' + String(err);
@@ -175,7 +177,7 @@ export async function resolveChatHomePath(
 export async function statChatFile(
   args: ChatFileFetchArgs,
   deps: Pick<ChatFileDeps, 'sshStat' | 'deviceStat' | 'sshStatAbs'>,
-): Promise<ChatFileStatVerdict> {
+): Promise<ChatFileStatVerdict | 'workdir-missing' | 'workdir-not-directory'> {
   const { origin, workdir, absPath } = args ?? ({} as ChatFileFetchArgs);
   if (!workdir || !absPath || !origin) return 'nonfile';
   const window = args.modifiedWindow;
@@ -231,6 +233,13 @@ export async function statChatFile(
     const stat = await deps.deviceStat(origin.deviceId, workdir, relPath);
     return verdictFor(stat);
   } catch (err) {
+    const wrapper = '[IPC_ERROR] ';
+    const cause = err instanceof Error && err.message.startsWith(wrapper)
+      ? new Error(err.message.slice(wrapper.length))
+      : err;
+    const code = extractIpcError(cause)?.code;
+    if (code === 'REMOTE_WORKDIR_NOT_FOUND') return 'workdir-missing';
+    if (code === 'REMOTE_WORKDIR_NOT_DIRECTORY') return 'workdir-not-directory';
     if (isSymlinkEscapeError(err)) return 'unknown';
     return classifyStatError(err);
   }

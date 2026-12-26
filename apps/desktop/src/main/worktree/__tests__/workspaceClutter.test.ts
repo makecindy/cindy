@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { computeWorkspaceClutterTier } from '../../../shared/worktreeWorkspaceClutter';
-import { parseLinkedWorktreePaths, readWorkspaceClutterSummary } from '../workspaceClutter';
+import { parseLinkedWorktreePaths, readRegisteredWorkspaceClutter, readWorkspaceClutterSummary } from '../workspaceClutter';
 
 describe('computeWorkspaceClutterTier', () => {
   it('stays healthy below L1 thresholds', () => {
@@ -186,5 +187,47 @@ describe('readWorkspaceClutterSummary', () => {
       listFailedRecyclePaths: async () => [],
     })).rejects.toThrow();
     expect(gitExec).not.toHaveBeenCalled();
+  });
+});
+
+describe('readRegisteredWorkspaceClutter', () => {
+  it('ignores missing idle checkouts from both sessions and the registry while keeping live paths', async () => {
+    const repo = await mkdtemp(path.join(os.tmpdir(), 'clutter-'));
+    try {
+      const managed = path.join(repo, '.cindy-worktrees');
+      const linked = path.join(managed, 'linked');
+      const idle = path.join(managed, 'idle');
+      await mkdir(linked, { recursive: true });
+      const refs = Array.from({ length: 8 }, (_, index) => ({
+        id: String(index), status: index % 2 ? 'deleted' : 'archived', projectDir: repo,
+        worktreePath: path.join(managed, String(index)),
+      }));
+      refs.push({ id: 'live', status: 'active', projectDir: repo, worktreePath: linked });
+      const registry = [{ sessionId: '0', path: idle, baseRepo: repo }];
+      expect(await readRegisteredWorkspaceClutter(repo, registry, refs)).toMatchObject({
+        worktreeCount: 1, idleWorktreeCount: 0, protectedWorktreePaths: [linked], tier: 'healthy',
+      });
+      await mkdir(idle);
+      expect(await readRegisteredWorkspaceClutter(repo, registry, refs)).toMatchObject({
+        worktreeCount: 2, idleWorktreeCount: 1, protectedWorktreePaths: [linked],
+      });
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the registered path casing when path keys are case-insensitive', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const linked = '/Repo/.cindy-worktrees/Linked';
+      const summary = await readRegisteredWorkspaceClutter('/Repo', [
+        { sessionId: 'session-a', path: '/repo/.cindy-worktrees/linked', baseRepo: '/repo' },
+      ], [{ id: 'session-a', status: 'active', projectDir: '/Repo', worktreePath: linked }]);
+      expect(summary.worktreeCount).toBe(1);
+      expect(summary.protectedWorktreePaths).toEqual([linked]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 });

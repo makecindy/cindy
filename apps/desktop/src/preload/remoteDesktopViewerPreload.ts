@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import type { AppearanceSettings } from '../shared/appearanceSettings';
 import type { LocalThemesResult } from '../shared/local-themes';
@@ -84,8 +84,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ice: (generation, attempt, direct) =>
       ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
     linkDirect: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.LINK, generation),
-    clipboard: (generation, action) =>
-      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
+    files: (generation, action) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, {
+      kind: 'files',
+      value: typeof action === 'string' ? action : {
+        paths: Array.from(action.files, file => webUtils.getPathForFile(file)),
+        point: action.point,
+      },
+    }),
+    clipboard: (generation, action) => {
+      if (action !== 'copy' && action !== 'paste') throw new Error('INVALID_REQUEST');
+      return ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action);
+    },
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),
     fullscreen: () => ipcRenderer.invoke(REMOTE_VIEWER.FULLSCREEN),
     resize: (generation, width, height) =>
@@ -96,12 +105,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onLocale: (cb) => onPayload(REMOTE_VIEWER.LOCALE, cb),
     onCloseRequested: (cb) => onPayload(REMOTE_VIEWER.CLOSE_REQUESTED, cb),
     onHidden: (cb) => onPayload(REMOTE_VIEWER.HIDDEN, cb),
+    onSystemKey: (cb) => onPayload(REMOTE_VIEWER.SYSTEM_KEY, cb),
+    openShortcutPermission: () => ipcRenderer.invoke(REMOTE_VIEWER.SHORTCUT_PERMISSION),
     inputFocus: (generation, focused) =>
       ipcRenderer.invoke(REMOTE_VIEWER.INPUT_FOCUS, generation, focused),
     preferences: (generation, patch) =>
       ipcRenderer.invoke(REMOTE_VIEWER.PREFERENCES, generation, patch),
     safety: (generation, retry) => ipcRenderer.invoke(REMOTE_VIEWER.SAFETY, generation, retry),
-    clipboardSync: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation),
+    clipboardSync: (generation, intent) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD_SYNC, generation, intent),
     resolution: (generation, displayId, value) =>
       ipcRenderer.invoke(REMOTE_VIEWER.RESOLUTION, generation, displayId, value),
     onChannelRequest: (cb) => onPayload(REMOTE_VIEWER.CHANNEL_REQUEST, cb),
@@ -109,5 +121,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(REMOTE_VIEWER.CHANNEL_REPLY, generation, id, outcome),
     credential: (generation, action, enabled) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CREDENTIAL, generation, action, enabled),
+    openDisplay: (generation, displayId, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        displayId,
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
+    mergeDisplay: (generation, displayId) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'merge', displayId }),
+    mergeAllDisplays: (generation) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, { generation, action: 'mergeAll' }),
+    dragDisplayHover: (generation, position) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.OPEN, {
+        generation,
+        action: position ? 'dragHover' : 'dragClear',
+        ...(position ? { screenX: position.screenX, screenY: position.screenY } : {}),
+      }),
   } satisfies RemoteDesktopViewerApi,
 });

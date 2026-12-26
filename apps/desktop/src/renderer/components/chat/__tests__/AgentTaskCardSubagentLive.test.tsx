@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import { render } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -9,10 +8,6 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: Record<string, unknown>) =>
       vars && Object.keys(vars).length > 0 ? `${key}:${JSON.stringify(vars)}` : key,
   }),
-}));
-
-vi.mock('@/hooks/useExpandedBlockMemory', () => ({
-  useExpandedBlockMemory: () => ({ expanded: false, setExpanded: vi.fn() }),
 }));
 
 vi.mock('@/lib/makerTransport', () => ({
@@ -38,10 +33,6 @@ vi.mock('@/features/right-sidebar/plugins/background-tasks/WorkflowAgentStrip', 
 
 vi.mock('@/features/cc-agent/embeddedSessionNavigation', () => ({
   useSidebarPanelReachable: () => true,
-}));
-
-vi.mock('@/components/ui/collapse', () => ({
-  Collapse: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('@/lib/modelShortLabel', () => ({
@@ -71,6 +62,22 @@ const liveCodexUpdate: AgentTaskUpdate = {
   usage: { totalTokens: 143615, toolUses: 25, durationMs: 170_000 },
 };
 
+describe('AgentTaskCard provider attribution', () => {
+  it.each(['Task', 'Agent'])('uses the explicit ACP provider over the Claude %s fallback', (toolName) => {
+    const toolCall = { ...spawnToolCall(), toolName };
+    const result = '<tool_use_error>example</tool_use_error>';
+    const view = render(<AgentTaskCard toolCall={toolCall} result={result} />);
+    expect(view.container.textContent).toContain('chat.agentTask.provider.claude');
+    expect(view.container.textContent).toContain('chat.agentTask.status.failed');
+    const update = { provider: 'acp', taskId: 'child', status: 'running' } as const;
+    view.rerender(<AgentTaskCard toolCall={toolCall} result={result} update={update} />);
+    expect(view.container.textContent).toContain('ACP');
+    expect(view.container.textContent).toContain('chat.agentTask.status.completed');
+    view.rerender(<AgentTaskCard toolCall={{ ...toolCall, toolName: 'acp:subagent' }} />);
+    expect(view.container.textContent).toContain('ACP');
+  });
+});
+
 describe('AgentTaskCard codex subagent live state', () => {
   it('shows the same meta row as a claude subagent card', () => {
     const { container } = render(
@@ -98,7 +105,8 @@ describe('AgentTaskCard codex subagent live state', () => {
   });
 
   it('keeps the localized receipt for history replay (no live update)', () => {
-    const { container } = render(<AgentTaskCard toolCall={spawnToolCall()} result="/root/scout" />);
+    const { container, getByRole } = render(<AgentTaskCard toolCall={{ ...spawnToolCall(), clientId: 'history' }} result="/root/scout" />);
+    fireEvent.click(getByRole('button', { name: 'chat.agentTask.showDetails' }));
     expect(container.textContent ?? '').toContain('chat.agentTask.subagentStarted');
     expect(container.textContent ?? '').not.toContain('/root/');
   });
@@ -116,12 +124,31 @@ describe('AgentTaskCard codex subagent live state', () => {
     expect(text).not.toContain('chat.agentTask.status.running');
   });
 
+  it.each(['running', 'completed'] as const)('gives an expanded %s Codex card a useful empty state', (status) => {
+    const toolCall = { ...spawnToolCall(), clientId: `empty-${status}` };
+    const { getByRole, getByText, queryByText, rerender } = render(
+      <AgentTaskCard toolCall={toolCall} result="/root/scout" update={{ ...liveCodexUpdate, status }} />,
+    );
+    const emptyDetails = 'chat.agentTask.noDetailsAvailable';
+    expect(queryByText(emptyDetails)).toBeNull();
+
+    fireEvent.click(getByRole('button', { name: 'chat.agentTask.showDetails' }));
+
+    expect(getByText(emptyDetails)).toBeTruthy();
+    rerender(
+      <AgentTaskCard toolCall={toolCall} result="/root/scout"
+        update={{ ...liveCodexUpdate, status: 'completed', summary: 'R=42' }} />,
+    );
+    expect(getByText('R=42')).toBeTruthy();
+    expect(queryByText(emptyDetails)).toBeNull();
+  });
+
   it('surfaces live tool activity on running codex cards and recent steps inline with a direct link to the selected run', () => {
-    const { container } = render(
+    const { container, getByRole } = render(
       <AgentTaskCard
         sessionId="s-1"
         sessionAgentKind="codex"
-        toolCall={spawnToolCall()}
+        toolCall={{ ...spawnToolCall(), clientId: 'live-activity' }}
         result="/root/scout"
         update={{
           ...liveCodexUpdate,
@@ -155,6 +182,7 @@ describe('AgentTaskCard codex subagent live state', () => {
     const liveLine = container.querySelector('[data-agent-task-live-activity="true"]');
     expect(liveLine?.textContent).toContain('pnpm --filter @cindy/maker-core test');
 
+    fireEvent.click(getByRole('button', { name: 'chat.agentTask.showDetails' }));
     const steps = container.querySelector('[data-agent-task-recent-activities="true"]');
     expect(steps?.textContent).toContain('chat.agentTask.recentActivity');
     expect(steps?.textContent).toContain('translator.ts');

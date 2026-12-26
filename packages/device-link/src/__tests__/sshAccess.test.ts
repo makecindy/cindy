@@ -10,8 +10,11 @@ import {
   SSH_TUNNEL_READ_WAIT_MS,
   bypassInvokeScheduling,
   invokeIntendedHoldMs,
+  isBestEffortTeardownInvoke,
   isPeerResetRetryableInvoke,
   isSshAccessHost,
+  isSshTunnelCloseInvoke,
+  isSshTunnelOpenInvoke,
   isUnlinkedPushChannel,
   parseSshAccessAnnounce,
   parseSshAccessRequest,
@@ -97,7 +100,20 @@ describe('SSH tunnel wire protocol', () => {
     expect(REMOTE_INVOKE_ALLOWLIST.has(SSH_TUNNEL_CHANNEL)).toBe(true);
     for (const payload of [read, write]) expect(resolveInvokePriority(payload.channel, undefined, payload.args)).toBe('foreground');
     expect(bypassInvokeScheduling(read)).toBe(true);
-    expect(bypassInvokeScheduling({ channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'close', tunnelId: ID }] })).toBe(true);
+    const open = { channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'open', tunnelId: ID }] };
+    const close = { channel: SSH_TUNNEL_CHANNEL, args: [{ action: 'close', tunnelId: ID }] };
+    expect(bypassInvokeScheduling(close)).toBe(true);
+    expect(isSshTunnelOpenInvoke(open.channel, open.args)).toBe(true);
+    expect(isSshTunnelOpenInvoke(read.channel, read.args)).toBe(false);
+    expect(isSshTunnelOpenInvoke(write.channel, write.args)).toBe(false);
+    expect(isSshTunnelOpenInvoke(close.channel, close.args)).toBe(false);
+    expect(isSshTunnelCloseInvoke(close.channel, close.args)).toBe(true);
+    expect(isBestEffortTeardownInvoke(close.channel, close.args)).toBe(true);
+    expect(isSshTunnelCloseInvoke(read.channel, read.args)).toBe(false);
+    expect(isSshTunnelCloseInvoke(write.channel, write.args)).toBe(false);
+    expect(isBestEffortTeardownInvoke(open.channel, open.args)).toBe(false);
+    expect(isBestEffortTeardownInvoke(read.channel, read.args)).toBe(false);
+    expect(isBestEffortTeardownInvoke(write.channel, write.args)).toBe(false);
     expect(bypassInvokeScheduling(write)).toBe(false);
     expect(invokeIntendedHoldMs(read.channel, read.args)).toBe(SSH_TUNNEL_READ_WAIT_MS);
     expect(invokeIntendedHoldMs(write.channel, write.args)).toBe(0);

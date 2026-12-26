@@ -40,8 +40,8 @@ export interface SessionTerminationReport {
 
 export interface SessionTerminator {
   readonly endsKeySessions: boolean;
-  terminateFingerprints(fingerprints: ReadonlySet<string>): Promise<SessionTerminationReport>;
-  terminateAll(): Promise<SessionTerminationReport>;
+  terminateFingerprints(fingerprints: ReadonlySet<string>, assertCurrent?: () => void): Promise<SessionTerminationReport>;
+  terminateAll(assertCurrent?: () => void): Promise<SessionTerminationReport>;
 }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -94,16 +94,18 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
     return null;
   }
 
-  async function end(targets: readonly SshProcess[]): Promise<number> {
+  async function end(targets: readonly SshProcess[], assertCurrent?: () => void): Promise<number> {
     if (!targets.length) return 0;
     const live = async (wanted: ReadonlySet<string>) => (await ports.listProcesses()).filter((row) => wanted.has(identity(row)));
     const signalled = new Set<string>();
     for (const row of await live(new Set(targets.map(identity)))) {
+      assertCurrent?.();
       try { ports.kill(row.pid, 'SIGTERM'); signalled.add(identity(row)); } catch { }
     }
     if (!signalled.size) return 0;
     await ports.wait(KILL_GRACE_MS);
     for (const row of await live(signalled)) {
+      assertCurrent?.();
       try { ports.kill(row.pid, 'SIGKILL'); } catch { }
     }
     return signalled.size;
@@ -113,7 +115,7 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
 
   return {
     endsKeySessions,
-    async terminateFingerprints(fingerprints) {
+    async terminateFingerprints(fingerprints, assertCurrent) {
       if (!endsKeySessions) return { supported: false, terminated: 0, unmapped: 0 };
       if (!fingerprints.size) return { supported: true, terminated: 0, unmapped: 0 };
       const table = await ports.listProcesses();
@@ -133,11 +135,11 @@ export function createSessionTerminator(ports: SessionTerminatorPorts): SessionT
       }
       const targets = sessions.filter((row) => fingerprints.has(mapped.get(row.pid) ?? ''));
       const unmapped = sessions.filter((row) => !mapped.has(row.pid)).length;
-      return { supported: true, terminated: await end(targets), unmapped };
+      return { supported: true, terminated: await end(targets, assertCurrent), unmapped };
     },
-    async terminateAll() {
+    async terminateAll(assertCurrent) {
       if ((ports.platform !== 'linux' && ports.platform !== 'darwin') || ports.uid === 0) return { supported: false, terminated: 0, unmapped: 0 };
-      return { supported: true, terminated: await end(sessionsOf(await ports.listProcesses())), unmapped: 0 };
+      return { supported: true, terminated: await end(sessionsOf(await ports.listProcesses()), assertCurrent), unmapped: 0 };
     },
   };
 }

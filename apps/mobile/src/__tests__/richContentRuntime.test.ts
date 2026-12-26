@@ -20,6 +20,31 @@ describe('rich content admission', () => {
     queue.request(a); queue.clear(); vi.runAllTimers();
     expect(a).not.toHaveBeenCalled();
   });
+  it('resumes uncancelled work and promoted slots in order after a pause', () => {
+    vi.useFakeTimers();
+    const queue = new RichContentRuntime();
+    const granted: string[] = [];
+    const release = queue.requestSlot('table', 'a', 1, () => granted.push('a'));
+    queue.requestSlot('table', 'b', 1, () => granted.push('b'));
+    const cancel = queue.request(() => granted.push('hidden'));
+    queue.request(() => granted.push('visible'));
+    queue.setPaused(true);
+    cancel();
+    release();
+    queue.onScroll();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(200);
+    expect(granted).toEqual([]);
+    queue.setPaused(false);
+    vi.advanceTimersByTime(40);
+    expect(granted).toEqual(['visible']);
+    queue.setPaused(true);
+    queue.setPaused(false);
+    vi.advanceTimersByTime(99);
+    expect(granted).toEqual(['visible']);
+    vi.advanceTimersByTime(1);
+    expect(granted).toEqual(['visible', 'b']);
+  });
   it('bounds retained strings including keys, evicts least recently read and clears per list', () => {
     const cache = new RichContentRuntime(24);
     cache.set('a', '123'); cache.set('b', '456'); cache.set('c', '789');

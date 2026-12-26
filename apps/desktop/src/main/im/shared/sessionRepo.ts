@@ -589,6 +589,7 @@ export async function clearContext(sessionId: string): Promise<void> {
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
 }
@@ -630,6 +631,7 @@ export async function resetSessionToDefaults(
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   if (defaults.modelGroupStart) {
@@ -658,6 +660,7 @@ export async function switchSessionWorkingDir(
       updatedAt: Date.now(),
       listPreview: null,
       listPreviewRole: null,
+      listMessageCount: null,
     })
     .where(eq(sessions.id, sessionId));
   readImRuntimePorts().sessionCreated(sessionId);

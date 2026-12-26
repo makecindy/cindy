@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:composer-draft:mutate",
+  "row": "| `maker:composer-draft:mutate` | invoke | contract | — | 0 | `maker-ipc/composerDraftSync.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

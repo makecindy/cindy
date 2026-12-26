@@ -184,7 +184,13 @@ describe('BotLifecycleSettings v1 actions', () => {
   });
 });
 
-it('only deletes after confirmation and retains task history and independent worktrees', async () => {
+it('only deletes after confirmation and purges local project and worktrees by default', async () => {
+  vi.mocked(runBotLifecycleAction).mockResolvedValueOnce({
+    botId: 'bot-1',
+    action: 'delete',
+    status: 'deleted',
+    affected: { sessions: 0, routes: 0, automations: 0, delegations: 0, deliveries: 0, worktrees: 0 },
+  });
   const deleted = vi.fn();
   render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} mode="actions" onDeleted={deleted} onOpenSession={vi.fn()} /></MemoryRouter>);
   expect(screen.queryByRole('textbox')).toBeNull();
@@ -193,7 +199,14 @@ it('only deletes after confirmation and retains task history and independent wor
   expect(runBotLifecycleAction).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'bots.lifecycle.delete' }));
   await waitFor(() => expect(deleted).toHaveBeenCalledWith('bot-1'));
-  expect(runBotLifecycleAction).toHaveBeenCalledWith({ botId: 'bot-1', action: 'delete', confirmName: 'Helper', keepTaskHistory: true, worktreeDisposition: 'retain' });
+  expect(runBotLifecycleAction).toHaveBeenCalledWith({
+    botId: 'bot-1',
+    action: 'delete',
+    confirmName: 'Helper',
+    keepLocalProject: false,
+    keepTaskHistory: false,
+    worktreeDisposition: 'recycle',
+  });
 });
 it('does not restart when a pending settings save cannot finish', async () => {
   render(<MemoryRouter><BotLifecycleSettings bot={bot('active')} mode="actions" beforeAction={async () => false} onOpenSession={vi.fn()} /></MemoryRouter>);

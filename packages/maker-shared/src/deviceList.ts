@@ -78,7 +78,7 @@ export function isCindyApp(app: string | null | undefined): boolean {
 }
 
 export function isMobilePlatform(platform: string | null | undefined): boolean {
-  return platform === 'ios' || platform === 'android';
+  return platform === 'ios' || platform === 'android' || platform === 'harmonyos';
 }
 
 export function compareDevicesByName(
@@ -210,6 +210,7 @@ export function platformLabel(platform: string | null): string {
   if (platform === 'linux') return 'Linux';
   if (platform === 'ios') return 'iOS';
   if (platform === 'android') return 'Android';
+  if (platform === 'harmonyos') return 'HarmonyOS';
   return platform || 'Unknown';
 }
 

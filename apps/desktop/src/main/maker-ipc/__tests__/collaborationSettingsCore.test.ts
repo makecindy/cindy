@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { afterEach, beforeEach, expect, it } from 'vitest';
-import { withCrossProcessLock } from '../../device-link/crossProcessLock.js';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as locks from '../../device-link/crossProcessLock.js';
 import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
 import { createCollaborationSettingsCommands } from '../collaborationSettingsCore.js';
 
@@ -47,7 +47,7 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   await commands('set', args('workerIdleReleaseMinutes', 7), allow, allow);
   const before = await fs.readFile(file);
   const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-  const held = withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
+  const held = locks.withCrossProcessLock(file + '.lock', { label: 'collaboration-test' }, async status => {
     expect(status.held).toBe(true);
     entered.resolve();
     await resume.promise;
@@ -62,6 +62,32 @@ it.each(['set','reset'] as const)('rechecks original admission after the real se
   expect(await fs.readFile(file)).toEqual(before);
 });
 
+it('orders a delayed edit before reset across command instances for the same profile', async () => {
+  const other = createCollaborationSettingsCommands(profile, { info() {}, warn() {} });
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  const acquire = locks.withCrossProcessLock;
+  const lock = vi.spyOn(locks, 'withCrossProcessLock').mockImplementationOnce(async (...params) => {
+    entered.resolve();
+    await resume.promise;
+    return acquire(...params);
+  });
+  try {
+    const edit = commands('set', args('workerHardLimit', 12), allow, allow);
+    await entered.promise;
+    const reset = other('reset', [], allow, allow);
+    const attempts = lock.mock.calls.length;
+    resume.resolve();
+    const [saved, restored] = await Promise.all([edit, reset]);
+    expect(attempts).toBe(1);
+    expect(saved.workerHardLimit).toBe(12);
+    expect(restored.isCustomized).toBe(false);
+    expect(await readHostCollaborationSettings(profile)).toEqual(restored);
+  } finally {
+    resume.resolve();
+    lock.mockRestore();
+  }
+});
+
 it('serializes independent edits, preserves the read projection and resets once', async () => {
   await Promise.all([commands('set',args('workerIdleReleaseMinutes', 11),allow,allow),
     commands('set',args('workerHardLimit', 17),allow,allow)]);
@@ -71,11 +97,34 @@ it('serializes independent edits, preserves the read projection and resets once'
   expect(result.isCustomized).toBe(false);
 });
 
+it('adds and clears the remote Worker model independently of existing overrides', async () => {
+  const original = { workerSoftLimit: 3, workerHardLimit: 9, workerIdleReleaseMinutes: 0, futureSetting: 7 };
+  await fs.writeFile(file, JSON.stringify(original));
+  expect(await readHostCollaborationSettings(profile)).not.toHaveProperty('remoteWorkerModel');
+  const choice = { agent: 'codex', model: 'gpt-5.5', effort: 'high' };
+  const setModel = (value: unknown) => commands('set', args('remoteWorkerModel', value), allow, allow);
+  expect(await setModel(choice)).toMatchObject({ remoteWorkerModel: choice });
+  expect(await readHostCollaborationSettings(profile)).toMatchObject({ remoteWorkerModel: choice });
+  for (const invalid of [{ ...choice, effort: 'unknown' }, { ...choice, model: '' }, { ...choice, agent: 'acp' },
+    { ...choice, agentDeviceId: 'device' }]) {
+    await expect(setModel(invalid)).rejects.toThrow('INVALID_PARAMS');
+  }
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ ...original, remoteWorkerModel: choice });
+  await setModel(null);
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual(original);
+});
+
 it('rejects a linked target without touching its destination', async () => {
   const sentinel = path.join(root,'sentinel');
-  await fs.writeFile(sentinel,'untouched'); await fs.symlink(sentinel,file);
-  await expect(commands('set',args('workerSoftLimit',1),allow,allow)).rejects.toThrow();
-  await expect(commands('reset',[],allow,allow)).rejects.toThrow();
+  await fs.writeFile(sentinel,'untouched');
+  try {
+    await fs.symlink(sentinel, file);
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    await fs.link(sentinel, file);
+  }
+  await expect(commands('set',args('workerSoftLimit',1),allow,allow)).rejects.toThrow('PRECONDITION_FAILED');
+  await expect(commands('reset',[],allow,allow)).rejects.toThrow('PRECONDITION_FAILED');
   expect(await fs.readFile(sentinel,'utf8')).toBe('untouched');
 });
 

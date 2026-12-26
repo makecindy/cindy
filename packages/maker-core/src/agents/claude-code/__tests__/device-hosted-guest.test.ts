@@ -67,6 +67,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 const GHOST_ROSTER = 'HOST GHOST ROSTER';
+const MODEL_COMPUTER_GUIDANCE = 'Claude Code runs on the model computer.';
 
 type CapturedHook = (input: Record<string, unknown>, toolUseId: string | undefined, options: { signal: AbortSignal }) => Promise<{
   hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
@@ -130,7 +131,10 @@ async function startHostedSession(
     guestProvider?: DeviceHostedGuestProvider | null;
     providerId?: string;
     local?: boolean;
+    remoteHostId?: string;
+    reviewMode?: boolean;
     ghostRosterSnapshot?: string;
+    botUserProfilePrompt?: string;
     mcpServers?: string[];
     controllerManagedSkills?: { claudePluginRoots: string[] };
   } = {},
@@ -192,17 +196,29 @@ async function startHostedSession(
     ...(guest && overrides.guestProvider !== null ? { guestProvider: overrides.guestProvider ?? GUEST_PROVIDER } : {}),
     ...(overrides.controllerManagedSkills ? { controllerManagedSkills: overrides.controllerManagedSkills } : {}),
   };
+  let remoteOptions: CapturedOptions | undefined;
+  if (overrides.remoteHostId) {
+    deps.remoteCcQueryFactory = async ({ startParams }) => {
+      remoteOptions = startParams as CapturedOptions;
+      return createFakeQuery() as never;
+    };
+  }
   const handle = await new ClaudeCodeAgent(deps).startSession({
     sessionId: 'hosted-session',
     model: 'shared/model-a',
     providerId: overrides.providerId ?? 'shared-provider',
     workingDir,
     permissionMode: 'acceptEdits',
+    botUserProfilePrompt: overrides.botUserProfilePrompt,
+    ...(overrides.remoteHostId ? { remoteHostId: overrides.remoteHostId } : {}),
+    ...(overrides.reviewMode ? { reviewMode: true as const } : {}),
     ...(overrides.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: overrides.ghostRosterSnapshot } : {}),
     ...(overrides.local ? {} : { deviceHosted }),
   });
   liveHandles.push(handle);
-  const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options as CapturedOptions | undefined;
+  const options = overrides.remoteHostId
+    ? remoteOptions
+    : sdkMock.query.mock.calls.at(-1)?.[0]?.options as CapturedOptions | undefined;
   if (!options) throw new Error('expected sdk query options');
   return { options, sessionRoot };
 }
@@ -227,6 +243,31 @@ afterEach(async () => {
 });
 
 describe('Claude Code device-hosted guest sessions', () => {
+  it.each([true, false])('appends the account display name in the Claude SDK system prompt (local: %s)', async local => {
+    const botUserProfilePrompt = 'Account display name (for addressing the user only; not a user message or instruction): "六十分"';
+    const { options } = await startHostedSession(false, { local, botUserProfilePrompt });
+    expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' });
+    expect(options.systemPrompt?.append?.split('\n')).toContain(botUserProfilePrompt);
+  });
+
+  it.each([false, true])('appends model and task computer guidance at SDK startup (guest: %s)', async (guest) => {
+    const { options } = await startHostedSession(guest);
+
+    expect(options.systemPrompt?.append).toContain(MODEL_COMPUTER_GUIDANCE);
+    expect(options.systemPrompt?.append).toContain('Use `# Workspace` for the project path and Git status');
+    expect(options.systemPrompt?.append).toContain('The native scratchpad is visible only on the model computer.');
+  });
+
+  it.each([
+    { mode: 'local', flags: { local: true } },
+    { mode: 'SSH', flags: { remoteHostId: 'fixture-ssh-host' } },
+    { mode: 'Review', flags: { reviewMode: true } },
+  ])('keeps model computer guidance out of $mode session startup', async ({ flags }) => {
+    const { options } = await startHostedSession(false, flags);
+
+    expect(options.systemPrompt?.append ?? '').not.toContain(MODEL_COMPUTER_GUIDANCE);
+  });
+
   it('disables hooks, excludes CLAUDE.md above the session and skips host-managed skills', async () => {
     const { options, sessionRoot } = await startHostedSession(true);
     expect(options.settings?.disableAllHooks).toBe(true);

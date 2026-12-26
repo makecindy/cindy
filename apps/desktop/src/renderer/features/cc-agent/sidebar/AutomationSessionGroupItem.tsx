@@ -57,6 +57,7 @@ import {
 } from '@/features/device-link/remoteSessionActivityStore';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import {
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSidebarRightStatus,
   type SidebarRightStatusKind,
@@ -70,6 +71,7 @@ import { AutomationTimerIcon } from './AutomationTimerIcon';
 import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 import { SessionCard } from './SessionCard';
 import { sessionRowKey } from './sessionRowKey';
+import { useExpandLocatedGroup } from './useSidebarSessionLocator';
 import type { FolderPickerOption } from '@/components/new-chat/FolderPickerPopover';
 import type { SessionMoveTarget } from './sessionMoveTarget';
 
@@ -216,6 +218,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       }
       toggleStoredCollapsed();
     }, [collapsed, onCollapsedChange, toggleStoredCollapsed]);
+    useExpandLocatedGroup(collapsed, group.sessions, toggleCollapsed);
     const [showAll, setShowAll] = useState(false);
     useLayoutEffect(() => {
       setShowAll(false);
@@ -340,6 +343,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
       tone: collapsedAttention.tone,
     });
     const showRightStatus = groupRightStatusKind !== 'time';
+    const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(groupRightStatusKind);
     const actionButtonToneClassName = hasActiveHidden
       ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
       : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground';
@@ -471,6 +475,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     ) => {
       const targetId = headerSessionId;
       if (!targetId) return;
+      const targetSession = group.sessions.find((s) => s.id === targetId);
       const modifiers: SessionClickModifiers | undefined = event
         ? {
             shiftKey: event.shiftKey,
@@ -478,8 +483,11 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
             ctrlKey: event.ctrlKey,
             altKey: event.altKey,
             button: event.button,
+            session: targetSession,
           }
-        : undefined;
+        : targetSession
+          ? { shiftKey: false, metaKey: false, ctrlKey: false, session: targetSession }
+          : undefined;
       const willNavigate =
         !modifiers ||
         (!modifiers.shiftKey &&
@@ -598,7 +606,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
                 disabled={!latestSession}
                 className="min-w-0 truncate text-left disabled:cursor-default"
               >
-                <span className="min-w-0 truncate">{group.title}</span>
+                <span className={cn('min-w-0 truncate', emphasizeTitle && 'font-semibold')}>{group.title}</span>
               </button>
               {taskInfoFields.includes('teammate') && teammateRoutine && latestSession && (
                 <TeammateRoutineOwnerMark session={latestSession} />

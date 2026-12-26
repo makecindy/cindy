@@ -16,6 +16,11 @@ import {
   type ProviderGroupService,
 } from '../provider-group/service.js';
 import type { ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
+import {
+  recordImStartupFailure,
+  recordImStartupSuccess,
+  runWithImStartupDiagnostics,
+} from './imStartupDiagnostics.js';
 
 type CreateOpts = Parameters<Maker['createSession']>[0];
 type CreateResult = ReturnType<Maker['createSession']>;
@@ -41,22 +46,63 @@ export function captureImSessionOwnerGuard(): () => void {
   };
 }
 
+export function startImSessionFromHolder(
+  holder: ImSessionBootstrap | null,
+  options: CreateOpts,
+  signal?: AbortSignal,
+  assertOwner?: () => void,
+): CreateResult {
+  if (!holder) {
+    const error = new Error('IM session startup is not initialized');
+    recordImStartupFailure(options.id, 'im.bootstrap.init', error, { reason: 'PRECONDITION_FAILED' });
+    throw error;
+  }
+  recordImStartupSuccess(options.id, 'im.bootstrap.init');
+  return holder(options, signal, assertOwner);
+}
+
 export function createImSessionBootstrap(deps: {
   getLiveSession(sessionId: string): LiveSession | undefined;
   wireLiveSession(session: LiveSession): void;
   bootstrap: ScheduledSessionBootstrap;
 }): ImSessionBootstrap {
   return async (createOpts, signal, assertOwner = captureImSessionOwnerGuard()) => {
-    signal?.throwIfAborted();
-    assertOwner();
+    try {
+      signal?.throwIfAborted();
+      assertOwner();
+      recordImStartupSuccess(createOpts.id, 'im.bootstrap.guard');
+    } catch (error) {
+      recordImStartupFailure(createOpts.id, 'im.bootstrap.guard', error, { signal });
+      throw error;
+    }
     if (createOpts.id) {
-      const existing = deps.getLiveSession(createOpts.id);
+      let existing: LiveSession | undefined;
+      try {
+        existing = deps.getLiveSession(createOpts.id);
+      } catch (error) {
+        recordImStartupFailure(createOpts.id, 'im.bootstrap.active-reuse', error, { signal });
+        throw error;
+      }
       if (existing && existing.getStatus() === 'active' && !existing.hasStartedClosing()) {
-        deps.wireLiveSession(existing);
-        return existing;
+        try {
+          deps.wireLiveSession(existing);
+          recordImStartupSuccess(createOpts.id, 'im.bootstrap.active-reuse');
+          return existing;
+        } catch (error) {
+          recordImStartupFailure(createOpts.id, 'im.bootstrap.active-reuse', error, { signal });
+          throw error;
+        }
       }
     }
-    return deps.bootstrap(createOpts, signal, assertOwner);
+    try {
+      return await runWithImStartupDiagnostics(
+        createOpts.id,
+        () => deps.bootstrap(createOpts, signal, assertOwner),
+      );
+    } catch (error) {
+      recordImStartupFailure(createOpts.id, 'im.bootstrap.scheduled', error, { signal });
+      throw error;
+    }
   };
 }
 

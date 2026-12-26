@@ -10,6 +10,7 @@ import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/c
 import { configureUserDataDir } from '../../userDataPath.js';
 import { commitVolatileAppSession } from '../../appSessionState.js';
 import { relocateImportedSession } from '../executor.js';
+import { isCurrentCodexImport } from '../../maker-host/session-storage.js';
 import { expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
@@ -41,6 +42,54 @@ it('unregisters a navigated document without losing the prompt and accepts each 
   prompt.retire();
   await expect(abandoned).rejects.toThrow('retired');
   expect(prompt.confirm(second)).toBeNull();
+});
+
+it('only admits the private copy of the current local native Codex import on its selected route', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'import-ownership-')));
+  const home = path.join(root, 'codex-home');
+  const rolloutPath = path.join(home, 'sessions', 'rollout.jsonl');
+  const input = { sessionId: 'task', threadId: 'source', providerId: 'xd', rolloutPath };
+  const db = new Database(':memory:');
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+  try {
+    configureUserDataDir(root);
+    commitVolatileAppSession('cloud', 'alice');
+    setCurrentDbClient(client, 'alice');
+    fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
+    fs.writeFileSync(rolloutPath, 'private');
+    db.exec(`
+      CREATE TABLE sessions(id, agent_kind, sdk_session_id, provider_id, remote_host_id, agent_device_id, status, hidden_at);
+      CREATE TABLE session_imports(session_id, source, source_session_id, mode, status);
+      INSERT INTO sessions VALUES('task','codex','source','xd',NULL,NULL,'active',NULL);
+    `);
+    expect(await isCurrentCodexImport(home, input)).toBe(false);
+    db.exec("INSERT INTO session_imports VALUES('task','codex','source','native','ready')");
+    expect(await isCurrentCodexImport(home, input)).toBe(true);
+    expect(await isCurrentCodexImport(home, { ...input, providerId: 'other' })).toBe(false);
+    expect(await isCurrentCodexImport(home, { ...input, rolloutPath: path.join(root, 'external.jsonl') })).toBe(false);
+    const external = path.join(root, 'external.jsonl');
+    fs.linkSync(rolloutPath, external);
+    expect(await isCurrentCodexImport(home, input)).toBe(false);
+    fs.unlinkSync(external);
+    for (const change of [
+      "UPDATE sessions SET status = 'deleted'", 'UPDATE sessions SET hidden_at = 1',
+      "UPDATE sessions SET remote_host_id = 'ssh'", "UPDATE sessions SET agent_device_id = 'peer'",
+      "UPDATE sessions SET sdk_session_id = 'fork'", "UPDATE session_imports SET source_session_id = 'other'",
+      "UPDATE session_imports SET mode = 'handoff'", "UPDATE session_imports SET status = 'failed'",
+    ]) {
+      db.exec('BEGIN');
+      db.exec(change);
+      expect(await isCurrentCodexImport(home, input), change).toBe(false);
+      db.exec('ROLLBACK');
+    }
+    const pending = isCurrentCodexImport(home, input);
+    clearCurrentDbClient(client);
+    await expect(pending).resolves.toBe(false);
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it('withholds a late directory change from both account databases after a switch', async () => {
@@ -91,7 +140,15 @@ it('withholds a late directory change from both account databases after a switch
 
 it.each(['revoke', 'rename failure', 'backup copy', 'restore retry', 'persistent restore refusal', 'valid'])('preserves the original transcript across a refused replacement (%s)', async mode => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-replace-'));
+  const dirStat = fs.lstatSync(dir, { bigint: true });
   const target = path.join(dir, 'session.jsonl');
+  const targetsSession = (file: fs.PathLike) => {
+    const entry = String(file);
+    if (entry === target) return true;
+    if (path.basename(entry) !== 'session.jsonl') return false;
+    const parent = fs.statSync(path.dirname(entry), { bigint: true, throwIfNoEntry: false });
+    return dirStat.ino !== 0n && parent?.dev === dirStat.dev && parent.ino === dirStat.ino;
+  };
   const original = Buffer.from([0, 255, 13, 10]);
   fs.writeFileSync(target, original);
   const rename = fs.promises.rename.bind(fs.promises);
@@ -99,19 +156,19 @@ it.each(['revoke', 'rename failure', 'backup copy', 'restore retry', 'persistent
   let publishing = 0, restoreFailures = 0, valid = true;
   const link = mode === 'backup copy' ? vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(Error('unsupported'), { code: 'ENOTSUP' })) : undefined;
   const move = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dest) => {
-    if (String(src).endsWith('.previous') && dest === target &&
+    if (String(src).endsWith('.previous') && targetsSession(dest) &&
         (mode === 'persistent restore refusal' || (mode === 'restore retry' && fs.existsSync(target)))) {
       restoreFailures++;
       throw Object.assign(Error('replacement refused'), { code: 'EPERM' });
     }
-    if (dest === target && String(src).endsWith('.tmp')) {
+    if (targetsSession(dest) && String(src).endsWith('.tmp')) {
       if (++publishing === 1 || mode === 'rename failure') throw Object.assign(Error('exists'), { code: 'EEXIST' });
       if (mode !== 'valid') valid = false;
     }
     return rename(src, dest);
   });
   const rm = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, opts) => {
-    if (file === target && mode === 'revoke') valid = false;
+    if (targetsSession(file) && mode === 'revoke') valid = false;
     return remove(file, opts);
   });
   try {

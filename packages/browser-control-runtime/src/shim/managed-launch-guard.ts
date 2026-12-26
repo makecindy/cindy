@@ -1,22 +1,32 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { WindowsChromeProcessControl } from './chrome-startup.js';
 
 interface ManagedLaunchGuardScope {
-  assert: () => void;
-  refusal: { error: unknown } | undefined;
+  assert?: () => void;
+  windowsChromeProcessControl?: WindowsChromeProcessControl;
+  refusal?: { error: unknown };
 }
 
 const guardStorage = new AsyncLocalStorage<ManagedLaunchGuardScope>();
 
-export function runWithManagedLaunchGuard<T>(guard: (() => void) | undefined, fn: () => T): T {
-  if (!guard) return fn();
-  return guardStorage.run({ assert: guard, refusal: undefined }, fn);
+export function runWithManagedLaunchGuard<T>(
+  guard: (() => void) | undefined,
+  fn: () => T,
+  windowsChromeProcessControl?: WindowsChromeProcessControl,
+): T {
+  if (!guard && !windowsChromeProcessControl) return fn();
+  return guardStorage.run({ assert: guard, windowsChromeProcessControl }, fn);
+}
+
+export function getWindowsChromeProcessControl(): WindowsChromeProcessControl | undefined {
+  return process.platform === 'win32' ? guardStorage.getStore()?.windowsChromeProcessControl : undefined;
 }
 
 export function assertManagedLaunchAllowed(): void {
   const scope = guardStorage.getStore();
   if (!scope) return;
   try {
-    scope.assert();
+    scope.assert?.();
   } catch (error) {
     scope.refusal ??= { error };
     throw new ManagedLaunchRefusedError(error);

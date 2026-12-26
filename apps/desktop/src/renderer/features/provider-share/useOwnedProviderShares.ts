@@ -1,16 +1,34 @@
 import { useEffect, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isProviderManagementOutdated, providerShareManagementCommand } from '@/features/provider-group/providerManagement';
 import type { ProviderShareCommandResult } from '../../../shared/providerShare';
 
 type SharedProviders = ReadonlyMap<string | null, ReadonlySet<string>>;
 const EMPTY: SharedProviders = new Map();
+const ownedProviderSharesCache = createOwnerScopedLruCache<string | null, ReadonlySet<string>>(32);
+
+function readCachedOwnedShares(
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  hosts: readonly (string | null)[],
+): SharedProviders {
+  const out = new Map<string | null, ReadonlySet<string>>();
+  for (const host of hosts) {
+    const cached = ownedProviderSharesCache.get(host, owner);
+    if (cached) out.set(host, cached);
+  }
+  return out.size > 0 ? out : EMPTY;
+}
 
 export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProviders {
   const owner = getDataOwnerGeneration();
   const devicesKey = JSON.stringify([...new Set(deviceIds)].sort());
-  const [snapshot, setSnapshot] = useState<{ owner: typeof owner; providers: SharedProviders } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ owner: typeof owner; providers: SharedProviders } | null>(() => {
+    const hosts: (string | null)[] = [null, ...JSON.parse(devicesKey)];
+    const cached = readCachedOwnedShares(owner, hosts);
+    return cached.size > 0 ? { owner, providers: cached } : null;
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -48,9 +66,10 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
         }
         if (!current() || !state.ready) return;
         const ids = new Set(state.providerIds);
+        ownedProviderSharesCache.set(deviceId, ids, owner);
         setSnapshot(previous => {
           const providers = new Map(previous && previous.owner.dataOwnerId === owner.dataOwnerId
-            && previous.owner.generation === owner.generation ? previous.providers : EMPTY);
+            && previous.owner.generation === owner.generation ? previous.providers : readCachedOwnedShares(owner, hosts));
           providers.set(deviceId, ids);
           return { owner, providers };
         });
@@ -76,5 +95,7 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
   }, [owner, devicesKey]);
 
   return snapshot && snapshot.owner.dataOwnerId === owner.dataOwnerId
-    && snapshot.owner.generation === owner.generation ? snapshot.providers : EMPTY;
+    && snapshot.owner.generation === owner.generation
+    ? snapshot.providers
+    : readCachedOwnedShares(owner, [null, ...JSON.parse(devicesKey)]);
 }

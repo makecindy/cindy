@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:worker:archive",
+  "row": "| `maker:worker:archive` | invoke | contract | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

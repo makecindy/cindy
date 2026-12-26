@@ -10,6 +10,7 @@ import {
   type SafetyRefusalActiveIdentity,
   type SafetyRefusalEpisodeState,
 } from '@cindy/maker-shared/safety-refusal-ui-state';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
 
 const sessionCallback = callbacksFromSessionModule('CCAgentSessionView.tsx');
@@ -54,6 +55,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     const finishSwitch = vi.fn();
     const toast = { success: vi.fn(), warning: vi.fn() };
     const switchTaskByModelGroup = sessionCallback('switchTaskByModelGroup', {
+      getDataOwnerGeneration, isDataOwnerGenerationCurrent,
       sessionId: 's1',
       hasPendingAgentSendDispatch: () => false,
       hasPendingAgentSwitchOperation: () => false,
@@ -100,6 +102,8 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
 
     const unbindModelGroupSession = vi.fn(async () => true);
     const detachTaskModelGroup = sessionCallback('detachTaskModelGroup', {
+      getDataOwnerGeneration, isDataOwnerGenerationCurrent, sessionNavigationVersionRef: { current: 1 },
+      hasPendingAgentSendDispatch: () => false,
       sessionId: 's1',
       hasPendingAgentSwitchOperation: () => false,
       beginAgentSwitchOperation: () => finishSwitch,
@@ -113,7 +117,7 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
       t: (key: string) => key,
     });
 
-    expect(detachTaskModelGroup()).toBe(true);
+    expect(await detachTaskModelGroup()).toBe(true);
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toBeNull();
     expect(setDetachedBindingKey).toHaveBeenCalledWith('s1\u0000route:expert');
     await Promise.resolve();
@@ -123,9 +127,127 @@ describe('CCAgentSessionView safety refusal episode callbacks', () => {
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
     });
-    expect(detachTaskModelGroup()).toBe(true);
+    expect(await detachTaskModelGroup()).toBe(true);
     expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
+    });
+  });
+
+  it('does not let the model picker bypass the safety refusal retry gate', async () => {
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef: { current: 'user-1' },
+      isSafetyRefusalOffer: true,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => 'user-1',
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'provider-safety-refusal',
+    });
+
+    await handleModelPickerSelectionApplied();
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a newer recovery item after the model picker was opened', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    let currentRecoveryClientId: string | null = 'user-1';
+    const openModelPicker = vi.fn();
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker },
+    });
+    handleOpenFailedModelPicker();
+    expect(failedModelPickerRecoveryClientIdRef.current).toBe('user-1');
+    expect(openModelPicker).toHaveBeenCalledOnce();
+
+    currentRecoveryClientId = 'user-2';
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'queue-head', clientId: 'user-2' } }) },
+    });
+
+    await handleModelPickerSelectionApplied({ expectedSwitchRevision: 3 });
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
+  it('does not auto-retry a model picker recovery without a staged switch revision', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    const currentRecoveryClientId = 'user-1';
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker: vi.fn() },
+    });
+    handleOpenFailedModelPicker();
+
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn();
+    const retryLastError = vi.fn();
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+    });
+
+    await handleModelPickerSelectionApplied();
+
+    expect(rebuildClaudeSubscriptionSessionBeforeRetry).not.toHaveBeenCalled();
+    expect(retryLastError).not.toHaveBeenCalled();
+  });
+
+  it('retries the captured queue head with the staged switch revision', async () => {
+    const failedModelPickerRecoveryClientIdRef: { current: string | null } = { current: null };
+    let currentRecoveryClientId: string | null = 'user-1';
+    const openModelPicker = vi.fn();
+    const handleOpenFailedModelPicker = sessionCallback('handleOpenFailedModelPicker', {
+      failedModelPickerRecoveryClientIdRef,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      sharedTaskRecovery: { openModelPicker },
+    });
+    handleOpenFailedModelPicker();
+
+    const rebuildClaudeSubscriptionSessionBeforeRetry = vi.fn(async () => {});
+    const retryLastError = vi.fn(async () => {});
+    const handleModelPickerSelectionApplied = sessionCallback('handleModelPickerSelectionApplied', {
+      failedModelPickerRecoveryClientIdRef,
+      isSafetyRefusalOffer: false,
+      isHistoryRecoveryPending: () => false,
+      getCurrentRecoveryClientId: () => currentRecoveryClientId,
+      invalidateHistoryRecoveryNavigation: vi.fn(),
+      rebuildClaudeSubscriptionSessionBeforeRetry,
+      retryLastError,
+      errorReason: 'model-context-usage-unknown',
+      sessionId: 's1',
+      makerChatStore: { getSnapshot: () => ({ inputRecovery: { kind: 'queue-head', clientId: 'user-1' } }) },
+    });
+
+    await handleModelPickerSelectionApplied({ expectedSwitchRevision: 3 });
+
+    expect(retryLastError).toHaveBeenCalledWith('user-1', {
+      expectedQueueHeadClientId: 'user-1',
+      expectedSwitchRevision: 3,
     });
   });
 

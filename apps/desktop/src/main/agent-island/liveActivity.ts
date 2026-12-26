@@ -6,6 +6,7 @@ import { app, BrowserWindow } from 'electron';
 
 import type { AgentIslandCompanionSnapshot, AgentIslandPillSnapshot } from '../../shared/agentIsland.js';
 import { createLogger } from '../logger.js';
+import { stringifyWellFormedJson } from '../utils/nativeJson.js';
 
 const log = createLogger('agent-island:live-activity');
 const requireNative = createRequire(__filename);
@@ -345,7 +346,7 @@ export class AgentIslandLiveActivity {
     if (!this.native) return null;
     this.lastNativeAt = this.deps.now();
     try {
-      return JSON.parse(this.native.apply(JSON.stringify(command))) as NativeReply;
+      return JSON.parse(this.native.apply(stringifyWellFormedJson(command))) as NativeReply;
     } catch (error) {
       log.warn('Live Activity native call failed', { action: command.action, error });
       return null;

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:provider:import:preview",
+  "row": "| `maker:provider:import:preview` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -58,10 +58,22 @@ describe('parseHeadContent', () => {
     expect(parseHeadContent('ref: refs/tags/v1.0.0\n')).toBeNull();
     expect(parseHeadContent('')).toBeNull();
     expect(parseHeadContent('abc123\n')).toBeNull();
+    for (const length of [41, 63, 65]) {
+      expect(parseHeadContent('a'.repeat(length))).toBeNull();
+    }
+    expect(parseHeadContent('a'.repeat(63) + 'g')).toBeNull();
   });
 });
 
 describe('resolveHeadLocation / readGitHead', () => {
+  it('读取 SHA-256 仓库的 detached HEAD 时只返回前八位并遵守目录授权', async () => {
+    makeRepo(tmpRoot, `0123abcd${'f'.repeat(56)}\n`);
+    const expected = { kind: 'detached', branch: null, shortSha: '0123abcd' };
+    expect(await readGitHead(tmpRoot)).toEqual(expected);
+    expect(await readGitHead(tmpRoot, { authorizeGitDir: async () => true })).toEqual(expected);
+    expect(await readGitHead(tmpRoot, { authorizeGitDir: async () => false })).toBeNull();
+  });
+
   it('普通 checkout:.git 目录直读 HEAD', async () => {
     makeRepo(tmpRoot, 'ref: refs/heads/main\n');
     const head = await readGitHead(tmpRoot);

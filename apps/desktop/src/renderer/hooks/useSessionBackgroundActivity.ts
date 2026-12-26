@@ -21,12 +21,12 @@ export function useSessionBackgroundActivity(sessionId: string | undefined): {
       })
       .catch(() => {
       });
-    const off = api.onSessionBackgroundActivityChanged((payload) => {
+    const off = api.onSessionBackgroundActivityChanged?.((payload) => {
       if (payload.sessionId === sessionId) setActive(payload.active);
     });
     return () => {
       disposed = true;
-      off();
+      off?.();
     };
   }, [sessionId]);
 

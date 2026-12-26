@@ -12,8 +12,8 @@ vi.mock('@/hooks/useRemoteMediaUrl', () => ({
 }));
 
 vi.mock('../components/chat/ImageLightbox', () => ({
-  ImageLightbox: ({ onClose, enableGallery }: { onClose: () => void; enableGallery?: boolean }) => React.createElement(
-    'button', { 'data-testid': 'image-lightbox', 'data-gallery-enabled': String(enableGallery), onClick: onClose }, 'close preview',
+  ImageLightbox: ({ onClose, enableGallery, src }: { onClose: () => void; enableGallery?: boolean; src?: string }) => React.createElement(
+    'button', { 'data-testid': 'image-lightbox', 'data-gallery-enabled': String(enableGallery), 'data-src': src, onClick: onClose }, 'close preview',
   ),
 }));
 
@@ -35,6 +35,12 @@ vi.mock('../components/chat/ImageMissingPlaceholder', async (importOriginal) => 
 import { ChatImageView } from '../components/chat/ChatImageView';
 import { prepareShareMessageClone } from '../lib/shareConversationImage';
 import { activateInlineLinkFromKeyboard } from '../components/chat/linkInteraction';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  stripRemoteMediaRetry,
+  toRemoteMediaPreviewUrl,
+} from '../../shared/remoteMediaUrl';
 
 afterEach(() => {
   cleanup();
@@ -453,5 +459,33 @@ describe('ChatImageView', () => {
     close.focus();
     fireEvent.click(close);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('uses preview url for inline remote image while preserving original url for lightbox and gallery and exposes manual retry', () => {
+    const originalUrl = buildRemoteMediaUrl(
+      { kind: 'device', deviceId: 'dev-1' },
+      `cindy-media://blobs/${'d'.repeat(64)}.png`,
+    );
+    render(React.createElement(ChatImageView, {
+      src: originalUrl,
+      filename: 'shot.png',
+      variant: 'tool-output',
+    }));
+    const img = screen.getByAltText('shot.png');
+    expect(img.getAttribute('src')).toBe(toRemoteMediaPreviewUrl(originalUrl));
+    expect(img.getAttribute('data-gallery-src')).toBe(originalUrl);
+
+    fireEvent.error(img);
+    const retryBtn = screen.getByRole('button', { name: 'commonUi.retry: shot.png' });
+    fireEvent.click(retryBtn);
+    const reloaded = screen.getByAltText('shot.png');
+    expect(parseRemoteMediaManualRetry(reloaded.getAttribute('src') ?? '')).toBeTruthy();
+    expect(stripRemoteMediaRetry(reloaded.getAttribute('src') ?? '')).toBe(
+      toRemoteMediaPreviewUrl(originalUrl),
+    );
+    expect(reloaded.getAttribute('data-gallery-src')).toBe(originalUrl);
+    fireEvent.load(reloaded);
+    fireEvent.click(screen.getByRole('button', { name: 'shot.png' }));
+    expect(screen.getByTestId('image-lightbox').dataset.src).toBe(originalUrl);
   });
 });

@@ -12,7 +12,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key.replace('bots.groupChat.task.state.', 'state:') }),
 }));
 vi.mock('../BotCollaborationCard', () => ({
-  BotTaskCard: ({ sessionId }: { sessionId?: string }) => <span data-testid="live-card">live:{sessionId}</span>,
+  BotTaskCard: ({ sessionId, inset, surface }: { sessionId?: string; inset?: boolean; surface?: string }) => (
+    <span data-testid="live-card" data-surface={surface ?? (inset ? 'inset' : 'plain')}>live:{sessionId}</span>
+  ),
 }));
 
 const nav = vi.hoisted(() => ({ navigate: vi.fn(), pin: vi.fn(), route: vi.fn(async (id: string) => `/cc-agent/${id}`) }));
@@ -131,5 +133,63 @@ describe('BotGroupLiveTaskCard', () => {
     fireEvent.click(privateEntries[0]!.querySelector('button')!);
     await waitFor(() => expect(nav.navigate).toHaveBeenCalledWith('/cc-agent/private-task-3'));
     expect(nav.pin).toHaveBeenCalledWith('remote-mac', 'private-task-3');
+  });
+
+  it('uses inset surface by default inside bubbles and elevated bordered surface outside bubbles', () => {
+    const { rerender } = render(
+      <>
+        <BotGroupTaskCard task={task('started')} owned botId="bot-a" />
+        <BotGroupTaskCard task={task('completed')} owned={false} botId="bot-b" />
+        <BotGroupMessageTasks
+          groupId="group-1"
+          liveTasks={[{ ...live, taskId: 'task-1', title: 'Fix login', openable: true, here: true }]}
+          process={{
+            groupId: 'group-1',
+            executionId: 'exec-1',
+            sessionId: 'lane-1',
+            clientId: 'client-1',
+            startedTasks: [{ taskId: 'private-task-3', deviceId: 'remote-mac' }],
+          }}
+        />
+      </>,
+    );
+    expect(screen.getByTestId('live-card').dataset.surface).toBe('inset');
+    for (const card of [
+      screen.getAllByTestId('bot-group-task')[1]!,
+      screen.getByTestId('bot-group-live-task'),
+      screen.getByTestId('bot-group-private-task'),
+    ]) {
+      expect(card.className).toContain('bg-[var(--surface)]');
+      expect(card.className).not.toContain('bg-[var(--surface-elevated)]');
+    }
+
+    rerender(
+      <>
+        <BotGroupTaskCard task={task('started')} owned botId="bot-a" inset={false} />
+        <BotGroupTaskCard task={task('completed')} owned={false} botId="bot-b" inset={false} />
+        <BotGroupMessageTasks
+          groupId="group-1"
+          inset={false}
+          liveTasks={[{ ...live, taskId: 'task-1', title: 'Fix login', openable: true, here: true }]}
+          process={{
+            groupId: 'group-1',
+            executionId: 'exec-1',
+            sessionId: 'lane-1',
+            clientId: 'client-1',
+            startedTasks: [{ taskId: 'private-task-3', deviceId: 'remote-mac' }],
+          }}
+        />
+      </>,
+    );
+    expect(screen.getByTestId('live-card').dataset.surface).toBe('elevated');
+    for (const card of [
+      screen.getAllByTestId('bot-group-task')[1]!,
+      screen.getByTestId('bot-group-live-task'),
+      screen.getByTestId('bot-group-private-task'),
+    ]) {
+      expect(card.className).toContain('bg-[var(--surface-elevated)]');
+      expect(card.className).toContain('border-[var(--border-default)]');
+      expect(card.className).not.toContain('bg-[var(--surface)]');
+    }
   });
 });

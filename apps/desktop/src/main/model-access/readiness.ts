@@ -1,11 +1,15 @@
 import { getAppCapabilities } from '../appCapabilities.js';
 import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
 import type { ModelAccessStatus } from '../../shared/modelAccess.js';
+import { isModelAccessReadyWith, isModelAccessTransientState } from '../cindy-brain/cindyMediaCatalogConfigCore.js';
 
 let credentialsTransientlyUnavailable = false;
 
 export function isModelAccessReady(): boolean {
-  return getAppCapabilities().canUseCindyGateway && Boolean(getProviderSecretStore().get('xd'));
+  return isModelAccessReadyWith({
+    canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
+    credential: () => getProviderSecretStore().get('xd'),
+  });
 }
 
 export function isModelAccessTransientlyUnavailable(): boolean {
@@ -13,5 +17,5 @@ export function isModelAccessTransientlyUnavailable(): boolean {
 }
 
 export function noteModelAccessSyncState(state: ModelAccessStatus['state']): void {
-  credentialsTransientlyUnavailable = state === 'syncing' || state === 'failed';
+  credentialsTransientlyUnavailable = isModelAccessTransientState(state);
 }

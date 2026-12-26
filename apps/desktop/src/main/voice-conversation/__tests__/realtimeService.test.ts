@@ -146,6 +146,159 @@ it('uses the native production call entrance with exact ownership, mute generati
   await vi.waitFor(() => expect(f.server.clients.size).toBe(0));
 });
 
+it('returns the server-confirmed model on initial realtime start when it differs from the requested alias', async () => {
+  const f = await fixture('openai-realtime', undefined, (socket, update) => {
+    socket.send(JSON.stringify({
+      type: 'session.updated',
+      session: { ...update.session, model: 'gpt-realtime-2-2026-09-01' },
+    }));
+  });
+  const selection = {
+    ...f.selection,
+    providerId: 'xd',
+    agent: undefined,
+    modelId: 'cindy/realtime',
+    voice: 'marin',
+  };
+  await expect(f.service.start(1, selection)).resolves.toEqual({
+    callId: selection.callId,
+    serverModel: 'gpt-realtime-2-2026-09-01',
+  });
+});
+
+it('emits server-confirmed models after standby resume and reconnect, and clears them when the ack omits a model', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('listener');
+  const sockets: WebSocket[] = [];
+  let connection = 0;
+  let acknowledgeUnmute: (() => void) | undefined;
+  let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
+  server.on('connection', (socket) => {
+    sockets.push(socket);
+    const index = connection++;
+    socket.on('message', (bytes) => {
+      const e = JSON.parse(bytes.toString());
+      if (e.type !== 'session.update') return;
+      const acknowledge = () => {
+        const session = { ...e.session };
+        if (index === 0) session.model = 'gpt-realtime-2-2026-09-01';
+        else if (index === 1) session.model = 'gpt-realtime-2-2026-10-01';
+        else if (index === 3) session.model = 'gpt-realtime-2-2026-10-02';
+        else delete session.model;
+        socket.send(JSON.stringify({ type: 'session.updated', session }));
+      };
+      if (index === 2) acknowledgeUnmute = acknowledge;
+      else acknowledge();
+    });
+  });
+  const dialogue = {
+    start: vi.fn(async () => {}),
+    end: vi.fn(async () => {}),
+    nativeContext: () => 'Cindy',
+    beginNativeTurn: vi.fn(),
+    nativeTurn: vi.fn(() => true),
+    nativeHandoff: vi.fn(async () => true),
+    nativeInterrupt: vi.fn(),
+  };
+  const emit = vi.fn();
+  const infoLog = vi.fn();
+  const service = new VoiceConversationService({
+    owner: () => 'owner-a',
+    hasDictation: () => false,
+    assertCompanion: async () => {},
+    models: () => [],
+    createDialogue: (_sel, _emitRecord, onResult) => {
+      nativeResultCb = onResult;
+      return dialogue as unknown as CompanionCallDialogue;
+    },
+    realtimeConnection: () => ({
+      protocol: 'openai-realtime',
+      url: `ws://127.0.0.1:${address.port}`,
+      headers: {},
+    }),
+    realtimeReconnectDelaysMs: [10, 10],
+    createProvider: vi.fn(async (): Promise<never> => {
+      throw new Error('no sidecar');
+    }),
+    connection: vi.fn((): never => {
+      throw new Error('TTS must not start');
+    }),
+    fetch: vi.fn(),
+    emit,
+    log: { debug: vi.fn(), info: infoLog, warn: vi.fn() },
+  });
+  cleanups.push(async () => {
+    await service.end(1);
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+  const started = await service.start(1, {
+    mode: 'realtime',
+    providerId: 'xd',
+    modelId: 'cindy/realtime',
+    protocol: 'openai-realtime',
+    voice: 'marin',
+    botId: 'buddy',
+    sessionId: 'canonical',
+    callId: 'model-call',
+  });
+  expect(started).toEqual({
+    callId: 'model-call',
+    serverModel: 'gpt-realtime-2-2026-09-01',
+  });
+  await service.setInputMuted(1, 'model-call', true);
+  sockets[0]!.close(1001);
+  await vi.waitFor(() =>
+    expect(
+      infoLog.mock.calls.filter(([msg]) => msg === 'realtime muted standby entered'),
+    ).toHaveLength(1),
+  );
+  nativeResultCb?.('task-model', 'done');
+  await vi.waitFor(() => expect(sockets).toHaveLength(2));
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(1, {
+      callId: 'model-call',
+      inputGeneration: expect.any(Number),
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    }),
+  );
+  sockets[1]!.close(1001);
+  await vi.waitFor(() =>
+    expect(
+      infoLog.mock.calls.filter(([msg]) => msg === 'realtime muted standby entered'),
+    ).toHaveLength(2),
+  );
+  const unmuting = service.setInputMuted(1, 'model-call', false);
+  await vi.waitFor(() => expect(acknowledgeUnmute).toBeDefined());
+  acknowledgeUnmute?.();
+  await unmuting;
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(1, {
+      callId: 'model-call',
+      inputGeneration: expect.any(Number),
+      event: { type: 'realtime-model' },
+    }),
+  );
+  sockets[2]!.close(1011);
+  await vi.waitFor(() => expect(sockets).toHaveLength(4));
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(1, {
+      callId: 'model-call',
+      inputGeneration: expect.any(Number),
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-02' },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(emit).toHaveBeenCalledWith(1, {
+      callId: 'model-call',
+      inputGeneration: expect.any(Number),
+      event: { type: 'realtime-reconnected' },
+    }),
+  );
+});
+
 it.each(['accepted', 'rejected'] as const)('uses the refreshed guide on a new connection without granting another refresh (%s)', async outcome => {
   const guide = (voice: string, max: number): RealtimeVoiceGuide => ({
     voices: [{ id: voice, name: voice }], defaultVoiceId: voice,

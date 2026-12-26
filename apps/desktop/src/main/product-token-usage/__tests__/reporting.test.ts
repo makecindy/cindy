@@ -3,7 +3,6 @@ import Database from 'better-sqlite3';
 import { writeModelUsage } from '../../localDb/worker/opHandlers/modelUsageTx.js';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import type { ApiFetchOptions } from '../../serverApiClient.js';
 
 const require = createRequire(import.meta.url);
 const migrateHarness = require('../../../../drizzle/scripts/0167_token_usage_harness.ts') as {
@@ -18,9 +17,19 @@ const state = vi.hoisted(() => ({
   calls: [] as unknown[],
   fail: false,
 }));
-vi.mock('electron', () => ({ app: { getPath: () => '/fixture' } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => '/fixture' },
+  net: { fetch: async (url: string, init: RequestInit) => {
+    expect(url).toBe('https://region.invalid/api/model-access/product-token-usage');
+    expect(init.method).toBe('POST');
+    state.calls.push(JSON.parse(String(init.body)));
+    if (state.fail) throw new Error('Offline');
+    return Response.json({ accepted: true });
+  } },
+}));
+vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
 vi.mock('../../authManager.js', () => ({
-  getActiveAuthRealm: () => 'cn',
+  getAccessToken: () => null, getActiveAuthRealm: () => 'cn',
   getCurrentUserId: () => state.user,
   isLocalMode: () => false,
 }));
@@ -35,14 +44,6 @@ vi.mock('../../utils/atomicWriteFile.js', () => ({
   readAtomicFileSync: () => state.text,
   atomicWriteFileSync: (_p: string, s: string) => {
     state.text = s;
-  },
-}));
-vi.mock('../../serverApiClient.desktop.js', () => ({
-  serverApiFetch: async (_p: string, opts: ApiFetchOptions) => {
-    opts.beforeHop?.('https://region.invalid');
-    state.calls.push(opts.body);
-    if (state.fail) throw new Error('Offline');
-    return { accepted: true };
   },
 }));
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
@@ -89,6 +90,7 @@ it('starts at consent, retries snapshots, attributes harness and auxiliary recei
     await reportTokenUsage();
     const previous = JSON.parse(state.text!);
     const owner = Object.keys(previous)[0];
+    expect(owner).toBe('503d7ee5e34c981f7411780d7586dbf38362615deec0b959e1f49a577269eb17');
     delete previous[owner].account;
     previous[owner].baseline = {};
     state.text = JSON.stringify(previous);
@@ -263,15 +265,50 @@ it.each([
   ['deepseek-v4p1-flash-1017', 'aliyun-model-studio-global/deepseek-v4.1-flash-1017'],
   ['US.anthropic.claude-opus-5.5-v1:0[1m]', 'anthropic/claude-opus-5-5'],
   ['workers-ai/@cf/deepseek-ai/deepseek-v4p1-flash-20261017', 'deepseek-ai/DeepSeek-V4.1-Flash'],
+  ['deepseek/deepseek-flash:discount', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-flash:discount[1m]', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4.1-flash-promo-60', 'deepseek/deepseek-v4.1-flash'],
+  ['deepseek/deepseek-v4-flash-promo', 'deepseek/deepseek-v4-flash'],
+  ['byok-org1/deepseek-flash:discount', 'byok'],
+  ['byok-org1/deepseek-v4.1-flash-promo', 'byok'],
+  ['private-custom-model:discount', 'other'],
+  ['private-custom-model-promo', 'other'],
 ])('normalizes the public model variant %s', (raw, expected) => {
   expect(publicModel(raw)).toBe(expected);
 });
 
-it('uses public catalog refs and unambiguous groups to classify new model codenames', () => {
+it('keeps models listed only in the delivered recognition list public instead of reporting them as custom', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const gated = {
+    ...BUNDLED_CATALOG,
+    modelRegistry: {
+      ...registry,
+      modelIdentity: {
+        ...registry.modelIdentity!,
+        models: [...(registry.modelIdentity!.models ?? []), { id: 'claude-opus-9-1', name: 'Opus 9.1' }],
+      },
+    },
+  };
+  expect(publicModel('claude-opus-9-1')).toBe('other');
+  expect(publicModel('claude-opus-9-1', gated)).toBe('claude-opus-9-1');
+  expect(publicModel('claude-opus-9-1[1m]', gated)).toBe('claude-opus-9-1');
+  expect(resolveModelFamily('claude-opus-9-1', publicModel('claude-opus-9-1', gated), undefined, gated)).toBe('anthropic');
+});
+
+it('classifies new model codenames from the model families delivered with the catalog', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
   const catalog = {
     ...BUNDLED_CATALOG,
     modelRegistry: {
-      ...BUNDLED_CATALOG.modelRegistry!,
+      ...registry,
+      modelIdentity: {
+        ...registry.modelIdentity!,
+        families: [
+          { id: 'newco', label: 'NewCo', vendors: ['new-vendor'], groups: ['new-group'] },
+          ...registry.modelIdentity!.families,
+        ],
+      },
       baseModels: [
         { id: 'new-vendor/codename', aliases: [], defaults: { group: 'new-group' } },
         { id: 'plain-codename', aliases: [], defaults: { group: 'new-group' } },
@@ -281,8 +318,9 @@ it('uses public catalog refs and unambiguous groups to classify new model codena
       ],
     },
   };
-  expect(resolveModelFamily('router/deployment', publicModel('router/deployment', catalog), undefined, catalog)).toBe('new-vendor');
-  expect(resolveModelFamily('plain-codename', publicModel('plain-codename', catalog), undefined, catalog)).toBe('new-vendor');
+  expect(resolveModelFamily('router/deployment', publicModel('router/deployment', catalog), undefined, catalog)).toBe('newco');
+  expect(resolveModelFamily('plain-codename', publicModel('plain-codename', catalog), undefined, catalog)).toBe('newco');
+  expect(resolveModelFamily('router/deployment', publicModel('router/deployment'))).toBe('other');
   expect(resolveModelFamily('private-route', 'other', undefined, catalog, 'my-private-org')).toBe('other');
 });
 
@@ -341,7 +379,15 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   });
   expect(resolveModelFamily('byok-kimi-org/claude-opus-4-7', 'other')).toBe('anthropic');
   expect(resolveModelFamily('byok-org1/internal-secret', 'other')).toBe('other');
-  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('openai');
+  expect(resolveModelFamily('deployment', 'other', ['team-claude'])).toBe('other');
+  expect(resolveModelFamily('deployment', 'other', ['anthropic-prod'])).toBe('anthropic');
+  expect(resolveModelFamily('deployment', 'other', ['other', 'anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('deployment', 'other', ['unknown-owner'], undefined, 'anthropic')).toBe('anthropic');
+  for (const [owner, family] of [['vertexai', 'google'], ['vertex_ai', 'google'], ['dashscope', 'qwen'], ['bailian', 'qwen'], ['bigmodel', 'glm'], ['volcengine', 'seed'], ['doubao', 'seed']] as const) {
+    expect(resolveModelFamily('deployment', 'other', [owner]), owner).toBe(family);
+  }
+  expect(resolveModelFamily('dashscope/kimi-k2.9-preview', 'other', ['dashscope'])).toBe('kimi');
   expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
   expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
   expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');

@@ -144,6 +144,27 @@ export function formatProviderAccountLabel(
   return `${base} · ${acct}`;
 }
 
+export function remoteProviderSourceDisplay(
+  provider: ProviderNameSubject & { name: string; subscriptionAccountKeys?: readonly unknown[]; subscriptionAccountPool?: 'openai' | 'anthropic' },
+  deviceName: string,
+): { label: string; displayTitle: string; displayContainer?: string; displayDetail: string } {
+  const multiOrUnknownPool = (provider.subscriptionAccountKeys?.length ?? 0) >= 2
+    || (Boolean(provider.subscriptionAccountPool) && provider.subscriptionAccountKeys?.length !== 1);
+  const identity = multiOrUnknownPool ? undefined
+    : provider.openAiAccount?.identity?.trim() || provider.subscriptionAccount?.identity?.trim();
+  const containerName = subscriptionProviderContainerName(provider, [identity]);
+  if (identity && provider.customName !== true
+    && (provider.source === 'builtin' || isGeneratedSubscriptionProviderName(provider.name, [identity]))) {
+    return {
+      label: `${formatProviderAccountLabel(provider, identity)} · ${deviceName}`,
+      displayTitle: identity, displayContainer: containerName !== identity ? containerName : undefined,
+      displayDetail: deviceName,
+    };
+  }
+  const base = multiOrUnknownPool ? containerName : provider.name;
+  return { label: `${base} · ${deviceName}`, displayTitle: base, displayDetail: deviceName };
+}
+
 export function formatPluginEngineAccountLabel(
   engine: { name?: string; declaredName?: string; providerId?: string },
   accountName: string | undefined | null,

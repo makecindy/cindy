@@ -1,0 +1,13 @@
+{
+  "replyChannels": [
+    "sidebar-settings:cancel-project-import",
+    "sidebar-settings:dismiss-project-import",
+    "sidebar-settings:list-project-imports"
+  ],
+  "nativeOwnerPush": [
+    {
+      "channel": "sidebar-settings:project-imports-changed",
+      "stampedOnly": true
+    }
+  ]
+}

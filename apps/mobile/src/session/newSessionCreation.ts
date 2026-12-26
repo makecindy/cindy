@@ -28,6 +28,7 @@ import {
 } from '@/session/newSession';
 import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { beginSessionStart, cancelSessionStart } from '@/session/sessionStarting';
 import { getCurrentMobileOutboxRecords, holdDurableOutboxCreation, isDurableOutboxCreationHeld, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from './mobileDurableOutbox';
 import { canDiscardUncreatedSession, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxSettled, isDurableOutboxUnsent, isInterruptedCreationDraft, isUnclaimedFailedCreation, isPendingHostDialogueCreation, needsHostCreation, type DurableOutboxRecord } from './durableOutbox';
 import { isMissingRemoteSessionRow } from './newSessionWorktree';
@@ -111,8 +112,10 @@ export interface NewSessionCreationParams {
     confirmUnauthenticated?: NewSessionCreationParams['confirmUnauthenticated'];
     revalidateDraftAfterAuth?: NewSessionCreationParams['revalidateDraftAfterAuth'];
     authGateHint?: string;
+    beforeSessionCreate?: NewSessionCreationParams['beforeSessionCreate'];
     onSessionCreated?: NewSessionCreationParams['onSessionCreated'];
   } | null | 'cancelled'>;
+  beforeSessionCreate?: (sessionId: string) => void | Promise<void>;
   onSessionCreated?: (sessionId: string) => void | Promise<void>;
 }
 
@@ -380,7 +383,10 @@ export function dismissNewSessionCreation(
   if (!task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
-  if (!opts.keepBackgroundDelivery) task.params.endBackgroundDelivery?.();
+  if (!opts.keepBackgroundDelivery) {
+    task.params.endBackgroundDelivery?.();
+    cancelSessionStart(sessionId, task.firstMessageClientId);
+  }
   tasks.delete(sessionId);
   if (opts.removeSyntheticRow) {
     remoteSessionStore.applySessionPatch(task.deviceId, sessionId, { status: 'deleted' });
@@ -913,6 +919,7 @@ export function completeNewSessionDurableEdit(sessionId: string, deviceId: strin
 
 function failTask(task: InternalTask, status: 'create-failed' | 'enqueue-failed', error: string): void {
   task.params.endBackgroundDelivery?.();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   if (!tasks.has(task.sessionId)) return;
   if (!isTaskOwnerCurrent(task)) {
     cancelStaleOwnerTask(task);
@@ -1193,6 +1200,7 @@ function cancelStaleOwnerTask(task: InternalTask): void {
   if (tasks.get(task.sessionId) !== task) return;
   task.attachmentAbort?.abort();
   task.params.attachmentEntry?.releaseEditor();
+  cancelSessionStart(task.sessionId, task.firstMessageClientId);
   tasks.delete(task.sessionId);
   const session = remoteSessionStore.getSessions().find(
     (item) => item.id === task.sessionId && item.pendingLocalCreation === true,
@@ -1327,6 +1335,9 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
         if (routed.authGateHint !== undefined) {
           params.authGateHint = routed.authGateHint;
         }
+        if (routed.beforeSessionCreate) {
+          params.beforeSessionCreate = routed.beforeSessionCreate;
+        }
         if (routed.onSessionCreated) {
           params.onSessionCreated = routed.onSessionCreated;
         }
@@ -1365,7 +1376,16 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       : await resolveNewSessionSkillDraft(finalDraft, params.deviceId, maker);
     timer.lap('skill');
     assertTaskOwnerCurrent(task);
+    if (params.beforeSessionCreate) {
+      try {
+        await params.beforeSessionCreate(sessionId);
+      } catch {
+      }
+      assertTaskOwnerCurrent(task);
+      if (tasks.get(sessionId) !== task) return;
+    }
     const epochBeforeCreate = params.transport.getConnectionEpoch?.(params.deviceId);
+    beginSessionStart(sessionId, task.firstMessageClientId);
     const createOutcome = await createSessionIdempotent(task, creationDraft);
     const epochAfterCreate = params.transport.getConnectionEpoch?.(params.deviceId);
     task.modelRouteResolved = true;

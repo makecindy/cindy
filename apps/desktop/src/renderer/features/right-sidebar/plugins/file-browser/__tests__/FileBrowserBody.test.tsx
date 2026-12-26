@@ -2,20 +2,29 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { i18n } from '@/i18n';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { FileBrowserBody } from '../FileBrowserBody';
 import type { FileBrowserState } from '../index';
 import '../index';
 import { getTabKind } from '../../../registry';
 import { saveExpandedSet } from '@/features/cc-agent/workdir-browse/lib/expandedStore';
+import { WorkdirBrowseSidebar } from '@/features/cc-agent/workdir-browse/WorkdirBrowseSidebar';
 
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', () => ({
   useConfirmSwitchAwayIfDirty: () => async () => true,
 }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  revokedDevicesStore.clearAll();
+  vi.unstubAllGlobals();
+});
 
 function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state: FileBrowserState) => {}) {
   function Tab() {
@@ -62,6 +71,116 @@ it('retries from the displayed subdirectory when the root read failed', async ()
   view.unmount();
 });
 
+function mountPeerBrowser(workdir: string, invoke: (...args: never[]) => Promise<unknown>, state: FileBrowserState) {
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(async () => undefined), unsubscribe: vi.fn(async () => undefined),
+      onRemotePush: () => () => {}, onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  return render(<FileBrowserBody
+    ctx={{ sessionId: 's', tabId: 'revoked', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir,
+      patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+    state={state}
+  />);
+}
+
+it.each(['before the panel opens', 'while the folder is loading'])(
+  'shows a failed tree instead of an empty folder when a peer revokes access %s', async when => {
+    const workdir = `/peer/${when}`;
+    const before = when === 'before the panel opens';
+    const invoke = vi.fn(() => new Promise(() => {}));
+    if (before) revokedDevicesStore.markRevoked('peer');
+    const view = mountPeerBrowser(workdir, invoke, { selectedFilePath: 'notes.txt' });
+    if (!before) {
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('peer', expect.anything(), [expect.objectContaining({ relPath: '' })]));
+      act(() => revokedDevicesStore.markRevoked('peer'));
+    }
+    const tree = within(view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')!);
+    const error = await tree.findByText(i18n.t('rightSidebar.fileBrowser.loadFailed'));
+    expect(tree.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+    expect(within(error.parentElement!).getByRole('button')).toBeTruthy();
+    view.unmount();
+  });
+
+it('keeps an open subfolder visible when access is revoked before the root was read', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const guide = { name: 'guide.txt', relPath: 'docs/guide.txt', type: 'file', size: 1, mtimeMs: 1 };
+  const invoke = vi.fn((_deviceId: string, _channel: string, [request]: [{ relPath?: string }]) =>
+    request.relPath === 'docs' ? Promise.resolve([guide]) : new Promise(() => {}));
+  saveExpandedSet('/peer/subfolder', new Set(['docs']), { showIgnoredDirs: false });
+  const view = mountPeerBrowser('/peer/subfolder', invoke, { selectedFilePath: null, currentDirectory: 'docs' });
+  try {
+    await view.findByText('guide.txt');
+    act(() => revokedDevicesStore.markRevoked('peer'));
+    const tree = within(view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')!);
+    expect(tree.getByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeTruthy();
+    expect(view.getAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toHaveLength(1);
+    expect(view.getByText('guide.txt')).toBeTruthy();
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+    act(() => revokedDevicesStore.clearRevoked('peer'));
+    expect(view.queryByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeNull();
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+  } finally {
+    view.unmount();
+    height.mockRestore();
+  }
+});
+
+it.each(['file panel', 'document sidebar'])('searches files again after retrying a failed tree in the %s', async surface => {
+  const workdir = `/ssh/${surface}`;
+  let online = false;
+  const listDir = vi.fn(async () => {
+    if (!online) throw new Error('offline');
+    return [{ name: 'readme.txt', relPath: 'readme.txt', type: 'file', size: 1, mtimeMs: 1 }];
+  });
+  const listAllFiles = vi.fn(async () => online
+    ? { files: ['docs/guide.txt'], truncated: false, elapsedMs: 0 }
+    : { files: [], truncated: false, elapsedMs: 0, error: 'offline' });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, listAllFiles, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const panel = surface === 'file panel';
+  const view = render(panel
+    ? <FileBrowserBody
+      ctx={{ sessionId: 's', tabId: 'ssh-retry', remoteHostId: 'ssh', deviceLinkDeviceId: null, workdir,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+      state={{ selectedFilePath: null }}
+    />
+    : <ConfirmDialogProvider>
+      <MemoryRouter>
+        <WorkdirBrowseSidebar sessionId="s" workdir={workdir} remoteHostId="ssh" displayName="SSH"
+          projectKey={null} switchProjects={[]} />
+      </MemoryRouter>
+    </ConfirmDialogProvider>);
+  try {
+    if (panel) fireEvent.click(view.getByRole('button', { name: i18n.t('ccAgent.workdirBrowse.projectTree'), expanded: false }));
+    const tree = within(panel ? view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')! : view.container);
+    const failed = i18n.t('rightSidebar.fileBrowser.loadFailed');
+    await tree.findByText(failed);
+    const filter = tree.getByPlaceholderText(i18n.t('rightSidebar.fileBrowser.filterPlaceholder'));
+    fireEvent.change(filter, { target: { value: 'guide' } });
+    await tree.findByText(i18n.t('rightSidebar.fileBrowser.filterIndexFailed'));
+    fireEvent.change(filter, { target: { value: '' } });
+    online = true;
+    fireEvent.click(within((await tree.findByText(failed)).parentElement!).getByRole('button'));
+    await tree.findByText('readme.txt');
+    expect(listAllFiles).toHaveBeenCalledTimes(1);
+    fireEvent.change(filter, { target: { value: 'guide' } });
+    expect(await tree.findByText('guide.txt')).toBeTruthy();
+    expect(listAllFiles).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    height.mockRestore();
+  }
+});
+
 it('reopens the saved directory even when its tree was collapsed before handoff', async () => {
   const workdir = '/handoff';
   const listDir = vi.fn(async ({ relPath }: { relPath: string }) => {
@@ -86,6 +205,41 @@ it('reopens the saved directory even when its tree was collapsed before handoff'
   await waitFor(() => expect(listDir).toHaveBeenCalledWith(expect.objectContaining({ relPath: 'docs' })));
   expect(reopened.queryByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeNull();
   reopened.unmount();
+});
+
+it.each([
+  { form: 'NFD', filename: '资料 (cafe\u0301).TXT', query: 'CAFÉ' },
+  { form: 'NFC', filename: '资料 (café).TXT', query: 'CAFE\u0301' },
+])('filters the current directory across Unicode forms and opens the original $form path', async ({ form, filename, query }) => {
+  const plain = '资料 (cafe).TXT';
+  const entries = [plain, filename].map(name => ({ name, relPath: name, type: 'file', size: 4, mtimeMs: 1 }));
+  const readFile = vi.fn(async () => ({
+    ok: true, data: { relPath: filename, content: 'text', size: 4, mtimeMs: 1, truncated: false },
+  }));
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir: async () => entries, readFile, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const save = vi.fn();
+  let view: ReturnType<typeof mountBrowser> | undefined;
+  try {
+    view = mountBrowser(`/unicode-${form}`, { selectedFilePath: null }, save);
+    await view.findByText(filename);
+    const input = view.getByPlaceholderText(i18n.t('ccAgent.workdirBrowse.filterDirectory'));
+    fireEvent.change(input, { target: { value: 'cafe' } });
+    expect(view.queryByText(filename)).toBeNull();
+    expect(view.getByText(plain)).toBeTruthy();
+    fireEvent.change(input, { target: { value: query } });
+    expect(view.queryByText(plain)).toBeNull();
+    fireEvent.click(view.getByText(filename));
+    await waitFor(() => expect(readFile).toHaveBeenCalledWith(expect.objectContaining({ relPath: filename })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ selectedFilePath: filename }));
+  } finally {
+    view?.unmount();
+    height.mockRestore();
+  }
 });
 
 it('restores the selected HTML view after the preview must be recreated', async () => {
@@ -361,5 +515,121 @@ it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reco
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+it.each(['keyboard', 'forwarded'])('routes %s save to the visible file rather than a retained tab', async source => {
+  const writeFile = vi.fn().mockResolvedValue({ ok: true, size: 7, mtimeMs: 2 });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {}, writeFile,
+      readFile: async ({ relPath }: { relPath: string }) => ({
+        ok: true, data: { relPath, content: 'A', size: 1, mtimeMs: 1, truncated: false },
+      }),
+    },
+    search: { onEvent: () => () => {} }, onSelectionContextMenuAddToChat: () => () => {},
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const tabs = (active: number, shellVisible = true) => ['first.txt', 'second.txt'].map((path, index) => (
+    <FileBrowserBody key={path} state={{ selectedFilePath: path }} active={active === index} shellVisible={shellVisible}
+      ctx={{ sessionId: 'shortcut', tabId: path, remoteHostId: null, deviceLinkDeviceId: null, workdir: '/keys-' + source,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+  ));
+  const view = render(<>{tabs(0)}</>);
+  const edit = (index: number) => {
+    const node = view.container.querySelectorAll<HTMLElement>('.cm-editor')[index];
+    const editor = EditorView.findFromDOM(node)!;
+    act(() => { editor.dispatch({ changes: { from: 1, insert: ' ' + index } }); });
+  };
+  const active = source === 'keyboard' ? 1 : 0;
+  const metaKey = getAppShortcutPlatform() === 'darwin';
+  const save = () => source === 'keyboard'
+    ? !fireEvent.keyDown(window, { key: 's', code: 'KeyS', metaKey, ctrlKey: !metaKey })
+    : dispatchForwardedAppShortcut('save-file');
+  try {
+    await act(async () => {});
+    edit(0);
+    await act(async () => { view.rerender(<>{tabs(1)}</>); });
+    edit(1);
+    await act(async () => { view.rerender(<>{tabs(active)}</>); });
+    await act(async () => { expect(save()).toBe(true); });
+    expect(writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      relPath: active ? 'second.txt' : 'first.txt', content: 'A ' + active,
+    }));
+    await act(async () => { view.rerender(<>{tabs(active, false)}</>); });
+    expect(save()).toBe(false);
+    expect(dispatchForwardedAppShortcut('search-in-project')).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each([
+  ['CHANNEL_NOT_ALLOWED'],
+  ["[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'file-browser:remote-op' not allowed remotely"],
+])('reports remote file browsing as not offered or allowed when the channel is denied (%s)', async message => {
+  const invoke = vi.fn(async () => {
+    throw new Error(message);
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir: '/remote-denied',
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const notices = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.channelNotAllowed'));
+    expect(notices.length).toBeGreaterThan(0);
+    expect(view.container.textContent).not.toMatch(/upgrade|update|older|version|升级|更新|版本/i);
+    for (const notice of notices) {
+      expect(within(notice.parentElement!).queryByRole('button')).toBeNull();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+it('retries a remote file tree after an ordinary load failure', async () => {
+  const workdir = '/remote-retry';
+  let fail = true;
+  const listDirPaths: string[] = [];
+  const invoke = vi.fn(async (_deviceId: string, _channel: string, [{ op, relPath }]: [{ op: string; relPath?: string }]) => {
+    if (op === 'caps') return { ok: false, message: 'unknown op: caps' };
+    if (op === 'listDir') {
+      listDirPaths.push(relPath ?? '');
+      if (fail) throw new Error('device link tunnel is not connected');
+      return relPath ? [] : [{ name: 'notes', relPath: 'notes', type: 'directory', size: 0, mtimeMs: 1 }];
+    }
+    return null;
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const errors = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'));
+    expect(errors.length).toBeGreaterThan(0);
+    expect(listDirPaths).toEqual(['']);
+    fail = false;
+    fireEvent.click(within(errors[0].parentElement!).getByRole('button'));
+    await waitFor(() => expect(listDirPaths).toEqual(['', '']));
+    await waitFor(() => expect(view.queryAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toEqual([]));
+  } finally {
+    view.unmount();
   }
 });

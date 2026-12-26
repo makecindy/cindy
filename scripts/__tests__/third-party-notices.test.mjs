@@ -497,6 +497,9 @@ test("collectClosure throws when a locked optional dependency for a supported ta
 
     const lockfileIndex = buildLockfileIndex({
       importers: {
+        "apps/mobile": {
+          optionalDependencies: { "@scope/binding-win32-arm64": "1.0.0" },
+        },
         "apps/desktop": {
           dependencies: { "host-pkg": { specifier: "1.0.0", version: "1.0.0" } },
         },
@@ -535,9 +538,49 @@ test("collectClosure throws when a locked optional dependency for a supported ta
       ["@scope/binding-win32-x64@1.0.0", "host-pkg@1.0.0"],
     );
 
+    const arm64 = { os: "win32", cpu: "arm64" };
+    const missingArm64 =
+      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/;
+    assert.throws(() => collectClosure([appDir], arm64, opts), missingArm64);
+
+    const linkedRoot = path.join(outerRoot, "linked-repo");
+    fs.symlinkSync(fixtureRoot, linkedRoot, "junction");
+    const linkedApp = path.join(linkedRoot, "apps", "desktop");
     assert.throws(
-      () => collectClosure([appDir], { os: "win32", cpu: "arm64" }, opts),
-      /locked optional production dependency for win32\/arm64 is not installed: @scope\/binding-win32-arm64@1\.0\.0/,
+      () => collectClosure([linkedApp], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
+    );
+    assert.throws(
+      () => collectClosure([appDir], arm64, { ...opts, stopDir: linkedRoot }),
+      missingArm64,
+    );
+
+    const mobileSource = path.join(outerRoot, "mobile-source");
+    fs.mkdirSync(mobileSource);
+    fs.writeFileSync(
+      path.join(mobileSource, "package.json"),
+      JSON.stringify({
+        name: "fixture-mobile",
+        version: "1.0.0",
+        optionalDependencies: { "@scope/binding-win32-arm64": "1.0.0" },
+      }),
+    );
+    const mobileDir = path.join(fixtureRoot, "apps", "mobile");
+    fs.symlinkSync(mobileSource, mobileDir, "junction");
+    assert.throws(() => collectClosure([mobileDir], arm64, opts), missingArm64);
+    const mobileFromLink = path.join(linkedRoot, "apps", "mobile");
+    assert.throws(() => collectClosure([mobileFromLink], arm64, opts), missingArm64);
+    const aliasRoot = path.join(outerRoot, "Repo");
+    if (!fs.existsSync(aliasRoot)) fs.symlinkSync(fixtureRoot, aliasRoot, "junction");
+    const mobileFromAlias = path.join(aliasRoot, "apps", "mobile");
+    assert.throws(
+      () => collectClosure([mobileFromAlias], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
+    );
+    const mobileFromRealRoot = path.join(fs.realpathSync(fixtureRoot), "apps", "mobile");
+    assert.throws(
+      () => collectClosure([mobileFromRealRoot], arm64, { ...opts, repoRoot: linkedRoot }),
+      missingArm64,
     );
 
     const androidClosure = collectClosure(
@@ -577,7 +620,7 @@ test("project-owned iOS podspecs declare the repository Apache-2.0 license", () 
 });
 
 test("every SPDX document is structurally consistent and has valid license expressions", () => {
-  for (const artifact of artifactNames) {
+  for (const artifact of [...artifactNames, "mobile-harmony"]) {
     const file = path.join(noticesDir, "sbom", `${artifact}.spdx.json`);
     const document = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(document.spdxVersion, "SPDX-2.3");

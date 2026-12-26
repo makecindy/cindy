@@ -1,4 +1,5 @@
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
+import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
 import type { WorkerCreationSelection } from '../../shared/workerCreationSelection';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import type {
@@ -14,7 +15,7 @@ export type OrcaWorkerCreateRequest = Omit<OrcaWorkerCreateParams, 'agent'> & {
   useCreationPrefs?: boolean;
 };
 export interface WorkerDefaultsResolution {
-  source: 'memory' | 'original-policy' | 'explicit';
+  source: 'memory' | 'original-policy' | 'explicit' | 'remote-default';
   fallbackReason?: string;
 }
 
@@ -40,7 +41,19 @@ export async function resolveWorkerCreationDefaults(
     OrcaWorkerCreationDeps,
     'getCreationSelection' | 'getProviderRoutingContext' | 'getAvailableModels' | 'isSelfDeviceId'
   >,
+  remoteDefault?: OrcaRemoteWorkerDefault,
 ): Promise<Resolution> {
+  if (remoteDefault && input.useCreationPrefs && input.executionDeviceId && !lead.remoteHostId
+    && !input.botId && !input.modelGroup && !input.agentDeviceId && !input.providerId
+    && (!input.agent || input.agent === remoteDefault.agent)
+    && (!input.model || input.model === remoteDefault.model)
+    && (!input.model || !input.agent || (input.effort === undefined && remoteDefault.effort))) {
+    return {
+      ok: true,
+      params: { ...input, ...remoteDefault, effort: input.effort ?? remoteDefault.effort },
+      defaults: { source: 'remote-default' },
+    };
+  }
   const original: WorkerDefaultsResolution = {
     source: input.agent !== undefined && input.model !== undefined ? 'explicit' : 'original-policy',
   };

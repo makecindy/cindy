@@ -92,9 +92,14 @@ export function createProgressEmitter(
   let pending: NodeJS.Timeout | null = null;
   let ticker: NodeJS.Timeout | null = null;
   let stopped = false;
+  let sentPlan = false;
+  let sendingPlan = false;
 
   const finishSend = (failed: boolean): void => {
-    if (!failed && slots.sending !== undefined) slots.lastSent = slots.sending;
+    if (!failed && slots.sending !== undefined) {
+      slots.lastSent = slots.sending;
+      sentPlan = sendingPlan;
+    }
     slots.sending = undefined;
     if (stopped) {
       slots.pending = undefined;
@@ -112,6 +117,7 @@ export function createProgressEmitter(
 
   const startSend = (snapshot: string, meta?: TurnProgressMeta): void => {
     slots.sending = snapshot;
+    sendingPlan = Boolean(meta?.plan);
     lastEmitAt = Date.now();
     const result = meta !== undefined ? emit(snapshot, meta) : emit(snapshot);
     if (result && typeof (result as Promise<void>).then === 'function') {
@@ -127,11 +133,13 @@ export function createProgressEmitter(
   const fire = (): void => {
     if (stopped) return;
     const text = compose();
-    if (policy.lazyPlaceholder && text.length === 0) return;
+    const meta = composeMeta ? composeMeta() : undefined;
+    const clearsPlan =
+      meta?.plan === null && (sentPlan || (slots.sending !== undefined && sendingPlan));
+    if (policy.lazyPlaceholder && text.length === 0 && !clearsPlan) return;
     const max = policy.intermediateMaxRenderedChars;
     const snapshot = text.length > max ? `${text.slice(0, max - 1)}…` : text;
     if (!shouldEmitProgressFrame(snapshot, slots)) return;
-    const meta = composeMeta ? composeMeta() : undefined;
     if (slots.sending !== undefined) {
       slots.pending = snapshot;
       pendingMeta = meta;

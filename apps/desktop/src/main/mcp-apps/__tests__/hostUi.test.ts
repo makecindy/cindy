@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({ owner: 'owner', entry: null as unknown,
   send: vi.fn(), setAppearance: vi.fn(async (patch: unknown) => patch),
@@ -38,6 +40,21 @@ beforeEach(() => {
         createTransport() { throw new Error('Unexpected fixture transport'); },
       },
     } satisfies AppServerConfig };
+});
+
+it('binds an embedded reply view to its approved display action without task context or draft tools', async () => {
+  const entry = boundary.entry as { host: Record<string, unknown> };
+  entry.host.capabilities = ['context', 'draft', 'visibility'];
+  const bind = () => bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev',
+    undefined, { title: 'Private task' }, undefined, 'notes');
+  expect(bind).toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+  entry.host.contributions = [{ id: 'notes', title: 'Notes', tool: 'apply', position: 'message.actions', messageAccess: 'append' }];
+  const binding = bind();
+  expect(binding.messageDisplay).toBe(true);
+  expect(binding.hostTools).toEqual([]);
+  expect(binding.projectContext!({ cindy: { input: { block: '0.0' }, selection: 'private', context: { token: 'private' } } }))
+    .toEqual({ source: { instanceId: 'plugin', viewId: 'task', sessionId: 'task-a' }, input: { block: '0.0' }, capabilities: [] });
+  await expect(binding.callHostTool!('cindy.ui.draft', { mode: 'read' }, new AbortController().signal)).rejects.toThrow();
 });
 
 it('keeps legacy appearance writes within the newly approved field list', async () => {
@@ -253,6 +270,68 @@ it('routes detached-view draft operations to the original composer window and bi
   } finally { abort.abort(); await pending.catch(() => {}); }
 });
 
+function draftWindow() {
+  let destroyed = false;
+  const contents = Object.assign(new EventEmitter(), { id: 1, send: boundary.send, isDestroyed: () => destroyed });
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({
+    isDestroyed: () => destroyed,
+    get webContents() {
+      if (destroyed) throw new Error('Object has been destroyed');
+      return contents;
+    },
+  } as unknown as BrowserWindow);
+  const sent = new Promise<string>(resolve => {
+    boundary.send.mockImplementationOnce((_channel, action) => resolve(action.requestId));
+  });
+  const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
+  return { binding, contents, sent, invalidate: () => { destroyed = true; } };
+}
+
+it('releases an active draft watch when caller cleanup aborts before the destroyed listener runs', async () => {
+  const { binding, contents, sent, invalidate } = draftWindow();
+  const changed = vi.fn(), controller = new AbortController();
+  contents.on('destroyed', () => controller.abort());
+  const watching = binding.observeContext!(changed, controller.signal);
+  const requestId = await sent;
+  finishPluginUiAction('renderer:1', requestId, { revision: 'one' });
+  const stop = await watching;
+  invalidate();
+  contents.emit('destroyed');
+  stop();
+  expect(() => finishPluginUiAction('renderer:1', requestId, { revision: 'late' })).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(boundary.send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['watch', 'read'] as const)('cancels a pending draft %s when the window is destroyed', async kind => {
+  const { binding, contents, sent, invalidate } = draftWindow();
+  const controller = new AbortController(), changed = vi.fn();
+  const pending = kind === 'watch' ? binding.observeContext!(changed, controller.signal)
+    : binding.callHostTool!('cindy.ui.draft', { mode: 'read' }, controller.signal);
+  const requestId = await sent;
+  invalidate();
+  contents.emit('destroyed');
+  controller.abort();
+  await expect(pending).rejects.toThrow('MCP_APP_ACTION_CANCELLED');
+  expect(() => finishPluginUiAction('renderer:1', requestId, {})).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+  expect(changed).not.toHaveBeenCalled();
+  expect(boundary.send).toHaveBeenCalledTimes(1);
+});
+
+it('preserves a renderer failure and unwatches the live window only once', async () => {
+  const { binding, contents, sent } = draftWindow();
+  const controller = new AbortController();
+  const watching = binding.observeContext!(vi.fn(), controller.signal);
+  const requestId = await sent;
+  finishPluginUiAction('renderer:1', requestId, undefined, 'DRAFT_FAILED');
+  await expect(watching).rejects.toThrow('DRAFT_FAILED');
+  controller.abort();
+  expect(contents.listenerCount('destroyed')).toBe(0);
+  expect(boundary.send).toHaveBeenCalledTimes(2);
+  expect(boundary.send).toHaveBeenLastCalledWith('plugin-ui:action', expect.objectContaining({ kind: 'draft-unwatch', requestId }));
+  expect(() => finishPluginUiAction('renderer:1', requestId, {})).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+});
+
 it('takes draft context from the original composer stream and releases it with the View', async () => {
   const binding = bindPluginUiResource('renderer:2', 'task-a', 'plugin', 'task', () => 'rev');
   const changed = vi.fn(), abort = new AbortController();
@@ -276,6 +355,43 @@ it('takes draft context from the original composer stream and releases it with t
     expect(boundary.send).toHaveBeenLastCalledWith('plugin-ui:action', expect.objectContaining({ kind: 'draft-unwatch', requestId: action.requestId }));
     expect(() => finishPluginUiAction('renderer:1', action.requestId, first)).toThrow('MCP_APP_ACTION_UNAVAILABLE');
   } finally { stop?.(); abort.abort(); await watching.catch(() => {}); }
+});
+
+it.each(['before', 'after'])('releases the draft watch when the window is destroyed %s the first snapshot', async phase => {
+  let destroyed = false;
+  const contents = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => destroyed, send: boundary.send });
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({
+    isDestroyed: () => destroyed,
+    get webContents() {
+      if (destroyed) throw new Error('Object has been destroyed');
+      return contents;
+    },
+  } as unknown as BrowserWindow);
+  const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev');
+  const changed = vi.fn(), opening = new AbortController();
+  let release = () => opening.abort();
+  contents.once('destroyed', () => {
+    release();
+    expect(contents.listenerCount('destroyed')).toBe(0);
+  });
+  vi.useFakeTimers();
+  try {
+    const watching = binding.observeContext!(changed, opening.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    const { requestId } = boundary.send.mock.calls[0][1];
+    if (phase === 'after') {
+      finishPluginUiAction('renderer:1', requestId, { revision: 'first' });
+      release = await watching;
+    }
+    destroyed = true;
+    contents.emit('destroyed');
+    release();
+    expect(() => finishPluginUiAction('renderer:1', requestId, { revision: 'late' })).toThrow('MCP_APP_ACTION_UNAVAILABLE');
+    if (phase === 'before') await expect(watching).rejects.toThrow('MCP_APP_ACTION_CANCELLED');
+    expect(changed).toHaveBeenCalledTimes(phase === 'after' ? 1 : 0);
+    expect(boundary.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { opening.abort(); vi.useRealTimers(); }
 });
 
 it.each([

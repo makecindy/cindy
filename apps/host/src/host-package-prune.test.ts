@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  pruneHostPackagedRuntime,
+  shouldSkipHostRuntimeDependency,
+} from '../scripts/host-package-prune.ts';
+
+function writeFixtureFiles(root: string, entries: readonly (readonly string[])[]): void {
+  for (const parts of entries) {
+    const filePath = path.join(root, ...parts);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, `fixture:${parts.join('/')}`);
+  }
+}
+
+async function createStagingFixture(t: TestContext): Promise<string> {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'host-package-prune-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  writeFixtureFiles(root, [
+    ['node_modules', 'node-pty', 'package.json'],
+    ['node_modules', 'node-pty', 'lib', 'index.js'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.pdb'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.pdb'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'OpenConsole.exe'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty_console_list.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'OpenConsole.exe'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'pty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-x64', 'pty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-x64', 'spawn-helper'],
+    ['node_modules', 'node-pty', 'prebuilds', 'linux-arm64', 'pty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'linux-x64', 'pty.node'],
+    ['node_modules', 'node-pty', 'third_party', 'conpty', '1.23.251008001', 'win10-arm64', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'third_party', 'conpty', '1.23.251008001', 'win10-arm64', 'OpenConsole.exe'],
+    ['node_modules', 'node-pty', 'third_party', 'conpty', '1.23.251008001', 'win10-x64', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'third_party', 'conpty', '1.23.251008001', 'win10-x64', 'OpenConsole.exe'],
+    ['node_modules', 'node-pty', 'build', 'Release', 'conpty', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'build', 'Release', 'conpty', 'OpenConsole.exe'],
+    ['node_modules', 'node-pty', 'build', 'Release', 'pty.node'],
+    ['node_modules', 'node-pty', 'build', 'Release', 'pty.pdb'],
+    ['node_modules', 'ssh2', 'package.json'],
+    ['node_modules', 'ssh2', 'lib', 'index.js'],
+    ['node_modules', 'ssh2', 'util', 'pagent.exe'],
+    ['node_modules', 'better-sqlite3', 'package.json'],
+    ['node_modules', 'better-sqlite3', 'deps', 'sqlite3', 'sqlite3.c'],
+    ['node_modules', 'better-sqlite3', 'src', 'better_sqlite3.cpp'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'test_extension.node'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.pdb'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.lib'],
+  ]);
+  return root;
+}
+
+test('shouldSkipHostRuntimeDependency skips only optional claude-agent-sdk platform binary packages', () => {
+  const skippedOptionalBinaries = [
+    '@anthropic-ai/claude-agent-sdk-win32-arm64',
+    '@anthropic-ai/claude-agent-sdk-win32-x64',
+    '@anthropic-ai/claude-agent-sdk-darwin-arm64',
+    '@anthropic-ai/claude-agent-sdk-darwin-x64',
+    '@anthropic-ai/claude-agent-sdk-linux-x64',
+    '@anthropic-ai/claude-agent-sdk-linux-x64-musl',
+    '@anthropic-ai/claude-agent-sdk-linux-arm64',
+    '@anthropic-ai/claude-agent-sdk-linux-arm64-musl',
+  ];
+  for (const name of skippedOptionalBinaries) {
+    assert.equal(shouldSkipHostRuntimeDependency(name, { isOptional: true }), true, name);
+    assert.equal(shouldSkipHostRuntimeDependency(name, { isOptional: false }), false, name);
+    assert.equal(shouldSkipHostRuntimeDependency(name), false, name);
+  }
+
+  const keptPackages = [
+    '@anthropic-ai/claude-agent-sdk',
+    '@img/sharp-win32-arm64',
+    '@img/sharp-win32-x64',
+    '@img/sharp-darwin-arm64',
+    '@img/sharp-libvips-linux-x64',
+    '@koromix/koffi-win32-arm64',
+    '@koromix/koffi-win32-x64',
+    'node-pty',
+    'better-sqlite3',
+    'ssh2',
+  ];
+  for (const name of keptPackages) {
+    assert.equal(shouldSkipHostRuntimeDependency(name, { isOptional: true }), false, name);
+    assert.equal(shouldSkipHostRuntimeDependency(name, { isOptional: false }), false, name);
+  }
+});
+
+test('pruneHostPackagedRuntime prunes cross-arch node-pty, pdb, pagent.exe, and sqlite build leftovers for win32-arm64', async t => {
+  const staging = await createStagingFixture(t);
+  const result = pruneHostPackagedRuntime(staging, { platform: 'win32', arch: 'arm64' });
+  assert.equal(
+    result.nodePtyNativePath,
+    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'),
+  );
+
+  for (const kept of [
+    ['node_modules', 'node-pty', 'package.json'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.node'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'conpty.dll'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'OpenConsole.exe'],
+    ['node_modules', 'ssh2', 'package.json'],
+    ['node_modules', 'ssh2', 'lib', 'index.js'],
+    ['node_modules', 'better-sqlite3', 'package.json'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'],
+  ]) {
+    assert.equal(fs.existsSync(path.join(staging, ...kept)), true, `kept: ${kept.join('/')}`);
+  }
+
+  for (const removed of [
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-x64'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-arm64'],
+    ['node_modules', 'node-pty', 'prebuilds', 'darwin-x64'],
+    ['node_modules', 'node-pty', 'prebuilds', 'linux-arm64'],
+    ['node_modules', 'node-pty', 'prebuilds', 'linux-x64'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.pdb'],
+    ['node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty_console_list.pdb'],
+    ['node_modules', 'node-pty', 'third_party'],
+    ['node_modules', 'node-pty', 'build'],
+    ['node_modules', 'ssh2', 'util', 'pagent.exe'],
+    ['node_modules', 'better-sqlite3', 'deps'],
+    ['node_modules', 'better-sqlite3', 'src'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'test_extension.node'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.pdb'],
+    ['node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.lib'],
+  ]) {
+    assert.equal(fs.existsSync(path.join(staging, ...removed)), false, `removed: ${removed.join('/')}`);
+  }
+});
+
+test('pruneHostPackagedRuntime keeps only win32-x64 prebuilds on win32-x64', async t => {
+  const staging = await createStagingFixture(t);
+  const result = pruneHostPackagedRuntime(staging, { platform: 'win32', arch: 'x64' });
+  assert.equal(
+    result.nodePtyNativePath,
+    path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.node'),
+  );
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty', 'OpenConsole.exe')), true);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty.pdb')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'linux-x64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'third_party')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'ssh2', 'util', 'pagent.exe')), false);
+});
+
+test('pruneHostPackagedRuntime keeps only darwin-arm64 prebuilds on darwin-arm64', async t => {
+  const staging = await createStagingFixture(t);
+  const result = pruneHostPackagedRuntime(staging, { platform: 'darwin', arch: 'arm64' });
+  const darwinDir = path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64');
+  assert.equal(result.nodePtyNativePath, path.join(darwinDir, 'pty.node'));
+  assert.equal(fs.existsSync(path.join(darwinDir, 'pty.node')), true);
+  assert.equal(fs.existsSync(path.join(darwinDir, 'spawn-helper')), true);
+  if (process.platform !== 'win32') {
+    assert.notEqual(fs.statSync(path.join(darwinDir, 'spawn-helper')).mode & 0o111, 0);
+  }
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'darwin-x64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'linux-arm64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'prebuilds', 'linux-x64')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'third_party')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'node-pty', 'build')), false);
+  assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'ssh2', 'util', 'pagent.exe')), false);
+});
+
+function loadedNodePtyAddon(staging: string, platform: string, arch: string): string | undefined {
+  const packageDir = path.join(staging, 'node_modules', 'node-pty');
+  return ['build/Release', 'build/Debug', `prebuilds/${platform}-${arch}`]
+    .map(dir => path.join(packageDir, ...dir.split('/'), 'pty.node'))
+    .find(file => fs.existsSync(file));
+}
+
+for (const [arch, otherArch] of [['x64', 'arm64'], ['arm64', 'x64']] as const) {
+  test(`pruneHostPackagedRuntime keeps only the bundled linux-${arch} prebuild and drops stale build output`, async t => {
+    const staging = await createStagingFixture(t);
+    writeFixtureFiles(staging, [
+      ['node_modules', 'node-pty', 'build', 'Release', 'spawn-helper'],
+      ['node_modules', 'node-pty', 'build', 'Debug', 'pty.node'],
+    ]);
+    const nodePtyDir = path.join(staging, 'node_modules', 'node-pty');
+    const prebuild = path.join(nodePtyDir, 'prebuilds', `linux-${arch}`, 'pty.node');
+    const result = pruneHostPackagedRuntime(staging, { platform: 'linux', arch });
+    assert.equal(result.nodePtyNativePath, prebuild);
+    assert.equal(loadedNodePtyAddon(staging, 'linux', arch), prebuild);
+    assert.equal(fs.readFileSync(prebuild, 'utf8'), `fixture:node_modules/node-pty/prebuilds/linux-${arch}/pty.node`);
+    assert.deepEqual(fs.readdirSync(path.join(nodePtyDir, 'prebuilds')), [`linux-${arch}`]);
+    assert.equal(fs.existsSync(path.join(nodePtyDir, 'prebuilds', `linux-${otherArch}`)), false);
+    assert.equal(fs.existsSync(path.join(nodePtyDir, 'build')), false);
+    assert.equal(fs.existsSync(path.join(nodePtyDir, 'third_party')), false);
+    assert.equal(fs.existsSync(path.join(staging, 'node_modules', 'ssh2', 'util', 'pagent.exe')), false);
+  });
+}
+
+test('pruneHostPackagedRuntime rejects a missing or empty linux prebuild even when stale build output exists', async t => {
+  const missing = await createStagingFixture(t);
+  fs.rmSync(path.join(missing, 'node_modules', 'node-pty', 'prebuilds', 'linux-x64'), { recursive: true });
+  assert.throws(
+    () => pruneHostPackagedRuntime(missing, { platform: 'linux', arch: 'x64' }),
+    /node-pty native addon for linux-x64 is missing or empty: .*prebuilds[\\/]linux-x64[\\/]pty\.node/,
+  );
+
+  const empty = await createStagingFixture(t);
+  fs.writeFileSync(path.join(empty, 'node_modules', 'node-pty', 'prebuilds', 'linux-arm64', 'pty.node'), '');
+  assert.throws(
+    () => pruneHostPackagedRuntime(empty, { platform: 'linux', arch: 'arm64' }),
+    /node-pty native addon for linux-arm64 is missing or empty: .*prebuilds[\\/]linux-arm64[\\/]pty\.node/,
+  );
+
+  const unsupported = await createStagingFixture(t);
+  assert.throws(
+    () => pruneHostPackagedRuntime(unsupported, { platform: 'linux', arch: 'riscv64' }),
+    /node-pty native addon for linux-riscv64 is missing or empty/,
+  );
+});
+
+test('pruneHostPackagedRuntime throws when required node-pty binaries are missing or empty', async t => {
+  const missingWinArm64 = await createStagingFixture(t);
+  fs.rmSync(path.join(missingWinArm64, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty', 'OpenConsole.exe'));
+  assert.throws(
+    () => pruneHostPackagedRuntime(missingWinArm64, { platform: 'win32', arch: 'arm64' }),
+    /node-pty prebuild for win32-arm64 is incomplete.*OpenConsole\.exe/,
+  );
+
+  const emptyWinArm64 = await createStagingFixture(t);
+  fs.writeFileSync(path.join(emptyWinArm64, 'node_modules', 'node-pty', 'prebuilds', 'win32-arm64', 'conpty.node'), '');
+  assert.throws(
+    () => pruneHostPackagedRuntime(emptyWinArm64, { platform: 'win32', arch: 'arm64' }),
+    /node-pty prebuild for win32-arm64 is incomplete.*conpty\.node/,
+  );
+
+  const missingWinX64 = await createStagingFixture(t);
+  fs.rmSync(path.join(missingWinX64, 'node_modules', 'node-pty', 'prebuilds', 'win32-x64', 'conpty_console_list.node'));
+  assert.throws(
+    () => pruneHostPackagedRuntime(missingWinX64, { platform: 'win32', arch: 'x64' }),
+    /node-pty prebuild for win32-x64 is incomplete.*conpty_console_list\.node/,
+  );
+
+  const missingDarwin = await createStagingFixture(t);
+  fs.rmSync(path.join(missingDarwin, 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper'));
+  assert.throws(
+    () => pruneHostPackagedRuntime(missingDarwin, { platform: 'darwin', arch: 'arm64' }),
+    /node-pty prebuild for darwin-arm64 is incomplete.*spawn-helper/,
+  );
+
+});

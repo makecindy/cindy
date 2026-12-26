@@ -20,16 +20,48 @@ interface HostOperationSources<Event> {
   switchOfferApplier(): SwitchOfferApplier | null;
 }
 
+type MemberOperation<T> = (team: HostOperationSources<unknown>['team'], check: () => void) => Promise<T>;
+export type MemberTarget = { lead: unknown; worker: unknown };
+type RunMember = <T>(operation: MemberOperation<T>, target?: MemberTarget) => Promise<T>;
+
+export function admittedOperation<T>(lease: OperationAdmissionLease | undefined, operation: (check: () => void) => Promise<T>, assertRequest?: () => void) {
+  if (!lease) throwIpcError('PRECONDITION_FAILED', 'Host admission lease required');
+  return lease.run(async checkLease => {
+    const check = assertRequest ? () => { checkLease(); assertRequest(); } : checkLease;
+    check();
+    const result = await operation(check);
+    check();
+    return result;
+  });
+}
+
+export function orcaMemberOperations<Event>(run: RunMember) {
+  return {
+    enableOrca: (event: Event, lead: unknown, options: unknown) => run((team, check) => createOrcaMemberCommands(team, check).enable(event, lead, options)),
+    disableOrca: (lead: unknown) => run((team, check) => createOrcaMemberCommands(team, check).disable(lead)),
+    createWorker: (event: Event, body: unknown) => run((team, check) => createOrcaMemberCommands(team, check).create(event, body)),
+    dispatchAssignment: (...args: Parameters<ReturnType<typeof createOrcaMemberCommands>['dispatch']>) =>
+      run((team, check) => createOrcaMemberCommands(team, check).dispatch(...args), { lead: args[0], worker: args[1] }),
+  };
+}
+
 export function createHostOrcaProfileOperations<Event>(
-  sources: (assertCurrent: () => void) => HostOperationSources<Event>,
+  sources: (assertCurrent: () => void) => HostOperationSources<Event> & {
+    worker: HostOperationSources<Event>['worker'] & { assertDeliveryCurrent?: () => void };
+  },
   lease?: OperationAdmissionLease,
 ) {
   function admitted<T>(operation: (source: HostOperationSources<Event>, assertCurrent: () => void) => T | Promise<T>) {
+    return admittedOperation(lease, async check => operation(sources(check), check));
+  }
+
+  function workerCommand(name: 'acknowledgeDone' | 'archive', body: unknown) {
     if (!lease) throwIpcError('PRECONDITION_FAILED', 'Host admission lease required');
-    return lease.run(async assertCurrent => {
-      assertCurrent();
-      const result = await operation(sources(assertCurrent), assertCurrent);
-      assertCurrent();
+    return lease.run(async check => {
+      check();
+      const worker = sources(check).worker;
+      const result = await createOrcaWorkerLifecycleCommands(worker)[name](body);
+      (worker.assertDeliveryCurrent ?? check)();
       return result;
     });
   }
@@ -41,12 +73,8 @@ export function createHostOrcaProfileOperations<Event>(
     generatePreRunHook: (event: Event, payload: unknown) => admitted((s, check) => createSchedulePreRunCommands(s.schedule, check).generate(event, payload)),
     testPreRunHook: (payload: unknown) => admitted((s, check) => createSchedulePreRunCommands(s.schedule, check).test(payload)),
     terminateAgent: (request: unknown) => admitted(s => createAgentProcessTermination(s.terminate)(request)),
-    enableOrca: (event: Event, lead: unknown, options: unknown) => admitted((s, check) => createOrcaMemberCommands(s.team, check).enable(event, lead, options)),
-    disableOrca: (lead: unknown) => admitted((s, check) => createOrcaMemberCommands(s.team, check).disable(lead)),
-    createWorker: (event: Event, body: unknown) => admitted((s, check) => createOrcaMemberCommands(s.team, check).create(event, body)),
-    dispatchAssignment: (...args: Parameters<ReturnType<typeof createOrcaMemberCommands>['dispatch']>) =>
-      admitted((s, check) => createOrcaMemberCommands(s.team, check).dispatch(...args)),
-    acknowledgeDone: (body: unknown) => admitted(s => createOrcaWorkerLifecycleCommands(s.worker).acknowledgeDone(body)),
-    archiveWorker: (body: unknown) => admitted(s => createOrcaWorkerLifecycleCommands(s.worker).archive(body)),
+    ...orcaMemberOperations<Event>(operation => admitted((s, check) => operation(s.team, check))),
+    acknowledgeDone: (body: unknown) => workerCommand('acknowledgeDone', body),
+    archiveWorker: (body: unknown) => workerCommand('archive', body),
   };
 }

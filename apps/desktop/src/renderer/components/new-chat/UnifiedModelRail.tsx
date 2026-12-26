@@ -16,8 +16,8 @@ import {
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
-import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { ModelPickerAccountBoundary, ModelPickerAccountProvider, useAccountPoolPreview, useModelPickerAccount, usePluginAccountPreview } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
 import { QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
@@ -73,7 +73,9 @@ export function UnifiedModelRail({
   pluginEngineTabs,
   modelGroupDeviceTabs,
   routeUsageMember,
+  blockedNoteOf,
 }: {
+  blockedNoteOf?: (item: UnifiedRailItem) => string | undefined;
   routeUsageMember?: (providerId: string) => { provider: ProviderView; agentDeviceId: string | null } | null;
   pluginEngineTabs?: readonly PluginEngineRailTab[];
   modelGroupDeviceTabs?: readonly DeviceModelGroupsRailTab[];
@@ -141,7 +143,7 @@ export function UnifiedModelRail({
           engineTab?.reportsUsage &&
           engineTab.key &&
           !isProviderShareAgentDeviceId(usageDeviceId)
-            ? { key: engineTab.key, deviceId: usageDeviceId }
+            ? { key: engineTab.key, deviceId: usageDeviceId, providerId: item.providerId, accountPool: !!engineTab.accountPool }
             : undefined;
         const groupUsage =
           provider && (item.kind === 'provider' || item.kind === 'remote-provider')
@@ -177,6 +179,7 @@ export function UnifiedModelRail({
           ? (routeMember.agentDeviceId ? remoteSources?.labelOf(routeMember.agentDeviceId, routeMember.provider.id) : undefined)
             ?? routeMember.provider.name
           : null;
+        const blockedNote = blockedNoteOf?.(item);
         const label =
           item.kind === 'recent'
             ? t('newChat.modelSelector.unified.railRecent')
@@ -276,7 +279,9 @@ export function UnifiedModelRail({
               label={label}
               customProviderName={provider?.customName}
               accountIdentity={isSourceRoute ? undefined : accountIdentity}
-              {...(routeMemberName
+              {...(blockedNote
+                ? { groupNote: blockedNote, blocked: true }
+                : routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
                 : groupNote ? { groupNote } : {})}
               selectedUpload={isActive && !!provider?.customIcon}
@@ -310,6 +315,7 @@ interface RailButtonProps {
   customProviderName?: boolean;
   accountIdentity?: string;
   groupNote?: string;
+  blocked?: boolean;
   selectedUpload: boolean;
   isActive: boolean;
   itemKey: string;
@@ -317,7 +323,7 @@ interface RailButtonProps {
   disabled: boolean;
   provider?: ProviderView;
   routeQuota?: boolean;
-  pluginEngine?: { key: string; deviceId: string | null };
+  pluginEngine?: { key: string; deviceId: string | null; providerId: string; accountPool: boolean };
   usageDeviceId: string | null;
   shareDeviceId?: string | null;
   children: ReactNode;
@@ -345,17 +351,34 @@ function RailButton(props: RailButtonProps) {
   );
 }
 
-function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key: string; deviceId: string | null } }) {
+function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: NonNullable<RailButtonProps['pluginEngine']> }) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const deviceId = props.pluginEngine.deviceId === selfDeviceId ? null : props.pluginEngine.deviceId;
+  const shared = usePluginAccountPreview(props.pluginEngine.providerId, deviceId);
+  if (!props.pluginEngine.accountPool || shared !== undefined) return <PluginEngineQuotaButtonContent {...props} sharedAccount={shared} />;
+  return <ModelPickerAccountProvider enabled deviceId={deviceId} providerIds={[props.pluginEngine.providerId]}>
+    <PluginEngineQuotaButtonContent {...props} />
+  </ModelPickerAccountProvider>;
+}
+
+function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine: NonNullable<RailButtonProps['pluginEngine']>; sharedAccount?: ReturnType<typeof usePluginAccountPreview> }) {
   const { t, i18n } = useTranslation();
   const selfDeviceId = useOptionalAuthDeviceId();
   const usageDeviceId = props.pluginEngine.deviceId && props.pluginEngine.deviceId === selfDeviceId
     ? null
     : props.pluginEngine.deviceId;
-  const targetKey = `${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
+  const localAccount = useAccountPoolPreview(props.pluginEngine.providerId, usageDeviceId);
+  const account = props.sharedAccount === undefined ? localAccount : props.sharedAccount;
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    const cached = peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
   const contextNow = useModelSourceNow();
   const now = contextNow || Date.now();
   useEffect(() => {
+    if (props.pluginEngine.accountPool && account) return;
     const owner = getDataOwnerGeneration();
     let active = true;
     void readPluginEngineUsage(owner, usageDeviceId, props.pluginEngine.key).result.then((usage) => {
@@ -363,8 +386,13 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
       setReading(usage ? { targetKey, usage } : null);
     });
     return () => { active = false; };
-  }, [usageDeviceId, props.pluginEngine.key, targetKey]);
-  const usage = reading?.targetKey === targetKey ? reading.usage : null;
+  }, [usageDeviceId, props.pluginEngine.key, props.pluginEngine.accountPool, account, targetKey]);
+  const members = account?.members;
+  const usage = props.pluginEngine.accountPool && account
+    ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
+    : reading?.targetKey === targetKey
+      ? reading.usage
+      : peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
   const pools = pickPluginEngineQuotaPools(usage, now);
   const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
   const barPool = pools
@@ -506,6 +534,7 @@ function RailButtonView({
   customProviderName,
   accountIdentity,
   groupNote,
+  blocked = false,
   isActive,
   itemKey,
   onClick,
@@ -636,12 +665,14 @@ function RailButtonView({
         aria-description={description || undefined}
         aria-pressed={isActive}
         data-rail-item={itemKey}
+        data-blocked={blocked || undefined}
         className={cn(
           'relative flex h-[38px] w-[34px] shrink-0 flex-col items-center justify-center rounded-lg transition-colors',
           isActive
             ? 'bg-[var(--accent-cta-bg)] text-[var(--accent-pure-cta-fg)]'
             : 'text-[var(--text-tertiary)] hover:bg-[var(--model-item-hover)] hover:text-[var(--text-secondary)]',
-          disabled && 'cursor-not-allowed opacity-50',
+          (disabled || blocked) && 'opacity-50',
+          disabled && 'cursor-not-allowed',
         )}
       >
         <span ref={mark} className="flex h-[24px] items-center justify-center">{children}</span>

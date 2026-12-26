@@ -200,4 +200,13 @@ it('applies coordinator context and task changes after render commits', () => {
     );
     expect(source).not.toContain('coordinatorRef.current.setContext(contextKey);');
   });
+
+it('forwards captured completionToken from the normal mobile conversation read ack and replay', () => {
+    const source = readSessionScreenSource();
+    expect(source).toContain('const liveActivityAtAck = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId);');
+    expect(source).toContain('maker.clearSessionAttention(sessionId, \'explicit\', expectedCompletionToken)');
+    expect(source).toMatch(
+      /enqueueMobileRemoteAttentionReplay\(\s*deviceId,\s*sessionId,\s*'explicit',\s*incomingEpoch,\s*receiptVersion,\s*expectedCompletionToken,\s*\)/,
+    );
+  });
 });

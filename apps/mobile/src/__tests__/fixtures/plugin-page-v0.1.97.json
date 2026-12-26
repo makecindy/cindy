@@ -1,0 +1,9 @@
+{
+  "pageId": "page",
+  "pluginId": "practice",
+  "title": "Practice",
+  "entry": "panel.html",
+  "surface": "panel",
+  "channels": ["practice-ui"],
+  "files": []
+}

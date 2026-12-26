@@ -1,0 +1,203 @@
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
+import { remoteProjectsStore } from './remoteProjectsStore';
+
+const UNSUPPORTED_CHANNEL_BACKOFF_MS = 10 * 60_000;
+
+const SESSION_LIST_CHANNEL = 'local-db:sessions:list';
+
+const PERMANENT_REMOTE_REJECTION_CODES: ReadonlySet<string> = new Set([
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_REMOTE_DISABLED',
+  'DEVICE_LINK_VERSION_MISMATCH',
+]);
+
+const STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS = [
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
+const PEER_UPGRADING_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_DAEMON_UPGRADING',
+] as const;
+
+const NON_UPSTREAM_DISCONNECT_MARKERS = [
+  'REMOTE_DISABLED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'DEVICE_LINK_CONTROL_DISABLED',
+] as const;
+
+export interface PeerUpstreamAttemptFence {
+  owner: DataOwnerGeneration;
+  lifecycleEpoch: number;
+  generation: number;
+}
+
+const unsupportedChannelsByDevice = new Map<string, { lifecycleEpoch: number; at: number }>();
+const sessionSyncResumeGenerations = new Map<string, number>();
+const peerUpstreamDisconnectedByDevice = new Map<
+  string,
+  { owner: DataOwnerGeneration; lifecycleEpoch: number; generation: number }
+>();
+const peerUpstreamGenerations = new Map<string, number>();
+let peerUpstreamGenerationSeq = 0;
+let peerUpstreamFloor = 0;
+
+function errorCodeAndMessage(error: unknown): string {
+  if (typeof error === 'string') return error;
+  const code =
+    error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : String(error ?? '');
+  return code ? `${code} ${message}` : message;
+}
+
+export function isPeerUpstreamDisconnectedError(error: unknown): boolean {
+  const text = errorCodeAndMessage(error);
+  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
+  return STEADY_PEER_UPSTREAM_UNAVAILABLE_MARKERS.some((marker) => text.includes(marker));
+}
+
+export function isPeerUpgradingError(error: unknown): boolean {
+  const text = errorCodeAndMessage(error);
+  if (NON_UPSTREAM_DISCONNECT_MARKERS.some((marker) => text.includes(marker))) return false;
+  return PEER_UPGRADING_MARKERS.some((marker) => text.includes(marker));
+}
+
+function currentPeerUpstreamGeneration(deviceId: string): number {
+  return Math.max(peerUpstreamGenerations.get(deviceId) ?? 0, peerUpstreamFloor);
+}
+
+export function capturePeerUpstreamAttempt(deviceId: string): PeerUpstreamAttemptFence {
+  return {
+    owner: getDataOwnerGeneration(),
+    lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(deviceId),
+    generation: currentPeerUpstreamGeneration(deviceId),
+  };
+}
+
+export function recordPeerUpstreamDisconnected(
+  deviceId: string,
+  error: unknown,
+  fence: PeerUpstreamAttemptFence,
+  options?: { includeUpgrading?: boolean },
+): boolean {
+  const matches =
+    isPeerUpstreamDisconnectedError(error)
+    || (options?.includeUpgrading === true && isPeerUpgradingError(error));
+  if (!matches) return false;
+  if (!isDataOwnerGenerationCurrent(fence.owner)) return false;
+  if (remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== fence.lifecycleEpoch) return false;
+  if (currentPeerUpstreamGeneration(deviceId) !== fence.generation) return false;
+  peerUpstreamDisconnectedByDevice.set(deviceId, {
+    owner: fence.owner,
+    lifecycleEpoch: fence.lifecycleEpoch,
+    generation: fence.generation,
+  });
+  return true;
+}
+
+export function isPeerUpstreamDisconnected(deviceId: string): boolean {
+  const entry = peerUpstreamDisconnectedByDevice.get(deviceId);
+  if (!entry) return false;
+  if (
+    !isDataOwnerGenerationCurrent(entry.owner) ||
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) !== entry.lifecycleEpoch ||
+    currentPeerUpstreamGeneration(deviceId) !== entry.generation
+  ) {
+    peerUpstreamDisconnectedByDevice.delete(deviceId);
+    return false;
+  }
+  return true;
+}
+
+export function clearPeerUpstreamDisconnected(deviceId: string): void {
+  peerUpstreamDisconnectedByDevice.delete(deviceId);
+  peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
+}
+
+export function clearAllPeerUpstreamDisconnected(): void {
+  peerUpstreamDisconnectedByDevice.clear();
+  peerUpstreamGenerations.clear();
+  peerUpstreamFloor = ++peerUpstreamGenerationSeq;
+}
+
+subscribeDataOwnerGeneration(() => {
+  clearAllPeerUpstreamDisconnected();
+});
+
+function unsupportedChannelKey(deviceId: string, channel: string): string {
+  return `${deviceId}\0${channel}`;
+}
+
+export function isRemoteChannelBackedOff(deviceId: string, channel: string, lifecycleEpoch: number): boolean {
+  const key = unsupportedChannelKey(deviceId, channel);
+  const entry = unsupportedChannelsByDevice.get(key);
+  if (!entry) return false;
+  if (entry.lifecycleEpoch !== lifecycleEpoch || Date.now() - entry.at >= UNSUPPORTED_CHANNEL_BACKOFF_MS) {
+    unsupportedChannelsByDevice.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function markRemoteChannelUnsupported(deviceId: string, channel: string, lifecycleEpoch: number): void {
+  unsupportedChannelsByDevice.set(unsupportedChannelKey(deviceId, channel), {
+    lifecycleEpoch,
+    at: Date.now(),
+  });
+}
+
+export function isPermanentRemoteRejection(error: unknown): boolean {
+  return PERMANENT_REMOTE_REJECTION_CODES.has(extractIpcError(error)?.code ?? '');
+}
+
+export function remoteSessionSyncResumeGeneration(deviceId: string): number {
+  return sessionSyncResumeGenerations.get(deviceId) ?? 0;
+}
+
+export function pauseRemoteSessionSync(deviceId: string): void {
+  markRemoteChannelUnsupported(
+    deviceId,
+    SESSION_LIST_CHANNEL,
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId),
+  );
+}
+
+export function recordRemoteSessionListRejection(deviceId: string, error: unknown, resumeGeneration: number): void {
+  if (!isPermanentRemoteRejection(error)) return;
+  if (remoteSessionSyncResumeGeneration(deviceId) !== resumeGeneration) return;
+  pauseRemoteSessionSync(deviceId);
+}
+
+export function resumeRemoteSessionSync(deviceId: string): void {
+  unsupportedChannelsByDevice.delete(unsupportedChannelKey(deviceId, SESSION_LIST_CHANNEL));
+  sessionSyncResumeGenerations.set(deviceId, remoteSessionSyncResumeGeneration(deviceId) + 1);
+}
+
+export function isRemoteSessionSyncPaused(deviceId: string): boolean {
+  return isRemoteChannelBackedOff(
+    deviceId,
+    SESSION_LIST_CHANNEL,
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId),
+  );
+}
+
+export function remoteSessionSyncPauseRemainingMs(deviceId: string): number {
+  if (!isRemoteSessionSyncPaused(deviceId)) return 0;
+  const entry = unsupportedChannelsByDevice.get(unsupportedChannelKey(deviceId, SESSION_LIST_CHANNEL));
+  return entry ? Math.max(0, UNSUPPORTED_CHANNEL_BACKOFF_MS - (Date.now() - entry.at)) : 0;
+}

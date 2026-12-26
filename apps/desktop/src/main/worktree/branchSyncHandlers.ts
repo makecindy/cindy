@@ -55,6 +55,7 @@ export function createBranchSyncHandlers<Event>(deps: {
   assertTrustedAppRendererEvent(event: Event): void;
   isDeviceLinkInvoke(): boolean;
   getCallerScope(): string | null;
+  resultReady?(operationId: string, outcome: Promise<unknown>): Promise<void> | undefined;
 }) {
   type Outcome = { result: BranchSyncResult } | { error: unknown };
   const operations = new Map<
@@ -75,13 +76,13 @@ export function createBranchSyncHandlers<Event>(deps: {
   }
 
   async function wait(operationId: string): Promise<BranchSyncReply> {
-    const operation = operations.get(operationId)!;
+    const result = operations.get(operationId)!.outcome;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const pending = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), 10_000);
     });
     try {
-      const outcome = await Promise.race([operation.outcome, pending]);
+      const outcome = await Promise.race([result, pending]);
       if (!outcome) return { pending: true, operationId };
       if ('error' in outcome) throw outcome.error;
       return outcome.result;
@@ -161,8 +162,12 @@ export function createBranchSyncHandlers<Event>(deps: {
             (result) => ({ result }),
             (error: unknown) => ({ error }),
           );
-        operations.set(id, { scope, req, outcome });
-        void outcome.then(() => {
+        const ready = deps.resultReady?.(id, outcome);
+        const deliverable: Promise<Outcome> = ready
+          ? Promise.all([outcome, ready]).then(([settled]) => settled, (error: unknown) => ({ error }))
+          : outcome;
+        operations.set(id, { scope, req, outcome: deliverable });
+        void deliverable.then(() => {
           activeOperations -= 1;
           const timer = setTimeout(() => forgetCompleted(id), 5 * 60_000);
           timer.unref?.();

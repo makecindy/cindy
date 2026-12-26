@@ -15,10 +15,12 @@ import {
   editTelegramHtmlWithFallback,
   formatSharedBotMarkdownSignature,
   formatSharedBotPlainSignature,
+  isTelegramRateLimited,
   markdownToTelegramHtml,
   sanitizeSharedBotOwnerName,
   sendTelegramHtmlWithFallback,
   startTelegramTurnCarrier,
+  TelegramProgressBehindError,
   type TelegramStreamingDeps,
 } from '@cindy/im';
 
@@ -95,7 +97,6 @@ export function createOfficialTelegramTurnCarrier(
   const isLive = (): boolean => !closed && !turnStopped;
   const isProgressLive = (): boolean => isLive() && !progressStopped;
   let finalDeadlineAt: number | null = null;
-  const backoffWakeAt = new Set<number>();
   const handBackIfOutlastsDeadline = (wakeAt: number): boolean => {
     if (finalDeadlineAt === null || closed || wakeAt < finalDeadlineAt) return false;
     log.warn(
@@ -105,14 +106,8 @@ export function createOfficialTelegramTurnCarrier(
     return true;
   };
   const backoffSleep = async (ms: number): Promise<void> => {
-    const wakeAt = Date.now() + ms;
-    if (handBackIfOutlastsDeadline(wakeAt)) return;
-    backoffWakeAt.add(wakeAt);
-    try {
-      await sleep(ms);
-    } finally {
-      backoffWakeAt.delete(wakeAt);
-    }
+    if (handBackIfOutlastsDeadline(Date.now() + ms)) return;
+    await sleep(ms);
   };
 
   let unresolvedProgressSend: { opId: string; action: MessageOpAction } | null = null;
@@ -197,6 +192,7 @@ export function createOfficialTelegramTurnCarrier(
   }
 
   async function finalOp(part: number, action: MessageOpAction): Promise<MessageOpResultPayload> {
+    handBackIfOutlastsDeadline(carrier.rateLimitedUntil);
     const attempt = finalAttempt.get(part) ?? 0;
     const opId = `${requestId}${TELEGRAM_OP_MARKER.final}${part}:${attempt}`;
     let result = await request(opId, 'turn-final', action, part);
@@ -227,8 +223,8 @@ export function createOfficialTelegramTurnCarrier(
   const effectFor = (part: number): { effectId?: string } =>
     part === 0 && deps.directMessage ? { effectId: TELEGRAM_DM_COMPLETION_EFFECT_ID } : {};
 
-  const retry = <T>(call: () => Promise<T>, live: () => boolean = isLive): Promise<T> =>
-    callWithTelegramRateLimitRetry(call, { sleep: backoffSleep, isLive: live });
+  const retryFinal = <T>(call: () => Promise<T>): Promise<T> =>
+    callWithTelegramRateLimitRetry(call, { sleep: backoffSleep, isLive });
 
   const groupOwner = deps.directMessage ? null : sanitizeSharedBotOwnerName(deps.ownerName);
   const expectedMdSig = groupOwner ? formatSharedBotMarkdownSignature(groupOwner, deps.locale) : null;
@@ -244,26 +240,21 @@ export function createOfficialTelegramTurnCarrier(
       const { html } = markdownToTelegramHtml(signedMarkdown);
       const plainFallback = signPlain(markdown);
       const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
-        retry(
-          () =>
-            progressOp({ kind: 'send', text, tier: parseHtml ? 'html' : 'plain', silent: true }),
-          isProgressLive,
-        ),
+        progressOp({ kind: 'send', text, tier: parseHtml ? 'html' : 'plain', silent: true }),
       );
       const messageId = messageIdOf(result, 'progress send');
       if (lastProgressSendReplayed) {
         lastProgressSendReplayed = false;
-        await streamingDeps.edit(messageId, markdown).catch(() => undefined);
+        await streamingDeps.edit(messageId, markdown).catch((err: unknown) => {
+          if (isTelegramRateLimited(err)) throw new TelegramProgressBehindError(messageId, err);
+        });
       }
       return messageId;
     },
     async edit(messageId, markdown) {
       const { html } = markdownToTelegramHtml(signMarkdown(markdown));
       await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
-        await retry(
-          () => progressOp({ kind: 'edit', messageId, text, tier: parseHtml ? 'html' : 'plain' }),
-          isProgressLive,
-        );
+        await progressOp({ kind: 'edit', messageId, text, tier: parseHtml ? 'html' : 'plain' });
       });
     },
     async deleteMessage(messageId) {
@@ -276,7 +267,7 @@ export function createOfficialTelegramTurnCarrier(
           ? `${markdown.slice(0, -expectedMdSig.length)}${expectedPlainSig}`
           : markdown;
       const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
-        retry(() =>
+        retryFinal(() =>
           finalOp(part, {
             kind: 'send',
             text,
@@ -290,7 +281,7 @@ export function createOfficialTelegramTurnCarrier(
     async sendFinal(markdown) {
       const signedMarkdown = signMarkdown(markdown);
       try {
-        const result = await retry(() =>
+        const result = await retryFinal(() =>
           finalOp(0, { kind: 'send', text: signedMarkdown, tier: 'rich', ...effectFor(0) }),
         );
         return messageIdOf(result, 'rich final');
@@ -321,9 +312,9 @@ export function createOfficialTelegramTurnCarrier(
   }
 
   return {
-    update(markdown) {
+    update(markdown, options) {
       if (!isProgressLive()) return;
-      carrier.replace(markdown);
+      carrier.replace(markdown, options);
     },
     finish() {
       if (closed) return;
@@ -336,7 +327,7 @@ export function createOfficialTelegramTurnCarrier(
         return false;
       }
       finalDeadlineAt = Date.now() + CLIENT_FINAL_TIMEOUT_MS;
-      if ([...backoffWakeAt].some(handBackIfOutlastsDeadline)) return false;
+      if (handBackIfOutlastsDeadline(carrier.rateLimitedUntil)) return false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<boolean>((resolve) => {
         timer = setTimeout(() => {

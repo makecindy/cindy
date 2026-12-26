@@ -1,0 +1,29 @@
+{
+  "task": {
+    "content": {
+      "url": "https://aigc-output-video-1326893053.cos.ap-guangzhou.myqcloud.com/1000000000/1000000000-minimax_video_h3_max-00000000000000000000000000000004_0.mp4"
+    },
+    "created_at": 1797833242,
+    "duration": 5,
+    "id": "1000000000-minimax_video_h3_max-00000000000000000000000000000004",
+    "model": "MiniMax-H3-Max",
+    "ratio": "16:9",
+    "resolution": "480P",
+    "status": "succeeded",
+    "task_type": "generation",
+    "updated_at": 1797833250,
+    "usage": {
+      "completion_tokens": 107410,
+      "input_image_count": 0,
+      "input_seconds": 0,
+      "output_seconds": 5,
+      "prompt_tokens": 0,
+      "total_seconds": 5,
+      "total_tokens": 107410
+    }
+  },
+  "tokenhub_usage": {
+    "total_tokens": 165000
+  },
+  "request_id": "00000000-0000-4000-8000-000000000007"
+}

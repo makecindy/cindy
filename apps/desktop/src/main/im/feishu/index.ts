@@ -10,6 +10,7 @@ export type FeishuOrchestratorConfig = ImOrchestratorConfig;
 export interface WireFeishuOrchestratorOptions {
   adapterPorts: FeishuAdapterPorts;
   instanceKey?: string;
+  inboundSource?: 'teammate';
   companionBotId?: string | (() => string | null);
 }
 
@@ -18,12 +19,14 @@ export function wireFeishuOrchestrator(
   config: ImOrchestratorConfig,
   options: WireFeishuOrchestratorOptions,
 ): ImOrchestrator {
+  feishuIm.enableScheduledTopicUpgrade();
   const orchestrator = createImOrchestrator(
     buildFeishuAdapterCore(feishuIm, config, options.adapterPorts, {
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     }),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),
+      ...(options.inboundSource ? { inboundSource: options.inboundSource } : {}),
       ...(options.companionBotId ? { companionBotId: options.companionBotId } : {}),
     },
   );

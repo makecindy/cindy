@@ -26,6 +26,7 @@ vi.mock('../receivedImageHistory', async (original) => ({
   recordReceivedImageMessage: mocks.recordImage,
 }));
 import { activateImAccountBoundary } from '../../accountBoundary';
+import type { ImRuntimePorts } from '../runtimePorts';
 import type { ImSlashHandlers } from '../slashCommands';
 import type { ImRunAgentTurnArgs, ImTurnDispatch, ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
@@ -62,6 +63,7 @@ function wire(
   opts: {
     withPrepare: boolean;
     channel?: string;
+    runInbound?: ImRuntimePorts['runInbound'];
     notificationSessionId?: string;
     ambientTurnGate?: ImChannelAdapter['ambientTurnGate'];
     channelToolScopeFor?: ImChannelAdapter['channelToolScopeFor'];
@@ -121,6 +123,7 @@ function wire(
       persistInboundUserMessageEarly: persistEarly,
       stopActiveTurn: vi.fn(async () => ({ stopped: false, droppedQueued: 0 })),
     } as unknown as ImTurnRunner,
+    { runInbound: opts.runInbound },
   );
   attach(im);
 
@@ -137,6 +140,43 @@ beforeEach(() => {
 });
 
 describe('messageHandler early user-message persist', () => {
+  it('invalidates preparing and queued WeCom inputs even if the transport ignores the returned work', async () => {
+    const pending: Promise<unknown>[] = [];
+    let local = true;
+    const transportCheck = vi.fn();
+    const h = wire({
+      channel: 'wecom', withPrepare: true,
+      runInbound(channel, operation) {
+        expect(channel).toBe('wecom');
+        if (!local) return;
+        const work = operation(() => { if (!local) throw new Error('retired'); });
+        pending.push(Promise.resolve(work));
+        return work;
+      },
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    h.prepareAgentTurnText!.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { agentText: 'late' };
+    });
+    const deliver = (messageId: string) => h.deliver(makeEvent({ channelName: 'wecom', senderId: 'wecom-user', messageId, assertCurrent: transportCheck }));
+    deliver('preparing');
+    await entered.promise;
+    deliver('queued');
+    local = false;
+    deliver('late');
+    release.resolve();
+    await Promise.all(pending);
+    expect(pending).toHaveLength(2);
+    expect(transportCheck).toHaveBeenCalled();
+    expect(h.prepareAgentTurnText).toHaveBeenCalledOnce();
+    expect(h.runAgentTurn).not.toHaveBeenCalled();
+    expect(h.dispatchAgentTurn).not.toHaveBeenCalled();
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('only falls back from history failure while the ingress grant remains current (revoked=%s)', async revoked => {
     const scope = vi.fn(() => undefined);
     const h = wire({ withPrepare: true, channel: 'discord', channelToolScopeFor: scope });

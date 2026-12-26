@@ -657,10 +657,10 @@ test('11. a hold at any write of a delete fails it before the row goes and lets 
 });
 
 test('12. after a Host restart only missing credentials or orphans remain, the sweeps clear orphans only, and a new connection inherits none', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const f = await createFixture(t);
-  await f.invoke('maker:provider:custom:create', connection({ id: 'fx-keep', name: 'Kept' }), { codex: KEY_1 });
-  let orphans = 0;
-  for (const kind of ['create', 'update', 'delete']) {
+  for (const kind of ['create', 'update', 'delete'] as const) await t.test(kind, async subtest => {
+    const f = await createFixture(subtest);
+    await f.invoke('maker:provider:custom:create', connection({ id: 'fx-keep', name: 'Kept' }), { codex: KEY_1 });
+    let orphans = 0;
     for (let n = 1; ; n++) {
       const id = `fx-r${kind[0]}${n}`;
       if (kind === 'update') await f.invoke('maker:provider:custom:create', connection({ id, name: 'Old' }), { codex: KEY_1 });
@@ -689,9 +689,9 @@ test('12. after a Host restart only missing credentials or orphans remain, the s
       } }));
       assert.deepEqual(f.connection(id), { ...GONE, row: 'Fresh' }, label);
     }
-  }
-  assert.ok(orphans > 0, 'a create stopped before its row left credentials for the sweep');
-  assert.deepEqual(credentialsOf(f.connection('fx-keep')), { row: 'Kept', key: KEY_1, header: HEADER_1 });
+    if (kind === 'create') assert.ok(orphans > 0, 'a create stopped before its row left credentials for the sweep');
+    assert.deepEqual(credentialsOf(f.connection('fx-keep')), { row: 'Kept', key: KEY_1, header: HEADER_1 });
+  });
 });
 
 test('13. a call a hold stopped after it wrote is never completed later, and the desktop\'s own changes stand', { timeout: TEST_TIMEOUT_MS }, async t => {

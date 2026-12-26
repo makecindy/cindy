@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   backfill: vi.fn(),
   stopBots: vi.fn<() => Promise<void>>(),
   stopPersonal: vi.fn<() => Promise<void>>(),
+  retireBots: vi.fn<() => Promise<void>>(),
   resetBindings: vi.fn(),
   resetTelegramCursors: vi.fn(),
   resetChannelCursors: vi.fn(),
@@ -23,9 +24,18 @@ vi.mock('../discord/index.desktop', () => ({}));
 vi.mock('../telegram/index.desktop.js', () => ({}));
 vi.mock('../shared/runtimePorts.desktop.js', () => ({ bindDesktopImRuntime: vi.fn() }));
 vi.mock('../chatSourcesWiring', () => ({}));
+vi.mock('../../cindy-brain/index.js', () => ({ getGhostManager: vi.fn(), isGhostAvailableForActiveSession: vi.fn() }));
+vi.mock('../../cindy-brain/taskCapability.js', () => ({ hasPluginTargetApproval: vi.fn() }));
+vi.mock('../../cindy-brain/runtime/electronSandboxAdapter.js', () => ({ sendToCurrentGhostLogic: vi.fn() }));
 vi.mock('../shared/botImConnectionRuntime', () => ({
   startBotImConnections: async () => { h.events.push('companions'); },
   stopBotImConnections: h.stopBots,
+  beginBotImRetirement: h.retireBots,
+}));
+vi.mock('../shared/pluginImLaneRuntime.js', () => ({
+  bindPluginImConnection: vi.fn(), configurePluginImLanes: vi.fn(), isActivePluginImConnection: vi.fn(),
+  listPluginImSettingsLanes: vi.fn(), managePluginImSettingsLane: vi.fn(), pluginImConnectionViews: vi.fn(),
+  pluginImPairingCandidateViews: vi.fn(), unbindPluginImConnection: vi.fn(), unbindPluginImConnectionsForBot: vi.fn(),
 }));
 vi.mock('../shared/botImPersonalAdoption', () => ({}));
 vi.mock('../shared/personalChannelIpc', () => ({}));
@@ -64,6 +74,7 @@ vi.mock('../connectionLifecycle', () => ({
 }));
 vi.mock('../accountBoundary', () => ({
   captureImAccountGeneration: () => null,
+  isImAccountGenerationCurrent: () => false,
   activateImAccountBoundary: () => { h.events.push('account-active'); },
   deactivateImAccountBoundary: vi.fn(),
 }));
@@ -83,6 +94,12 @@ vi.mock('../wechat/channelSettings', () => ({}));
 import { setHostClientMode } from '../../host-client-mode.js';
 import { startImConnection, stopImConnection } from '../index';
 
+async function retiringIm() {
+  // reset-modules: 资料交接会一次性锁存进程级退场状态，交接用例各自使用独立模块实例
+  vi.resetModules();
+  return import('../index');
+}
+
 beforeEach(() => {
   h.events.length = 0;
   h.started = false;
@@ -91,6 +108,7 @@ beforeEach(() => {
   h.preload.mockReset();
   h.stopBots.mockReset().mockResolvedValue(undefined);
   h.stopPersonal.mockReset().mockResolvedValue(undefined);
+  h.retireBots.mockReset().mockResolvedValue(undefined);
   h.resetBindings.mockClear();
   h.resetTelegramCursors.mockClear();
   h.resetChannelCursors.mockClear();
@@ -102,18 +120,35 @@ beforeEach(() => {
 });
 
 it.each(['stopBots', 'stopPersonal'] as const)('keeps IM runtime until handover confirms %s', async (stop) => {
+  const im = await retiringIm();
   h[stop].mockRejectedValueOnce(new Error('IM_TRANSPORT_CLOSE_UNCONFIRMED'));
-  await expect(stopImConnection('profile-handover')).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  await expect(im.stopImConnection('profile-handover')).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
+  expect(h.retireBots).toHaveBeenCalledOnce();
   expect(h.stopBots).toHaveBeenCalledWith(true);
   expect(h.stopPersonal).toHaveBeenCalledWith(true);
   expect(h.resetBindings).not.toHaveBeenCalled();
   expect(h.resetTelegramCursors).not.toHaveBeenCalled();
   expect(h.resetChannelCursors).not.toHaveBeenCalled();
 
-  await stopImConnection('profile-handover');
+  await im.stopImConnection('profile-handover');
   expect(h.resetBindings).toHaveBeenCalledOnce();
   expect(h.resetTelegramCursors).toHaveBeenCalledExactlyOnceWith({ clearPersisted: false });
   expect(h.resetChannelCursors).toHaveBeenCalledExactlyOnceWith({ clearPersisted: false });
+});
+
+it('stays retired after a profile handover so a later start cannot reconnect', async () => {
+  const im = await retiringIm();
+  await im.stopImConnection('profile-handover');
+  im.startImConnection();
+  await im.stopImConnection('quit');
+  expect(h.events).toEqual([]);
+  expect(h.backfill).not.toHaveBeenCalled();
+  expect(h.retireBots).toHaveBeenCalledTimes(2);
+});
+
+it('does not retire companion connections for an ordinary stop', async () => {
+  await stopImConnection('quit');
+  expect(h.retireBots).not.toHaveBeenCalled();
 });
 
 describe('IM startup legacy route backfill', () => {

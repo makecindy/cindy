@@ -23,7 +23,12 @@ type HostGroupDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
 type HostGroupLinkEvents = Pick<HostGroupDeviceLink, 'getRemoteLinkCloseEpoch' | 'onRemoteLinkClosed' | 'onRemotePushChannel'>;
 type ReceivedShares = ReturnType<ProviderGroupRuntimePorts['getReceivedShares']>;
 
+export type HostGroupScheduling = Pick<ProviderGroupRuntimePorts,
+  'onSubscriptionAccountsChanged' | 'readSubscriptionPoolScheduling' | 'readSubscriptionPoolModelAvailability'
+  | 'prepareGroup' | 'writeCooling' | 'captureShareRecovery'>;
+
 export interface HostProviderGroupRuntimeDeps {
+  scheduling?: HostGroupScheduling;
   ownerKey(): string;
   isBoundaryPending(): boolean;
   deviceLink(): HostGroupDeviceLink | null;
@@ -45,11 +50,14 @@ export interface HostProviderGroupRuntimeDeps {
     list(options?: { retainUnavailable: true }): ReceivedShares;
     accessEpoch(shareId: string): number;
     state(): HostReceivedShareState;
+    removed?(shareId: string): boolean;
   };
   shareDirectory?: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
 }
 
 export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
+  supportsExecution(storage: { groups: HostProviderGroupStore; bindings: { listProviderGroupBindings: HostProviderGroupRuntimeDeps['listBindings'] } },
+    scheduling: HostGroupScheduling): boolean;
   receivedShareState(): 'absent' | HostReceivedShareState;
   readsSharedComputers: boolean;
   attachDeviceLink(link: HostGroupLinkEvents): () => void;
@@ -119,7 +127,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
   const runtime = createProviderGroupRuntime({
     ownerKey: deps.ownerKey,
     isBoundaryPending: deps.isBoundaryPending,
-    onSubscriptionAccountsChanged: () => () => {},
+    onSubscriptionAccountsChanged: deps.scheduling?.onSubscriptionAccountsChanged ?? (() => () => {}),
     onRemotePushChannel: (listener) => {
       pushListeners.add(listener);
       return () => { pushListeners.delete(listener); };
@@ -127,10 +135,11 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     remoteBackgroundInvoke,
     getRemoteLinkCloseEpoch: deviceId => deps.deviceLink()?.getRemoteLinkCloseEpoch(deviceId) ?? 0,
     readSubscriptionPoolUsage: deps.readSubscriptionPoolUsage,
-    readSubscriptionPoolScheduling: async () => null,
-    readSubscriptionPoolModelAvailability: async () => null,
+    readSubscriptionPoolScheduling: deps.scheduling?.readSubscriptionPoolScheduling ?? (async () => null),
+    readSubscriptionPoolModelAvailability: deps.scheduling?.readSubscriptionPoolModelAvailability ?? (async () => null),
     getReceivedShares: options => deps.receivedShares?.list(options) ?? [],
     providerShareAccessEpoch: shareId => deps.receivedShares?.accessEpoch(shareId) ?? 0,
+    receivedShareRemoved: shareId => deps.receivedShares?.removed?.(shareId) ?? false,
     captureCatalogAccess: deps.shareDirectory ? agentDeviceId => {
       const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
       return shareId ? deps.shareDirectory!.captureShareGuestAccess(shareId).assertCurrent : undefined;
@@ -145,11 +154,12 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
       return (await link.listAccountDevices()).devices;
     },
     deviceLinkEndpoint: deps.deviceLinkEndpoint,
-    prepareGroup: async () => {},
+    prepareGroup: deps.scheduling?.prepareGroup ?? (async () => {}),
+    captureShareRecovery: deps.scheduling?.captureShareRecovery,
     readGroup: groupView.readProviderGroup,
     listBindings: deps.listBindings,
     readCooling: () => cooling.get(deps.ownerKey()) ?? readProviderGroupCooling(),
-    writeCooling: (value) => { cooling.set(deps.ownerKey(), value); },
+    writeCooling: deps.scheduling?.writeCooling ?? (value => { cooling.set(deps.ownerKey(), value); }),
   });
 
   runtime.setClaudeUsageReader(deps.usage?.claude ?? null);
@@ -157,6 +167,10 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
   runtime.setLocalLoad(deps.usage?.localLoad ?? null);
 
   return Object.assign(runtime, {
+    supportsExecution: (storage: { groups: HostProviderGroupStore; bindings: { listProviderGroupBindings: HostProviderGroupRuntimeDeps['listBindings'] } },
+      scheduling: HostGroupScheduling) => !!deps.scheduling && deps.scheduling === scheduling && deps.groups === storage.groups
+        && deps.listBindings === storage.bindings.listProviderGroupBindings && !!deps.usage?.claude && !!deps.usage.codex
+        && !!deps.usage.codexRateLimits && !!deps.usage.localLoad,
     receivedShareState: () => deps.receivedShares?.state() ?? 'absent',
     readsSharedComputers: deps.shareDirectory !== undefined,
     attachDeviceLink: (link: HostGroupLinkEvents) => {

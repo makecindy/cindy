@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "ghost-pipe:ping",
+  "row": "| `ghost-pipe:ping` | invoke | B（桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |",
+  "retiredDebt": true
+}

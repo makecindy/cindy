@@ -67,7 +67,61 @@ describe('WorkerTurnStartSequencer', () => {
     });
   });
 
-  it('keeps waiting on the latest start when an older start settles later', async () => {
+  it.each(['before', 'after'] as const)(
+    'also waits for a slower, earlier start when the terminal arrives %s the latest start settles',
+    async (when) => {
+      const sequencer = createWorkerTurnStartSequencer({ warn: vi.fn() });
+      const first = deferred();
+      const second = deferred();
+      const order: string[] = [];
+
+      sequencer.start('worker-session-1', async () => {
+        await first.promise;
+        order.push('first-start');
+      });
+      sequencer.start('worker-session-1', async () => {
+        await second.promise;
+        order.push('second-start');
+      });
+      if (when === 'after') {
+        second.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+
+      const terminal = sequencer.waitForStart('worker-session-1').then(() => {
+        order.push('terminal');
+      });
+      if (when === 'before') second.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      first.resolve();
+      await terminal;
+      expect(order).toEqual(['second-start', 'first-start', 'terminal']);
+    },
+  );
+
+  it('does not wait for another session or starts registered after the terminal', async () => {
+    const sequencer = createWorkerTurnStartSequencer({ warn: vi.fn() });
+    const first = deferred();
+    const unrelated = deferred();
+    const later = deferred();
+
+    sequencer.start('worker-session-1', () => first.promise);
+    sequencer.start('worker-session-2', () => unrelated.promise);
+    const terminal = sequencer.waitForStart('worker-session-1');
+    sequencer.start('worker-session-1', () => later.promise);
+
+    first.resolve();
+    await expect(terminal).resolves.toBeUndefined();
+    later.resolve();
+    unrelated.resolve();
+    await Promise.all([
+      sequencer.waitForStart('worker-session-1'),
+      sequencer.waitForStart('worker-session-2'),
+    ]);
+  });
+
+  it('keeps waiting on the latest start when an older start settles first', async () => {
     const log = { warn: vi.fn() };
     const sequencer = createWorkerTurnStartSequencer(log);
     const first = deferred();

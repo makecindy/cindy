@@ -94,10 +94,11 @@ export function createHostShareDirectory(deps: HostShareDirectoryDeps) {
     deps.shares.refreshAfterAccessFailure();
   }
 
-  async function readCatalog(shareId: string, args: unknown[], guard: { signal: AbortSignal; assertCurrent(): void }): Promise<InvokeResultPayload> {
+  async function readCatalog(shareId: string, args: unknown[], guard: { signal: AbortSignal; assertCurrent(): void; captured?(access: ShareGuestAccess): void }): Promise<InvokeResultPayload> {
     guard.assertCurrent();
     if (!isCatalogArgs(args)) throwIpcError('INVALID_PARAMS', 'unsupported shared computer catalog request');
     const access = captureShareGuestAccess(shareId);
+    guard.captured?.(access);
     const assertCurrent = () => { guard.assertCurrent(); access.assertCurrent(); };
     let result: InvokeResultPayload;
     try {

@@ -32,6 +32,62 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const RESPONSES_DESCRIPTION_LIMIT = 1_048_576;
+
+function exceedsDescriptionLimit(value: string): boolean {
+  if (value.length <= RESPONSES_DESCRIPTION_LIMIT) return false;
+  let offset = 0;
+  for (let count = 0; count < RESPONSES_DESCRIPTION_LIMIT; count++) {
+    if (offset >= value.length) return false;
+    offset += value.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return offset < value.length;
+}
+
+function replaceChanged(items: unknown, transform: (item: unknown) => unknown): unknown[] | null {
+  if (!Array.isArray(items)) return null;
+  let changed: unknown[] | null = null;
+  for (let i = 0; i < items.length; i++) {
+    const next = transform(items[i]);
+    if (next === items[i]) continue;
+    changed ??= items.slice();
+    changed[i] = next;
+  }
+  return changed;
+}
+
+function compactExec(tool: unknown): unknown {
+  if (!isPlainObject(tool) || tool.type !== 'custom' || tool.name !== CODE_MODE_EXEC_TOOL_NAME
+    || typeof tool.description !== 'string' || !exceedsDescriptionLimit(tool.description)) return tool;
+  const header = tool.description.slice(0, 8192);
+  const catalog = header.indexOf('\n### `');
+  const description = catalog > 0 && header.slice(0, catalog).includes('ALL_TOOLS')
+    ? header.slice(0, catalog) + '\nInspect ALL_TOOLS for individual tool declarations before calling them.'
+    : COMPACT_CUSTOM_EXEC_DESCRIPTION;
+  return { ...tool, description };
+}
+
+function compactToolGroup(group: Record<string, unknown>): unknown[] | null {
+  return replaceChanged(group.tools, tool => {
+    if (!isPlainObject(tool) || tool.type !== 'namespace' || tool.name !== BUILTIN_FUNCTIONS_NAMESPACE) {
+      return compactExec(tool);
+    }
+    const tools = replaceChanged(tool.tools, compactExec);
+    return tools ? { ...tool, tools } : tool;
+  });
+}
+
+export function compactOversizedCodexExec(body: unknown): Record<string, unknown> | null {
+  if (!isPlainObject(body)) return null;
+  const tools = compactToolGroup(body);
+  const input = replaceChanged(body.input, item => {
+    if (!isPlainObject(item) || item.type !== 'additional_tools') return item;
+    const nested = compactToolGroup(item);
+    return nested ? { ...item, tools: nested } : item;
+  });
+  return tools || input ? { ...body, ...(tools && { tools }), ...(input && { input }) } : null;
+}
+
 function shortHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }

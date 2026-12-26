@@ -14,6 +14,7 @@ import {
   type WorkTimelineNode,
 } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { narrationHeadline } from './workPhaseHeadline';
 
 import { CHAT_CHEVRON_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from './chatChrome';
@@ -69,6 +70,7 @@ export type WorkGroupChild =
       key: string;
       toolCalls: ChatMessage[];
       resultMap: Map<string, string>;
+      resultIsErrorMap?: Map<string, boolean>;
       settledIds: Set<string>;
     }
   | { kind: 'thinking'; key: string; message: ChatMessage }
@@ -483,22 +485,26 @@ function TeammateProcessBlock({ blockId, childItems, isStreaming = false, journa
     return () => releases.forEach(release => release?.());
   }, [loaderKey, expanded]);
   const segments = useMemo(() => segmentTeammateWork(flattened.leaves, child => child.kind === 'tools' || child.kind === 'thinking'), [flattened.leaves]);
-  const loadingDetails = flattened.loaders.some(loader => loader.loading);
+  const loadingDetails = flattened.loaders.some(isFirstHistoryDetailLoad);
   const inspect = () => { memory.setExpanded(true); manual.setExpanded(true); };
   const elapsed = <TeammateElapsedTitle running={isStreaming} durationMs={durationMs} startedAtMs={startedAtMs} />;
   const title = typeof journalTitle === 'function' ? journalTitle(elapsed) : journalTitle || elapsed;
+  const heading = <>
+    <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
+      {isStreaming || (expandable && loadingDetails) ? <Spinner size={12} /> : <Layers size={12} />}
+    </span>
+    <span className="min-w-0 break-words">{title}</span>
+  </>;
   if (!expandable) return <div className="min-w-0" data-teammate-process="" data-expandable="false">
-    <div className="inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 py-1 text-left text-12 text-[var(--text-tertiary)]">
-      {isStreaming ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
-      <span className="min-w-0 break-words">{title}</span>
+    <div className="flex min-h-7 w-fit max-w-full items-center gap-2 py-1 text-left text-12 text-[var(--text-tertiary)]">
+      {heading}
     </div>
   </div>;
   return <div className="min-w-0" data-teammate-process="">
     <button type="button" data-scroll-disclosure-header="" aria-expanded={expanded}
       onClick={() => { memory.setExpanded(!expanded); manual.setExpanded(true); }}
-      className="-ml-2 inline-flex min-h-7 w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
-      {isStreaming || loadingDetails ? <span className="inline-flex w-3.5 shrink-0 items-center justify-center" aria-hidden><Spinner size={12} /></span> : null}
-      <span className="min-w-0 break-words">{title}</span>
+      className="-ml-2 flex min-h-7 w-fit max-w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-12 text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)] focus-ring">
+      {heading}
       <ChevronRight size={13} className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', expanded && 'rotate-90')} />
     </button>
     <Collapse open={expanded}>
@@ -1113,7 +1119,7 @@ function ActivityWorkGroupBlock({
     <div className="work-group flex w-full min-w-0 justify-start" data-work-summary={summary || undefined}>
       <div className="w-full min-w-0">
         {hasRhythm ? (
-          <div className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
+          <div data-work-rhythm-header="" className={cn('relative flex min-w-0 items-center', fitHeader ? 'w-fit max-w-full' : 'w-full')}>
             {header}
             <WorkRhythmBar phases={phases} brush={brush} onOpenPhase={onOpenPhase} />
           </div>
@@ -1177,7 +1183,7 @@ function ActivityWorkGroupBlock({
                   />
                 </Fragment>
               ))}
-            {deferred?.loading && <Spinner size={14} />}
+            {isFirstHistoryDetailLoad(deferred) && <Spinner size={14} />}
             {deferred?.failed && (
               <Button variant="secondary" disabled={deferred.loading} onClick={deferred.retry}>
                 {t('chat.errorBanner.retry')}

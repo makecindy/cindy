@@ -111,6 +111,32 @@ describe('remote smart routing store', () => {
     expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [expect.objectContaining({ name: 'Renamed there' })] } });
   });
 
+  it('coalesces invalidations during a save and keeps a newer local rename when the save reply is delayed', async () => {
+    const remote = instance({ routes: [route('a', 'Fast')] });
+    const committed = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const store = createRemoteModelGroupsStore(async request => {
+      const state = await remote.invoke(request);
+      if (request.op === 'save') {
+        committed.resolve();
+        await reply.promise;
+      }
+      return state;
+    });
+    await store.load();
+    const saving = store.save(() => ({ routes: [route('a', 'Remote')] }));
+    await committed.promise;
+    remote.changeOnInstance({ routes: [route('a', 'Local')] });
+    const first = store.load();
+    const second = store.load();
+    const callsBeforeReply = remote.invoke.mock.calls.length;
+    reply.resolve();
+    await Promise.all([saving, first, second]);
+    expect(callsBeforeReply).toBe(2);
+    expect(store.snapshot()).toMatchObject({ revision: 'r3', config: { routes: [{ name: 'Local' }] } });
+    expect(remote.invoke).toHaveBeenCalledTimes(3);
+  });
+
   it('marks an instance without the channel as unsupported and refuses to save', async () => {
     const store = createRemoteModelGroupsStore(async () => {
       throw new Error("Error invoking remote method 'device-link:invoke': Error: [DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed");

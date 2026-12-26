@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { connectedProvidersForAgent, pickRecommendedAgent, remoteInvocationModels, type ProviderView } from '@cindy/model-providers';
 import { PROVIDER_METADATA_TRUST_MS } from '@cindy/device-link';
+import { countUnreadRuns } from '@cindy/maker-shared/schedule-model';
+import type { RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
 vi.mock('electron-store', () => ({ default: class {} }));
@@ -404,6 +406,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     const sourceModels = provider.models['claude-code'] as Array<
       (typeof provider.models)['claude-code'][number] & {
         availability?: 'available' | 'requires_payment';
+        upstreamGuide?: { hint: string };
       }
     >;
     sourceModels.push(
@@ -415,6 +418,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
         defaultEffort: null,
         supportsFastMode: false,
         availability: 'available',
+        upstreamGuide: { hint: 'Local-only' },
       },
       {
         id: 'claude-opus-paid-only',
@@ -441,6 +445,7 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       'claude-sonnet-available',
     ]);
     expect(models['claude-code'].every((model) => model.availability === undefined)).toBe(true);
+    expect(models['claude-code'][1]).not.toHaveProperty('upstreamGuide');
   });
 
   it('不向控制端投影组织供应商里需上游申请的锁定模型', () => {
@@ -450,15 +455,27 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
       currency: 'CNY' as const, contextWindow: 128000, nativeApi: 'openai-completions' as const,
       perAgent: { pi: { wireProtocol: 'openai-completions' as const } } });
     const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
-      models: [chat('byok-a/chat')],
+      models: [chat('byok-a/chat'), { ...chat('byok-a/plugin'), agents: [], perAgent: {},
+        pluginEngine: { wireProtocol: 'anthropic-messages' } }],
+      pluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' },
+      upstreamGuide: { hint: 'Local-only hint', description: 'Local-only explanation' },
       upstreamAccess: { state: 'requires_application', reason: 'revoked', applyUrl: 'https://apply.example.test/22' } },
     credential });
     const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
       models: [chat('byok-b/chat')] }, credential: { ...credential, providerId: 'byok-b' } });
-    const { providers } = project({ providers: [{ ...locked, connected: true }, { ...open, connected: true }] });
+    const { providers } = project({ providers: [{ ...locked, connected: true }, {
+      ...open,
+      connected: true,
+      byokPluginModels: [{ id: 'byok-b/plugin', availability: 'available', byokPluginOnly: true, upstreamGuide: { hint: 'Local-only plugin hint' } }],
+    }] });
     const models = providers.map((provider) => (provider.models as Record<string, { id: string }[]>).pi);
     expect(models.map((list) => list.map((model) => model.id))).toEqual([[], ['byok-b/chat']]);
+    expect(locked.byokPluginModels?.[0]).toHaveProperty('upstreamGuide.hint', 'Local-only hint');
+    expect(providers[0].byokPluginModels).toEqual([]);
+    expect(providers[1].byokPluginModels).toEqual([{ id: 'byok-b/plugin', availability: 'available' }]);
     expect(JSON.stringify(providers)).not.toContain('apply.example.test');
+    expect(JSON.stringify(providers)).not.toContain('applyUrl');
+    expect(JSON.stringify(providers)).not.toContain('Local-only');
   });
 
   it('保留模型显示 override 快照并过滤非布尔值', () => {
@@ -663,13 +680,15 @@ describe('active runtime summary projection', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
         ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
+        activityAutoRunStartedAtMs: 500,
       }, {
-        ...rows[1], activityPhase: 'idle', activityAttention: false,
+        ...rows[1], activityPhase: 'idle', activityAttention: false, activityAutoRunStartedAtMs: 'soon',
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
       activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
+      activityAutoRunStartedAtMs: 500,
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
@@ -723,6 +742,36 @@ it('preserves host display order without changing catalog order', () => {
   expect(result.providerOrder).toEqual(['b', 'a']);
   expect(result.providers.map(p => p.id)).toEqual(['a', 'b']);
   expect(project({ providers: [] }).providerOrder).toBeUndefined();
+});
+
+describe('schedule run history tunnel projection', () => {
+  it.each(['plugin', 'pr-status'] as const)('uses host recovery instead of inferring it from a %s check', (checkSource) => {
+    const runs: RemoteScheduleRun[] = [
+      { id: 'gate-failure', scheduleId: 'sched', status: 'failed', firedAt: 1,
+        preRunHookResult: { checkSource, decision: 'block' } },
+      { id: 'script-pass', scheduleId: 'sched', status: 'skipped', firedAt: 2,
+        preRunHookResult: { checkSucceeded: true, decision: 'skip' } },
+      { id: 'script-failure', scheduleId: 'sched', status: 'failed', firedAt: 3,
+        preRunHookResult: { decision: 'block', stderr: 'script unavailable' } },
+      { id: 'gate-pass', scheduleId: 'sched', status: 'skipped', firedAt: 4,
+        preRunHookResult: { checkSource, checkSucceeded: true, decision: 'skip' }, resultText: 'No work required' },
+    ];
+    const projectRuns = (rows: RemoteScheduleRun[]) => __testing.projectInvokeResultForTunnel(
+      'maker:schedule:list-runs', rows,
+    ) as RemoteScheduleRun[];
+
+    const projected = projectRuns(runs);
+    expect(projected[3]).toMatchObject({ resultText: 'No work required', preRunHookResult: { checkSource, decision: 'skip' } });
+    expect(projected[1].preRunHookResult).not.toHaveProperty('checkSucceeded');
+    expect(projected[3].preRunHookResult).not.toHaveProperty('checkSucceeded');
+    expect(runs[3].preRunHookResult?.checkSucceeded).toBe(true);
+    expect(countUnreadRuns(projected.slice(0, 2), 5)).toBe(1);
+    expect(countUnreadRuns(projected.slice(2), 5)).toBe(1);
+
+    const recovered = projectRuns([{ ...runs[0], failureRecovered: true }, ...runs.slice(1)]);
+    expect(recovered[0].failureRecovered).toBe(true);
+    expect(countUnreadRuns(recovered, 5)).toBe(1);
+  });
 });
 
 describe('schedule sidebar index tunnel cap', () => {

@@ -315,3 +315,44 @@ it('reveals a collapsed pinned Windows UNC project from a link copied before its
     consumePendingProjectFocus();
   }
 });
+
+it('retains pinned remote automation tasks with unread schedule runs when collapsed', () => {
+  const remoteAutoA = session('sched-task', 'dev-a');
+  const remoteAutoB = session('sched-task', 'dev-b');
+  remoteProjectsStore.setDeviceSessions('dev-a', 'Dev A', [remoteAutoA]);
+  remoteProjectsStore.setDeviceSessions('dev-b', 'Dev B', [remoteAutoB]);
+  const read = remoteProjectsStore.beginDeviceScheduleIndexRead('dev-a');
+  read.commit(
+    new Map([
+      [
+        'sched-task',
+        {
+          scheduleId: 'sched-1',
+          scheduleName: 'Nightly',
+          hasUnreadRun: true,
+          unreadRunIds: ['run-1'],
+          hasUnreadFailedRun: false,
+          unreadFailedRunIds: [],
+        },
+      ],
+    ]),
+  );
+  read.release();
+  localStorage.setItem('cc-agent.sidebar.pinnedSectionCollapsed', 'true');
+  const page = render(
+    <PinnedSection
+      {...props([
+        { kind: 'session', id: 'dev-a:sched-task', session: remoteAutoA },
+        { kind: 'session', id: 'dev-b:sched-task', session: remoteAutoB },
+      ])}
+    />,
+  );
+  try {
+    expect(screen.getAllByText('sched-task')).toHaveLength(1);
+  } finally {
+    page.unmount();
+    remoteProjectsStore.removeDevice('dev-a');
+    remoteProjectsStore.removeDevice('dev-b');
+    localStorage.removeItem('cc-agent.sidebar.pinnedSectionCollapsed');
+  }
+});

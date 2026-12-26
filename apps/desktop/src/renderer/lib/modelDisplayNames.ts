@@ -1,3 +1,4 @@
+import { sourceRouteCatalogName } from '@/features/model-groups/sourceRouteProviders';
 import { localizedModelDescription } from './modelDescriptions';
 import { isKnownModelBrand, modelBrand, type ModelBrand } from '@cindy/model-providers/model-brand';
 import type { TFunction } from 'i18next';
@@ -24,6 +25,13 @@ function localizeModelFamily(name: string, translate: TranslateWithDefault): str
     return translated + (/^\d/.test(suffix) ? ' ' : '') + suffix;
   }
   return name;
+}
+
+export function workerCatalogDisplayName(modelId: string, name?: string): string | undefined {
+  const catalogName = sourceRouteCatalogName(modelId);
+  if (!catalogName || !name) return catalogName ?? name;
+  const normalize = (value: string) => value.toLowerCase().replace(/[\s-]+/g, '');
+  return normalize(name) === normalize(catalogName) ? catalogName : name;
 }
 
 export function localizedModelName(name: string, t: TFunction): string {

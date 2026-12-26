@@ -5,6 +5,7 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   const packageDir = path.join(buildPath, 'node_modules', 'node-pty');
   if (platform !== 'win32' && platform !== 'darwin') {
     pruneOtherPrebuilds(packageDir);
+    pruneBundledConptyCopies(packageDir);
     return {
       rebuild: true,
       nativePath: path.join(packageDir, 'build', 'Release', 'pty.node'),
@@ -15,11 +16,8 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   const required =
     platform === 'win32'
       ? [
-          'pty.node',
           'conpty.node',
           'conpty_console_list.node',
-          'winpty-agent.exe',
-          'winpty.dll',
           path.join('conpty', 'conpty.dll'),
           path.join('conpty', 'OpenConsole.exe'),
         ]
@@ -41,6 +39,7 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
 
   pruneOtherPrebuilds(packageDir, `${platform}-${arch}`);
   pruneDebugSymbols(prebuildDir);
+  pruneBundledConptyCopies(packageDir);
 
   for (const variant of ['Release', 'Debug']) {
     for (const file of ['pty.node', 'conpty.node', 'conpty_console_list.node']) {
@@ -50,7 +49,26 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   if (platform === 'darwin') {
     fs.chmodSync(path.join(prebuildDir, 'spawn-helper'), 0o755);
   }
-  return { rebuild: false, nativePath: path.join(prebuildDir, 'pty.node') };
+  return {
+    rebuild: false,
+    nativePath: path.join(prebuildDir, platform === 'win32' ? 'conpty.node' : 'pty.node'),
+  };
+}
+
+function pruneBundledConptyCopies(packageDir: string): void {
+  const thirdPartyDir = path.join(packageDir, 'third_party');
+  if (fs.existsSync(thirdPartyDir) && fs.statSync(thirdPartyDir).isDirectory()) {
+    fs.rmSync(path.join(thirdPartyDir, 'conpty'), { recursive: true, force: true });
+    if (fs.readdirSync(thirdPartyDir).length === 0) {
+      fs.rmdirSync(thirdPartyDir);
+    }
+  }
+  for (const variant of ['Release', 'Debug']) {
+    fs.rmSync(path.join(packageDir, 'build', variant, 'conpty'), {
+      recursive: true,
+      force: true,
+    });
+  }
 }
 
 function pruneDebugSymbols(dir: string): void {

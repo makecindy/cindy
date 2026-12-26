@@ -6,6 +6,9 @@ import type {
 export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
 
 export interface WorktreeMeta {
+  pendingCommit?: string;
+  activatingBranch?: boolean;
+  creationMs?: number;
   pendingSessionTransfer?: { sessionId: string; delegationId: string; requestingBotId: string };
   generation?: string;
   sessionId: string;
@@ -18,6 +21,7 @@ export interface WorktreeMeta {
   recoveryKey?: string;
   quarantinePath?: string;
   backgroundCheckoutPending?: boolean;
+  longPathRecovery?: { generation: string; head: string };
   ephemeral?: boolean;
   sparseProfile?: string;
   multibox?: boolean;
@@ -44,6 +48,8 @@ export interface WorktreeError {
 }
 
 export interface CreateWorktreeReq {
+  onDemand?: boolean;
+  agentKind?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
@@ -66,6 +72,8 @@ export interface DetectCwdReq {
 }
 
 export interface DetectCwdResp {
+  supportsOnDemand?: boolean;
+  recommendOnDemand?: boolean;
   isGitRepo: boolean;
   isInsideWorktree: boolean;
   gitInstalled: boolean;

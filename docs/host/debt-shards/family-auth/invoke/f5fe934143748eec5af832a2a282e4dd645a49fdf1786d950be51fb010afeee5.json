@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:enter-local",
+  "row": "| `auth:enter-local` | invoke | C-两段式（两半已接通）（Desktop 原窗换一次性票据后调用 Host 专用回环 /api/auth/{enter,exit}-local，本地模式切换由 Host 执行；两半已接通） | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

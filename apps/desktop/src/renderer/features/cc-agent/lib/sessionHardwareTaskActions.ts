@@ -32,7 +32,7 @@ export function useSessionHardwareTaskActions({
   const { t } = useTranslation();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction } = useSessionLifecycleActions();
-  const { runningSessionIds } = useSessionRunningStatus(session?.id);
+  const { runningSessionIds } = useSessionRunningStatus(session?.id, { registerViewed: false });
   const sessionId = session?.id ?? null;
   const pinnedAt = session?.pinnedAt ?? null;
   const deviceLinkDeviceId = session?.deviceLinkDeviceId;
@@ -87,7 +87,7 @@ export function useSessionHardwareTaskActions({
         if (!isCurrent()) return false;
         return archivesWithoutWorktreeNotice(preflight) && boundSchedules.length === 0
           ? true
-          : confirmTaskArchive(preflight, boundSchedules);
+          : confirmTaskArchive(preflight, boundSchedules, { session });
       },
     });
   }, [

@@ -42,6 +42,9 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
     const anchor = path.basename(parent) === 'owners' ? path.dirname(parent) : scope.userDataDir;
     const guard = captureBotResourceRoot(anchor);
     guard(scope.userDataDir);
+    const indexAdmission = (scope as BotMemoryAdmission & { canIndex?: () => boolean }).canIndex;
+    if (indexAdmission) guard(path.join(botProfileDir(scope.userDataDir, botId), 'memories'));
+    let directoryAtWrite: string | undefined;
     const workspace = await captureMovedWorkspace(scope.userDataDir, botId);
     const checkWrite = () => {
       if (passive?.()) throwIpcError('PRECONDITION_FAILED', 'Profile is read only');
@@ -55,6 +58,7 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
       ? () => {
         if (passive?.()) throwIpcError('PRECONDITION_FAILED', 'Profile is read only');
         scope.assertRetained!();
+        if (indexAdmission) verifyDirectory();
       }
       : check;
     const placement = (directory: string): [string, ResourceGuard] => {
@@ -86,8 +90,21 @@ export function createBotMemoryCommands(memory: Memory, capture: (write: boolean
         for (const name of names) if (name.endsWith('.md')) pathGuard(path.join(target, name), true);
       }
     };
-    return MakerMemoryManager.withRequestAdmission(checkStore, async () => {
+    const verifyDirectory = () => {
+      if (!directoryAtWrite) return;
+      const [target, pathGuard] = placement(directoryAtWrite);
+      pathGuard(target);
+      if (typeof filename === 'string') pathGuard(path.join(target, filename), true);
+    };
+    if (write && indexAdmission) Object.assign(retained, {
+      canIndex: () => { verifyDirectory(); return indexAdmission(); },
+    });
+    return MakerMemoryManager.withRequestAdmission((directory, opening) => {
+      checkStore(directory, opening);
+      if (directory) directoryAtWrite = directory;
+    }, async () => {
       const result = await operation(check, retained);
+      if (indexAdmission) verifyDirectory();
       if (write) (scope.assertDelivery ?? scope.assertCurrent)();
       else check();
       return result;

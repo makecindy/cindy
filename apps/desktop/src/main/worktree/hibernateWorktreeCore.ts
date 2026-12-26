@@ -106,6 +106,8 @@ export interface HibernateWorktreePorts {
 
 export interface HibernateWorktreeOptions {
   requireClean?: boolean;
+  automatic?: boolean;
+  lastFileActivityCutoff?: number;
   assertIdleBeforeRemove?: () => void;
 }
 
@@ -1064,6 +1066,9 @@ async function checkBasicMetaGuards(
   if (meta.ephemeral) {
     return fail('WORKTREE_UNSUPPORTED_STATE', 'ephemeral-worktree', 'Ephemeral worktrees cannot be hibernated.');
   }
+  if (meta.pendingCommit !== undefined) {
+    return fail('WORKTREE_BUSY', 'checkout-pending', 'Worktree checkout has not been materialized.');
+  }
   if (meta.pendingSessionTransfer) {
     return fail('WORKTREE_BUSY', 'pending-session-transfer', 'Worktree is undergoing a session transfer.');
   }
@@ -1177,6 +1182,27 @@ export async function preflightHibernateManagedWorktree(
     }
   }
   return { ok: true };
+}
+
+export function estimateHibernationSavings(
+  files: Iterable<Pick<DiskEntry['stat'], 'nlink' | 'blocks'>>,
+  lfsFiles: readonly LfsRecoveryFile[],
+) {
+  let checkoutBytes = 0n;
+  for (const file of files) {
+    if (file.nlink === 1n && file.blocks > 0n) checkoutBytes += file.blocks * 512n;
+  }
+  const unique = new Map(lfsFiles.map(file => [file.oid, file.size]));
+  let backupBytes = BigInt(unique.size) * 4096n;
+  for (const size of unique.values()) backupBytes += BigInt(size);
+  backupBytes += backupBytes / 100n;
+  const reclaimableBytes = checkoutBytes - backupBytes;
+  return { checkoutBytes, backupBytes, reclaimableBytes,
+    worthwhile: reclaimableBytes >= 64n * 1024n ** 2n && reclaimableBytes * 10n >= checkoutBytes };
+}
+
+function* diskStats(entries: Map<string, DiskEntry>) {
+  for (const { stat } of entries.values()) yield stat;
 }
 
 export async function hibernateManagedWorktreeWith(
@@ -1372,7 +1398,19 @@ export async function hibernateManagedWorktreeWith(
               return coverage;
             }
 
+            if (options?.lastFileActivityCutoff !== undefined) {
+              for (const stat of diskStats(coverage.diskEntries)) {
+                if (Math.max(Number(stat.mtimeMs), Number(stat.ctimeMs)) > options.lastFileActivityCutoff) {
+                  await releaseCapturedSnapshot();
+                  return fail('WORKTREE_BUSY', 'recent-checkout-activity', 'Checkout files were modified recently.');
+                }
+              }
+            }
             if (lfsFiles.length) {
+              if (options?.automatic && !estimateHibernationSavings(diskStats(coverage.diskEntries), lfsFiles).worthwhile) {
+                await releaseCapturedSnapshot();
+                return fail('WORKTREE_UNSUPPORTED_STATE', 'low-reclaimable-space', 'LFS backup would offset the reclaimed disk space.');
+              }
               try {
                 record.losslessVerify.lfsTree = await pinLfsRecovery(meta.path, snapshot, lfsFiles);
               } catch {

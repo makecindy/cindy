@@ -346,6 +346,10 @@ export function useWorktrees(): Record<string, WorktreeMeta> {
   return useCtx().metas;
 }
 
+export function useOptionalWorktrees(): Readonly<Record<string, WorktreeMeta>> | undefined {
+  return useContext(WorktreeContext)?.metas;
+}
+
 export function useWorktreeForSession(
   sessionId: string | null | undefined,
   opts?: { includeInvalid?: boolean },

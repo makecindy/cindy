@@ -118,13 +118,13 @@ test("collectChangedFiles unions committed, staged, unstaged, and untracked file
 		const key = args.join(" ");
 		if (key === "rev-parse --verify origin/main") return "abc\n";
 		if (key === "merge-base HEAD origin/main") return "base123\n";
-		if (key === "diff --name-only base123 HEAD")
-			return "apps/desktop/src/a.ts\n";
-		if (key === "diff --name-only --cached")
-			return "apps/desktop/src/b.ts\n";
-		if (key === "diff --name-only") return "apps/desktop/src/c.ts\n";
-		if (key === "ls-files --others --exclude-standard")
-			return "apps/desktop/src/d.ts\n";
+		if (key === "diff --name-only --no-renames -z base123 HEAD")
+			return "apps/desktop/src/a.ts\0";
+		if (key === "diff --name-only --no-renames -z --cached")
+			return "apps/desktop/src/b.ts\0";
+		if (key === "diff --name-only --no-renames -z") return "apps/desktop/src/c.ts\0";
+		if (key === "ls-files --others --exclude-standard -z")
+			return "apps/desktop/src/d.ts\0apps/desktop/src/第一\n行.ts\0";
 		throw new Error(`unexpected git ${key}`);
 	};
 	assert.deepEqual(collectChangedFiles(runGit), {
@@ -133,6 +133,7 @@ test("collectChangedFiles unions committed, staged, unstaged, and untracked file
 			"apps/desktop/src/b.ts",
 			"apps/desktop/src/c.ts",
 			"apps/desktop/src/d.ts",
+			"apps/desktop/src/第一\n行.ts",
 		],
 		base: "base123",
 		baseRef: "origin/main",
@@ -289,7 +290,7 @@ test("workflow edits validate the runner without scheduling every workspace", ()
 	assert.deepEqual(plan.runs, []);
 });
 
-test("a stale fork does not count upstream commits as local work, including from a worktree", () => {
+test("a linked worktree excludes upstream commits and keeps local Unicode paths and both rename endpoints", () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "related-git-base-"));
 	const repo = path.join(root, "repo");
 	fs.mkdirSync(repo);
@@ -311,13 +312,19 @@ test("a stale fork does not count upstream commits as local work, including from
 		assert.deepEqual(collectChangedFiles((args) => git(repo, args)).files, []);
 		const worktree = path.join(root, "task");
 		git(repo, ["worktree", "add", "-b", "task", worktree]);
-		fs.writeFileSync(path.join(worktree, "local.ts"), "export const local = true;\n");
+		const localFiles = ["local.ts", "欢迎 页.ts"];
+		for (const file of localFiles) {
+			fs.writeFileSync(path.join(worktree, file), "export const local = true;\n");
+		}
 		const result = collectChangedFiles((args) => git(worktree, args));
 		assert.equal(result.baseRef, "refs/remotes/upstream/HEAD");
-		assert.deepEqual(result.files, ["local.ts"]);
+		assert.deepEqual(result.files, localFiles);
+		git(worktree, ["mv", "upstream.ts", "移入.ts"]);
+		const changed = [...localFiles, "upstream.ts", "移入.ts"].sort();
+		assert.deepEqual(collectChangedFiles((args) => git(worktree, args)).files, changed);
 		git(repo, ["symbolic-ref", "--delete", "refs/remotes/upstream/HEAD"]);
 		git(repo, ["update-ref", "refs/remotes/upstream/main", "HEAD"]);
-		assert.deepEqual(collectChangedFiles((args) => git(worktree, args)).files, ["local.ts"]);
+		assert.deepEqual(collectChangedFiles((args) => git(worktree, args)).files, changed);
 		git(repo, ["update-ref", "-d", "refs/remotes/upstream/main"]);
 		assert.equal(collectChangedFiles((args) => git(worktree, args)).baseRef, "origin/main");
 		git(repo, ["update-ref", "-d", "refs/remotes/origin/main"]);

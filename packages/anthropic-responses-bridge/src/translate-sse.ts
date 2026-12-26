@@ -3,6 +3,7 @@ import { mapUsage } from './usage.js';
 export interface AnthropicSseEvent {
   event: string;
   data: Record<string, unknown>;
+  explicitEmptyRefusal?: true;
 }
 
 type BlockKind = 'thinking' | 'message' | 'function_call';
@@ -13,6 +14,8 @@ interface BlockState {
   opened: boolean;
   argsSent?: number;
   pending?: string;
+  refusals?: Map<number, string>;
+  summaryIndex?: number;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -22,6 +25,8 @@ function asRecord(v: unknown): Record<string, unknown> {
 const DEFERRABLE_TYPES = new Set([
   'response.output_item.added',
   'response.output_text.delta',
+  'response.refusal.delta',
+  'response.refusal.done',
   'response.reasoning_summary_text.delta',
   'response.function_call_arguments.delta',
   'response.output_item.done',
@@ -29,6 +34,7 @@ const DEFERRABLE_TYPES = new Set([
 
 export class SseTranslator {
   private messageStarted = false;
+  private emptyRefusalOrigin: string | null | false = null;
   private finished = false;
   private nextBlockIndex = 0;
   private hasToolUse = false;
@@ -59,6 +65,16 @@ export class SseTranslator {
     const e = asRecord(ev);
     const type = typeof e.type === 'string' ? e.type : '';
     const out: AnthropicSseEvent[] = [];
+
+    if (type === 'response.created' || type === 'response.in_progress' || type === 'response.queued') {
+      const response = asRecord(e.response);
+      const { id, output } = response;
+      const empty = output === undefined || (Array.isArray(output) && output.length === 0);
+      this.emptyRefusalOrigin = empty && response.error == null && typeof id === 'string' && id.trim().length > 0
+        && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === id) ? id : false;
+    } else if (type !== 'response.incomplete' && type !== 'response.completed') {
+      this.emptyRefusalOrigin = false;
+    }
 
     if (this.shouldDefer(e, type)) {
       this.deferred.push(ev);
@@ -111,6 +127,11 @@ export class SseTranslator {
       }
       case 'response.output_text.delta': {
         this.onTextDelta(e, out);
+        break;
+      }
+      case 'response.refusal.delta':
+      case 'response.refusal.done': {
+        this.onRefusal(e, out);
         break;
       }
       case 'response.reasoning_summary_text.delta': {
@@ -176,22 +197,19 @@ export class SseTranslator {
         const content = Array.isArray(item.content) ? item.content : [];
         for (const partValue of content) {
           const part = asRecord(partValue);
-          if (part.type === 'output_text' && typeof part.text === 'string') {
-            out.push(...this.push({
-              type: 'response.output_text.delta',
-              output_index: outputIndex,
-              delta: part.text,
-            }));
-          }
+          if (part.type !== 'output_text' && part.type !== 'refusal') continue;
+          const delta = part.type === 'refusal' ? part.refusal : part.text;
+          out.push(...this.push({ type: 'response.output_text.delta', output_index: outputIndex, delta }));
         }
       } else if (itemType === 'reasoning') {
         const summary = Array.isArray(item.summary) ? item.summary : [];
-        for (const partValue of summary) {
+        for (const [summaryIndex, partValue] of summary.entries()) {
           const part = asRecord(partValue);
           if (part.type === 'summary_text' && typeof part.text === 'string') {
             out.push(...this.push({
               type: 'response.reasoning_summary_text.delta',
               output_index: outputIndex,
+              summary_index: summaryIndex,
               delta: part.text,
             }));
           }
@@ -285,6 +303,23 @@ export class SseTranslator {
     }
   }
 
+  private onRefusal(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
+    if (typeof e.output_index !== 'number') return;
+    const st = this.blocks.get(e.output_index);
+    if (st?.kind !== 'message') return;
+    const index = typeof e.content_index === 'number' ? e.content_index : 0;
+    const done = e.type === 'response.refusal.done';
+    const text = done ? e.refusal : e.delta;
+    if (typeof text !== 'string' || !text) return;
+    const refusals = st.refusals ??= new Map<number, string>();
+    const sent = refusals.get(index) ?? '';
+    if (done && !text.startsWith(sent)) return;
+    const delta = done ? text.slice(sent.length) : text;
+    if (!delta) return;
+    refusals.set(index, sent + delta);
+    this.onTextDelta({ output_index: e.output_index, delta }, out);
+  }
+
   private onTextDelta(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
     const outputIndex = typeof e.output_index === 'number' ? e.output_index : -1;
     const st = this.blocks.get(outputIndex);
@@ -321,8 +356,13 @@ export class SseTranslator {
   private onReasoningSummaryDelta(e: Record<string, unknown>, out: AnthropicSseEvent[]): void {
     const outputIndex = typeof e.output_index === 'number' ? e.output_index : -1;
     const st = this.blocks.get(outputIndex);
-    const delta = typeof e.delta === 'string' ? e.delta : '';
+    const text = typeof e.delta === 'string' ? e.delta : '';
     if (!st || st.kind !== 'thinking') return;
+    const summaryIndex = typeof e.summary_index === 'number' ? e.summary_index : st.summaryIndex;
+    const startsNextPart = text.length > 0 && st.opened
+      && st.summaryIndex !== undefined && summaryIndex !== st.summaryIndex;
+    if (text) st.summaryIndex = summaryIndex;
+    const delta = startsNextPart ? `\n\n${text}` : text;
     if (!st.opened) {
       this.closeOpenBlockForOtherItem(outputIndex, out);
       this.openOutputIndex = outputIndex;
@@ -441,7 +481,15 @@ export class SseTranslator {
         },
       },
     });
-    out.push({ event: 'message_stop', data: { type: 'message_stop' } });
+    const explicitEmptyRefusal = stopReason === 'refusal' && e.type === 'response.incomplete'
+      && typeof resp.id === 'string' && resp.id.trim().length > 0 && resp.error == null
+      && (this.emptyRefusalOrigin === null || this.emptyRefusalOrigin === resp.id)
+      && Array.isArray(resp.output) && resp.output.length === 0;
+    out.push({
+      event: 'message_stop',
+      data: { type: 'message_stop' },
+      ...(explicitEmptyRefusal ? { explicitEmptyRefusal: true as const } : {}),
+    });
     this.finished = true;
   }
 
@@ -485,6 +533,7 @@ export class SseTranslator {
     if (status === 'incomplete') {
       const details = asRecord(resp.incomplete_details);
       if (details.reason === 'max_output_tokens') return 'max_tokens';
+      if (details.reason === 'content_filter') return 'refusal';
     }
     return this.defaultStopReason();
   }

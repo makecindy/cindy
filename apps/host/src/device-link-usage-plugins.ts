@@ -19,6 +19,7 @@ import type {
   MobileCodexRateLimitAccount,
   MobileCodexRateLimitsResult,
 } from '@cindy/maker-shared/device-link-contract';
+import { createDeviceAnswer, type DeviceAnswerBinding } from './agent/wave4/plugin43/deviceAnswer.js';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { matchScopedWindowForModel } from '@cindy/maker-shared/subscription-usage';
 import { CLAUDE_QUOTA_STATE_READ, type ClaudeQuotaClear } from '../../desktop/src/shared/claudeQuotaState.js';
@@ -49,6 +50,7 @@ import {
   finishRemoteGhostComposerList,
   prepareRemoteGhostComposerListRequest,
 } from '../../desktop/src/main/cindy-brain/ghostComposerIpcCore.js';
+import { readGhostComposerOrderHints } from '../../desktop/src/main/cindy-brain/ghostOrderMetadata.js';
 import { listDisabledGhostIdsForWorkdir } from '../../desktop/src/main/cindy-brain/ghostWorkdirPrefs.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, type DeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
 import type { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -75,7 +77,7 @@ import {
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, apiKeySessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import {
   parseSubscriptionAccountCommand,
@@ -131,6 +133,7 @@ import {
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { applyHostModelFavorite, getHostModelFavorites } from './agent/model-favorites.js';
+import { currentCodexUsageRecord } from './agent/codexAccountUsageCore.js';
 import {
   CODEX_POOL_RESET_PREFIX,
   createHostUsageService,
@@ -306,6 +309,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   modelFavorites?: HostModelFavoritesPorts;
   composerPlugins?: HostComposerPluginsPorts;
   pluginList?: HostPluginListPorts;
+  deviceAnswer?: DeviceAnswerBinding;
   answerPluginCall?(caller: string, sessionId: string, raw: unknown): Promise<unknown>;
   setRemoteSubscriptionUsageReaders(readers: {
     claude: ((providerId?: string, options?: { fresh?: boolean }) => Promise<unknown>) | null;
@@ -542,7 +546,7 @@ export async function readDefaultSubscriptionPoolView(
       ? effectivePool.strategy
       : (readProviderStrategy(ref.providerId) ?? effectivePool.strategy),
     ...(boundAccountId !== undefined ? { boundAccountId } : {}),
-    accounts: apiKeyMembers.length ? poolDispatchOrder(ref.providerId, accounts) : accounts,
+    accounts: previewDefault ? accounts : poolDispatchOrder(ref.providerId, accounts),
   };
 }
 
@@ -563,15 +567,23 @@ function captureSubscriptionReadOwner(): () => void {
   return assertCurrent;
 }
 
+async function readStoredUsageRecord(provider: SubscriptionProvider, accountId: string, assertCurrent = () => {}) {
+  if (accountId !== 'default') return readStoredAccountUsage(provider, accountId, []).catch(() => null);
+  const legacyKeys = [provider === 'anthropic' ? 'claude-code' : 'codex'];
+  for (const read of [readStoredAccountUsage, readStoredLegacyAccountUsage]) {
+    const record = await read(provider, accountId, legacyKeys).catch(() => null);
+    const current = provider === 'openai' ? await currentCodexUsageRecord(record) : record;
+    assertCurrent();
+    if (current) return current;
+  }
+  return null;
+}
+
 async function readSubscriptionUsageSnapshot(provider: SubscriptionProvider, accountId: string, assertCurrent: () => void) {
   assertCurrent();
-  const legacyKeys = accountId === 'default' ? [provider === 'anthropic' ? 'claude-code' : 'codex'] : [];
-  const stored = await readStoredAccountUsage(provider, accountId, legacyKeys).catch(() => null);
+  const stored = await readStoredUsageRecord(provider, accountId, assertCurrent);
   assertCurrent();
-  if (stored || accountId !== 'default') return stored;
-  const legacy = await readStoredLegacyAccountUsage(provider, accountId, legacyKeys).catch(() => null);
-  assertCurrent();
-  return legacy;
+  return stored;
 }
 
 export async function readDefaultSubscriptionUsage(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }> {
@@ -642,8 +654,8 @@ export async function readDefaultSubscriptionSessionAccount(
       if (!admitsBoundAccount(api.providerId)) {
         return { providerId: provider, ...routeEcho, state: 'unavailable' };
       }
-      const nativeCount = providerAccounts(provider, pool?.accounts ?? [], requestedRoute).length;
-      const number = apiKeySessionAccountNumber(api.id, nativeCount, apiKeyPoolMembers(api.providerId));
+      const native = providerAccounts(provider, pool?.accounts ?? [], requestedRoute);
+      const number = poolSessionAccountNumber(api.providerId, api.id, native, apiKeyPoolMembers(api.providerId));
       return { providerId: provider, ...routeEcho, state: 'bound',
         account: { kind: 'apiKey', isDefault: false, number, paused: api.paused, status: 'ready' } };
     }
@@ -676,7 +688,8 @@ export async function readDefaultSubscriptionSessionAccount(
     return { providerId: provider, ...routeEcho, state: 'unavailable' };
   }
   const accountRows = localView && currentPool ? providerAccounts(provider, currentPool.accounts, currentDestination) : members;
-  const index = accountRows.findIndex(account => account.id === currentMember.id);
+  const number = poolSessionAccountNumber(localView ? currentDestination : requestedRoute, currentMember.id, accountRows,
+    localView && provider === 'openai' ? apiKeyPoolMembers(currentDestination) : []);
   const usage = storedUsageToAccountUsage(provider, stored);
   const authenticated = currentMember.id === 'default'
     ? isNativeProviderAuthBound(provider, { repair: false })
@@ -689,7 +702,7 @@ export async function readDefaultSubscriptionSessionAccount(
     account: {
       ...(localView && provider === 'openai' ? { kind: 'subscription' as const } : {}),
       isDefault: currentMember.id === 'default',
-      number: index >= 0 ? index + 1 : 1,
+      number: number || 1,
       ...(identity ? { identity } : {}),
       paused: currentMember.paused,
       status: authenticated ? 'ready' : 'signed-out',
@@ -715,13 +728,7 @@ export async function readDefaultSubscriptionPoolUsage(
   const members = providerAccounts(ref.kind, pool.accounts, ref.providerId);
   const now = Date.now();
   const entries = await Promise.all(members.map(async (account) => {
-    const legacyKeys = account.id === 'default'
-      ? [ref.kind === 'anthropic' ? 'claude-code' : 'codex']
-      : [];
-    const stored = (await readStoredAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null))
-      ?? (account.id === 'default'
-        ? await readStoredLegacyAccountUsage(ref.kind, account.id, legacyKeys).catch(() => null)
-        : null);
+    const stored = await readStoredUsageRecord(ref.kind, account.id);
     const claudeUsage = ref.kind === 'anthropic' && stored && typeof stored === 'object' && !Array.isArray(stored)
       ? stored as ClaudeSubscriptionUsageSnapshot
       : null;
@@ -807,13 +814,7 @@ async function readSingleAccountProjectedUsage(
   provider: SubscriptionProvider,
   accountId: string,
 ): Promise<ProjectedPoolUsage | null> {
-  const legacyKeys = accountId === 'default'
-    ? [provider === 'anthropic' ? 'claude-code' : 'codex']
-    : [];
-  const stored = (await readStoredAccountUsage(provider, accountId, legacyKeys).catch(() => null))
-    ?? (accountId === 'default'
-      ? await readStoredLegacyAccountUsage(provider, accountId, legacyKeys).catch(() => null)
-      : null);
+  const stored = await readStoredUsageRecord(provider, accountId);
   if (!stored) return null;
   if (provider === 'anthropic') {
     return typeof stored === 'object' && !Array.isArray(stored)
@@ -1148,7 +1149,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const ghosts = args.composerPlugins ? await args.composerPlugins.listAvailableGhosts() : [];
     assertCurrent();
     const disabledIds = args.composerPlugins?.disabledIds ?? listDisabledGhostIdsForWorkdir;
-    return finishRemoteGhostComposerList(ghosts, request, disabledIds);
+    return finishRemoteGhostComposerList(ghosts, request, disabledIds, readGhostComposerOrderHints(ghosts));
   });
 
   registerPluginListHandler(
@@ -1173,26 +1174,12 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     },
   );
 
-  if (args.answerPluginCall) {
-    const answerPluginCall = args.answerPluginCall;
-    registry.register(RICH_ANSWER_CALL_CHANNEL, async ([sessionId, raw]) => {
-      refuseWhileHeld();
-      assertCurrent();
-      const source = getDeviceLinkInvokeContext();
-      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
-        throwIpcError('PRECONDITION_FAILED', 'ANSWER_CALL_OWNER_ONLY');
-      }
-      if (typeof sessionId !== 'string') {
-        throwIpcError('INVALID_PARAMS', 'ANSWER_CALL_INVALID_REQUEST');
-      }
-      const result = await answerPluginCall(`device:${source.controllerDeviceId}`, sessionId, raw);
-      assertCurrent();
-      return result;
-    });
-  }
+  const answer = args.deviceAnswer !== undefined || args.answerPluginCall ? createDeviceAnswer(args) : null;
+  if (answer) registry.register(RICH_ANSWER_CALL_CHANNEL, answer.invoke);
 
   return {
     dispose() {
+      answer?.dispose();
       offClaudeSessionRoute();
       offPluginEngineAccounts();
       args.setRemoteSubscriptionPoolQuotaReader?.(null);

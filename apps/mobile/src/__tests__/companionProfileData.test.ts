@@ -40,10 +40,17 @@ describe('companion profile finite resource primitives', () => {
     expect(result).toEqual([{ id: 'task-a', title: 'Report', childSessionId: 'child-a', files: ['report.pdf'] }]);
     expect(companionArtifactRows({ ok: true, delegations: [{ id: 'old' }] }, 'bot-a')).toEqual([]);
   });
-  it('reads only through the generic get channel and negotiates form support', async () => {
+  it('advertises form and keep-project deletion support through the generic get channel', async () => {
     const invoke = vi.fn(async () => raw());
     await loadCompanionProfile(invoke as never, 'host-a', ref, 'en');
-    expect(invoke).toHaveBeenCalledWith('host-a', 'maker:remote-resources:get', [{ client: { protocolVersion: 1, primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'], locale: 'en' }, ref }]);
+    expect(invoke).toHaveBeenCalledWith('host-a', 'maker:remote-resources:get', [{
+      client: {
+        protocolVersion: 1,
+        primitives: ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search', 'companion-delete-keep-project'],
+        locale: 'en',
+      },
+      ref,
+    }]);
   });
   it('sends a search query only when one is typed', async () => {
     const invoke = vi.fn(async () => raw());

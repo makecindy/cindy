@@ -1,10 +1,11 @@
 import { builtInSkillsRoot, sharedBuiltInSkillsRoot } from '../maker-host/built-in-skill-activation';
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getAppDataDir, getUserDataDir } from '../userDataPath';
 import { createLogger } from '../logger';
-import { createOverrideSettingsFile } from '../maker-host/override-settings-file';
+import { createOverrideSettingsFile, type LockedPublication } from '../maker-host/override-settings-file';
 import {
   BUILT_IN_LEARN_SKILL_NAME,
   builtInSkillDescriptors,
@@ -141,9 +142,11 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
     delete revisions[key];
     return { disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
+  invalidateAgentSkillListCache();
 }
 
-export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
+export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true,
+  discoveryPaths: readonly string[] = [], publishLocked?: LockedPublication): Promise<void> {
   const key = skillActivationKey(source);
   await store.updateAtomic(({ value }) => {
     const aliases = { ...value.discoveryPaths };
@@ -157,7 +160,8 @@ export async function setCindySkillEnabled(source: string, enabled: boolean, can
       ? value.disabledPaths.filter((item) => item !== key)
       : [...new Set([...value.disabledPaths, key])].sort(),
     };
-  }, skillMutationWriteOptions(canMutate));
+  }, { ...skillMutationWriteOptions(canMutate), publishLocked });
+  invalidateAgentSkillListCache();
 }
 
 export async function renameSkillWithActivation(
@@ -182,4 +186,5 @@ export async function renameSkillWithActivation(
     if (value.disabledPaths.includes(oldKey)) discoveryPaths[newKey] = [destination];
     return { disabledPaths: [...new Set(disabledPaths)].sort(), discoveryPaths, revisions };
   }, skillMutationWriteOptions(canMutate));
+  invalidateAgentSkillListCache();
 }

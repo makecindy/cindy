@@ -53,12 +53,12 @@ export async function receivedProviderCatalogs(args: unknown[], ports: {
   const shares = ports.shares;
   const checks = shares.map(share => {
     const epoch = ports.epoch(share.shareId);
-    const { memberId, providerId, status, owner: { region } } = share;
+    const { memberId, hostDeviceId, providerId, status, owner: { region } } = share;
     return () => {
       ports.assertOwner();
       const current = ports.find(share.shareId);
       if (!current || ports.epoch(share.shareId) !== epoch || current.memberId !== memberId
-        || current.providerId !== providerId || current.status !== status || current.owner.region !== region)
+        || current.hostDeviceId !== hostDeviceId || current.providerId !== providerId || current.status !== status || current.owner.region !== region)
         throwIpcError('PERMISSION_DENIED', 'Provider share changed');
     };
   });
@@ -70,9 +70,13 @@ export async function receivedProviderCatalogs(args: unknown[], ports: {
       let catalog: unknown = null;
       if (includeCatalog && invoke && share.status === 'active' && !pluginEngineKeyFromProviderId(share.providerId)) {
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let active = true;
         try {
           const result = await Promise.race([
-            invoke(agentDeviceId, 'maker:provider:list', listArgs, { preSend }),
+            invoke(agentDeviceId, 'maker:provider:list', listArgs, { preSend() {
+              if (!active) throwIpcError('PERMISSION_DENIED', 'Provider share query retired');
+              preSend();
+            } }),
             new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CATALOG_READ_TIMEOUT_MS); }),
           ]);
           if (result?.ok) catalog = scrubSharedProviderCatalog(result.result);
@@ -80,6 +84,7 @@ export async function receivedProviderCatalogs(args: unknown[], ports: {
         } catch (error) {
           catalog = isProviderCatalogDenial(error) ? DENIED_PROVIDER_CATALOG : null;
         } finally {
+          active = false;
           if (timer) clearTimeout(timer);
         }
       }

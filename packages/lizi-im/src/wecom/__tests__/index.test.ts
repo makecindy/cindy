@@ -342,6 +342,7 @@ describe("WecomIM routing and ownership", () => {
 
     expect(secrets.get("wecom-owner-user-id")).toBe("owner");
     expect(received.map((event) => event.text)).toEqual(["hello"]);
+    expect(received[0].verifiedOwnerRespondentId).toBe("owner");
   });
 
   it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
@@ -2148,4 +2149,44 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
     expect(client.sendMessage).toHaveBeenCalledTimes(2);
   });
+});
+
+it("guards saves and reconnects until the previous socket proves closed", async () => {
+  const { host, secrets, ipcHandlers } = createHost();
+  const closing = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const im = new WecomIM(host, {
+    clientFactory: () => Object.assign(new FakeClient(), {
+      async disconnectAndWait() {
+        stopped.resolve();
+        await closing.promise;
+      },
+    }) as never,
+    captureOwnership: () => ({
+      signal: new AbortController().signal, assertCurrent() {},
+      reserveCredential(id) {
+        if (id === "taken") throw new Error("occupied");
+        calls.push("reserve:" + id);
+        return () => calls.push("closed:" + id);
+      },
+    }),
+  });
+  im.registerIpc();
+  try {
+    await im.init(true);
+    await expect(im.setConfig({ botId: "taken", secret: "test" })).rejects.toThrow();
+    expect(secrets.get("wecom-bot-id")).toBe("bot-1");
+    const saving = im.setConfig({ botId: "next", secret: "test" });
+    await stopped.promise;
+    expect(calls).toEqual(["reserve:bot-1", "closed:bot-1", "reserve:next"]);
+    closing.resolve();
+    await saving;
+    await ipcHandlers.get("wecomBot:reconnect")!();
+    await im.clearCredentials();
+    expect(calls.slice(3)).toEqual(["closed:next", "reserve:next", "closed:next", "reserve:null", "closed:null"]);
+  } finally {
+    closing.resolve();
+    await im.dispose(true);
+  }
 });

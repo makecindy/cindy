@@ -12,6 +12,7 @@ export type NativeSheetKind =
   | 'form-sheet'
   | 'invite-sheet'
   | 'handoff-sheet'
+  | 'action-menu'
   | 'sheet-modal';
 
 interface ActivePresentation {
@@ -25,7 +26,8 @@ interface ActivePresentation {
 }
 
 const SAFE_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
-const activePresentations = new Map<string, ActivePresentation>();
+type PresentationId = string | symbol;
+const activePresentations = new Map<PresentationId, ActivePresentation>();
 const listeners = new Set<() => void>();
 let lastPresentationEndedAt = Number.NEGATIVE_INFINITY;
 
@@ -37,13 +39,13 @@ function notifyListeners(): void {
   for (const listener of listeners) listener();
 }
 
-function setActivePresentation(id: string, entry: ActivePresentation): void {
+function setActivePresentation(id: PresentationId, entry: ActivePresentation): void {
   const wasActive = activePresentations.size > 0;
   activePresentations.set(id, entry);
   if (!wasActive) notifyListeners();
 }
 
-function deleteActivePresentation(id: string): ActivePresentation | undefined {
+function deleteActivePresentation(id: PresentationId): ActivePresentation | undefined {
   const existing = activePresentations.get(id);
   if (!existing) return undefined;
   if (existing.dismissTimer !== null) {
@@ -81,6 +83,26 @@ export function subscribeActiveNativeModal(listener: () => void): () => void {
 
 export function useHasActiveNativeModal(): boolean {
   return useSyncExternalStore(subscribeActiveNativeModal, hasActiveNativeModal, () => false);
+}
+
+export function presentNativeActionMenu(present: (dismiss: () => void) => void): void {
+  const id = Symbol();
+  const dismiss = () => { deleteActivePresentation(id); };
+  setActivePresentation(id, {
+    kind: 'action-menu',
+    name: 'action-menu',
+    phase: 'presenting',
+    dismissCallbackAmbiguous: false,
+    startedAt: Date.now(),
+    dismissStartedAt: null,
+    dismissTimer: null,
+  });
+  try {
+    present(dismiss);
+  } catch (error) {
+    dismiss();
+    throw error;
+  }
 }
 
 export interface NativeSheetPresentationOptions {

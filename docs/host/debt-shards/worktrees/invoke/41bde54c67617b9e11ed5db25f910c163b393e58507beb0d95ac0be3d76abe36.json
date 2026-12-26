@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:cleanup-candidates:v2",
+  "row": "| `worktree:cleanup-candidates:v2` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

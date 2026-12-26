@@ -1,0 +1,19 @@
+{
+  "discordBot:disconnect": "f535c8c086cfdba7",
+  "discordBot:reconnect": "249f853b136ce9f0",
+  "discordBot:set-config": "6c515b7f7fbe4ca6",
+  "feishuBot:clear": "be1041c467d7814f",
+  "maker:hook-control:add-binding": "187a285e76a6a5bc",
+  "maker:hook-control:add-project": "fd9b58b873914d27",
+  "maker:hook-control:get": "953d0f9ff33add21",
+  "maker:hook-control:provider-bind-revoke": "137b1ea6b2061d02",
+  "maker:hook-control:rebind-team": "d6ccf2a703ab249f",
+  "maker:hook-control:revoke-team": "6583ba29ff4c9e63",
+  "maker:hook-control:set-enabled": "1aa39577916aaf98",
+  "maker:hook-control:set-provider-companion": "94e40a7ffeb366cd",
+  "maker:hook-control:set-provider-default-workspace": "13c0398c670712b3",
+  "maker:hook-control:set-provider-enabled": "48123534d1fba7e1",
+  "telegramBot:disconnect": "87a7a8bb3371e3dc",
+  "telegramBot:set-config": "6c22600512597f37",
+  "telegramBot:set-online": "5c6b9603df11120d"
+}

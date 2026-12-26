@@ -328,10 +328,10 @@ describe('XD 网关权威模型清单重建', () => {
   });
 
   it.each([
-    ['moonshotai/kimi-k3', 'max', 'medium'],
-    ['bytedance-seed/seed-2.1-pro', 'minimal', 'medium'],
-    ['qwen/qwen3.8-max', 'xhigh', 'medium'],
-    ['z-ai/glm-5.3-flash', 'max', 'medium'],
+    ['moonshotai/kimi-k3', 'max', 'high'],
+    ['bytedance-seed/seed-2.1-pro', 'minimal', 'high'],
+    ['qwen/qwen3.8-max', 'xhigh', 'high'],
+    ['z-ai/glm-5.3-flash', 'max', 'high'],
     ['deepseek/deepseek-v4-flash-vision-exp', 'high', 'medium'],
     ['tencent/hy4-preview', 'medium', 'high'],
   ] as const)(
@@ -589,7 +589,7 @@ describe('XD 网关权威模型清单重建', () => {
         contextWindow: 272_000,
         contextWindowMax: 372_000,
         efforts: ['low', 'medium', 'high', 'xhigh'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       });
     }
     expect('codexCompatibilityWireProtocol' in xdModels('codex')[0]).toBe(false);
@@ -814,7 +814,7 @@ describe('XD 网关权威模型清单重建', () => {
         contextWindow: 1_048_576,
         supportsImageInput: true,
         efforts,
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       });
       expect(model?.defaultEnabled).not.toBe(false);
     }
@@ -839,7 +839,7 @@ describe('XD 网关权威模型清单重建', () => {
           contextWindow: 1_048_576,
           supportsImageInput: true,
           efforts: ['low', 'medium', 'high'],
-          defaultEffort: 'medium',
+          defaultEffort: 'high',
         });
         expect(model?.defaultEnabled).not.toBe(false);
       }

@@ -179,21 +179,11 @@ export function DiffPanelShell({
   );
 
   const panel = (
-    <>
-      <div
-        className={cn(
-          isFloating
-            ? 'absolute inset-0 z-page-overlay bg-[var(--overlay-modal)] transition-opacity duration-200'
-            : 'fixed inset-0 z-page-overlay bg-black/10 transition-opacity duration-200',
-          open ? 'opacity-100' : 'pointer-events-none opacity-0',
-        )}
-        onClick={onClose}
-        aria-hidden
-      />
-
+    <DiffPanelLayers isFloating={isFloating} open={open} onClose={onClose}>
       <aside
         className={cn(
-          isFloating ? 'absolute z-page-top' : 'fixed z-page-top',
+          'absolute',
+          isFloating ? 'z-page-top' : open && 'pointer-events-auto',
           isFloating
             ? 'right-3 top-3 bottom-3 overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] text-[var(--msg-assistant-text)]'
             : 'right-0 top-[46px] bottom-0 border-l border-border bg-popover text-popover-foreground',
@@ -205,6 +195,7 @@ export function DiffPanelShell({
         style={{ width: `${panelWidth}px`, maxWidth: isFloating ? 'calc(100% - 24px)' : '90vw' }}
         onTransitionEnd={onShadowTransitionEnd}
         aria-hidden={!open}
+        inert={!open}
         role={isFloating ? undefined : 'complementary'}
         aria-label={ariaLabel}
       >
@@ -257,7 +248,31 @@ export function DiffPanelShell({
           {children}
         </div>
       </aside>
-    </>
+    </DiffPanelLayers>
   );
   return isFloating && floatingContainer ? createPortal(panel, floatingContainer) : panel;
+}
+
+function DiffPanelLayers({ isFloating, open, onClose, children }:
+  Pick<DiffPanelShellProps, 'open' | 'onClose' | 'children'> & { isFloating: boolean },
+) {
+  return (
+    <>
+      <div
+        className={cn(
+          isFloating
+            ? 'absolute inset-0 z-page-overlay bg-[var(--overlay-modal)] transition-opacity duration-200'
+            : 'fixed inset-0 z-page-overlay bg-black/10 transition-opacity duration-200',
+          open ? 'opacity-100' : 'pointer-events-none opacity-0',
+        )}
+        onClick={onClose}
+        aria-hidden
+      />
+      {isFloating ? children : (
+        <div className="pointer-events-none fixed inset-0 z-page-top overflow-clip" inert={!open}>
+          {children}
+        </div>
+      )}
+    </>
+  );
 }

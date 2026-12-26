@@ -22,6 +22,7 @@ import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSna
 import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
+import type { startPluginPublish } from '../../plugin-publisher/host.js';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
@@ -29,6 +30,7 @@ import { beginUnattendedTurn } from '../unattendedTurn';
 import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
+import type { PluginMarketPage } from '../../../shared/pluginMarket';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
 
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-workdir-gate-'));
@@ -37,8 +39,9 @@ const outsideDir = path.join(tmpUserData, 'outside');
 const logWarnMock = vi.fn();
 const logInfoMock = vi.fn();
 const grantAttachmentsMock = vi.fn();
-const { packGhostDirMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
+const { packGhostDirMock, prepareForgePackageMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
   packGhostDirMock: vi.fn(),
+  prepareForgePackageMock: vi.fn(),
   scaffoldGhostDirMock: vi.fn(),
   forgeInstallPackageMock: vi.fn(),
 }));
@@ -59,7 +62,7 @@ const {
 } = vi.hoisted(() => ({
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
-  startPluginPublishMock: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
+  startPluginPublishMock: vi.fn<typeof startPluginPublish>(() => ({ transferId: 'transfer-1', uploadId: null })),
   currentPublisherIdentityMock: vi.fn<
     () => { membershipId: string; orgSlug: string; orgName: string } | null
   >(() => ({
@@ -140,6 +143,7 @@ vi.mock('../../git-context/githubSetupIpc.js', () => ({
   openGithubSignIn: githubSignIn.open,
   startGithubDeviceFlow: githubSignIn.startDeviceFlow,
 }));
+vi.mock('../../file-browser/remote-deps.js', () => ({ getRemoteFileBrowser: () => ({ request: vi.fn() }) }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmpUserData, ...parts),
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'member-1', generation: 7 }),
@@ -181,6 +185,7 @@ vi.mock('../../maker-ipc/botAuthorizationService.js', () => ({
 
 const WORKDIR = '/proj/alpha';
 const listMock = vi.fn<() => unknown[]>(() => []);
+const scanCompleteMock = vi.fn(() => true);
 const listInstalledMock = vi.fn(() => listMock());
 const listInstalledAsyncMock = vi.fn(async () => listMock());
 const findInstalledInstanceMock = vi.fn((id: string) =>
@@ -221,7 +226,7 @@ vi.mock('../../cindy-brain/index.js', () => ({
   connectGhostGithubAccount: githubConnectMock,
   getGhostManager: () => forgeSampleManagerMock() ?? ({ list: listInstalledMock,
     findInstalledInstance: findInstalledInstanceMock,
-    readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [] }),
+    readApprovedInstallReceipt: approvedReceiptMock, managedRootDirs: () => [], isInstallationScanComplete: scanCompleteMock }),
   listInstalledGhostsAsync: listInstalledAsyncMock,
   ghostForgeForbiddenRootDirs: () => [],
   listAvailableGhostsForAuthorization: () => listMock(),
@@ -271,6 +276,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
 vi.mock('../../cindy-brain/forge.js', () => ({
   FORGE_GUIDE: 'guide',
   packGhostDir: packGhostDirMock,
+  prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
 }));
 vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
@@ -319,7 +325,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
   getPreparedContribution: (...args: unknown[]) => communityPreparedMock(...args),
 }));
 
-const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
+const { appendPluginMarketDiscoveryPolicy, authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, getGhostRosterSnapshot, PLUGIN_MARKET_DISCOVERY_POLICY, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
 const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
   await import('../hostMcpPresentationStore');
@@ -441,6 +447,8 @@ beforeEach(() => {
   approvedReceiptMock.mockReturnValue(null);
   forgeSampleManagerMock.mockReset();
   listInstalledMock.mockClear();
+  scanCompleteMock.mockReset();
+  scanCompleteMock.mockReturnValue(true);
   listInstalledAsyncMock.mockClear();
   findInstalledInstanceMock.mockClear();
   githubConnectMock.mockReset();
@@ -558,6 +566,7 @@ beforeEach(() => {
     remoteHostId: null,
   });
   packGhostDirMock.mockReset();
+  prepareForgePackageMock.mockReset();
   packGhostDirMock.mockResolvedValue({
     ok: false,
     errorCode: 'MANIFEST_INVALID',
@@ -683,6 +692,77 @@ describe('Forge session workdir gate', () => {
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
 
+  it('checks the declared Desktop composer behavior without writing an artifact', async () => {
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const dir = path.join(workdir, 'authoring-review-source');
+    fs.mkdirSync(dir);
+    const files = {
+      'ghost.json': JSON.stringify({
+        schemaVersion: 3, minCindyVersion: '1.2.3',
+        id: 'entry-review', name: 'Entry review', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://action', file: 'action.html' }], tools: {} },
+          host: {
+            views: [{ id: 'action', title: 'Action', resourceUri: 'ui://action', scope: 'task' }],
+            contributions: [
+              { id: 'ordinary', title: 'Open', view: 'action', position: 'composer.toolbar', presentation: 'popover', icon: 'sparkles' },
+              { id: 'inline', title: 'Run', view: 'action', position: 'composer.toolbar', composerAction: 'inline', visible: true },
+              { id: 'above', title: 'Review', view: 'action', position: 'composer.header', icon: 'sparkles' },
+            ],
+          },
+        },
+      }),
+      'main.js': '',
+      'action.html': '<p>Action</p>',
+    };
+    for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), content);
+    const { prepareForgePackage } = await vi.importActual<typeof import('../../cindy-brain/forge.js')>('../../cindy-brain/forge.js');
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    prepareForgePackageMock.mockImplementationOnce(prepareForgePackage);
+    sessionSnapshotMock.mockResolvedValueOnce({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'forge-authoring-review', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        const receipt = await client.callTool({ name: 'ghost_forge_pack', arguments: { dir, intent: 'check' } });
+        const content = receipt.content as Array<{ text: string }>;
+        const result = JSON.parse(content[0].text);
+        if (!result.ok) throw new Error(result.message);
+
+        expect(result).toMatchObject({
+          ok: true, checked: true,
+          authoring: {
+            pluginIcon: { source: 'default' },
+            composerButtons: [
+              { id: 'ordinary', placement: 'toolbar-middle', label: 'text', opens: 'popover' },
+              { id: 'inline', placement: 'toolbar-start', label: 'icon', opens: 'inline', initiallyVisible: true },
+              { id: 'above', placement: 'above-composer', label: 'icon', opens: 'sidebar' },
+            ],
+            notes: expect.arrayContaining([
+              expect.stringContaining('已选默认直接沿用'),
+              expect.stringContaining('已选图片核对嵌入结果'),
+              expect.stringContaining('已记录漏选则在本轮处理'),
+              expect.stringContaining('scope:"task"'),
+            ]),
+          },
+        });
+        expect(result).not.toHaveProperty('cindyPath');
+        expect(result).not.toHaveProperty('publishToken');
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(Object.keys(files).sort());
+    expect(packGhostDirMock).not.toHaveBeenCalled();
+    expect(completeForgePackStagingMock).not.toHaveBeenCalled();
+    expect(forgeInstallPackageMock).not.toHaveBeenCalled();
+  });
+
   it('installs only through the explicit Forge install method and binds the packed bytes', async () => {
     const bytes = Buffer.from('packed');
     const cindyPath = path.join(WORKDIR, 'plugin-src', 'demo-1.0.0.cindy');
@@ -690,11 +770,18 @@ describe('Forge session workdir gate', () => {
       ok: true,
       buf: bytes,
       cindyPath,
-      manifest: { id: 'demo', name: 'Demo', version: '1.0.0' },
+      manifest: {
+        id: 'demo', name: 'Demo', version: '1.0.0', icon: 'assets/original.png',
+        schemaVersion: 3, tools: [{ name: 'refresh' }],
+        mcpApps: { host: { contributions: [
+          { id: 'refresh', title: 'Refresh', tool: 'refresh', position: 'composer.toolbar' },
+        ] } },
+      },
     });
 
     const result = await makeDeps().forgeInstall({
       dir: path.join(WORKDIR, 'plugin-src'),
+      iconSource: 'unavailable-image',
     });
 
     expect(forgeInstallPackageMock).toHaveBeenCalledWith(cindyPath, {
@@ -703,6 +790,7 @@ describe('Forge session workdir gate', () => {
       packageSha256: createHash('sha256').update(bytes).digest('hex'),
       consentPrompt: expect.any(Function),
       mutationOwner: { mode: 'local', dataOwnerId: 'test', generation: 0 },
+      canonicalSourceDir: path.resolve(WORKDIR, 'plugin-src'),
     });
     expect(result).toMatchObject({
       ok: true,
@@ -710,6 +798,11 @@ describe('Forge session workdir gate', () => {
       id: 'demo',
       enabled: true,
       publishTargets: ['organization', 'public'],
+      authoring: {
+        pluginIcon: { source: 'bundled', file: 'assets/original.png' },
+        composerButtons: [{ id: 'refresh', placement: 'toolbar-middle', label: 'text', opens: 'tool' }],
+      },
+      note: expect.stringContaining('包内保留源码原图标'),
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
@@ -850,7 +943,7 @@ describe('Forge session workdir gate', () => {
     expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
   });
 
-  it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
+  it('binds the consumed publish ticket and confirmation to the originating task instance', async () => {
     const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
     const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
@@ -864,15 +957,14 @@ describe('Forge session workdir gate', () => {
         onTerminal: expect.any(Function),
       }),
       audienceHint,
+      { sessionId: 's1', isCurrent: expect.any(Function) },
     );
-    const binding = (
-      startPluginPublishMock.mock.calls as unknown as Array<[
-        string,
-        null,
-        { onTerminal: () => void },
-      ]>
-    )[0]?.[2];
-    binding?.onTerminal();
+    const [, , binding, , task] = startPluginPublishMock.mock.calls[0]!;
+    expect(task?.isCurrent()).toBe(true);
+    expect(liveGrantStateMock).toHaveBeenLastCalledWith('s1', 's1-instance');
+    liveGrantStateMock.mockReturnValue(null);
+    expect(task?.isCurrent()).toBe(false);
+    await binding?.onTerminal?.();
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
   });
 
@@ -1987,6 +2079,25 @@ describe('花名册 / ghost_list 过滤', () => {
     expect((await deps.listAwakeGhosts()).map((g) => g.id)).toEqual(['art', 'other']);
   });
 
+  it('returns one roster snapshot scan with visible count', () => {
+    listMock.mockReturnValue([]);
+    expect(getGhostRosterSnapshot({ workingDir: '   ' })).toEqual({ prompt: '', visibleCount: null });
+    expect(listMock).toHaveBeenCalledTimes(0);
+    expect(getGhostRosterSnapshot({ workingDir: WORKDIR })).toEqual({ prompt: '', visibleCount: 0 });
+    expect(listMock).toHaveBeenCalledTimes(1);
+    listMock.mockReturnValue([chipGhost('one', ['tool']), chipGhost('two', ['tool'])]);
+    const snapshot = getGhostRosterSnapshot({ workingDir: WORKDIR });
+    expect(snapshot.visibleCount).toBe(2);
+    expect(snapshot.prompt).toContain('<ghost-roster>');
+    expect(listMock).toHaveBeenCalledTimes(2);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', true);
+    expect(getGhostRosterSnapshot({ workingDir: `${WORKDIR} ` }).visibleCount).toBe(1);
+    setGhostDisabledForWorkdir(`${WORKDIR} `, 'one', false);
+    scanCompleteMock.mockReturnValue(false);
+    listMock.mockReturnValue([]);
+    expect(getGhostRosterSnapshot({ workingDir: WORKDIR })).toEqual({ prompt: '', visibleCount: null });
+  });
+
   it('Bot discovers installed plugins on demand without inheriting the full roster', async () => {
     const deps = makeDeps('claude-code', 'bot-session', 'bot-instance', {
       __cindyAllowedBuiltinPluginIds: ['memory', 'xdt_helper'],
@@ -2025,6 +2136,116 @@ describe('花名册 / ghost_list 过滤', () => {
     const listDescription = server._registeredTools.ghost_list?.description ?? '';
     const marker = '插件召回规则：以下是已安装插件作者提供的元数据';
     expect(listDescription.slice(listDescription.indexOf(marker))).toBe(systemPrompt);
+  });
+
+  it('仅在 systemGhostRosterPrompt 与当前花名册等价时省略副本，覆盖来源后缀、变更反例、visibleAtStartup 释放与 startupTools', async () => {
+    const publicArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    publicArt.manifest.tools = [{ name: 'draw', description: 'Draw picture', exposure: 'startup' }];
+    publicArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    publicArt.approval = { state: 'approved', revision: 'rev-1' };
+    const localOther = chipGhost('other', ['run'], { name: 'Other', whenToUse: '运行辅助任务' }) as InstalledGhost;
+    localOther.namespace = 'local';
+    localOther.namespaceState = 'confirmed';
+    localOther.approval = { state: 'approved', revision: 'rev-1' };
+    listMock.mockReturnValue([publicArt, localOther]);
+
+    const desktopSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(desktopSystemPrompt).toContain('Art (');
+    expect(desktopSystemPrompt).toContain('Other (');
+
+    listMock.mockClear();
+    const provenCtx = {
+      agentKind: 'claude-code' as const,
+      workingDir: WORKDIR,
+      sessionId: 's-dedup',
+      sessionInstanceId: 's-dedup-instance',
+      vendorOptions: { [STARTUP_GHOST_TOOLS_OWNER_KEY]: 'cloud:member-1:7' },
+      systemGhostRosterPrompt: desktopSystemPrompt,
+    };
+    const provenDeps = getCindyGhostsMcpDeps(provenCtx, {
+      isStartupToolSessionCurrent: () => true,
+    });
+    expect(provenDeps.startupTools?.map((tool) => tool.tool)).toEqual(['draw']);
+    const provenServer = createCindyGhostsMcpServer(provenDeps) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(provenServer._registeredTools[provenDeps.startupTools![0]!.name]).toBeDefined();
+    const provenDesc = provenServer._registeredTools.ghost_list?.description ?? '';
+    expect(provenDesc).not.toContain('<ghost-roster>');
+    expect(provenDesc).not.toContain('"id":"art"');
+    expect(provenDesc).toContain('直接用 ghost_info 精准查询');
+    expect(provenDesc).toContain('不要为省事改用本机命令行或其他直连方式另起一套');
+
+    const freshGhost = chipGhost('fresh', ['sync'], { name: 'Fresh', whenToUse: '同步数据' });
+    listMock.mockReturnValue([publicArt, localOther, freshGhost]);
+    expect(provenDeps.getRosterItems?.().map((item) => item.id)).toEqual(['art', 'other', 'fresh']);
+    await expect(provenDeps.listAwakeGhosts()).resolves.toMatchObject([{ id: 'art' }, { id: 'other' }, { id: 'fresh' }]);
+
+    const driftedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(driftedServer._registeredTools.ghost_list?.description).toContain('"id":"fresh"');
+
+    const acmeArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '画图与修图' }) as InstalledGhost;
+    acmeArt.namespace = 'acme';
+    acmeArt.namespaceState = 'confirmed';
+    listMock.mockReturnValue([acmeArt, localOther]);
+    const namespaceChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(namespaceChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const changedRecallArt = chipGhost('art', ['draw'], { name: 'Art', whenToUse: '新的召回描述' }) as InstalledGhost;
+    changedRecallArt.publishingSource = { kind: 'public-market', pluginId: 'art' };
+    listMock.mockReturnValue([changedRecallArt, localOther]);
+    const recallChangedServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {} }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(recallChangedServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    listMock.mockReturnValue([publicArt, localOther]);
+    const emptyTagServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: '<ghost-roster></ghost-roster>' }),
+    ) as unknown as {
+      _registeredTools: Record<string, { description?: string } | undefined>;
+    };
+    expect(emptyTagServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+
+    const makeOrgGhosts = (count: number, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, '0');
+        const ghost = chipGhost(`org-${num}`, ['run'], { name: `Plugin ${num}`, command: `cmd-${num}`, whenToUse: `场景 ${num}：${recallBody}` }) as InstalledGhost;
+        ghost.namespace = 'acme-enterprise-corp';
+        ghost.namespaceState = 'confirmed';
+        ghost.approval = { state: 'approved', revision: 'rev-1' };
+        return ghost;
+      });
+
+    listMock.mockReturnValue(makeOrgGhosts(50, '用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。'));
+    const omittedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(omittedSystemPrompt).toContain('个插件未列出');
+    const omittedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: omittedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(omittedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-50"');
+
+    listMock.mockReturnValue(makeOrgGhosts(22, '处理企业业务流程与数据同步任务。'.repeat(20)));
+    const degradedSystemPrompt = appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt({ workingDir: WORKDIR }));
+    expect(degradedSystemPrompt).not.toContain('个插件未列出');
+    const degradedFallbackServer = createCindyGhostsMcpServer(
+      getCindyGhostsMcpDeps({ ...provenCtx, vendorOptions: {}, systemGhostRosterPrompt: degradedSystemPrompt }),
+    ) as unknown as { _registeredTools: Record<string, { description?: string } | undefined> };
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('<ghost-roster>');
+    expect(degradedFallbackServer._registeredTools.ghost_list?.description).toContain('"id":"org-15"');
   });
 
   it('ghost_list 召回线索优先 whenToUse，缺省回落 description', async () => {
@@ -2223,6 +2444,23 @@ describe('花名册 / ghost_list 过滤', () => {
   });
 });
 
+describe('exact-instance readback availability', () => {
+  it('requires the installed instance, model-visible tool, workspace permission, and ready setup', () => {
+    const ghost = manualOnlyGhost();
+    ghost.manifest.tools = [{ name: 'read_original', description: 'Read archived output', parameters: { type: 'object', properties: {} } }];
+    listMock.mockReturnValue([ghost]);
+    const instance = installedGhostStoragePart(ghost);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(true);
+    expect(isAgentPluginToolAvailableByInstance('wrong-instance', 'read_original', WORKDIR)).toBe(false);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'other_tool', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, true);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, false);
+    setupAssessmentMock.mockReturnValue({ state: 'required', revision: 0, groups: [] });
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+  });
+});
+
 describe('Retired plugin discovery', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('%s hides retired plugins and rejects stale calls without spawning', async (agentKind) => {
     const ghost = manualOnlyGhost();
@@ -2250,13 +2488,15 @@ describe('Manual-only Ghost discovery and read gates', () => {
       const deps = makeDeps(agentKind);
       const roster = deps.getRosterItems?.() ?? [];
       expect(roster.map(({ id }) => id)).toEqual(['workflow-guide', 'art']);
-      expect(roster[0]).toEqual({
+      const { instanceKey, ...rosterItem } = roster[0];
+      expect(instanceKey).toBe('workflow-guide');
+      expect(rosterItem).toEqual({
         id: 'workflow-guide', namespace: null, name: 'Workflow Guide', recall: ghost.manifest.whenToUse,
       });
       const ghosts = await deps.listAwakeGhosts();
       expect(ghosts).toHaveLength(2);
       expect(ghosts[0]).toEqual({
-        ...roster[0],
+        ...rosterItem,
         namespace: null,
         tools: [],
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
@@ -2268,7 +2508,7 @@ describe('Manual-only Ghost discovery and read gates', () => {
         _registeredTools: Record<string, { description?: string }>;
       };
       const promptItems = prompt.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
-      expect(promptItems).toContainEqual({ ...roster[0], command: '' });
+      expect(promptItems).toContainEqual({ ...rosterItem, command: '' });
       expect(server._registeredTools.ghost_list.description).toContain(prompt);
       expect(getGhostRosterPrompt({ workingDir: WORKDIR })).toBe(prompt);
       expect(prompt).not.toContain('Build workflow');
@@ -2867,6 +3107,7 @@ describe('session-context 宿主铸造', () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       expect.objectContaining({
         ghostId: namespace === null ? 'art' : '_ns__acme__art',
+        agentCall: true,
         args: {
           session_context: {
             session_id: 's1',
@@ -4225,7 +4466,9 @@ describe('market install live authority', () => {
     const market = {
       lookup: vi.fn(async () => ({ items: [{ pluginId: 'p1', ghostId: 'mail-suite', namespace: null, releaseId: 'r1', installState: 'not-installed' }], unavailableCustomSourceNames: [] })),
       snapshot: vi.fn(async () => ({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] })),
-      query: vi.fn(async () => ({ items: [], nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] })),
+      query: vi.fn(async (): Promise<PluginMarketPage> => ({
+        items: [], nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+      })),
       detail: vi.fn(async () => ({ ghostId: 'mail-suite', releaseId: 'r1', manifest: ghost.manifest })),
       install: vi.fn(async (_id: string, _options: unknown, context: InstallContext) => { context.assertCurrent?.(); return { ghost }; }),
     };
@@ -4242,12 +4485,34 @@ describe('market install live authority', () => {
     ]) {
       expect(result).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND',
         message: expect.stringContaining('match the exact identity {"ghost_id":"mail-suite","namespace":null}') });
+      expect(result).toHaveProperty('message', expect.stringContaining('only if the user requests or agrees to install it'));
+      expect(result).toHaveProperty('message', expect.stringContaining('For a disabled match, ask the user to enable it.'));
     }
     expect(market.lookup).not.toHaveBeenCalled();
     expect(market.query).not.toHaveBeenCalled();
     expect(market.install).not.toHaveBeenCalled();
     const mismatch = await deps.getAwakeGhost('mail-suite', 'acme');
     expect(mismatch).toMatchObject({ ok: false, message: expect.stringContaining('{"ghost_id":"mail-suite","namespace":"acme"}') });
+  });
+
+  it('reports global disablement in market search while preserving the workdir error', async () => {
+    const { deps, market } = marketHarness();
+    listMock.mockReturnValue([{ ...(chipGhost('art') as InstalledGhost), enabled: false }]);
+    market.query.mockResolvedValue({
+      items: [{
+        pluginId: 'p1', ghostId: 'art', name: 'Image editor', description: null, author: null,
+        scope: 'public', organizationId: null, defaultInstall: false, releaseId: 'r1', version: '1.0.0',
+        publishedAt: '', icon: null, sourceType: 'server', sourceMarketName: null, installState: 'installed', enabled: true,
+      }],
+      nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    expect(await deps.searchMarket!('edit images')).toMatchObject({ items: [{
+      installed: true, enabled: false, availability: 'disabled',
+    }] });
+    setGhostDisabledForWorkdir(WORKDIR, 'art', true);
+    expect(await deps.searchMarket!('edit images')).toMatchObject({ items: [{
+      installed: true, enabled: false, availability: 'GHOST_DISABLED_IN_WORKDIR',
+    }] });
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('uses the live %s task and does not connect on install', async (kind) => {
@@ -4261,6 +4526,36 @@ describe('market install live authority', () => {
     expect(releaseMutationMock).not.toHaveBeenCalled();
     expect(authorizationRequestMock).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a disabled legacy simulator under its new market ID and short-circuits installation', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', isCurrent: () => true });
+    const { deps, market } = marketHarness();
+    const legacy = chipGhost('baguette-simulator') as InstalledGhost;
+    listMock.mockReturnValue([{
+      ...legacy, enabled: false, namespace: null, namespaceState: 'confirmed',
+      dir: path.join(tmpUserData, 'baguette-simulator'),
+    }]);
+    const listing = {
+      pluginId: 'p1', ghostId: 'cindy-simulator', namespace: null, name: 'Simulator',
+      description: null, author: null, scope: 'public' as const, organizationId: null, defaultInstall: false,
+      releaseId: 'r1', version: '1.0.0', publishedAt: '', icon: null, sourceType: 'server' as const,
+      sourceMarketName: null, installState: 'update-available' as const, enabled: false,
+    };
+    market.query.mockResolvedValue({
+      ...await market.query(), items: [listing],
+    });
+    market.detail.mockResolvedValue({
+      ...listing, manifest: { id: 'cindy-simulator', name: 'Simulator', version: '1.0.0' },
+    });
+    const disabled = { installed: true, enabled: false, availability: 'disabled' };
+    expect(await deps.searchMarket!('device simulation')).toMatchObject({ items: [{
+      ghost_id: 'cindy-simulator', installed_ghost_id: 'baguette-simulator', installed_namespace: null, ...disabled,
+    }] });
+    expect(await deps.installMarket!({ pluginId: 'p1', releaseId: 'r1' })).toMatchObject({
+      status: 'already-installed', ghost_id: 'baguette-simulator', plugin: disabled,
+    });
+    expect(market.install).not.toHaveBeenCalled();
   });
 
   it.each([null, { permissionMode: 'plan', isCurrent: () => true }, { permissionMode: 'auto' }, { permissionMode: 'auto', isCurrent: () => false }])('rejects unavailable or non-writable live authority %j', async (live) => {
@@ -4313,6 +4608,20 @@ describe('market install live authority', () => {
       }),
       expect.any(AbortSignal),
     );
+  });
+
+  it('rejects unattended installation before fetching the release even with an interaction route', async () => {
+    const requestHostPermission = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    const { deps, market } = marketHarness('claude-code', requestHostPermission);
+    const release = beginUnattendedTurn('s1');
+    try {
+      expect(await deps.installMarket!({ pluginId: 'p1', releaseId: 'r1' })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+      expect(market.detail).not.toHaveBeenCalled();
+      expect(market.install).not.toHaveBeenCalled();
+      expect(requestHostPermission).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
   });
 
   it('rejects an already cancelled request before catalog access', async () => {
@@ -4500,6 +4809,7 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await callPage(ghost)).toMatchObject({ ok: true, result: 'done' });
     expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
       ghostId: installedGhostStoragePart(ghost), tool: 'run',
+      agentCall: false,
       args: expect.objectContaining({ session_context: expect.objectContaining({ session_id: 's1' }) }),
     }));
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
@@ -5237,4 +5547,19 @@ it('binds evaluate image reads to the canonical file and rejects link substituti
   });
   await expect(makeDeps('codex', 'evaluation-link-race').callEvaluate?.({ action: 'decisions', state: [] }))
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it('appends the host plugin market discovery policy outside the untrusted ghost-roster block', () => {
+  expect(appendPluginMarketDiscoveryPolicy('')).toBe(PLUGIN_MARKET_DISCOVERY_POLICY);
+  expect(appendPluginMarketDiscoveryPolicy('   ')).toBe(PLUGIN_MARKET_DISCOVERY_POLICY);
+
+  listMock.mockReturnValue([manualOnlyGhost()]);
+  const roster = getGhostRosterPrompt({ workingDir: WORKDIR });
+  expect(roster).toContain('<ghost-roster>');
+  expect(roster).toContain('</ghost-roster>');
+  expect(roster).not.toContain(PLUGIN_MARKET_DISCOVERY_POLICY);
+
+  const combined = appendPluginMarketDiscoveryPolicy(roster);
+  expect(combined.startsWith(roster)).toBe(true);
+  expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
 });

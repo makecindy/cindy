@@ -18,7 +18,13 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
   const lowered = makeUpstream(true);
   const selected = new Map<number, { adapter: typeof generic; at: number }>();
   return {
-    adaptRequest(body: unknown, requestId: number, route?: CompatibilityRoute, lowerNamespaces = false): unknown | null {
+    adaptRequest(
+      body: unknown,
+      requestId: number,
+      route?: CompatibilityRoute,
+      lowerNamespaces = false,
+      requestOptions?: { customTools?: 'preserve-apply-patch' | 'functions' },
+    ): unknown | null {
       codeMode.releaseResponse(requestId);
       selected.get(requestId)?.adapter.releaseResponse(requestId);
       selected.delete(requestId);
@@ -35,14 +41,18 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
       try {
         const code = codeMode.adaptRequest(body, requestId) ?? body;
         const profile = route ? resolveProviderCompatibilityProfile(route) : null;
-        const overrides = profile ? {
-          ...(profile.supportsResponsesCustomTools === false ? { customTools: 'functions' as const } : {}),
-          ...(isPlainObject(profile.responsesItemIdRepair) ? { itemIdRepair: profile.responsesItemIdRepair as ResponsesItemIdRepairConfig } : {}),
-          contentChannelReasoning: routeUsesContentChannelReasoning({
-            statelessResponses: profile.statelessResponses === true,
-            preserveReasoningContentModels: Array.isArray(profile.preserveReasoningContentModels) ? profile.preserveReasoningContentModels.filter((value): value is string => typeof value === 'string') : undefined,
-          }, route!.model),
-        } : {};
+        const lowerAllCustomTools = requestOptions?.customTools === 'functions'
+          || profile?.supportsResponsesCustomTools === false;
+        const overrides = {
+          ...(lowerAllCustomTools ? { customTools: 'functions' as const } : {}),
+          ...(profile && isPlainObject(profile.responsesItemIdRepair) ? { itemIdRepair: profile.responsesItemIdRepair as ResponsesItemIdRepairConfig } : {}),
+          ...(profile ? {
+            contentChannelReasoning: routeUsesContentChannelReasoning({
+              statelessResponses: profile.statelessResponses === true,
+              preserveReasoningContentModels: Array.isArray(profile.preserveReasoningContentModels) ? profile.preserveReasoningContentModels.filter((value): value is string => typeof value === 'string') : undefined,
+            }, route!.model),
+          } : {}),
+        };
         const tools = upstream.adaptRequest(code, requestId, {
           ...overrides,
           rawFunctionArgumentNames: codeMode.adaptedFunctionNames(requestId),

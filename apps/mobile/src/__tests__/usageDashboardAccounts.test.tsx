@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { fireEvent, render as renderUI } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
@@ -12,6 +13,7 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowOptionButton: ({ label }: { label: string }) => <button>{label}</button> }));
 vi.mock('@/session/MobileProviderMark', () => ({
   MobileProviderMark: ({ logoKind }: { logoKind?: string }) =>
     logoKind ? <u data-logo-kind={logoKind} /> : null,
@@ -33,11 +35,20 @@ vi.mock('react-native-svg', () => ({
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => <span data-testid={testID}>{children}</span> }));
 vi.mock('react-native', () => ({
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
     <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
-  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Pressable: ({ children, onPress, accessibilityState, testID, accessibilityLabel, accessibilityValue }: {
+    children?: ReactNode; onPress?: (event: { stopPropagation: () => void }) => void;
+    accessibilityState?: { expanded?: boolean; selected?: boolean; disabled?: boolean };
+    testID?: string; accessibilityLabel?: string; accessibilityValue?: { text?: string };
+  }) => <div role="button" data-testid={testID} aria-label={accessibilityLabel} aria-selected={accessibilityState?.selected}
+    aria-disabled={accessibilityState?.disabled} aria-valuetext={accessibilityValue?.text}
+    aria-expanded={accessibilityState?.expanded} onClick={event => {
+      onPress?.({ stopPropagation: () => event.stopPropagation() });
+    }}>{children}</div>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', () => ({
@@ -59,6 +70,19 @@ function render(membershipKind: string, sources: Source[]) {
 }
 
 describe('usage overview for different account types', () => {
+  it('limits the drawer preview after grouping and keeps the original account list for All models', () => {
+    const accounts = Array.from({ length: 5 }, (_, i) => ({ ...subscription, id: String(i), name: 'Plan ' + i }));
+    const snapshot = snapshotOf(accounts, { routing: { defaultScope: 'merged', allModelsLabel: 'All models',
+      scopes: [{ id: 'merged', label: 'Providers', sources: [{ ...subscription, accountCount: 5 }] }] } });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const drawer = () => renderToStaticMarkup(<DrawerUsage onOpen={() => {}} />);
+    expect(drawer()).toContain('×5');
+    expect(drawer()).not.toMatch(/Plan 0|\+1/);
+    snapshot.routing!.defaultScope = 'all';
+    expect(drawer()).toContain('Plan 0');
+    expect(drawer()).toContain('+1');
+  });
+
   it('shows a plan without inventing an account balance', () => {
     const html = render('personal', [subscription]);
     expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('68%');
@@ -164,6 +188,43 @@ describe('model shares', () => {
     return { text: body.textContent ?? '', fills: [...body.querySelectorAll('[data-fill]')].map(node => node.getAttribute('data-fill')) };
   }
   const sumOf = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  it('expands Other without counting hidden models twice and keeps the unreported remainder on older hosts', () => {
+    const usage: Snapshot['usage'] = {
+      scope: 'all', days: ['2026-11-18', '2026-11-19'],
+      models: ['A', 'B', 'C', 'D', 'E'].map(name => ({ name, harness: 'pi' })),
+      daily: [[30, 20, 15, 10, 5, 4], [20, 20, 15, 10, 5, 6]].map(modelTokens => ({
+        money: [0, 0, 0], paid: 0, tokens: [0, 0, sumOf(modelTokens)], models: modelTokens.map(() => 0), modelTokens,
+      })),
+    };
+    const dashboard = (otherModelTokens?: Snapshot['usage']['otherModelTokens']) =>
+      <UsageDashboard snapshot={snapshotOf([], { usage: { ...usage, otherModelTokens } })} />;
+    const ui = renderUI(dashboard([{ name: 'F', tokens: 7 }, { name: 'G', tokens: 3 }]));
+    const toggle = () => ui.getByRole('button', { name: /devices.usageOther/ });
+    expect(toggle().textContent).toContain('25% · 40');
+    expect(ui.queryByText('D')).toBeNull();
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(ui.container.textContent).toContain('D20E10F7G3');
+    expect(ui.queryByText('message.usageCost.unavailable')).toBeNull();
+    ui.rerender(dashboard([{ name: 'F', tokens: 11 }]));
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    ui.rerender(dashboard());
+    expect(ui.queryByText('F')).toBeNull();
+    expect(ui.container.textContent).toContain('D20E10message.usageCost.unavailable10');
+    fireEvent.click(toggle());
+    expect(ui.queryByText('D')).toBeNull();
+    ui.unmount();
+  });
+  it('keeps one Other row when legacy engine totals already include a large unknown bucket', () => {
+    const usage: Snapshot['usage'] = { scope: 'local', days: ['2026-11-19'],
+      daily: [{ money: [0, 0, 0], paid: 0, tokens: [20, 15, 10, 50, 5] }] };
+    const ui = renderUI(<UsageDashboard snapshot={snapshotOf([], { usage })} />);
+    expect(ui.getByText('devices.usageOther')).toBeTruthy();
+    fireEvent.click(ui.getByRole('button', { name: /devices.usageOther/ }));
+    expect(ui.container.textContent).toContain('models.pluginEngines.genericName5message.usageCost.unavailable50');
+    ui.unmount();
+  });
   it('merges everything past the three largest models into one grey Other, in the bars too', () => {
     const { text, fills } = page(['A', 'B', 'C', 'D', 'E'], [50, 40, 30, 20, 10, 0]);
     expect(new Set(fills)).toEqual(new Set(['taskTagTeal', 'taskTagPink', 'taskTagPurple', 'taskTagGray']));
@@ -247,4 +308,96 @@ it('includes ACP tokens and value when the desktop sends harness buckets', () =>
   expect(html).toContain('$3.00');
   expect(html).toContain('models.pluginEngines.genericName');
   expect(html).toContain('data-fill="taskTagPurple"');
+});
+
+
+const drawerPlan = (index: number): Source => ({
+  id: `plan-${index}`, kind: 'subscription', name: `Plan ${index}`, logo: index % 2 ? 'claude' : 'codex',
+  monogram: `P${index}`, value: String(index * 11), unit: '%', label: null, level: 'normal', fill: index / 10,
+  reserve: false, emphasized: false, when: '2h', resetsAtMs: Date.now() + index * 3_600_000,
+});
+const drawerAggregate: Source = {
+  ...drawerPlan(3), id: 'routes:merged', name: 'Merged', logo: 'route', monogram: 'M', value: '33', fill: 0.33, accountCount: 5,
+};
+function drawerSnapshot(sources: Source[], extra: Partial<Snapshot> = {}): Snapshot {
+  return snapshotOf(sources, {
+    usage: { scope: 'local', days: [], daily: [{ money: [0, 0, 0], paid: 0, tokens: [1000, 0, 0] }] },
+    strings: { today: 'Today', 'durationShort.hours': '{{h}}h' }, ...extra,
+  });
+}
+
+describe('drawer usage all subscriptions mode', () => {
+  it('keeps the routing summary by default and pages through each subscription after switching', () => {
+    const sources = [1, 2, 3, 4, 5].map(drawerPlan);
+    const snapshot = drawerSnapshot(sources, {
+      routing: { defaultScope: 'routes', scopes: [{ id: 'routes', label: 'Routes', sources: [drawerAggregate] }] },
+    });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const onOpen = vi.fn();
+    const ui = renderUI(<DrawerUsage onOpen={onOpen} />);
+    expect(ui.container.textContent).toContain('33%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Today');
+    expect(ui.container.textContent).toContain('1K');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    expect(onOpen).not.toHaveBeenCalled();
+    for (let index = 1; index <= 4; index += 1) {
+      expect(ui.container.textContent).toContain(`Plan ${index}`);
+      expect(ui.container.textContent).toContain(`${index * 11}%`);
+    }
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    expect(ui.container.textContent).not.toContain('Merged');
+    expect(ui.getByTestId('home.chromeDrawer.usage.page').textContent).toBe('1/2');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(ui.container.textContent).toContain('Plan 5');
+    expect(ui.container.textContent).toContain('55%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.getByTestId('home.chromeDrawer.usage.page').textContent).toBe('2/2');
+    expect(ui.getByTestId('home.chromeDrawer.usage.nextPage').getAttribute('aria-label')).toBe('devices.usagePageFirst');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(ui.container.textContent).toContain('Plan 1');
+    expect(ui.container.textContent).not.toContain('Plan 5');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.summary'));
+    expect(ui.container.textContent).toContain('Merged');
+    expect(ui.container.textContent).toContain('33%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Today');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage'));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    ui.unmount();
+  });
+
+  it('reaches the fifth subscription without routing and keeps the old preview by default', () => {
+    const snapshot = drawerSnapshot([1, 2, 3, 4, 5].map(drawerPlan));
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const ui = renderUI(<DrawerUsage onOpen={() => {}} />);
+    expect(ui.container.textContent).toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Plan 4');
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    expect(ui.container.textContent).toContain('+1');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(ui.container.textContent).toContain('Plan 5');
+    expect(ui.container.textContent).toContain('55%');
+    ui.unmount();
+  });
+
+  it('keeps individual subscriptions hidden after switching back to the summary', () => {
+    const snapshot = drawerSnapshot([1, 2, 3, 4, 5].map(drawerPlan), {
+      routing: { defaultScope: 'routes', scopes: [{ id: 'routes', label: 'Routes', sources: [drawerAggregate] }] },
+    });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const ui = renderUI(<DrawerUsage onOpen={() => {}} />);
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.summary'));
+    expect(ui.container.textContent).not.toContain('Plan ');
+    expect(ui.container.textContent).toContain('Merged');
+    ui.unmount();
+  });
 });

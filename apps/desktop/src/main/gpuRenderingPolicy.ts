@@ -33,6 +33,7 @@ export interface ConfigureGpuRenderingPolicyOptions {
   env: NodeJS.ProcessEnv;
   commandLine: GpuPolicyCommandLine;
   disableHardwareAcceleration: () => void;
+  repairBackup?: boolean;
   userDataDir?: string;
   appVersion?: string;
 }
@@ -75,11 +76,12 @@ function splitFeatureList(raw: string | undefined): string[] {
 
 export function readPersistedGpuRenderingPolicy(
   userDataDir: string | undefined,
+  repairBackup = true,
 ): PersistedGpuRenderingPolicy | null {
   if (!userDataDir) return null;
   const filePath = path.join(userDataDir, GPU_RENDERING_POLICY_FILE);
   try {
-    const raw = readAtomicFileSync(filePath);
+    const raw = readAtomicFileSync(filePath, { repair: repairBackup });
     if (raw === null) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
@@ -161,7 +163,7 @@ export function configureGpuRenderingPolicy(
     hardwareAccelerationDisabled = true;
     fallbackReason = 'env';
   } else if (envDisableHw !== '0') {
-    const persisted = readPersistedGpuRenderingPolicy(userDataDir);
+    const persisted = readPersistedGpuRenderingPolicy(userDataDir, options.repairBackup);
     if (persisted?.disableHardwareAcceleration) {
       if (persisted.reason === 'user') {
         hardwareAccelerationDisabled = true;

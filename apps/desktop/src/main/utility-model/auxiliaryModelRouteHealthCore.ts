@@ -1,4 +1,4 @@
-import { trustedHttpError } from './auxiliaryUpstreamError.js';
+import { isUnsentConnection, trustedHttpError } from './auxiliaryUpstreamError.js';
 import type { EffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChainCore.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import type { UtilityTextAttempt, UtilityTextResult } from '../../shared/utilityTextResult.js';
@@ -22,6 +22,8 @@ const RETRY_AFTER_MS = 60_000;
 const NOTICE_COOLDOWN_MS = 30 * 60_000;
 type Route = {
   outcomes: boolean[];
+  pauseOutcomes: boolean[];
+  pausedAfterRequest?: number;
   latest?: AuxiliaryModelHealthSnapshot;
   message?: string;
   messageSession?: string;
@@ -93,29 +95,38 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     return false;
   }
 
-  function observe(providerId: string, model: string, failure: UtilityTextAttempt | undefined, switchedToBackup: boolean, sessionId?: string, auxiliaryRef?: string, stillCurrent?: () => boolean) {
+  function observe(providerId: string, model: string, failure: UtilityTextAttempt | undefined, switchedToBackup: boolean, sessionId?: string, auxiliaryRef?: string, stillCurrent?: () => boolean, sequence = Infinity) {
     if (!providerId || !model) return;
     const id = key(providerId, model, auxiliaryRef);
     const state = scopedRoutes();
     const existing = currentRoute(id);
     if (stillCurrent && !stillCurrent()) return;
-    const route: Route = existing ?? { outcomes: [], retryAt: 0, lastNoticeAt: -Infinity };
+    const route: Route = existing ?? { outcomes: [], pauseOutcomes: [], retryAt: 0, lastNoticeAt: -Infinity };
     if (stillCurrent) route.stillCurrent = stillCurrent;
     state.set(id, route);
     if (failure?.status !== 'skipped' || transientPreparationFailure(failure)) {
       route.outcomes.push(!failure);
       if (route.outcomes.length > 10) route.outcomes.shift();
+      if (!failure && route.pausedAfterRequest !== undefined && sequence > route.pausedAfterRequest) {
+        route.pauseOutcomes = [];
+        route.pausedAfterRequest = undefined;
+      }
+      route.pauseOutcomes.push(!failure);
+      if (route.pauseOutcomes.length > 10) route.pauseOutcomes.shift();
     }
     const previous = route.latest;
     if (!failure && !previous) return;
     const reason = failure ? auxiliaryFailureReason(failure) : previous!.reason;
     const failures = route.outcomes.filter(ok => !ok).length;
+    const pauseFailures = route.pauseOutcomes.filter(ok => !ok).length;
     const deterministic = ['quota', 'permission_denied', 'not_authenticated', 'api_key_missing', 'endpoint_missing', 'model_unavailable', 'unsupported_transport'].includes(reason);
     const now = Date.now();
     let status: AuxiliaryModelHealthSnapshot['status'] = 'monitoring';
     if (failure) {
-      if (deterministic || failures >= 5 || previous?.status === 'isolated') {
+      const threshold = isUnsentConnection(failure) ? pauseFailures : failures;
+      if (deterministic || threshold >= 5 || previous?.status === 'isolated') {
         status = 'isolated';
+        if (previous?.status !== 'isolated') route.pausedAfterRequest = requestSequence;
         route.retryAt = now + RETRY_AFTER_MS;
       } else if (failures >= 3) status = 'warning';
     } else if (previous?.status === 'warning' && failures >= 3) {
@@ -154,7 +165,15 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   function dismissAuxiliaryModelNotice(sessionId: string, noticeId: number): void {
     const visible = getAuxiliaryModelHealthSnapshot(sessionId)[0];
     if (visible && visible.noticeId === noticeId) {
-      if (visible.status !== 'recovered') dismissedSessions.add(sessionId);
+      if (visible.status !== 'recovered') {
+        dismissedSessions.delete(sessionId);
+        dismissedSessions.add(sessionId);
+        while (dismissedSessions.size > 256) {
+          const oldest = dismissedSessions.values().next().value;
+          if (oldest === undefined) break;
+          dismissedSessions.delete(oldest);
+        }
+      }
       clearConversation(sessionId);
     }
   }
@@ -228,7 +247,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
       if (sessionId) {
         scopedRoutes();
         if (sequence < (lastCompletedRequest.get(sessionId) ?? 0)) {
-          recordRouteResult(result, { ...options, sessionId: undefined });
+          recordRouteResult(result, { ...options, sessionId: undefined }, sequence);
           return;
         }
         lastCompletedRequest.delete(sessionId);
@@ -236,23 +255,23 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
         const oldest = lastCompletedRequest.keys().next().value;
         if (lastCompletedRequest.size > 64 && oldest) lastCompletedRequest.delete(oldest);
       }
-      recordAuxiliaryModelResult(result, options);
+      recordAuxiliaryModelResult(result, options, sequence);
     };
   }
 
-  function recordRouteResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions): void {
+  function recordRouteResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
     for (const attempt of result.attempts ?? []) {
       const switched = result.ok && key(attempt.providerId, attempt.model, attempt.auxiliaryRef) !== key(result.providerId, result.model, result.auxiliaryRef);
       if ((attempt.status === 'failed' && !attempt.outputRejected) || preflightFailure(attempt)) {
-        observe(attempt.providerId, attempt.model, attempt, switched, options?.sessionId, attempt.auxiliaryRef, options?.routeGuards?.get(attempt.auxiliaryRef ?? ''));
+        observe(attempt.providerId, attempt.model, attempt, switched, options?.sessionId, attempt.auxiliaryRef, options?.routeGuards?.get(attempt.auxiliaryRef ?? ''), sequence);
       }
     }
-    if (result.ok) observe(result.providerId, result.model, undefined, false, options?.sessionId, result.auxiliaryRef, options?.routeGuards?.get(result.auxiliaryRef ?? ''));
+    if (result.ok) observe(result.providerId, result.model, undefined, false, options?.sessionId, result.auxiliaryRef, options?.routeGuards?.get(result.auxiliaryRef ?? ''), sequence);
   }
 
-  function recordAuxiliaryModelResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions): void {
+  function recordAuxiliaryModelResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
     if (ports.isSessionBoundaryPending() || options?.bypassHealth) return;
-    recordRouteResult(result, options);
+    recordRouteResult(result, options, sequence);
     if ((options?.sessionId || result.ok && result.auxiliaryRef) && ![...(options?.routeGuards?.values() ?? [])].some(guard => !guard())) {
       updateConversation(options?.sessionId, result, options?.operation);
     }

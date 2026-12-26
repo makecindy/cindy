@@ -1,8 +1,9 @@
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
+import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { listAllFilesWalk } from '../listAllFiles.js';
 import { __clearCacheForTesting, loadIgnoreMatcher } from '../ignore.js';
@@ -81,5 +82,40 @@ describe('listAllFilesWalk', () => {
 
     const res = await listAllFilesWalk({ workdir });
     expect(res.files.some((f) => f.startsWith('build/'))).toBe(false);
+  });
+
+  it('stops reading directory entries early via opendir once cap is exceeded', async () => {
+    const bigDir = path.join(workdir, 'many');
+    await mkdir(bigDir);
+    await Promise.all(
+      Array.from({ length: 50 }, (_, i) => writeFile(path.join(bigDir, `item_${i}.ts`), 'x\n', 'utf8')),
+    );
+
+    const originalOpendir = fsPromises.opendir.bind(fsPromises);
+    let readCalls = 0;
+    let closedCount = 0;
+    const spy = vi.spyOn(fsPromises, 'opendir').mockImplementation(async (...args) => {
+      const handle = await originalOpendir(...args);
+      const originalRead = handle.read.bind(handle);
+      const originalClose = handle.close.bind(handle);
+      handle.read = (async () => {
+        readCalls += 1;
+        return originalRead();
+      }) as typeof handle.read;
+      handle.close = (async () => {
+        closedCount += 1;
+        return originalClose();
+      }) as typeof handle.close;
+      return handle;
+    });
+    try {
+      const res = await listAllFilesWalk({ workdir: bigDir, cap: 5 });
+      expect(res.truncated).toBe(true);
+      expect(res.files).toHaveLength(5);
+      expect(readCalls).toBe(6);
+      expect(closedCount).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

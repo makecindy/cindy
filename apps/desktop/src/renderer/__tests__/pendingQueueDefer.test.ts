@@ -4,6 +4,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { queueMessageToComposerEditDraft } from '@/lib/queueComposerEdit';
+import { buildRewindDraftAttachments } from '@/lib/rewindDraftAttachments';
+import {
+  cleanupStagedAttachments,
+  stagePinnedAttachment,
+} from '../../main/cindy-media/stagedAttachmentCore';
 import { buildMakerUserMessage, sanitizeQueuedMessageForPersistence, updateQueuedMessageContent } from '../../shared/agentInputQueue';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -134,7 +139,7 @@ const cacheMediaForSession = vi.fn(async () => ({
   size: 10,
 }));
 const cleanupCachedImages = vi.fn(async () => undefined);
-const cleanupStagedChatAttachments = vi.fn(async () => undefined);
+const cleanupStagedChatAttachments = vi.fn(async (_filePaths: readonly string[]): Promise<void> => undefined);
 
 const input = {
   getProjection: vi.fn(async (sessionId: string) => projection(sessionId)),
@@ -230,6 +235,7 @@ function installElectronBridge(): void {
   const w = (globalThis as unknown as { window?: Record<string, unknown> });
   if (!w.window) w.window = {};
   w.window.electronAPI = {
+    remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     maker: {
       input,
       onInputProjection: vi.fn((cb: (projection: AgentInputProjection) => void) => {
@@ -296,6 +302,95 @@ afterEach(() => {
 });
 
 describe('renderer input queue facade', () => {
+  it.each(['queue', 'steer'] as const)('does not project a %s before its local write succeeds', async (mode) => {
+    setDataOwnerGeneration('projection-write-failure');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `pending-write-projection-${mode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    makerChatStore.initGlobalListeners();
+    let rejectWrite!: (error: Error) => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    const upsert = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectWrite = reject; }));
+    bridge.remoteOutbox = { list: vi.fn(async () => []), upsert, remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) };
+    const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sending = send(sid, 'still in the composer', MODEL, EFFORT, PERM, WD);
+    await vi.waitFor(() => expect(upsert).toHaveBeenCalledOnce());
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    rejectWrite(new Error('ENOSPC'));
+    expect(await sending).toBe(false);
+    projectionHandler?.(projection(sid));
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke.mock.calls.some((call) => ['maker:input:enqueue', 'maker:input:steer'].includes(call[1]))).toBe(false);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it('does not accept a late outbox write after the sending account changes', async () => {
+    setDataOwnerGeneration('outbox-old-owner');
+    resetDesktopRemoteOutboxForTest();
+    const sid = 'outbox-owner-boundary';
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let finishWrite!: () => void;
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    const sending = makerChatStore.sendMessage(sid, 'private input', MODEL, EFFORT, PERM, WD);
+    await flushPromises();
+    setDataOwnerGeneration('outbox-new-owner');
+    finishWrite();
+    expect(await sending).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('accepts %s only after local persistence without waiting for the remote host', async (deliveryMode) => {
+    setDataOwnerGeneration('outbox-save-gate');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-save-gate-${deliveryMode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    let finishWrite!: () => void;
+    const write = new Promise<void>((resolve) => { finishWrite = resolve; });
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(() => write);
+    remoteInvoke.mockImplementation(() => new Promise(() => {}));
+    let accepted = false;
+    const send = deliveryMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const sending = send(sid, 'durable input', MODEL, EFFORT, PERM, WD).then((result) => { accepted = result; return result; });
+    await flushPromises();
+    expect(accepted).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    finishWrite();
+    expect(await sending).toBe(true);
+    expect(makerChatStore.getSnapshot(sid).messages).toMatchObject([{ content: 'durable input' }]);
+    resetDesktopRemoteOutboxForTest();
+  });
+
+  it.each(['queue', 'steer'] as const)('rejects %s when the local outbox cannot save the message', async (deliveryMode) => {
+    setDataOwnerGeneration('outbox-write-failure');
+    resetDesktopRemoteOutboxForTest();
+    const sid = `outbox-write-failure-${deliveryMode}`;
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const bridge = (globalThis as unknown as { window: { electronAPI: Record<string, unknown> } }).window.electronAPI;
+    bridge.remoteOutbox = {
+      list: vi.fn(async () => []),
+      upsert: vi.fn(async () => { throw new Error('ENOSPC'); }),
+      remove: vi.fn(async () => {}),
+      removeSession: vi.fn(async () => {}),
+    };
+    remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
+    const file: AttachedFile = { id: 'retain', name: 'retain.txt', path: 'cindy-media://blobs/retain.txt', ext: '.txt', size: 1, category: 'file', mimeType: 'text/plain' };
+    const send = deliveryMode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+    const result = await send(sid, 'retain this input', MODEL, EFFORT, PERM, WD, [file]);
+    expect(result).toBe(false);
+    expect(makerChatStore.getSnapshot(sid).messages).toEqual([]);
+    expect(makerChatStore.getSnapshot(sid).pendingQueue).toEqual([]);
+    expect(remoteInvoke.mock.calls.some((call) => call[1] === 'maker:input:enqueue' || call[1] === 'maker:input:steer')).toBe(false);
+    expect(cleanupStagedChatAttachments).not.toHaveBeenCalled();
+    resetDesktopRemoteOutboxForTest();
+  });
+
   it('shows the reclaimed image row after deletion and resumes it only once', async () => {
     const sid = 'reclaimed-steer-render-projection';
     makerChatStore.initGlobalListeners();
@@ -308,6 +403,7 @@ describe('renderer input queue facade', () => {
     const deletion = new Promise<void>(resolve => { releaseDeletion = resolve; });
     const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async () => ({ kind: 'session-dispatch', source: 'fixture', dispatched: true }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: send,
       steerToAgent: async (_id, _message, opts) => { uuid = opts.messageUuid!; },
       abortSession: async () => {},
@@ -2562,6 +2658,135 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     } finally {
       resetDesktopRemoteOutboxForTest();
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps rewound shared staged .bin and xdt-image:// attachments intact when edited and removed from the pending queue, while deleting unshared queued .bin files', async () => {
+    const tmpProfile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queue-shared-')));
+    const ownerCacheDir = path.join(tmpProfile, 'chat-attachment-cache', 'owner-queue');
+    try {
+      const sharedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'deploy.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho shared\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho shared\n');
+        },
+      });
+      const ownedStagedPath = await stagePinnedAttachment(tmpProfile, ownerCacheDir, 'temp.sh', {
+        expectedSize: BigInt(Buffer.byteLength('#!/bin/sh\necho owned\n')),
+        copyTo: async (handle) => {
+          await handle.writeFile('#!/bin/sh\necho owned\n');
+        },
+      });
+      cleanupStagedChatAttachments.mockImplementation(async (filePaths: readonly string[]) => {
+        await cleanupStagedAttachments(tmpProfile, ownerCacheDir, filePaths, () => true);
+      });
+
+      const sid = `queue-rewind-shared-${Math.random().toString(36).slice(2, 8)}`;
+      const rewoundAttachments = buildRewindDraftAttachments({
+        files: [{ name: 'deploy.sh', path: sharedStagedPath }],
+        images: [
+          {
+            url: 'xdt-image://source-session/shared-queued.png',
+            mimeType: 'image/png',
+            originalName: 'shared-queued.png',
+          },
+        ],
+      });
+      const ownedAttachment: AttachedFile = {
+        id: 'owned-bin',
+        name: 'temp.sh',
+        path: ownedStagedPath,
+        ext: '.sh',
+        size: 20,
+        category: 'text',
+        mimeType: 'application/x-sh',
+      };
+
+      makerChatStore.initGlobalListeners();
+      const sent = await makerChatStore.sendMessage(
+        sid,
+        'queued rewound message',
+        MODEL,
+        EFFORT,
+        PERM,
+        WD,
+        [...rewoundAttachments, ownedAttachment],
+      );
+      expect(sent).toBe(true);
+      await flushPromises();
+
+      expect(input.enqueue).toHaveBeenCalledTimes(1);
+      const [, rawEnqueued] = input.enqueue.mock.calls[0]!;
+      const enqueued = sanitizeQueuedMessageForPersistence(rawEnqueued);
+      projectionHandler?.(projection(sid, { pendingQueue: [enqueued] }));
+      expect(enqueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        enqueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+      expect(enqueued.files?.find((f) => f.path === ownedStagedPath)?.stagedPathShared).toBeUndefined();
+
+      let currentQueued = enqueued;
+      const handleUpdateContent = async (
+        sessionId: string,
+        _clientId: string,
+        next: AgentInputQueuedMessage,
+      ) => {
+        currentQueued = sanitizeQueuedMessageForPersistence(
+          updateQueuedMessageContent(currentQueued, next),
+        );
+        const nextProjection = projection(sessionId, { pendingQueue: [currentQueued] });
+        projectionHandler?.(nextProjection);
+        return nextProjection;
+      };
+      input.updateContent
+        .mockImplementationOnce(handleUpdateContent)
+        .mockImplementationOnce(handleUpdateContent);
+
+      const editDraft1 = queueMessageToComposerEditDraft(sid, enqueued);
+      const edit1Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 1',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: editDraft1.draft.attachments,
+      });
+      expect(edit1Saved).toBe(true);
+      await flushPromises();
+
+      expect(currentQueued.files?.find((f) => f.path === sharedStagedPath)?.stagedPathShared).toBe(true);
+      expect(
+        currentQueued.files?.find((f) => f.url === 'xdt-image://source-session/shared-queued.png')
+          ?.cacheUrlShared,
+      ).toBe(true);
+
+      const edit2Saved = await makerChatStore.updateQueueItemContent(sid, enqueued.clientId, {
+        content: {
+          text: 'queued rewound message edit 2 without attachments',
+          mentions: [],
+          hasQuotes: false,
+          agentReferences: [],
+          pastedTextRanges: [],
+          slashCommandRanges: [],
+        },
+        files: [],
+      });
+      expect(edit2Saved).toBe(true);
+      await flushPromises();
+      await Promise.all(cleanupStagedChatAttachments.mock.results.map((r) => r.value));
+
+      await expect(fs.stat(sharedStagedPath)).resolves.toBeDefined();
+      await expect(fs.stat(ownedStagedPath)).rejects.toThrow();
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledTimes(1);
+      expect(cleanupStagedChatAttachments).toHaveBeenCalledWith([ownedStagedPath]);
+      expect(cleanupCachedImages).not.toHaveBeenCalled();
+    } finally {
+      cleanupStagedChatAttachments.mockImplementation(async () => undefined);
+      await fs.rm(tmpProfile, { recursive: true, force: true });
     }
   });
 });

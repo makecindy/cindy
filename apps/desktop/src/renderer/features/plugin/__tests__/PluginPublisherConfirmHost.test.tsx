@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
-import { audienceOf, audienceOverLimit, draftOf } from '../audience/audienceDraft';
+import { audienceOf, audienceOverLimit, draftOf } from '@cindy/plugin-protocol/audience-draft';
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({
@@ -66,6 +66,16 @@ function deliver(payload: PluginPublisherConfirmPayload) {
 }
 
 describe('PluginPublisherConfirmHost', () => {
+  it('dismisses the matching dialog when a phone has already answered', () => {
+    render(<PluginPublisherConfirmHost />);
+    deliver(request({ kind: 'locked' }));
+    act(() => push?.({ dismissed: 'other' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    act(() => push?.({ dismissed: 'request-1' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(resolveConfirm).not.toHaveBeenCalled();
+  });
+
   it('preselects what the user asked for and marks names it could not match', async () => {
     render(<PluginPublisherConfirmHost />);
     const dialog = deliver(request({
@@ -181,6 +191,34 @@ describe('PluginPublisherConfirmHost', () => {
     dialog = await waitFor(() => deliver(request({ kind: 'blocked', reason: 'legacyRoles' }, 'request-2')));
     expect(within(dialog).getByRole('alert').textContent).toContain(`${audience}.blockedLegacyRoles`);
     expect(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
+  });
+
+  it('keeps the email preview local until accepted and publishes the combined selection only on confirmation', async () => {
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: false, current: { type: 'matchAny', departmentIds: ['d-tech'] },
+      initial: { type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test'] }, members: [], unresolved: [],
+    }));
+    fireEvent.click(within(dialog).getByRole('button', { name: `${audience}.add` }));
+    const button = (name: string) => screen.getByRole('button', { name: `${audience}.picker.${name}` });
+    fireEvent.click(button('importEmails'));
+    const input = () => screen.getByRole('textbox', { name: `${audience}.picker.pasteEmails` });
+    fireEvent.change(input(), { target: { value: 'discard@example.test' } });
+    fireEvent.click(button('cancel'));
+    fireEvent.click(button('importEmails'));
+    expect(input()).toHaveProperty('value', '');
+    const list = Array.from({ length: 500 }, (_, i) => `m${i}@example.test`).join('\n');
+    fireEvent.change(input(), { target: { value: list } });
+    expect(button('addEmails')).toHaveProperty('disabled', true);
+    fireEvent.change(input(), { target: { value: 'OLD@example.test\nNew@example.test\nbroken@' } });
+    expect(screen.getByRole('alert').textContent).toContain('broken@');
+    fireEvent.click(button('addEmails'));
+    fireEvent.click(button('confirm'));
+    expect(resolveConfirm).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
+      type: 'matchAny', departmentIds: ['d-tech'], emails: ['old@example.test', 'new@example.test'],
+    }));
   });
 
   it('picks departments, shows included members and adds an email from the picker', async () => {

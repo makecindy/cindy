@@ -72,9 +72,8 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
         if (path === '/instance-login/api/attempts' && method === 'POST') {
           return attemptTransport.request(identity, path, method, body, signal, inner);
         }
-        const check = () => { beforeOperation(); inner(); };
-        check();
-        return deps.http.request(identity, path, method, body, signal, check);
+        beforeOperation();
+        return deps.http.request(identity, path, method, body, signal, Object.assign(() => inner(), { beforeDispatch: beforeOperation }));
       },
       cancelLogin: (base, id, secret) => {
         const key = JSON.stringify([base, id]);
@@ -191,24 +190,30 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
     },
     ready(doc: LoginDocument): CloudLoginWindowState {
       const b = binding(doc, generation);
+      ports.captureAuthority().assertWritable();
       ports.ready(doc);
       return { generation: b.epoch, target: { ...b.target } };
     },
     close(doc: LoginDocument, epoch: number) {
       const b = cleanupBinding(doc, epoch, live);
-      if (b) retire(b);
+      if (b) {
+        ports.captureAuthority().assertWritable();
+        retire(b);
+      }
     },
     async start(doc: LoginDocument, epoch: number): Promise<CloudInstanceLoginView> {
       const b = binding(doc, epoch);
       const authority = ports.captureAuthority();
       const current = () => { check(b, doc, epoch); authority.assertWritable(); };
       const view = await operations.run(current, () => engine.start({ id: doc.id, assertCurrent: current }, b.target.deviceId));
-      current();
+      check(b, doc, epoch);
+      authority.assertCurrent();
       return view;
     },
     async end(doc: LoginDocument, epoch: number, handle: string) {
       const b = cleanupBinding(doc, epoch, windowIsCurrent);
       if (!b) return;
+      ports.captureAuthority().assertWritable();
       for (const op of running) if (op.handle === handle) running.delete(op);
       await engine.close({ id: doc.id, assertCurrent: () => check(b, doc, epoch) }, handle);
     },

@@ -14,6 +14,6 @@ export async function linuxSelection(): Promise<string> {
     return '';
   }
   const text = (await readLinuxClipboardSnapshot(true)).content.text ?? '';
-  if (text.length > 16384) throw new Error('DESKTOP_CLIPBOARD_COPY_FAILED');
+  if (text.length > 16384) throw new Error('CLIPBOARD_TOO_LONG');
   return text;
 }

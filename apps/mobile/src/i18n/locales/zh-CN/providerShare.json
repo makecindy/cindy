@@ -8,9 +8,19 @@
   },
   "link": {
     "title": "供应商分享",
-    "heading": "请在电脑上打开这个链接",
-    "body": "供应商分享只能在电脑上的 {{appName}} 里申请和使用。把链接发到你的电脑后点开，或粘贴到「设置 → 模型供应商 → 分享给我的供应商」。",
-    "note": "分享链接生成后 5 分钟内有效，只能使用一次。",
+    "heading": "{{owner}} 邀请你使用 {{provider}}",
+    "body": "由「{{device}}」接收。使用时，对话和读取的文件内容会经过分享方的电脑，用量计入对方的账号。",
+    "accept": "接受分享",
+    "choose": "选择接收分享的电脑",
+    "login": "请先登录，再打开分享链接。",
+    "offline": "请让一台同账号电脑保持在线并允许远程控制，然后重试。",
+    "update": "请更新接收电脑上的 Cindy，或复制链接到电脑打开。",
+    "invalid": "链接无效或已失效，请向分享人索取新链接。",
+    "self": "这是你自己的供应商，无需接受分享。",
+    "approved": "已加入分享。你可以在「{{device}}」的模型列表中选择这个供应商。",
+    "pending": "等待分享人同意。如需核对，配对码为 {{code}}。",
+    "uncertain": "未能确认接收结果，请先查看电脑上的模型列表。",
+    "note": "分享链接生成后 24 小时内有效，只能使用一次。",
     "copy": "复制分享链接",
     "copied": "分享链接已复制",
     "copyFailed": "没能复制分享链接，请稍后重试"
@@ -29,11 +39,13 @@
       "pendingCount_other": "{{count}} 个分享申请待处理",
       "shareOther": "分享其他供应商",
       "emptyTitle": "没有可以管理的电脑",
-      "emptyCopy": "让电脑上的 Cindy 保持在线并允许远程控制，就能在这里查看配额、生成分享链接和处理申请。",
+      "emptyCopy": "让电脑上的 Cindy 保持在线并允许远程控制，就能在这里查看配额、生成分享链接和管理已分享成员。",
       "unreachable": "不在线或没有允许远程控制：{{devices}}。能连上后会显示在这里。",
       "needsUpdate": "{{devices}} 上的 Cindy 更新后，才能在手机上管理分享。",
       "failed": "{{devices}} 的分享信息没有加载出来，下拉可以重试。",
-      "note": "分享保存在供应商所在的电脑上，管理时那台电脑需要在线。"
+      "note": "分享保存在供应商所在的电脑上，管理时那台电脑需要在线。",
+      "unusedLinksCount_one": "{{count}} 条未使用链接",
+      "unusedLinksCount_other": "{{count}} 条未使用链接"
     },
     "pick": {
       "title": "选择要分享的供应商",
@@ -54,11 +66,17 @@
       "expired": "已过期",
       "waiting": "等待对方申请…",
       "checking": "正在确认这个供应商的状态…",
-      "footer": "链接只能使用一次，生成后 5 分钟内有效。发给对方后请留在这一页，对方申请时在上方核对配对码再同意。",
+      "footer": "链接只能使用一次，生成后 24 小时内有效。发给对方后可以直接离开此页，对方点开链接即可直接加入。",
       "gateInvocation": "这个供应商还没有打开「允许被远程调用」，已有的分享暂时不可用，也不能生成新链接。",
       "gateMissing": "那台电脑上找不到这个供应商，可能已被移除。",
       "failed": "没能生成分享链接，请稍后重试。",
-      "needsUpdate": "供应商所在电脑的 Cindy 或分享服务更新后，才能在手机上生成链接。"
+      "needsUpdate": "供应商所在电脑的 Cindy 或分享服务更新后，才能在手机上生成链接。",
+      "expiresInHours": "{{hours}} 小时后过期",
+      "expiresInHoursMinutes": "{{hours}} 小时 {{minutes}} 分钟后过期",
+      "unusedTitle": "未使用的分享链接",
+      "createdAt": "{{time}}生成",
+      "revoke": "撤销",
+      "revoked": "已撤销分享链接，该链接已失效"
     },
     "pending": {
       "title": "待处理",
@@ -68,7 +86,7 @@
       "pairingAria": "配对码 {{digits}}",
       "pairingHint": "同意前可以通过发链接的渠道问对方一句：「你看到的配对码是多少？」一致再同意。",
       "callout": "同意后，{{name}} 可以在自己的任务里使用 {{provider}} 的模型。Agent 在供应商所在的电脑上运行，用量计入你的 {{provider}}。你可以随时在「{{provider}} · 远程与分享」里关闭或删除。",
-      "calloutGroup": "同意后，{{name}} 可以在自己的任务里使用 {{provider}} 的模型。由供应商组选一台电脑运行 Agent，用量计入你的 {{provider}}。你可以随时在「{{provider}} · 远程与分享」里关闭或删除。",
+      "calloutGroup": "同意后，{{name}} 可以在自己的任务里使用 {{provider}} 的模型。由电脑组选一台电脑运行 Agent，用量计入你的 {{provider}}。你可以随时在「{{provider}} · 远程与分享」里关闭或删除。",
       "calloutClaudeEmail": "{{name}} 使用时，Agent 能看到你登录 Claude 用的邮箱。",
       "calloutUnknown": "如果你不认识申请人，请拒绝；拒绝后这条链接作废。",
       "approve": "同意分享",
@@ -121,8 +139,17 @@
       "statusRunning_one": "正常 · {{count}} 个任务运行中",
       "statusRunning_other": "正常 · {{count}} 个任务运行中",
       "statusPaused": "已暂停",
-      "empty": "还没有分享给任何人。生成分享链接发给对方，对方申请、你同意后会出现在这里。",
-      "footer": "暂停或删除分享、调整供应商组，请在电脑上的「设置 → 模型供应商」里操作。"
+      "empty": "还没有分享给任何人。生成分享链接发给对方，对方点开链接后会自动加入，你可以随时暂停或移除。",
+      "footer": "你可以随时在这里暂停、恢复或移除成员；如需调整电脑组或用量限制，请在电脑上的「设置 → 模型供应商」里操作。",
+      "pause": "暂停",
+      "resume": "恢复",
+      "remove": "移除",
+      "paused": "已暂停对 {{name}} 的分享",
+      "resumed": "已恢复对 {{name}} 的分享",
+      "removed": "已移除对 {{name}} 的分享",
+      "removeConfirmTitle": "移除对 {{name}} 的分享？",
+      "removeConfirmBody": "{{name}} 将立即无法使用 {{provider}}，正在运行的任务会停止。之后要再分享，需要重新生成链接。",
+      "removeConfirm": "移除"
     }
   }
 }

@@ -1,5 +1,10 @@
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
-import { isDataOwnerPushCurrent } from '../contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '../contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 
 import { useEffect, useState } from 'react';
 import {
@@ -22,29 +27,46 @@ function localDayKey(): string {
   return `${y}-${m}-${day}`;
 }
 
+const todaySpendCache = createOwnerScopedLruCache<string, TodaySpendData>(4);
+
 export function useTodaySpend(): TodaySpendData {
   const generation = useOptionalDataOwnerGeneration();
-  const [data, setData] = useState<TodaySpendData>({
-    day: localDayKey(),
-    money: null,
-    codexTokens: null,
-  });
+  const todayKey = localDayKey();
+  const [data, setData] = useState<TodaySpendData>(() => (
+    todaySpendCache.get(todayKey) ?? {
+      day: todayKey,
+      money: null,
+      codexTokens: null,
+    }
+  ));
 
   useEffect(() => {
-    setData({ day: localDayKey(), money: null, codexTokens: null });
+    const owner = getDataOwnerGeneration();
+    const initialDay = localDayKey();
+    const cached = todaySpendCache.get(initialDay, owner);
+    setData(cached ?? { day: initialDay, money: null, codexTokens: null });
     let cancelled = false;
-    let currentDay = localDayKey();
+    let currentDay = initialDay;
+    const applyUpdate = (updater: (prev: TodaySpendData) => TodaySpendData) => {
+      setData((prev) => {
+        const next = updater(prev);
+        if (isDataOwnerGenerationCurrent(owner)) {
+          todaySpendCache.set(next.day, next, owner);
+        }
+        return next;
+      });
+    };
 
     const refreshClaude = (): void => {
       void window.electronAPI.maker.usage.getToday('claude-code').then((res) => {
-        if (cancelled) return;
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
         currentDay = res.day;
         const money =
           normalizeRegionalMoney(res.money) ??
           (typeof res.costUsd === 'number'
             ? legacyUsdMoney(res.costUsd)
             : null);
-        setData((prev) => ({
+        applyUpdate((prev) => ({
           day: res.day,
           money: money ?? prev.money,
           codexTokens: prev.codexTokens,
@@ -54,8 +76,8 @@ export function useTodaySpend(): TodaySpendData {
 
     const refreshCodex = (): void => {
       void window.electronAPI.maker.usage.getToday('codex').then((res) => {
-        if (cancelled) return;
-        setData((prev) => ({
+        if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+        applyUpdate((prev) => ({
           ...prev,
           codexTokens: res.totalTokens ?? prev.codexTokens,
         }));
@@ -74,7 +96,7 @@ export function useTodaySpend(): TodaySpendData {
           (typeof res.costUsd === 'number'
             ? legacyUsdMoney(res.costUsd)
             : null);
-        setData((prev) => ({
+        applyUpdate((prev) => ({
           day: res.day,
           money,
           codexTokens: prev.codexTokens,
@@ -84,7 +106,7 @@ export function useTodaySpend(): TodaySpendData {
 
     const unsubscribeCodex = window.electronAPI.maker.usage.onTodayTokensChanged((snapshot, stamp) => {
       if (cancelled || !isDataOwnerPushCurrent(stamp)) return;
-      setData((prev) => ({ ...prev, codexTokens: snapshot.total }));
+      applyUpdate((prev) => ({ ...prev, codexTokens: snapshot.total }));
     });
 
     const dateCheckInterval = setInterval(() => {

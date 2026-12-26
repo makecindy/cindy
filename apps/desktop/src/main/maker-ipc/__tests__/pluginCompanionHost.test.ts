@@ -25,7 +25,7 @@ vi.mock('../../localDb/ipc/botRemoteResourceProvider.js', () => ({
 vi.mock('../../companion-cloud/homes.js', () => ({
   companionHomes: { isHomeHere: (id: string) => !mocks.away.has(id), snapshot: () => mocks.view },
 }));
-vi.mock('../../companion-cloud/host.js', () => ({
+vi.mock('../../companion-cloud/hostCore.js', () => ({
   readLatestMirrorRows: async (_sessionId: string, limit: number) => mocks.rows.slice(0, limit),
   readMirrorRowsBefore: async (_sessionId: string, cursor: { createdAt: number; id?: string }, limit: number) => {
     const at = mocks.rows.findIndex(row => row.createdAt === cursor.createdAt && row.id === cursor.id);
@@ -416,7 +416,7 @@ it('answers a companion on another computer through that computer\'s own resolve
   expect(await host.interaction('far', ref, () => {})).toMatchObject({ kind: 'question', questions: [{ question: 'Ship it?' }] });
   expect(remote.invoke).toHaveBeenCalledWith('laptop', 'maker:get-pending-interactions', ['far-task']);
   expect(await host.answer('far', ref, { kind: 'question', answers: [{ choices: ['Yes'] }] }, answering)).toEqual({ answered: true });
-  expect(remote.write).toHaveBeenCalledWith('laptop', 'maker:resolve-interaction', ['req-far', { kind: 'ask_user_question', answers: { 'Ship it?': 'Yes' } }]);
+  expect(remote.write).toHaveBeenCalledWith('laptop', 'maker:resolve-interaction', ['req-far', { kind: 'ask_user_question', answers: { 'Ship it?': 'Yes' } }], answering.guard);
   expect(d.resolve).not.toHaveBeenCalled();
   remote.write.mockResolvedValueOnce({ accepted: false });
   await expect(host.answer('far', ref, { kind: 'question', answers: [{ choices: ['No'] }] }, answering)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });

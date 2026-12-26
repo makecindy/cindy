@@ -122,9 +122,11 @@ try {
     assert.deepEqual((await settings()).models, [pins[0]]);
   }
   await page.evaluate(() => { location.hash = '#/settings?tab=personalization&section=personalization.auxiliaryModels'; });
-  await page.locator('[data-setting-id="settings.auxiliaryModels.fallback1.label"]').click();
+  const fallbackPicker = page.locator('[data-setting-id="settings.auxiliaryModels.fallback1.label"]');
+  const modelSearch = page.getByRole('textbox', { name: translations.newChat.modelSelector.search.placeholderAll, exact: true });
+  await fallbackPicker.click();
   const option = page.getByRole('option', { name: new RegExp(backup) });
-  await page.getByRole('textbox', { name: translations.newChat.modelSelector.search.placeholderAll, exact: true }).fill(backup);
+  await modelSearch.fill(backup);
   await option.click();
   const action = page.locator('[data-settings-search-action="Test and save the selected auxiliary models"]');
   replies.set(backup, 'denied');
@@ -160,6 +162,19 @@ try {
   await banner.waitFor();
   assert.equal(await banner.locator('p').last().textContent(), notice.unavailableBody);
   await page.screenshot({ path: path.join(out, 'outage.png') });
+  await page.getByRole('button', { name: notice.settings, exact: true }).click();
+  await fallbackPicker.click();
+  await modelSearch.waitFor();
+  await page.getByTestId('provider-list-scroll').getByText('Auxiliary E2E', { exact: true }).click();
+  await page.getByTestId('provider-detail-scroll').waitFor();
+  const back = page.getByRole('button', { name: translations.settings.back, exact: true });
+  assert.ok(await back.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), 'The closed auxiliary model picker must not cover Back');
+  await back.click();
+  await banner.waitFor();
+  assert.equal(await page.evaluate(() => location.hash), '#/cc-agent/' + sessionId);
   await page.getByRole('button', { name: notice.details, exact: true }).click();
   const detailId = await page.getByRole('button', { name: notice.details, exact: true }).getAttribute('aria-controls');
   const details = page.locator('[id="' + detailId + '"]');

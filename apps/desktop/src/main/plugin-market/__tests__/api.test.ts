@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
+import * as pluginProtocol from '@cindy/plugin-protocol';
 import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
@@ -123,18 +124,52 @@ it('uses the golden lifecycle endpoint and drops any context outside the event w
   expect(fetcher.mock.calls[0]?.[0]).toBe('/api/plugins/usage/operations');
 });
 
+it('sends only the attributed install fields on the wire contract', async () => {
+  const event = { eventId: '11111111-1111-4111-8111-111111111111', pluginId: PLUGIN_A, releaseId: 'release-1',
+    day: '2026-12-04', kind: 'install', installAttribution: {
+      channel: 'agent_recommendation', behavior: 'new_install', initiator: 'unknown', agentSource: 'agent_proactive',
+    } } as const;
+  const fetcher = vi.fn().mockImplementation(async (path, options) => {
+    expect(path).toBe('/api/plugins/usage/operations');
+    expect(options.bodyFactory()).toEqual({ format: 'usage-operations-v1', events: [event] });
+    return { format: 'usage-operations-v1', accepted: [event.eventId], duplicate: [], rejected: [] };
+  });
+  const api = new PluginMarketApi(fetcher);
+  const context = { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} };
+  const dirtyEvent = { ...event, installAttribution: { ...event.installAttribution, sessionId: 'synthetic' }, deviceId: 'synthetic' };
+  await api.reportUsageOperations([dirtyEvent], context);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it('probes once per owner and leaves old servers on legacy usage', async () => {
   const { supported, oldServer } = usageFixture.handshake;
   const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
     .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: oldServer.status }));
   const api = new PluginMarketApi(fetcher);
   const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
-  await expect(api.usageCapabilities(context)).resolves.toEqual(supported.body);
+  const { authorUsageSchemaVersion, ...legacy } = supported.body;
+  expect(authorUsageSchemaVersion).toBe(1);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.usageCapabilities(context)).resolves.toEqual(legacy);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
   await expect(api.usageCapabilities({ ...context, ownerScope: 'different-account' })).resolves.toBeUndefined();
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
     '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
+});
+
+it('skips a withdrawn author capability and distinguishes a cached 404 from a temporary error', async () => {
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'test-account', assertCurrent: () => {} };
+  const fetcher = vi.fn().mockResolvedValueOnce({ schemaVersion: 1, operationsSchemaVersion: 1 })
+    .mockResolvedValueOnce(opsFixture.capabilities)
+    .mockRejectedValueOnce(Object.assign(new Error('withdrawn'), { statusCode: 404 }))
+    .mockRejectedValueOnce(Object.assign(new Error('unavailable'), { statusCode: 503 }));
+  const api = new PluginMarketApi(fetcher);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await api.usageCapabilities(context, true);
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toBeNull();
+  await expect(api.authorUsage(PLUGIN_A, context)).rejects.toThrow('unavailable');
 });
 
 it.each([
@@ -317,10 +352,12 @@ describe('PluginMarketApi', () => {
   });
 
   it('reads one catalog page and preserves complete query counts without following its cursor', async () => {
-    const fetcher = pagedFetcher({ plugins: [summary(PLUGIN_A, 'alpha')], nextCursor: 'next-page',
+    const whenToUse = 'Read project schedules and availability';
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), whenToUse }], nextCursor: 'next-page',
       counts: { all: 200, public: 200, organization: 0, personal: 0, official: 145, community: 53 } });
     const result = await new PluginMarketApi(fetcher).catalog({ query: 'alpha', limit: 12 });
     expect(result.plugins).toHaveLength(1);
+    expect(result.plugins[0]).toMatchObject({ whenToUse });
     expect(result.counts).toMatchObject({ all: 200, official: 145, community: 53 });
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -448,6 +485,7 @@ describe('PluginMarketApi', () => {
   });
 
   it('sends the client version on detail and download unchanged', async () => {
+    const whenToUse = 'Read project schedules and availability';
     const fetcher = vi.fn()
       .mockResolvedValueOnce({
         schemaVersion: 2,
@@ -458,6 +496,7 @@ describe('PluginMarketApi', () => {
             manifest: {
               schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
               entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+              whenToUse: ` \u202e${whenToUse}\u200f `,
             },
           },
         },
@@ -469,11 +508,36 @@ describe('PluginMarketApi', () => {
         sizeBytes: 42,
       });
     const api = new PluginMarketApi(fetcher, () => '0.0.0-dev');
-    await api.detail(PLUGIN_A);
+    await expect(api.detail(PLUGIN_A)).resolves.toMatchObject({ whenToUse });
     await api.download(PLUGIN_A, 'release-alpha');
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { 'x-cindy-version': '0.0.0-dev' } });
     expect(fetcher.mock.calls.map((call) => call[1]?.headers?.['x-cindy-version'])).toEqual(['0.0.0-dev', '0.0.0-dev']);
+  });
+
+  it.each([
+    { label: 'whitespace only', whenToUse: ' \n\t ' },
+    { label: 'directional controls only', whenToUse: '\u202e\u200f\u0007' },
+    { label: 'over the limit', whenToUse: 'x'.repeat(pluginProtocol.GHOST_MANIFEST_SUMMARY_MAX_CHARS + 1) },
+  ])('omits the manifest fallback from detail when the decoded hint is $label', async ({ whenToUse }) => {
+    const listing = summary(PLUGIN_A, 'alpha');
+    const response = { schemaVersion: 2, plugin: {
+      ...listing,
+      currentRelease: { ...listing.currentRelease, manifest: {
+        schemaVersion: 2, id: 'alpha', name: 'alpha', version: '1.0.0', kind: 'chip',
+        entry: 'index.js', slots: ['tool'], tools: [{ name: 'help', description: 'Help' }],
+      } },
+    } };
+    const decoded = pluginProtocol.parseGetPluginResponse(response);
+    decoded.plugin.currentRelease.manifest.whenToUse = whenToUse;
+    const parser = vi.spyOn(pluginProtocol, 'parseGetPluginResponse').mockReturnValueOnce(decoded);
+    try {
+      const detail = await new PluginMarketApi(pagedFetcher(response)).detail(PLUGIN_A);
+      expect(detail).toMatchObject({ id: PLUGIN_A });
+      expect(detail).not.toHaveProperty('whenToUse');
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   it('keeps validated top-level update history on detail requests that opt in', async () => {

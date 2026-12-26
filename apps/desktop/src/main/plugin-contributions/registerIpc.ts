@@ -1,4 +1,5 @@
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createContributionDocuments, type ContributionRequestScope } from './contributionPrepareCore.js';
 import { z } from 'zod';
@@ -8,11 +9,11 @@ import * as host from './host.js';
 import { reviewUpdates, markReviewRead } from './reviewUpdates.js';
 
 const documentFor = createContributionDocuments<WebContents>((sender, invalidate) => {
-  sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+  onWebContentsEvent(sender, 'did-start-navigation', (details, _url, sameDocument, mainFrame) => {
     if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) invalidate();
   });
-  sender.on('render-process-gone', invalidate);
-  sender.on('did-navigate', invalidate);
+  onWebContentsEvent(sender, 'render-process-gone', invalidate);
+  onWebContentsEvent(sender, 'did-navigate', invalidate);
 });
 
 function captureContributionRequest(event: IpcMainInvokeEvent) {
@@ -38,7 +39,6 @@ export function registerPluginContributionsIpc(): void {
       const parsed = schema.safeParse(raw);
       if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid contribution request');
       try {
-        if (name !== 'prepare' && name !== 'submit') return await action(parsed.data);
         const scope = captureContributionRequest(event);
         const result = await action(parsed.data, scope);
         scope.assertCurrent();
@@ -78,14 +78,14 @@ export function registerPluginContributionsIpc(): void {
           .strict(),
       })
       .strict(),
-    ({ pluginId, release }) => host.cancelPluginReview(pluginId, release),
+    ({ pluginId, release }, scope) => host.cancelPluginReview(pluginId, release, undefined, scope),
   );
   handle('set-anonymity', z.object({ pluginId: id, anonymous: z.boolean() }).strict(),
-    ({ pluginId, anonymous }) => host.setPluginAnonymity(pluginId, anonymous));
+    ({ pluginId, anonymous }, scope) => host.setPluginAnonymity(pluginId, anonymous, scope));
   handle('discard', id, host.discardContribution);
-  handle('review-updates', z.undefined(), reviewUpdates);
+  handle('review-updates', z.undefined(), (_, scope) => reviewUpdates(scope));
   handle('mark-review-read', z.object({ pluginId: id, key: z.string().min(1).max(1024) }).strict(),
-    ({ pluginId, key }) => markReviewRead(pluginId, key));
+    ({ pluginId, key }, scope) => markReviewRead(pluginId, key, scope));
   handle(
     'list',
     z
@@ -100,16 +100,16 @@ export function registerPluginContributionsIpc(): void {
   handle(
     'submission',
     z.object({ pluginId: id, submissionId: id }).strict(),
-    ({ pluginId, submissionId }) => host.myPluginSubmission(pluginId, submissionId),
+    ({ pluginId, submissionId }, scope) => host.myPluginSubmission(pluginId, submissionId, scope),
   );
   handle(
     'releases',
     z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict(),
-    ({ pluginId, cursor }) => host.myPluginReleases(pluginId, cursor),
+    ({ pluginId, cursor }, scope) => host.myPluginReleases(pluginId, cursor, scope),
   );
   handle(
     'detail',
     z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict(),
-    ({ pluginId, cursor }) => host.myPluginDetail(pluginId, cursor),
+    ({ pluginId, cursor }, scope) => host.myPluginDetail(pluginId, cursor, scope),
   );
 }

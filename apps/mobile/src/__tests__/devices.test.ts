@@ -86,6 +86,23 @@ describe('mobile controllable device filter', () => {
     expect(items.find((item) => item.device.deviceId === 'offline')?.statusDetail).toContain('10 分钟前在线');
   });
 
+  it('uses singular and plural last-seen times for offline computers in English', async () => {
+    const previousLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage('en');
+      const lastSeen = Date.UTC(2026, 0, 1);
+      const offline = device({ online: false, lastSeenAt: new Date(lastSeen).toISOString() });
+      const label = (minutes: number) => toDeviceListItems([offline], lastSeen + minutes * 60_000)[0].statusDetail;
+      expect([1, 2, 60, 120, 1440, 2880].map(label)).toEqual([
+        'Online 1 minute ago', 'Online 2 minutes ago',
+        'Online 1 hour ago', 'Online 2 hours ago',
+        'Online 1 day ago', 'Online 2 days ago',
+      ]);
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+
   it('defaults the visible list to controllable devices while keeping unavailable diagnostics behind a toggle', () => {
     const items = toDeviceListItems([
       device({ deviceId: 'disabled', name: 'A disabled', remoteControlEnabled: false }),

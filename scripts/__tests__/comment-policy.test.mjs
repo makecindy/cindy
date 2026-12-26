@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   findDisallowedComments,
   isCommentCheckedFile,
   stripOrdinaryComments,
+  walkCommentCheckedFiles,
 } from '../shared/comment-policy.mjs';
 
 test('isCommentCheckedFile enforces first-party scope and skips frozen/vendor paths', () => {
@@ -22,6 +26,31 @@ test('isCommentCheckedFile enforces first-party scope and skips frozen/vendor pa
   assert.equal(isCommentCheckedFile('packages/browser-control-runtime/src/_generated/a.ts'), false);
   assert.equal(isCommentCheckedFile('apps/desktop/resources/foo.js'), false);
   assert.equal(isCommentCheckedFile('apps/desktop/src/shared/types.d.ts'), false);
+});
+
+test('Pi installs and update caches stay out of comment checks and stripping without hiding first-party files', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'comment-policy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = '/* upstream style */\nbody { color: red }\n';
+  const generated = [
+    'apps/pi-bin/win32-arm64/export-html/template.css',
+    'tools/pi/updates/1.9.1/darwin-arm64/export-html/template.css',
+  ];
+  const checked = ['apps/pi-bin-extra/style.css', 'tools/pi/theme/style.css', 'tools/pi/updates-extra/style.css'];
+  for (const rel of [...generated, ...checked]) {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, source);
+  }
+
+  assert.deepEqual(walkCommentCheckedFiles(root), checked);
+  for (const rel of generated) {
+    assert.equal(isCommentCheckedFile(rel.replaceAll('/', '\\')), false);
+    assert.deepEqual(stripOrdinaryComments(rel, source), { changed: false, output: source, removedCount: 0 });
+  }
+  for (const rel of checked) {
+    assert.equal(stripOrdinaryComments(rel, source).removedCount, 1);
+  }
 });
 
 test('JS/TS strips ordinary and biome-ignore comments while preserving directives, strings, regexes, and JSX', () => {

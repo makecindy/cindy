@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Crown, FileText, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   isSharedTaskPeer,
-  startSharedTaskListPoller,
   type SharedTaskOwnedItem,
 } from '@cindy/device-link';
 import { SessionCard } from '@/features/cc-agent/sidebar/SessionCard';
@@ -25,17 +24,9 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useRemoteProjectSessions, remoteProjectsStore } from './remoteProjectsStore';
-import { revokedDevicesStore } from './revokedDevicesStore';
-import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
+import { OwnedSharedTasksContext } from './ownedSharedTasks';
 import { JoinSharedTaskDialog } from './JoinSharedTaskDialog';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
-import {
-  clearAllSharedTaskRemoteDisabled,
-  clearSharedTaskHostRemoteDisabled,
-  filterVisibleSharedTasks,
-  handleSharedTaskHostPresence,
-  subscribeSharedTaskPeerRecovery,
-} from './sharedTaskVisibility';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 const ignoreTaskAction = () => {};
@@ -75,117 +66,17 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
   const { isAuthenticated, dataOwnerId } = useAuth();
   const generation = getDataOwnerGeneration().generation;
   const sessions = useRemoteProjectSessions();
-  const devices = useDeviceLinkDeviceList();
-  const devicesRef = useRef(devices);
-  devicesRef.current = devices;
-  const pollerRefreshRef = useRef<(() => void) | null>(null);
-  const prevControllableRef = useRef<Map<string, boolean>>(new Map());
   const joined = useMemo(() => sessions.filter(session =>
     !!session.deviceLinkDeviceId && isSharedTaskPeer(session.deviceLinkDeviceId)), [sessions]);
   const [collapsed, setCollapsed] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
-  const [owned, setOwned] = useState<SharedTaskOwnedItem[]>([]);
+  const owned = useContext(OwnedSharedTasksContext);
   const [opening, setOpening] = useState<string | null>(null);
   const pending = useRef(false);
   const epoch = useRef(0);
   useEffect(() => {
-    const prev = prevControllableRef.current;
-    const next = new Map<string, boolean>();
-    let recovered = false;
-    for (const device of devices ?? []) {
-      const controllable = device.online && device.remoteControlEnabled && device.controlEnabled;
-      next.set(device.deviceId, controllable);
-      if (controllable && prev.get(device.deviceId) === false) {
-        clearSharedTaskHostRemoteDisabled(device.deviceId);
-        recovered = true;
-      }
-    }
-    prevControllableRef.current = next;
-    if (recovered) pollerRefreshRef.current?.();
-  }, [devices]);
-  useEffect(() => {
-    const captured = ++epoch.current;
-    const owner = getDataOwnerGeneration();
-    setOwned([]); setOpening(null); setJoinOpen(false); pending.current = false;
-    if (!isAuthenticated) return;
-    let bypassNextPoll = false;
-    const current = () => captured === epoch.current && isDataOwnerGenerationCurrent(owner);
-    const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
-      if (!current()) return null;
-      const bypassRemoteDisabledCooldown = bypassNextPoll;
-      bypassNextPoll = false;
-      try {
-        const items = await window.electronAPI.sharedTask.account({
-          action: 'owned',
-          ...(fresh ? { fresh: true } : {}),
-        }) as SharedTaskOwnedItem[];
-        if (!current()) return null;
-        const visible = await filterVisibleSharedTasks(items, current, {
-          bypassRemoteDisabledCooldown,
-          devices: devicesRef.current,
-        });
-        if (current()) setOwned(visible);
-        return items.length;
-      } catch {
-        return null;
-      }
-    };
-    const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
-    pollerRefreshRef.current = () => poller.refresh();
-    const visibilityChanged = () => poller.visibilityChanged();
-    const refreshOwnedChanged = () => {
-      bypassNextPoll = true;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
-    };
-    window.addEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
-    document.addEventListener('visibilitychange', visibilityChanged);
-    const offRecovery = subscribeSharedTaskPeerRecovery(() => {
-      if (current()) poller.refresh();
-    });
-    const offPresence = window.electronAPI.deviceLink.onPresenceChanged?.((snap) => {
-      if (current()) handleSharedTaskHostPresence(snap);
-    });
-    const offStatus = window.electronAPI.deviceLink.onStatusChanged?.((state) => {
-      if (current() && state.status === 'online') {
-        clearAllSharedTaskRemoteDisabled();
-        poller.refresh();
-      }
-    });
-    const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
-      if (current()) clearSharedTaskHostRemoteDisabled(deviceId);
-    });
-    const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged?.(() => {
-      if (!current()) return;
-      clearAllSharedTaskRemoteDisabled();
-      poller.refresh();
-    });
-    let prevRevoked = revokedDevicesStore.getSnapshot();
-    const offRevoked = revokedDevicesStore.subscribe(() => {
-      const nextRevoked = revokedDevicesStore.getSnapshot();
-      let unrevoked = false;
-      for (const id of prevRevoked) {
-        if (!nextRevoked.has(id)) {
-          clearSharedTaskHostRemoteDisabled(id);
-          unrevoked = true;
-        }
-      }
-      prevRevoked = nextRevoked;
-      if (unrevoked && current()) poller.refresh();
-    });
-    return () => {
-      epoch.current++;
-      pollerRefreshRef.current = null;
-      poller.dispose();
-      window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
-      document.removeEventListener('visibilitychange', visibilityChanged);
-      offRecovery();
-      offPresence?.();
-      offStatus?.();
-      offPeerReopened?.();
-      offControlTarget?.();
-      offRevoked();
-    };
+    setOpening(null); setJoinOpen(false); pending.current = false;
+    return () => { epoch.current++; };
   }, [isAuthenticated, dataOwnerId, generation]);
   const rows = useMemo(() => {
     const result: SharedTaskRow[] = [];

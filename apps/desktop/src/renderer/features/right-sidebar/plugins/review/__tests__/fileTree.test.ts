@@ -76,6 +76,36 @@ describe('review file tree helpers', () => {
     ]);
   });
 
+  describe.each([' CAFÉ ', ' CAFE\u0301 '])('review path filter "%s"', (query) => {
+    const decomposed = diff('docs/cafe\u0301.ts');
+    const composed = diff('docs/café.ts');
+    const plain = diff('docs/cafe.ts');
+    const nested = diff('cafe\u0301/notes.md');
+    const diffs = [decomposed, plain, composed, nested];
+
+    it('matches equivalent names and directories without merging distinct tree entries', () => {
+      const { nodes, matchedDiffs } = buildFilteredReviewFileTree(diffs, query);
+      expect(matchedDiffs.map((item) => item.path)).toEqual([
+        'docs/cafe\u0301.ts',
+        'docs/café.ts',
+        'cafe\u0301/notes.md',
+      ]);
+      const flat = flattenReviewFileTree(nodes, new Set());
+      expect(findReviewFileTreeFileIndex(flat, 'unstaged:docs/cafe\u0301.ts')).toBeGreaterThanOrEqual(0);
+      expect(findReviewFileTreeFileIndex(flat, 'unstaged:docs/café.ts')).toBeGreaterThanOrEqual(0);
+      expect(buildFilteredReviewFileTree(diffs, 'cafe').matchedDiffs).toEqual([plain]);
+    });
+
+    it('keeps original jump targets and counts equivalent paths before limiting results', () => {
+      const { results, totalMatches, overflowCount } = filterReviewFileJumpResults(diffs, query, 2);
+      expect(totalMatches).toBe(3);
+      expect(overflowCount).toBe(1);
+      expect(results.map((item) => item.fileName)).toEqual(['cafe\u0301.ts', 'café.ts']);
+      expect(results[0].diff).toBe(decomposed);
+      expect(results[1].diff).toBe(composed);
+    });
+  });
+
   it('returns an empty tree when no file matches the filter', () => {
     const { nodes, matchedDiffs } = buildFilteredReviewFileTree([diff('src/app.ts')], 'missing');
 

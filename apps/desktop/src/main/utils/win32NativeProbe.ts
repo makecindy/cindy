@@ -1,17 +1,119 @@
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLogger } from '../logger.js';
+import { describeErrorChain } from './errorChain.js';
 
 export const FILETIME_TO_DOTNET_TICKS_OFFSET = 504_911_232_000_000_000n;
 export const TH32CS_SNAPPROCESS = 0x00000002;
+export const PROCESS_TERMINATE = 0x0001;
 export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+export const SYNCHRONIZE = 0x00100000;
+export const PROCESS_BASIC_INFORMATION = 0;
 export const PROCESS_COMMAND_LINE_INFORMATION = 60;
 export const MAX_PATH_CHARS = 260;
 
+const ERROR_ACCESS_DENIED = 5;
+const ERROR_NO_MORE_FILES = 18;
+const ERROR_INVALID_PARAMETER = 87;
+const WAIT_OBJECT_0 = 0x00000000;
+const WAIT_TIMEOUT = 0x00000102;
+const DEFAULT_PINNED_EXIT_WAIT_MS = 1000;
+const MAX_DESCENDANT_SWEEP_PASSES = 3;
+const MAX_WINDOWS_PID = 0xffffffff;
 const INITIAL_COMMAND_LINE_BUFFER_BYTES = 8 * 1024;
 const MAX_COMMAND_LINE_BUFFER_BYTES = 1024 * 1024;
 const MAX_IMAGE_NAME_CHARS = 32 * 1024;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const INVALID_HANDLE_VALUES = new Set<bigint>([0n, -1n, 0xffffffffn, 0xffffffffffffffffn]);
+const PATH_ROOT_RE =
+  /(?:\\\\\?\\(?:UNC\\)?|\\\\[^\\/\s]|(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|(?:^|[\s(['":=])\/(?:Users|home|private|var|tmp|opt|usr|etc|Library|Applications|System|Volumes|mnt|srv|root|proc|run|nix|workspace|workspaces|app|data)(?:\/|$))/i;
+const REQUIRE_STACK_ITEM_SPLIT_RE = /(?= - (?:\\\\|[A-Za-z]:[\\/]|\/))/;
+const SAFE_DIAGNOSTIC_BASENAME_RE =
+  /^[A-Za-z0-9._-]+\.(?:node|dll|exe|js|mjs|cjs|ts|mts|ps1|cmd|bat|so|dylib)$/i;
+
+function redactSingleDiagnosticSegment(segment: string): string {
+  const match = PATH_ROOT_RE.exec(segment);
+  if (!match) return segment;
+  let start = match.index;
+  if (match[0].length > 1 && /^[\s(['":=]/.test(match[0])) {
+    start += 1;
+  }
+  const before = segment.slice(0, start);
+  const rawPath = segment.slice(start);
+  const closingQuote =
+    rawPath.endsWith("'") && before.endsWith("'")
+      ? "'"
+      : rawPath.endsWith('"') && before.endsWith('"')
+        ? '"'
+        : '';
+  const trimmed = rawPath.replace(/['"`)\],;.\s]+$/, '');
+  const sep = trimmed.includes('\\') ? '\\' : '/';
+  const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  if (lastSep >= 0) {
+    const prefix = trimmed.slice(0, lastSep);
+    const leaf = trimmed.slice(lastSep + 1);
+    const parentSeg = prefix.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
+    const isUncRoot = /^\\\\(?:\?\\UNC\\)?[^\\/]+$/i.test(prefix);
+    if (
+      !isUncRoot &&
+      parentSeg !== 'users' &&
+      parentSeg !== 'home' &&
+      SAFE_DIAGNOSTIC_BASENAME_RE.test(leaf)
+    ) {
+      return `${before}...${sep}${leaf}${closingQuote}`;
+    }
+  }
+  return `${before}<redacted-path>${closingQuote}`;
+}
+
+export function redactDiagnosticPaths(text: string): string {
+  return text
+    .split(/\r\n|[\r\n\u2028\u2029]/)
+    .map((line) =>
+      line
+        .split(' <- ')
+        .map((part) =>
+          part
+            .split(REQUIRE_STACK_ITEM_SPLIT_RE)
+            .map(redactSingleDiagnosticSegment)
+            .join(''),
+        )
+        .join(' <- '),
+    )
+    .join(' ');
+}
+
+function sanitizeErrorForDiagnostics(err: unknown, depth = 0): unknown {
+  if (!(err instanceof Error) || depth > 4) {
+    return typeof err === 'string' ? redactDiagnosticPaths(err) : err;
+  }
+  if (err instanceof SyntaxError || err.name === 'SyntaxError') {
+    return err;
+  }
+  const safeMessage = redactDiagnosticPaths(err.message);
+  const clone =
+    err instanceof AggregateError && Array.isArray(err.errors)
+      ? new AggregateError(
+          err.errors.slice(0, 5).map((item) => sanitizeErrorForDiagnostics(item, depth + 1)),
+          safeMessage,
+        )
+      : new Error(safeMessage);
+  clone.name = err.name;
+  const source = err as NodeJS.ErrnoException & { cause?: unknown };
+  const target = clone as NodeJS.ErrnoException & { cause?: unknown };
+  if (source.code !== undefined) target.code = source.code;
+  if (source.errno !== undefined) target.errno = source.errno;
+  if (source.cause !== undefined) {
+    target.cause = sanitizeErrorForDiagnostics(source.cause, depth + 1);
+  }
+  return clone;
+}
+
+export function describeSafeWin32Error(err: unknown): string {
+  return redactDiagnosticPaths(describeErrorChain(sanitizeErrorForDiagnostics(err)));
+}
 
 export type Win32Handle = number | bigint;
 export type Win32NativeCall = (...args: unknown[]) => Win32Handle;
@@ -47,6 +149,11 @@ export interface Win32StructLayouts {
     maximumLengthOffset: number;
     bufferPointerOffset: number;
   };
+  processBasicInformation: {
+    size: number;
+    uniqueProcessIdOffset: number;
+    inheritedFromUniqueProcessIdOffset: number;
+  };
 }
 
 export interface Win32NativeProcessInfo {
@@ -66,9 +173,39 @@ export interface ListWin32ProcessesOptions {
   includeExecutablePath?: boolean;
 }
 
+export type Win32NativeProcessIdentityResult =
+  | {
+      status: 'ok';
+      creationTimeTicks: string;
+      executablePath: string;
+      commandLine: string;
+    }
+  | { status: 'missing' }
+  | { status: 'fallback' };
+
+export interface Win32PinnedProcessIdentity {
+  start: string;
+  executable: string;
+  commandHash: string;
+}
+
+export type Win32NativePinnedKillResult =
+  | { status: 'terminated' }
+  | { status: 'not-found' }
+  | { status: 'identity-mismatch' }
+  | { status: 'timeout'; reason: string }
+  | { status: 'failed'; reason: string }
+  | { status: 'fallback'; reason: string };
+
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
+  readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
+  terminatePinnedProcessTree(
+    pid: number,
+    expected: Win32PinnedProcessIdentity,
+    options?: { exitWaitMs?: number },
+  ): Win32NativePinnedKillResult;
 }
 
 interface LoadedWin32Api {
@@ -80,11 +217,27 @@ interface LoadedWin32Api {
   process32FirstW: Win32NativeCall;
   process32NextW: Win32NativeCall;
   openProcess: Win32NativeCall;
+  getLastError: Win32NativeCall;
+  setLastError: Win32NativeCall;
   getProcessTimes: Win32NativeCall;
   queryFullProcessImageNameW: Win32NativeCall;
   getProcessMemoryInfo: Win32NativeCall | null;
   ntQueryInformationProcess: Win32NativeCall | null;
+  ntQueryInformationProcessError: string | null;
+  terminateProcess: Win32NativeCall | null;
+  terminateProcessError: string | null;
+  waitForSingleObject: Win32NativeCall | null;
+  waitForSingleObjectError: string | null;
   closeHandle: Win32NativeCall;
+}
+
+interface Win32ProbeLogger {
+  warn(message: string, meta?: Record<string, unknown>): void;
+}
+
+interface HandleCleanupCollector {
+  failedCount: number;
+  firstFailure: string | null;
 }
 
 interface ProcessScanScratch {
@@ -121,6 +274,11 @@ const STRUCT_LAYOUTS_64: Win32StructLayouts = {
     maximumLengthOffset: 2,
     bufferPointerOffset: 8,
   },
+  processBasicInformation: {
+    size: 48,
+    uniqueProcessIdOffset: 32,
+    inheritedFromUniqueProcessIdOffset: 40,
+  },
 };
 
 const STRUCT_LAYOUTS_32: Win32StructLayouts = {
@@ -144,6 +302,11 @@ const STRUCT_LAYOUTS_32: Win32StructLayouts = {
     maximumLengthOffset: 2,
     bufferPointerOffset: 4,
   },
+  processBasicInformation: {
+    size: 24,
+    uniqueProcessIdOffset: 16,
+    inheritedFromUniqueProcessIdOffset: 20,
+  },
 };
 
 export function getWin32StructLayouts(pointerSize: 4 | 8): Win32StructLayouts {
@@ -159,6 +322,16 @@ export function decodeWin32LogicalDriveMask(mask: number): string[] {
     }
   }
   return roots;
+}
+
+export function normalizeWin32ExecutablePath(executable: string): string {
+  let normalized = executable;
+  if (normalized.toLowerCase().startsWith('\\\\?\\unc\\')) {
+    normalized = `\\${normalized.slice(7)}`;
+  } else if (normalized.startsWith('\\\\?\\')) {
+    normalized = normalized.slice(4);
+  }
+  return path.win32.normalize(normalized).toLowerCase();
 }
 
 export function fileTimeToDotNetTicks(fileTime: bigint): string | null {
@@ -263,12 +436,30 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     }
   }
   let ntQueryInformationProcess: Win32NativeCall | null = null;
+  let ntQueryInformationProcessError: string | null = null;
   try {
     ntQueryInformationProcess = ffi
       .load('ntdll.dll')
       .func('int32_t NtQueryInformationProcess(intptr_t, uint32_t, void *, uint32_t, void *)');
-  } catch {
+  } catch (err) {
     ntQueryInformationProcess = null;
+    ntQueryInformationProcessError = describeSafeWin32Error(err);
+  }
+  let terminateProcess: Win32NativeCall | null = null;
+  let terminateProcessError: string | null = null;
+  try {
+    terminateProcess = kernel32.func('int TerminateProcess(intptr_t, uint32_t)');
+  } catch (err) {
+    terminateProcess = null;
+    terminateProcessError = describeSafeWin32Error(err);
+  }
+  let waitForSingleObject: Win32NativeCall | null = null;
+  let waitForSingleObjectError: string | null = null;
+  try {
+    waitForSingleObject = kernel32.func('uint32_t WaitForSingleObject(intptr_t, uint32_t)');
+  } catch (err) {
+    waitForSingleObject = null;
+    waitForSingleObjectError = describeSafeWin32Error(err);
   }
   return {
     pointerSize,
@@ -281,6 +472,8 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     process32FirstW: kernel32.func('int Process32FirstW(intptr_t, void *)'),
     process32NextW: kernel32.func('int Process32NextW(intptr_t, void *)'),
     openProcess: kernel32.func('intptr_t OpenProcess(uint32_t, int, uint32_t)'),
+    getLastError: kernel32.func('uint32_t GetLastError()'),
+    setLastError: kernel32.func('void SetLastError(uint32_t)'),
     getProcessTimes: kernel32.func(
       'int GetProcessTimes(intptr_t, void *, void *, void *, void *)',
     ),
@@ -289,8 +482,388 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     ),
     getProcessMemoryInfo,
     ntQueryInformationProcess,
+    ntQueryInformationProcessError,
+    terminateProcess,
+    terminateProcessError,
+    waitForSingleObject,
+    waitForSingleObjectError,
     closeHandle: kernel32.func('int CloseHandle(intptr_t)'),
   };
+}
+
+function createHandleCleanupCollector(): HandleCleanupCollector {
+  return { failedCount: 0, firstFailure: null };
+}
+
+function closeHandleTracked(
+  native: LoadedWin32Api,
+  handle: Win32Handle,
+  collector: HandleCleanupCollector,
+): void {
+  try {
+    native.setLastError(0);
+    if (Number(native.closeHandle(handle)) === 0) {
+      const errCode = Number(native.getLastError());
+      collector.failedCount += 1;
+      collector.firstFailure ??= `close-handle-failed-${errCode}`;
+    }
+  } catch (err) {
+    collector.failedCount += 1;
+    collector.firstFailure ??= describeSafeWin32Error(err);
+  }
+}
+
+function reportHandleCleanupIssues(
+  log: Win32ProbeLogger,
+  operation: string,
+  pid: number,
+  collector: HandleCleanupCollector,
+): void {
+  if (collector.failedCount === 0) return;
+  log.warn('win32 handle cleanup failed', {
+    operation,
+    pid,
+    failedCount: collector.failedCount,
+    firstFailure: collector.firstFailure,
+  });
+}
+
+function createIdentityScratch(): ProcessScanScratch {
+  return {
+    entryBuffer: Buffer.alloc(0),
+    memoryBuffer: Buffer.alloc(0),
+    creationTime: Buffer.alloc(8),
+    exitTime: Buffer.alloc(8),
+    kernelTime: Buffer.alloc(8),
+    userTime: Buffer.alloc(8),
+    imageNameBuffer: null,
+    imageNameChars: Buffer.alloc(4),
+    commandLineBuffer: Buffer.alloc(INITIAL_COMMAND_LINE_BUFFER_BYTES),
+    returnLength: Buffer.alloc(4),
+  };
+}
+
+type HandleIdentityReadResult =
+  | {
+      status: 'ok';
+      creationFileTime: bigint;
+      creationTimeTicks: string;
+      executablePath: string;
+      commandLine: string;
+    }
+  | { status: 'missing' }
+  | { status: 'fallback'; reason: string };
+
+function checkHandleAlive(
+  native: LoadedWin32Api,
+  handle: Win32Handle,
+): 'alive' | 'exited' | 'failed' {
+  if (!native.waitForSingleObject) return 'failed';
+  const state = Number(native.waitForSingleObject(handle, 0)) >>> 0;
+  if (state === WAIT_TIMEOUT) return 'alive';
+  if (state === WAIT_OBJECT_0) return 'exited';
+  return 'failed';
+}
+
+function readProcessBasicInfo(
+  native: LoadedWin32Api,
+  handle: Win32Handle,
+  returnLength: Buffer,
+): { pid: number; ppid: number } | null {
+  if (!native.ntQueryInformationProcess) return null;
+  const layout = native.layouts.processBasicInformation;
+  const buffer = Buffer.alloc(layout.size);
+  returnLength.writeUInt32LE(0, 0);
+  const status = Number(
+    native.ntQueryInformationProcess(
+      handle,
+      PROCESS_BASIC_INFORMATION,
+      buffer,
+      buffer.length,
+      returnLength,
+    ),
+  );
+  if (status < 0) return null;
+  const pid = readPointerBigInt(buffer, layout.uniqueProcessIdOffset, native.pointerSize);
+  const ppid = readPointerBigInt(
+    buffer,
+    layout.inheritedFromUniqueProcessIdOffset,
+    native.pointerSize,
+  );
+  if (pid > BigInt(MAX_WINDOWS_PID) || ppid > BigInt(MAX_WINDOWS_PID)) return null;
+  return { pid: Number(pid), ppid: Number(ppid) };
+}
+
+function readPinnedHandleIdentity(
+  native: LoadedWin32Api,
+  handle: Win32Handle,
+  scratch: ProcessScanScratch,
+): HandleIdentityReadResult {
+  const preWait = checkHandleAlive(native, handle);
+  if (preWait === 'exited') return { status: 'missing' };
+  if (preWait === 'failed') return { status: 'fallback', reason: 'wait-check-failed' };
+
+  scratch.creationTime.fill(0);
+  scratch.exitTime.fill(0);
+  if (
+    Number(
+      native.getProcessTimes(
+        handle,
+        scratch.creationTime,
+        scratch.exitTime,
+        scratch.kernelTime,
+        scratch.userTime,
+      ),
+    ) === 0
+  ) {
+    return { status: 'fallback', reason: 'get-process-times-failed' };
+  }
+  const creationFileTime = scratch.creationTime.readBigUInt64LE(0);
+  const creationTimeTicks = fileTimeToDotNetTicks(creationFileTime);
+  const executablePath = readProcessImageName(native, handle, scratch);
+  const commandLine = readProcessCommandLine(native, handle, scratch);
+
+  const postWait = checkHandleAlive(native, handle);
+  if (postWait === 'exited') return { status: 'missing' };
+  if (postWait === 'failed') return { status: 'fallback', reason: 'wait-recheck-failed' };
+
+  if (!creationTimeTicks || !executablePath || !commandLine) {
+    return { status: 'fallback', reason: 'incomplete-native-identity' };
+  }
+  return { status: 'ok', creationFileTime, creationTimeTicks, executablePath, commandLine };
+}
+
+function matchesPinnedIdentity(
+  actual: { creationTimeTicks: string; executablePath: string; commandLine: string },
+  expected: Win32PinnedProcessIdentity,
+): boolean {
+  if (actual.creationTimeTicks !== expected.start) return false;
+  if (
+    normalizeWin32ExecutablePath(actual.executablePath) !==
+    normalizeWin32ExecutablePath(expected.executable)
+  ) {
+    return false;
+  }
+  const actualHash = createHash('sha256').update(actual.commandLine).digest('hex');
+  return actualHash === expected.commandHash;
+}
+
+function snapshotProcessChildren(
+  native: LoadedWin32Api,
+  cleanup: HandleCleanupCollector,
+): Map<number, number[]> | null {
+  const snapshot = native.createToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (isInvalidHandle(snapshot)) return null;
+  const childrenByParent = new Map<number, number[]>();
+  const { processEntry32W } = native.layouts;
+  const entryBuffer = Buffer.alloc(processEntry32W.size);
+  try {
+    native.setLastError(0);
+    entryBuffer.writeUInt32LE(processEntry32W.size, processEntry32W.dwSizeOffset);
+    if (Number(native.process32FirstW(snapshot, entryBuffer)) === 0) {
+      return Number(native.getLastError()) === ERROR_NO_MORE_FILES ? childrenByParent : null;
+    }
+    let hasNext = 0;
+    do {
+      const childPid = entryBuffer.readUInt32LE(processEntry32W.pidOffset);
+      const parentPid = entryBuffer.readUInt32LE(processEntry32W.ppidOffset);
+      if (childPid > 0) {
+        const list = childrenByParent.get(parentPid);
+        if (list) list.push(childPid);
+        else childrenByParent.set(parentPid, [childPid]);
+      }
+      entryBuffer.writeUInt32LE(processEntry32W.size, processEntry32W.dwSizeOffset);
+      native.setLastError(0);
+      hasNext = Number(native.process32NextW(snapshot, entryBuffer));
+    } while (hasNext !== 0);
+    return Number(native.getLastError()) === ERROR_NO_MORE_FILES ? childrenByParent : null;
+  } finally {
+    closeHandleTracked(native, snapshot, cleanup);
+  }
+}
+
+interface DescendantTarget {
+  pid: number;
+  handle: Win32Handle;
+}
+
+interface CollectDescendantsResult {
+  collected: DescendantTarget[];
+  failure: string | null;
+}
+
+function collectNewDescendants(
+  native: LoadedWin32Api,
+  childrenByParent: Map<number, number[]>,
+  seedPids: readonly number[],
+  creationTimeByPid: Map<number, bigint>,
+  visitedPids: Set<number>,
+  pinnedHandles: Win32Handle[],
+  scratch: ProcessScanScratch,
+  cleanup: HandleCleanupCollector,
+): CollectDescendantsResult {
+  const collected: DescendantTarget[] = [];
+  let failure: string | null = null;
+  const queue = [...seedPids];
+  while (queue.length > 0) {
+    const parentPid = queue.shift()!;
+    const parentCreation = creationTimeByPid.get(parentPid);
+    if (parentCreation === undefined) continue;
+    const children = childrenByParent.get(parentPid);
+    if (!children) continue;
+    for (const childPid of children) {
+      if (childPid <= 0 || childPid === process.pid || visitedPids.has(childPid)) continue;
+      const hasSnapshottedChildren = (childrenByParent.get(childPid)?.length ?? 0) > 0;
+      native.setLastError(0);
+      const childHandle = native.openProcess(
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+        0,
+        childPid,
+      );
+      if (isInvalidHandle(childHandle)) {
+        const errCode = Number(native.getLastError());
+        if (errCode === ERROR_INVALID_PARAMETER) {
+          if (hasSnapshottedChildren) {
+            failure ??= `descendant-intermediate-missing-${childPid}`;
+          }
+          continue;
+        }
+        if (errCode === ERROR_ACCESS_DENIED) {
+          native.setLastError(0);
+          const queryHandle = native.openProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+            0,
+            childPid,
+          );
+          if (!isInvalidHandle(queryHandle)) {
+            try {
+              const basic = readProcessBasicInfo(native, queryHandle, scratch.returnLength);
+              if (basic && (basic.pid !== childPid || basic.ppid !== parentPid)) {
+                if (hasSnapshottedChildren) {
+                  failure ??= `descendant-intermediate-replaced-${childPid}`;
+                }
+                continue;
+              }
+              scratch.creationTime.fill(0);
+              scratch.exitTime.fill(0);
+              if (
+                Number(
+                  native.getProcessTimes(
+                    queryHandle,
+                    scratch.creationTime,
+                    scratch.exitTime,
+                    scratch.kernelTime,
+                    scratch.userTime,
+                  ),
+                ) !== 0
+              ) {
+                const candidateCreation = scratch.creationTime.readBigUInt64LE(0);
+                if (candidateCreation > 0n && candidateCreation < parentCreation) continue;
+              }
+            } finally {
+              closeHandleTracked(native, queryHandle, cleanup);
+            }
+          }
+        }
+        failure ??= `descendant-open-failed-${childPid}-${errCode}`;
+        continue;
+      }
+
+      const basic = readProcessBasicInfo(native, childHandle, scratch.returnLength);
+      if (!basic) {
+        const aliveOnBasicFail = checkHandleAlive(native, childHandle);
+        closeHandleTracked(native, childHandle, cleanup);
+        if (aliveOnBasicFail !== 'exited') {
+          failure ??= `descendant-basic-info-failed-${childPid}`;
+        } else if (hasSnapshottedChildren) {
+          failure ??= `descendant-intermediate-missing-${childPid}`;
+        }
+        continue;
+      }
+      if (basic.pid !== childPid || basic.ppid !== parentPid) {
+        closeHandleTracked(native, childHandle, cleanup);
+        if (hasSnapshottedChildren) {
+          failure ??= `descendant-intermediate-replaced-${childPid}`;
+        }
+        continue;
+      }
+
+      scratch.creationTime.fill(0);
+      scratch.exitTime.fill(0);
+      if (
+        Number(
+          native.getProcessTimes(
+            childHandle,
+            scratch.creationTime,
+            scratch.exitTime,
+            scratch.kernelTime,
+            scratch.userTime,
+          ),
+        ) === 0
+      ) {
+        const aliveOnTimesFail = checkHandleAlive(native, childHandle);
+        closeHandleTracked(native, childHandle, cleanup);
+        if (aliveOnTimesFail !== 'exited') {
+          failure ??= `descendant-times-failed-${childPid}`;
+        } else if (hasSnapshottedChildren) {
+          failure ??= `descendant-intermediate-missing-${childPid}`;
+        }
+        continue;
+      }
+      const childCreation = scratch.creationTime.readBigUInt64LE(0);
+      if (childCreation === 0n || childCreation < parentCreation) {
+        closeHandleTracked(native, childHandle, cleanup);
+        continue;
+      }
+      const childAlive = checkHandleAlive(native, childHandle);
+      if (childAlive === 'failed') {
+        closeHandleTracked(native, childHandle, cleanup);
+        failure ??= `descendant-wait-check-failed-${childPid}`;
+        continue;
+      }
+      pinnedHandles.push(childHandle);
+      visitedPids.add(childPid);
+      creationTimeByPid.set(childPid, childCreation);
+      if (childAlive === 'alive') {
+        collected.push({ pid: childPid, handle: childHandle });
+      }
+      queue.push(childPid);
+    }
+  }
+  return { collected, failure };
+}
+
+interface PendingExitConfirmation {
+  pid: number;
+  handle: Win32Handle;
+  terminateErr: number;
+}
+
+function terminateDescendantsReverse(
+  native: LoadedWin32Api,
+  targets: readonly DescendantTarget[],
+  pendingConfirm: PendingExitConfirmation[],
+): string | null {
+  if (!native.terminateProcess) return 'native-terminate-unavailable';
+  let failure: string | null = null;
+  for (let i = targets.length - 1; i >= 0; i -= 1) {
+    const target = targets[i]!;
+    native.setLastError(0);
+    const ok = Number(native.terminateProcess(target.handle, 1)) !== 0;
+    if (ok) {
+      pendingConfirm.push({ pid: target.pid, handle: target.handle, terminateErr: 0 });
+      continue;
+    }
+    const errCode = Number(native.getLastError());
+    if (errCode === ERROR_ACCESS_DENIED) {
+      pendingConfirm.push({ pid: target.pid, handle: target.handle, terminateErr: errCode });
+      continue;
+    }
+    if (checkHandleAlive(native, target.handle) !== 'exited') {
+      failure ??= `descendant-terminate-failed-${target.pid}-${errCode}`;
+    }
+  }
+  return failure;
 }
 
 function readProcessCommandLine(
@@ -364,10 +937,13 @@ export function createWin32NativeProbe(
   options: {
     loadKoffi?: () => Win32KoffiBinding;
     platform?: NodeJS.Platform;
+    log?: Win32ProbeLogger;
   } = {},
 ): Win32NativeProbe {
   const loadKoffi = options.loadKoffi ?? loadDefaultKoffi;
+  const log = options.log ?? createLogger('win32-native-probe');
   let cachedApi: LoadedWin32Api | null | undefined;
+  let cachedApiLoadError: string | null = null;
 
   const isWin32 = (): boolean => (options.platform ?? process.platform) === 'win32';
 
@@ -376,8 +952,10 @@ export function createWin32NativeProbe(
     if (cachedApi !== undefined) return cachedApi;
     try {
       cachedApi = bindWin32Api(loadKoffi());
-    } catch {
+      cachedApiLoadError = null;
+    } catch (err) {
       cachedApi = null;
+      cachedApiLoadError = describeSafeWin32Error(err);
     }
     return cachedApi;
   };
@@ -524,6 +1102,280 @@ export function createWin32NativeProbe(
         }
       }
     },
+
+    readProcessIdentity(pid: number): Win32NativeProcessIdentityResult {
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) {
+        return { status: 'missing' };
+      }
+      const native = getApi();
+      if (!native || !native.waitForSingleObject) return { status: 'fallback' };
+      const cleanup = createHandleCleanupCollector();
+      try {
+        native.setLastError(0);
+        const handle = native.openProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if (isInvalidHandle(handle)) {
+          return Number(native.getLastError()) === ERROR_INVALID_PARAMETER
+            ? { status: 'missing' }
+            : { status: 'fallback' };
+        }
+        try {
+          const identity = readPinnedHandleIdentity(native, handle, createIdentityScratch());
+          if (identity.status === 'ok') {
+            return {
+              status: 'ok',
+              creationTimeTicks: identity.creationTimeTicks,
+              executablePath: identity.executablePath,
+              commandLine: identity.commandLine,
+            };
+          }
+          return identity.status === 'missing' ? { status: 'missing' } : { status: 'fallback' };
+        } finally {
+          closeHandleTracked(native, handle, cleanup);
+        }
+      } catch (err) {
+        log.warn('win32 native process identity read failed', {
+          pid,
+          error: describeSafeWin32Error(err),
+        });
+        return { status: 'fallback' };
+      } finally {
+        reportHandleCleanupIssues(log, 'readProcessIdentity', pid, cleanup);
+      }
+    },
+
+    terminatePinnedProcessTree(
+      pid: number,
+      expected: Win32PinnedProcessIdentity,
+      terminateOptions: { exitWaitMs?: number } = {},
+    ): Win32NativePinnedKillResult {
+      if (
+        !Number.isSafeInteger(pid) ||
+        pid <= 0 ||
+        pid > MAX_WINDOWS_PID ||
+        !/^\d+$/.test(expected.start) ||
+        !expected.executable ||
+        !/^[0-9a-f]{64}$/.test(expected.commandHash)
+      ) {
+        return { status: 'failed', reason: 'invalid-process-identity' };
+      }
+      if (!isWin32()) {
+        return { status: 'fallback', reason: 'non-win32-platform' };
+      }
+      const native = getApi();
+      if (!native) {
+        return {
+          status: 'fallback',
+          reason: cachedApiLoadError
+            ? `native-win32-load-failed: ${cachedApiLoadError}`
+            : 'native-win32-unavailable',
+        };
+      }
+      const { terminateProcess, waitForSingleObject, ntQueryInformationProcess } = native;
+      if (!terminateProcess || !waitForSingleObject || !ntQueryInformationProcess) {
+        const missingBindings: string[] = [];
+        if (!terminateProcess) {
+          missingBindings.push(
+            native.terminateProcessError
+              ? `TerminateProcess(${native.terminateProcessError})`
+              : 'TerminateProcess',
+          );
+        }
+        if (!waitForSingleObject) {
+          missingBindings.push(
+            native.waitForSingleObjectError
+              ? `WaitForSingleObject(${native.waitForSingleObjectError})`
+              : 'WaitForSingleObject',
+          );
+        }
+        if (!ntQueryInformationProcess) {
+          missingBindings.push(
+            native.ntQueryInformationProcessError
+              ? `NtQueryInformationProcess(${native.ntQueryInformationProcessError})`
+              : 'NtQueryInformationProcess',
+          );
+        }
+        return {
+          status: 'fallback',
+          reason: `native-win32-binding-unavailable: ${missingBindings.join('; ')}`,
+        };
+      }
+      let rootMutationStarted = false;
+      const cleanup = createHandleCleanupCollector();
+      try {
+        native.setLastError(0);
+        const rootHandle = native.openProcess(
+          PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+          0,
+          pid,
+        );
+        if (isInvalidHandle(rootHandle)) {
+          const errCode = Number(native.getLastError());
+          if (errCode === ERROR_INVALID_PARAMETER) {
+            return { status: 'not-found' };
+          }
+          if (errCode === ERROR_ACCESS_DENIED) {
+            native.setLastError(0);
+            const queryHandle = native.openProcess(
+              PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+              0,
+              pid,
+            );
+            if (!isInvalidHandle(queryHandle)) {
+              try {
+                const probed = readPinnedHandleIdentity(
+                  native,
+                  queryHandle,
+                  createIdentityScratch(),
+                );
+                if (probed.status === 'missing') return { status: 'not-found' };
+                if (probed.status === 'ok' && !matchesPinnedIdentity(probed, expected)) {
+                  return { status: 'identity-mismatch' };
+                }
+              } finally {
+                closeHandleTracked(native, queryHandle, cleanup);
+              }
+            }
+            return { status: 'fallback', reason: 'open-process-access-denied' };
+          }
+          return { status: 'fallback', reason: `open-process-failed-${errCode}` };
+        }
+
+        const scratch = createIdentityScratch();
+        const pinnedHandles: Win32Handle[] = [rootHandle];
+        try {
+          const identity = readPinnedHandleIdentity(native, rootHandle, scratch);
+          if (identity.status === 'missing') {
+            return { status: 'not-found' };
+          }
+          if (identity.status === 'fallback') {
+            return { status: 'fallback', reason: identity.reason };
+          }
+          if (!matchesPinnedIdentity(identity, expected)) {
+            return { status: 'identity-mismatch' };
+          }
+
+          const firstSnapshot = snapshotProcessChildren(native, cleanup);
+          if (firstSnapshot === null) {
+            return { status: 'fallback', reason: 'toolhelp-snapshot-failed' };
+          }
+
+          const creationTimeByPid = new Map<number, bigint>([[pid, identity.creationFileTime]]);
+          const visitedPids = new Set<number>([pid]);
+          const initial = collectNewDescendants(
+            native,
+            firstSnapshot,
+            [pid],
+            creationTimeByPid,
+            visitedPids,
+            pinnedHandles,
+            scratch,
+            cleanup,
+          );
+          if (initial.failure) {
+            return { status: 'fallback', reason: initial.failure };
+          }
+
+          const exitWaitMs = terminateOptions.exitWaitMs ?? DEFAULT_PINNED_EXIT_WAIT_MS;
+          rootMutationStarted = true;
+          native.setLastError(0);
+          const rootTerminated = Number(terminateProcess(rootHandle, 1)) !== 0;
+          const terminateErr = rootTerminated ? 0 : Number(native.getLastError());
+          let rootConfirmedExited = false;
+          if (!rootTerminated) {
+            const waitBudget = terminateErr === ERROR_ACCESS_DENIED ? exitWaitMs : 0;
+            const exitCheck = Number(waitForSingleObject(rootHandle, waitBudget)) >>> 0;
+            if (exitCheck !== WAIT_OBJECT_0) {
+              return { status: 'failed', reason: `terminate-process-failed-${terminateErr}` };
+            }
+            rootConfirmedExited = true;
+          }
+
+          const pendingConfirm: PendingExitConfirmation[] = [];
+          let firstFailure = terminateDescendantsReverse(native, initial.collected, pendingConfirm);
+
+          for (let pass = 1; pass < MAX_DESCENDANT_SWEEP_PASSES; pass += 1) {
+            const sweepSnapshot = snapshotProcessChildren(native, cleanup);
+            if (sweepSnapshot === null) {
+              firstFailure ??= 'descendant-sweep-snapshot-failed';
+              break;
+            }
+            const sweep = collectNewDescendants(
+              native,
+              sweepSnapshot,
+              [...creationTimeByPid.keys()],
+              creationTimeByPid,
+              visitedPids,
+              pinnedHandles,
+              scratch,
+              cleanup,
+            );
+            if (sweep.failure) {
+              firstFailure ??= sweep.failure;
+            }
+            if (sweep.collected.length > 0) {
+              const termFailure = terminateDescendantsReverse(
+                native,
+                sweep.collected,
+                pendingConfirm,
+              );
+              if (termFailure) firstFailure ??= termFailure;
+            }
+            if (sweep.collected.length === 0 || sweep.failure) break;
+          }
+
+          const waitDeadlineMs = Date.now() + exitWaitMs;
+          if (!rootConfirmedExited) {
+            const rootRemainingMs = Math.max(0, waitDeadlineMs - Date.now());
+            const waitResult = Number(waitForSingleObject(rootHandle, rootRemainingMs)) >>> 0;
+            if (waitResult === WAIT_TIMEOUT) {
+              return { status: 'timeout', reason: `wait-for-exit-timeout-${exitWaitMs}ms` };
+            }
+            if (waitResult !== WAIT_OBJECT_0) {
+              return { status: 'failed', reason: `wait-for-exit-failed-${waitResult}` };
+            }
+          }
+
+          for (const target of pendingConfirm) {
+            const remainingMs = Math.max(0, waitDeadlineMs - Date.now());
+            const waitResult = Number(waitForSingleObject(target.handle, remainingMs)) >>> 0;
+            if (waitResult === WAIT_OBJECT_0) continue;
+            if (waitResult === WAIT_TIMEOUT) {
+              if (target.terminateErr !== 0) {
+                return {
+                  status: 'failed',
+                  reason: `descendant-terminate-failed-${target.pid}-${target.terminateErr}`,
+                };
+              }
+              return {
+                status: 'timeout',
+                reason: `descendant-wait-for-exit-timeout-${target.pid}`,
+              };
+            }
+            return {
+              status: 'failed',
+              reason: `descendant-wait-for-exit-failed-${target.pid}-${waitResult}`,
+            };
+          }
+
+          if (firstFailure) {
+            return { status: 'failed', reason: firstFailure };
+          }
+
+          return { status: 'terminated' };
+        } finally {
+          for (let i = pinnedHandles.length - 1; i >= 0; i -= 1) {
+            closeHandleTracked(native, pinnedHandles[i]!, cleanup);
+          }
+        }
+      } catch (err) {
+        const reason = describeSafeWin32Error(err);
+        return rootMutationStarted
+          ? { status: 'failed', reason }
+          : { status: 'fallback', reason };
+      } finally {
+        reportHandleCleanupIssues(log, 'terminatePinnedProcessTree', pid, cleanup);
+      }
+    },
   };
 }
 
@@ -537,4 +1389,16 @@ export function listWin32ProcessesNative(
   options?: ListWin32ProcessesOptions,
 ): Win32NativeProcessInfo[] | null {
   return defaultWin32NativeProbe.listProcesses(options);
+}
+
+export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
+  return defaultWin32NativeProbe.readProcessIdentity(pid);
+}
+
+export function terminateWin32PinnedProcessTreeNative(
+  pid: number,
+  expected: Win32PinnedProcessIdentity,
+  options?: { exitWaitMs?: number },
+): Win32NativePinnedKillResult {
+  return defaultWin32NativeProbe.terminatePinnedProcessTree(pid, expected, options);
 }

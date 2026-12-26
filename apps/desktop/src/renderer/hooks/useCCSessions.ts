@@ -5,6 +5,7 @@ import type { PLUGIN_ENGINE_AGENT_KIND } from '../../shared/pluginEngines';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import * as sessionService from '@/lib/sessionService';
@@ -90,6 +91,7 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
       setIsLoading(true);
     }
 
+    const releaseFilter = sessionsStore.retainFilter?.(filter);
     const bucketLoad = createSessionBucketLoad(filter, (loadError) => {
       setError(loadError);
       if (loadError) setIsLoading(false);
@@ -119,6 +121,7 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     return () => {
       bucketLoad.dispose();
       unsub();
+      releaseFilter?.();
     };
   }, [filter]);
 
@@ -161,7 +164,10 @@ export function useCCSessions(options?: UseCCSessionsOptions): UseCCSessionsRetu
     [],
   );
 
-  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
+  const refreshSessions = useCallback(() => {
+    const owner = getDataOwnerGeneration();
+    return sessionsStore.forceRefresh(filter, () => isDataOwnerIdCurrent(owner));
+  }, [filter]);
 
   const patchLocal = useCallback(
     (id: string, patch: Partial<Session>) => {
@@ -193,9 +199,13 @@ export function useCCSessionById(
   filter: ListStatusFilter = 'active',
 ): Session | null {
   useEffect(() => {
+    const releaseFilter = sessionsStore.retainFilter?.(filter);
     if (sessionsStore.getByFilter(filter) === null) {
       void sessionsStore.ensureByFilter(filter).catch(() => undefined);
     }
+    return () => {
+      releaseFilter?.();
+    };
   }, [filter]);
 
   const subscribe = useCallback(
@@ -221,7 +231,10 @@ export function useCCSessionById(
 
 export function useCCSessionActions(filter: ListStatusFilter = 'active') {
   const patchOwner = getDataOwnerGeneration();
-  const refreshSessions = useCallback(() => sessionsStore.forceRefresh(filter), [filter]);
+  const refreshSessions = useCallback(() => {
+    const owner = getDataOwnerGeneration();
+    return sessionsStore.forceRefresh(filter, () => isDataOwnerIdCurrent(owner));
+  }, [filter]);
   const patchLocal = useCallback(
     (id: string, patch: Partial<Session>) => {
       if (!isDataOwnerGenerationCurrent(patchOwner) || getStickySessionDeviceId(id)) return;
@@ -244,6 +257,7 @@ export function useCCSessionsSummary(options?: UseCCSessionsOptions): {
 
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
+      const releaseFilter = sessionsStore.retainFilter?.(filter);
       const bucketLoad = createSessionBucketLoad(filter, (loadError) => {
         setError(loadError);
         setIsLoading(false);
@@ -266,6 +280,7 @@ export function useCCSessionsSummary(options?: UseCCSessionsOptions): {
       return () => {
         bucketLoad.dispose();
         unsubscribe();
+        releaseFilter?.();
       };
     },
     [filter],
@@ -302,12 +317,45 @@ export function useCCSessionsSummary(options?: UseCCSessionsOptions): {
   return { hasSessions, isLoading, error, createSession };
 }
 
+let cachedAllStatusesActive: Session[] | null = null;
+let cachedAllStatusesArchived: Session[] | null = null;
+let cachedAllStatusesMerged: Session[] = [];
+
+function mergeAllStatusesSessions(active: Session[], archived: Session[]): Session[] {
+  if (active === cachedAllStatusesActive && archived === cachedAllStatusesArchived) {
+    return cachedAllStatusesMerged;
+  }
+  const byId = new Map<string, Session>();
+  for (let i = 0; i < archived.length; i += 1) {
+    const session = archived[i];
+    byId.set(session.id, session);
+  }
+  for (let i = 0; i < active.length; i += 1) {
+    const session = active[i];
+    byId.set(session.id, session);
+  }
+  const entries = new Array<{ session: Session; key: string }>(byId.size);
+  let index = 0;
+  for (const session of byId.values()) {
+    entries[index] = { session, key: sessionUpdatedAtSortKey(session.updatedAt) };
+    index += 1;
+  }
+  entries.sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+  const merged = new Array<Session>(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    merged[i] = entries[i].session;
+  }
+  cachedAllStatusesActive = active;
+  cachedAllStatusesArchived = archived;
+  cachedAllStatusesMerged = merged;
+  return merged;
+}
+
 export function useCCSessionsAllStatuses(): Session[] {
   const active = useCCSessions({ includeArchived: 'active' });
   const archived = useCCSessions({ includeArchived: 'archived' });
-  return useMemo(() => [...new Map(
-    [...archived.sessions, ...active.sessions].map(session => [session.id, session]),
-  ).values()].sort((a, b) =>
-    sessionUpdatedAtSortKey(b.updatedAt).localeCompare(sessionUpdatedAtSortKey(a.updatedAt)),
-  ), [active.sessions, archived.sessions]);
+  return useMemo(
+    () => mergeAllStatusesSessions(active.sessions, archived.sessions),
+    [active.sessions, archived.sessions],
+  );
 }

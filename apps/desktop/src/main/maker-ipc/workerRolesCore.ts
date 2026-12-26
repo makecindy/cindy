@@ -72,7 +72,7 @@ export function changeWorkerRoles(current: OrcaWorkerRoles, mutation: OrcaWorker
   const previous = current.roles.find(item => item.role === entry.role);
   const route = entry.model || entry.modelGroup || entry.pluginEngine ? entry : previous;
   roles.unshift({ ...entry, permission: entry.permission ?? previous?.permission,
-    model: route?.model, pluginEngine: route?.pluginEngine, modelGroup: route?.modelGroup });
+    model: route?.model, pluginEngine: route?.pluginEngine, modelGroup: route?.modelGroup, routeTaskEffort: route?.routeTaskEffort });
   const builtin: readonly string[] = ORCA_PREDEFINED_WORKER_ROLES;
   let custom = 0;
   const retained = roles.filter(item => builtin.includes(item.role) || ++custom <= 12);
@@ -83,6 +83,7 @@ export function changeWorkerRoles(current: OrcaWorkerRoles, mutation: OrcaWorker
       selected.model = choice.route ?? undefined;
       selected.pluginEngine = choice.pluginEngine ?? undefined;
       selected.modelGroup = choice.modelGroup ?? undefined;
+      selected.routeTaskEffort = choice.routeTaskEffort;
     }
     if (!choice.pluginEngine && !choice.modelGroup) {
       selected.agent = choice.agent;
@@ -266,14 +267,18 @@ export function createOrcaWorkerSettings(profileDir: string, ownerDir: string) {
       const info = inspect(temporary);
       return !!info && info.isFile() && identity(info) === original;
     };
+    const assertStage = () => {
+      state.assertTarget();
+      if (!tempMatches() || inspect(temporary)?.nlink !== 1n) unsafe();
+      check();
+    };
     try {
       const data = roles ? { permissionMode: mode, ...withWorkerPermission(roles, mode) } : mode;
       const bytes = Buffer.from(JSON.stringify(data, null, 2) + '\n');
+      assertStage();
       await new Promise<void>((resolve, reject) => nativeFs.writeFile(fd, bytes, error => error ? reject(error) : resolve()));
       for (let attempt = 0; ; attempt++) {
-        state.assertTarget();
-        if (!tempMatches() || inspect(temporary)?.nlink !== 1n) unsafe();
-        check();
+        assertStage();
         if (exclusive) { await nativeFs.promises.link(temporary, file); break; }
         try {
           nativeFs.renameSync(temporary, file);

@@ -1,3 +1,4 @@
+import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current.js';
 import { createLogger } from '../logger.js';
 
@@ -11,11 +12,12 @@ export type BotHistoryScope =
 export async function resolveBotHistoryScope(
   callerSessionId: string | undefined,
   callerMemoryScopeKey: string | undefined,
+  client: DbClient = getDbClient(),
 ): Promise<BotHistoryScope> {
   if (!callerSessionId) {
     return callerMemoryScopeKey?.startsWith('bot:') ? { kind: 'denied' } : { kind: 'unscoped' };
   }
-  const row = await getDbClient().queryOne<{ source: string; botId: string | null }>(
+  const row = await client.queryOne<{ source: string; botId: string | null }>(
     `SELECT s.source AS source,
             bsl.bot_id AS botId
        FROM sessions s
@@ -36,11 +38,12 @@ export async function resolveBotHistoryScope(
 export async function resolveBotHistorySessionIds(
   callerSessionId: string | undefined,
   callerMemoryScopeKey: string | undefined,
+  client: DbClient = getDbClient(),
 ): Promise<string[] | null> {
-  const scope = await resolveBotHistoryScope(callerSessionId, callerMemoryScopeKey);
+  const scope = await resolveBotHistoryScope(callerSessionId, callerMemoryScopeKey, client);
   if (scope.kind === 'unscoped') return null;
   if (scope.kind === 'denied') return [];
-  const rows = await getDbClient().query<{ sessionId: string }>(
+  const rows = await client.query<{ sessionId: string }>(
     `SELECT sessionId FROM (
        SELECT session_id AS sessionId, created_at AS createdAt
          FROM bot_session_links
@@ -61,10 +64,14 @@ export interface BotRecallSessionIds {
   chatsTruncated: boolean;
 }
 
-export async function listBotRecallSessionIds(callerSessionId: string, limit: number): Promise<BotRecallSessionIds> {
-  const scope = await resolveBotHistoryScope(callerSessionId, undefined);
+export async function listBotRecallSessionIds(
+  callerSessionId: string,
+  limit: number,
+  client: DbClient = getDbClient(),
+): Promise<BotRecallSessionIds> {
+  const scope = await resolveBotHistoryScope(callerSessionId, undefined, client);
   if (scope.kind !== 'bot' || limit <= 0) return { sessionIds: [], chatsTruncated: false };
-  const db = getDbClient();
+  const db = client;
   const chats = await db.query<{ sessionId: string }>(
     `SELECT l.session_id AS sessionId FROM bot_session_links l
       WHERE l.bot_id = ? AND l.role IN ('canonical', 'history')

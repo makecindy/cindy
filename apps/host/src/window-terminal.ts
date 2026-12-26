@@ -36,7 +36,7 @@ interface TerminalOwnerStamp {
 }
 
 export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
-  const service = new HostTerminalService({ spawn: deps.spawn, assertNewWork: deps.assertNewWork });
+  const service = new HostTerminalService({ spawn: deps.spawn, assertNewWork: deps.assertNewWork, trackDisposedExits: true });
   const validShell = new Set<ShellId>([
     "auto",
     "zsh",
@@ -190,6 +190,7 @@ export function createHostWindowTerminal(deps: HostWindowTerminalDeps) {
     if (pathname === "/api/terminal/get-default-shell-pref") return readPref();
     if (pathname === "/api/terminal/set-default-shell-pref") {
       current.assertCurrent();
+      deps.assertNewWork?.();
       const value = bodyString(body, "value") as ShellId;
       writePref(value);
       return { ok: true };

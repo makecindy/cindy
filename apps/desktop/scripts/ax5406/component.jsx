@@ -155,6 +155,6 @@ function Fixture() {
     ? `${activeSelectors.join(',')} { content-visibility: visible !important; contain-intrinsic-size: none !important; }` : '';
   return <>{['auto', 'active'].includes(options.policy) && <style>{base + override}</style>}
     <MessageStream key={generation} workingDir="" messages={messages} historyLoaded hasMoreMessages={false}
-      focusMessageClientId={focusId} isSessionStreaming={sessionStreaming} contentWidth={880} /></>;
+      focusMessageClientId={focusId} isSessionStreaming={sessionStreaming} isPlanTurnWorking={false} contentWidth={880} /></>;
 }
 createRoot(document.getElementById('root')).render(<MemoryRouter><ConfirmDialogProvider><Tooltip.Provider><Fixture /></Tooltip.Provider></ConfirmDialogProvider></MemoryRouter>);

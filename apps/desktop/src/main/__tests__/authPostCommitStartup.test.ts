@@ -69,6 +69,7 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     commitCloudAppSession: vi.fn(),
     withAccountFreeOwnerCommit: commit,
+    log: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   };
   const compiled = transpileModule(
     [
@@ -359,6 +360,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     let initialize!: () => Promise<unknown>;
     const deps = {
       hostClientMode: false,
+      hasManagedRetirement: () => false,
       authRefreshOverride: null,
       syncHostMirrorOwner: null,
       ipcMain: {

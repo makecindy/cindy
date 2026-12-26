@@ -6,15 +6,21 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { cn } from '@/lib/utils';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { MODEL_PROTOCOL_LABEL } from '@/lib/modelProtocolLabel';
-import type { PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import type { boundByokPluginEffort, PluginEngineChoice } from '@/lib/pluginEngineSelection';
+import type { PluginEngineEffort } from '../../../shared/pluginEngines';
+import type { EffortWriteResult } from './useEffortScrubGesture';
 import { ModelCompatibilityNotice } from './ModelCompatibilityNotice';
 import { agentOptionOf } from './agentOptions';
 import { agentKindOfEngine, engineOfAgentKind, type UnifiedEngine } from './unifiedModelSelection';
 
 export interface HostRoutedPluginHarnessOption {
   engine: PluginEngineChoice;
+  providerId?: string;
+  modelId?: string;
   active: boolean;
-  onSelect: () => void;
+  onSelect(effort?: PluginEngineEffort | null): void;
+  byokEffort?: NonNullable<ReturnType<typeof boundByokPluginEffort>>;
+  onSelectEffort?: (effort: PluginEngineEffort) => EffortWriteResult;
 }
 
 export function harnessChoicesOf(

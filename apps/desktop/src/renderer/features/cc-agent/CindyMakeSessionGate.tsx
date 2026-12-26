@@ -9,10 +9,11 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwne
 import type { Session } from '@/lib/ccAgent.types';
 import { SessionEntryError, sessionEntryFailure } from './SessionEntryError';
 
-export function CindyMakeSessionGate({ sessionId, children, sessionSnapshot, renderPage }: {
+export function CindyMakeSessionGate({ sessionId, children, sessionSnapshot, viewVisible = true, renderPage }: {
   sessionId?: string;
   children: ReactNode;
-  sessionSnapshot?: (Pick<Session, 'id'> & { source?: string | null }) | null;
+  sessionSnapshot?: (Pick<Session, 'id'> & { source?: string | null; deviceLinkDeviceId?: string | null }) | null;
+  viewVisible?: boolean;
   renderPage?(session: Session): ReactNode;
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -70,11 +71,24 @@ export function CindyMakeSessionGate({ sessionId, children, sessionSnapshot, ren
     return () => { cancelled = true; };
   }, [sessionId, knownSource, retry, owner, Boolean(renderPage)]);
 
+  const remoteDeviceId = useSyncExternalStore(remoteProjectsStore.subscribe, () => {
+    const session = readRemote();
+    return session ? (session.deviceLinkDeviceId ?? null) : null;
+  });
+  const viewedDeviceId =
+    sessionSnapshot && sessionSnapshot.id === sessionId
+      ? (sessionSnapshot.deviceLinkDeviceId ?? null)
+      : localSource !== undefined
+        ? null
+        : remoteDeviceId;
   const source = knownSource !== undefined ? knownSource : (loaded && loaded.id === sessionId ? loaded.source ?? null : undefined);
   useEffect(() => {
     if (!sessionId || source === undefined || !isDataOwnerGenerationCurrent(owner)) return;
-    return registerViewedSessionSource(sessionId, source, owner);
-  }, [sessionId, source, owner]);
+    return registerViewedSessionSource(sessionId, source, owner, {
+      visible: viewVisible,
+      deviceId: viewedDeviceId,
+    });
+  }, [sessionId, source, owner, viewVisible, viewedDeviceId]);
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(source)) {
     return <Navigate to="/cc-agent" replace />;
   }

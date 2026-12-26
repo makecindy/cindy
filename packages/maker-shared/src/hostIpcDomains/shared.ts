@@ -16,6 +16,7 @@ import { MEDIA_PLAN_IPC } from '../hostIpcEntries/mediaPlan.js';
 import { OWNER_LOCATION_READS_IPC } from '../hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from '../hostIpcEntries/ownerLocationResets.js';
 import { PROFILE_IPC } from '../hostIpcEntries/profile.js';
+import { PROJECT_IMPORTS_IPC } from '../hostIpcEntries/projectImports.js';
 import { SAVED_SETTINGS_IPC } from '../hostIpcEntries/savedSettings.js';
 
 export const families = {
@@ -37,5 +38,6 @@ export const families = {
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'profile': PROFILE_IPC,
+  'project-imports': PROJECT_IMPORTS_IPC,
   'saved-settings': SAVED_SETTINGS_IPC,
 };

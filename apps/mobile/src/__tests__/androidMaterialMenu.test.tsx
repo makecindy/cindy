@@ -3,7 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const native = vi.hoisted(() => ({ dismiss: () => {}, mode: "light" }));
+const native = vi.hoisted(() => ({ dismiss: () => {}, mode: "light", retainDismissedPopup: false }));
 vi.mock("react-native", () => ({
   View: ({ children, pointerEvents }: any) => (
     <div data-pointer-events={pointerEvents}>{children}</div>
@@ -35,12 +35,18 @@ vi.mock("react-native", () => ({
   StyleSheet: { absoluteFill: {}, create: (styles: unknown) => styles },
   Platform: { OS: 'android', select: (values: any) => values.android ?? values.default },
 }));
+vi.mock("@react-native-menu/menu", () => ({ MenuView: () => null }));
+vi.mock("@/platform/chrome/AnchoredPullDownMenu", async () => await import("@/platform/chrome/AnchoredPullDownMenu.android"));
+vi.mock("@/platform/chrome/useNativeMenuReminderImage", () => ({ useNativeMenuReminderImage: () => undefined }));
 vi.mock("@expo/ui/jetpack-compose", () => {
   const Slot = ({ children }: any) => <>{children}</>;
   const DropdownMenu = Object.assign(
     ({ children, onDismissRequest, expanded }: any) => {
+      const opened = React.useRef(false);
+      if (expanded) opened.current = true;
       native.dismiss = onDismissRequest;
-      return expanded ? <section>{children}</section> : null;
+      return expanded || (opened.current && native.retainDismissedPopup)
+        ? <section data-expanded={expanded}>{children}</section> : null;
     },
     { Trigger: Slot, Items: Slot },
   );
@@ -96,10 +102,14 @@ vi.mock("@/theme", () => ({
   }),
 }));
 import { AnchoredPullDownMenu } from "@/platform/chrome/AnchoredPullDownMenu.android";
+import { NativePullDownMenu } from "@/platform/chrome/NativePullDownMenu";
+import { buildMobileMessageMenu } from "@/session/messageActionMenu";
+import { hasActiveNativeModal } from "@/session/nativeModalPresentation";
 
 let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
+  native.retainDismissedPopup = false;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   root = createRoot(container);
@@ -324,4 +334,153 @@ it("keeps the content interactive when the caller controls opening", () => {
   click("Reply");
   expect(choose).toHaveBeenCalledWith("reply");
   expect(openChange).toHaveBeenLastCalledWith(false);
+});
+
+it("tracks a controlled native popup through keepPresented, dismiss and unmount", () => {
+  const choose = vi.fn();
+  const openChange = vi.fn();
+  const render = (open: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu
+      trackPresentation
+      open={open}
+      onOpenChange={openChange}
+      onAction={choose}
+      actions={[
+        { id: "keep", title: "Keep open", keepPresented: true },
+        { id: "close", title: "Close popup" },
+      ]}
+    >
+      <span>Message</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(false);
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  expect(container.querySelector("section")).not.toBeNull();
+  expect(hasActiveNativeModal()).toBe(true);
+  click("Keep open");
+  expect(choose).toHaveBeenLastCalledWith("keep");
+  expect(openChange).not.toHaveBeenCalled();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => native.dismiss());
+  expect(openChange).toHaveBeenLastCalledWith(false);
+  expect(hasActiveNativeModal()).toBe(true);
+  render(false);
+  expect(container.querySelector("section")).toBeNull();
+  expect(hasActiveNativeModal()).toBe(false);
+  render(true);
+  click("Close popup");
+  expect(choose).toHaveBeenLastCalledWith("close");
+  expect(openChange).toHaveBeenCalledTimes(2);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
+});
+
+
+function renderOrdinaryMessageMenu(onAction: (id: string) => void) {
+  const items = buildMobileMessageMenu({
+    canAddToChat: true,
+    canCopyLink: true,
+    canDelete: false,
+    canRewind: false,
+  });
+  act(() => root.render(
+    <NativePullDownMenu
+      actions={items.map(item => ({ id: item.id, title: item.label }))}
+      onAction={onAction}
+    >
+      <span>More actions for this message</span>
+    </NativePullDownMenu>,
+  ));
+  const actionText = (id: string) => items.find(item => item.id === id)!.label;
+  const button = (id: string) => Array.from(container.querySelectorAll("section button"))
+    .find(node => node.textContent === actionText(id)) as HTMLButtonElement;
+  click("More actions for this message");
+  return { button, actionText };
+}
+
+it("dispatches only the first task-message action when two native click callbacks are queued", () => {
+  const selected = vi.fn();
+  const menu = renderOrdinaryMessageMenu(selected);
+  const first = menu.button("copy-link");
+  const second = menu.button("add-to-chat");
+  act(() => {
+    first.click();
+    second.click();
+  });
+  expect(selected.mock.calls).toEqual([["copy-link"]]);
+});
+
+it("ignores another task-message action while the Android popup exits", () => {
+  native.retainDismissedPopup = true;
+  const selected = vi.fn();
+  const menu = renderOrdinaryMessageMenu(selected);
+  click(menu.actionText("copy-link"));
+  expect(container.querySelector("section")?.getAttribute("data-expanded")).toBe("false");
+  click(menu.actionText("add-to-chat"));
+  expect(selected.mock.calls).toEqual([["copy-link"]]);
+});
+
+it("keeps a newly reopened task-message menu usable after dismissal", () => {
+  const selected = vi.fn();
+  const menu = renderOrdinaryMessageMenu(selected);
+  act(() => native.dismiss());
+  expect(container.querySelector("section")).toBeNull();
+  click("More actions for this message");
+  click(menu.actionText("add-to-chat"));
+  expect(selected).toHaveBeenCalledExactlyOnceWith("add-to-chat");
+});
+
+it("ignores a retained task-message item callback after Back dismisses its menu", () => {
+  native.retainDismissedPopup = true;
+  const selected = vi.fn();
+  const menu = renderOrdinaryMessageMenu(selected);
+  act(() => native.dismiss());
+  expect(container.querySelector("section")?.getAttribute("data-expanded")).toBe("false");
+  click(menu.actionText("copy-link"));
+  expect(selected).not.toHaveBeenCalled();
+});
+
+it("allows separate actions on two consecutive task-message menu presentations", () => {
+  const selected = vi.fn();
+  const menu = renderOrdinaryMessageMenu(selected);
+  const host = container.querySelector("[data-theme]");
+  click(menu.actionText("copy-link"));
+  click("More actions for this message");
+  expect(container.querySelector("[data-theme]")).toBe(host);
+  click(menu.actionText("add-to-chat"));
+  expect(selected.mock.calls).toEqual([["copy-link"], ["add-to-chat"]]);
+});
+
+it("lets a caller reopen a controlled menu and choose its submenu after an earlier close", () => {
+  const chosen = vi.fn();
+  const openChange = vi.fn();
+  const render = (open: boolean) => act(() => root.render(
+    <AnchoredPullDownMenu
+      actions={[
+        { id: "keep", title: "Keep open", keepPresented: true },
+        { id: "section", title: "Section", subactions: [{ id: "leaf", title: "Leaf" }] },
+        { id: "close", title: "Close" },
+      ]}
+      open={open}
+      onAction={chosen}
+      onOpenChange={openChange}
+    >
+      <span>Context</span>
+    </AnchoredPullDownMenu>,
+  ));
+  render(true);
+  click("Keep open");
+  click("Keep open");
+  expect(openChange).not.toHaveBeenCalled();
+  click("Close");
+  expect(openChange).toHaveBeenCalledExactlyOnceWith(false);
+  render(false);
+  render(true);
+  click("Section›");
+  click("‹ Section");
+  click("Section›");
+  click("Leaf");
+  expect(chosen.mock.calls).toEqual([["keep"], ["keep"], ["close"], ["leaf"]]);
+  expect(openChange.mock.calls).toEqual([[false], [false]]);
 });

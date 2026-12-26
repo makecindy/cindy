@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ManagedChromeOwnershipError } from '@cindy/browser-control-runtime';
 
 import type {
   BrowserControlRequest,
@@ -6,6 +7,7 @@ import type {
   BrowserProxyRoute,
 } from '@cindy/browser-control-runtime';
 
+import { BrowserBackendController } from '../controller.js';
 import { ExternalChromeBackend } from '../external-chrome-backend.js';
 
 function fakeLogger() {
@@ -63,6 +65,201 @@ function createHarness(initialRunning = false) {
     failProxyAuth: () => failProxyAuth(),
   };
 }
+
+function switchingHarness() {
+  const harness = createHarness();
+  const controller = new BrowserBackendController({
+    initialKind: 'external',
+    externalBackend: harness.backend,
+    createRsbBackend: () => ({ kind: 'rsb-webview', ...fakeRuntime(), dispose: vi.fn(async () => {}) }),
+    logger: { info: vi.fn(), ...fakeLogger() },
+  });
+  return { ...harness, controller };
+}
+
+describe('managed browser target switching', () => {
+  it.each([false, true])('reopens the managed browser after switching back, initially used: %s', async (used) => {
+    const { controller, backend } = switchingHarness();
+    if (used) await expect(controller.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+
+    for (let n = 0; n < 2; n++) {
+      await controller.setKind('rsb-webview');
+      await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: false });
+      await controller.setKind('external');
+      await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ ok: true, data: { running: false } });
+      await expect(controller.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+      await expect(controller.call({ action: 'status' })).resolves.toMatchObject({ ok: true, data: { running: true } });
+    }
+  });
+
+  it('keeps the managed browser inactive when saving the target fails', async () => {
+    const { controller, backend } = switchingHarness();
+    await controller.setKind('rsb-webview');
+    await expect(controller.setKind('external', async () => {
+      throw new Error('save failed');
+    })).rejects.toThrow('save failed');
+    expect(controller.kind).toBe('rsb-webview');
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('does not revoke quit quiescence when a queued target switch completes', async () => {
+    const { controller, backend, created } = switchingHarness();
+    await controller.setKind('rsb-webview');
+    const pending = controller.setKind('external');
+    backend.beginQuiescence();
+    await pending;
+    await expect(controller.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(created).toHaveLength(0);
+  });
+
+  it('keeps a failed stop blocked across target switches', async () => {
+    const { controller, created, auth } = switchingHarness();
+    await controller.call({ action: 'start', proxyServer: 'http://proxy.test:8080' });
+    created[0].runtime.call.mockRejectedValueOnce(new Error('stop failed'));
+    await controller.setKind('rsb-webview');
+    await controller.setKind('external');
+    await expect(controller.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, message: expect.stringContaining('stop it before retrying'),
+    });
+    expect(auth.dispose).not.toHaveBeenCalled();
+    expect(created).toHaveLength(1);
+  });
+});
+
+describe('Windows Chrome handoff routes', () => {
+  it('does not register a responsive listener after an unsuccessful implicit open', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    try {
+      let attempted = false;
+      const call = vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'open') {
+          attempted = true;
+          return { ok: false, action: req.action, message: 'listener ownership could not be verified' };
+        }
+        return { ok: true, action: req.action, data: { running: attempted && req.action === 'status', pid: null } };
+      });
+      const terminateManagedPortOwner = vi.fn(async () => false);
+      const closeAdoptedBrowser = vi.fn(async () => false);
+      const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+        isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+        closeAdoptedBrowser,
+        terminateManagedPortOwner,
+      });
+      await expect(backend.call({ action: 'open', url: 'about:blank' })).resolves.toMatchObject({ ok: false });
+      expect(call).toHaveBeenCalledWith({ action: 'open', url: 'about:blank' });
+      await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ data: { proxy: { mode: 'unknown' } } });
+      await expect(backend.call({ action: 'doctor' })).resolves.toMatchObject({ ok: true });
+      expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+      expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('revokes a started route on an ownership conflict before the same-route start can reuse it', async () => {
+    let ownershipLost = false;
+    const current = fakeRuntime();
+    const call = vi.fn(async (request: BrowserControlRequest): Promise<BrowserControlResult> => {
+      if (ownershipLost && request.action === 'status') {
+        return {
+          ok: false,
+          action: 'status',
+          status: 409,
+          errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+          message: 'Chrome CDP listener ownership could not be verified.',
+        };
+      }
+      if (ownershipLost && request.action === 'stop') {
+        return { ok: true, action: 'stop', status: 200, data: { stopped: false } };
+      }
+      return await current.call(request);
+    });
+    const terminateManagedPortOwner = vi.fn(async () => true);
+    const closeAdoptedBrowser = vi.fn(async () => true);
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+      createRuntime: () => ({ call }),
+      isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+      managedUserDataDir: '/isolated/browser/profile',
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'direct' });
+    ownershipLost = true;
+
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false, action: 'start', status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: false });
+    await expect(backend.call({ action: 'stop' })).resolves.toMatchObject({ ok: false });
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+  });
+
+  it('preserves a proxy-attachment ownership conflict and leaves recovery to a verified stop', async () => {
+    const { backend, auth, created } = createHarness();
+    auth.start.mockRejectedValueOnce(new ManagedChromeOwnershipError('Cindy'));
+
+    await expect(backend.call({ action: 'start', proxyServer: 'http://proxy.test:8080' })).resolves.toMatchObject({
+      ok: false, status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'unknown' });
+    expect(auth.dispose).toHaveBeenCalledOnce();
+    expect(created[0].runtime.call.mock.calls.map(([request]) => request.action)).not.toContain('stop');
+  });
+
+  it('accepts a verified stop when its managed profile name has surrounding spaces', async () => {
+    const current = fakeRuntime();
+    let ownershipLost = false;
+    const call = vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+      if (ownershipLost && req.action === 'status') {
+        return { ok: false, action: req.action, status: 409, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE' };
+      }
+      return await current.call(req);
+    });
+    const terminateManagedPortOwner = vi.fn(async () => false);
+    const closeAdoptedBrowser = vi.fn(async () => false);
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+      createRuntime: () => ({ call }),
+      managedProfileName: 'Cindy',
+      isBrowserGone: async () => true,
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    ownershipLost = true;
+    await expect(backend.call({ action: 'status' })).resolves.toMatchObject({ ok: false, status: 409 });
+
+    ownershipLost = false;
+    await expect(backend.call({ action: 'stop', profile: ' Cindy ' })).resolves.toMatchObject({
+      ok: true, data: { stopped: true },
+    });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    await expect(backend.call({ action: 'stop', profile: 'Cindy' })).resolves.toMatchObject({ ok: true });
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+  });
+
+  it('does not bypass a failed handoff stop with generic port reclamation', async () => {
+    const stop = vi.fn<(req: BrowserControlRequest) => Promise<BrowserControlResult>>(
+      async (req) => ({ ok: false, action: req.action, message: 'Windows Chrome handoff could not be torn down safely.' }),
+    );
+    const terminateManagedPortOwner = vi.fn(async () => true);
+    const closeAdoptedBrowser = vi.fn(async () => true);
+    const backend = new ExternalChromeBackend({ call: stop }, fakeLogger(), {
+      managedUserDataDir: '/isolated/browser/profile',
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+    await expect(backend.call({ action: 'stop' })).resolves.toMatchObject({ ok: false });
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+  });
+});
 
 describe('ExternalChromeBackend proxy lifecycle', () => {
   it('reports kind = external', () => {
@@ -322,7 +519,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const initial = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'start') {
           running = true;
@@ -407,7 +604,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const initial = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'stop') {
           running = false;
@@ -1110,7 +1307,7 @@ describe('ExternalChromeBackend proxy lifecycle', () => {
     const runtime = {
       call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
         if (req.action === 'status') {
-          return { ok: true, action: req.action, status: 200, data: { running } };
+          return { ok: true, action: req.action, status: 200, data: { running, pid: running ? 6321 : null } };
         }
         if (req.action === 'stop') {
           running = false;
@@ -1581,5 +1778,163 @@ describe('ExternalChromeBackend external link handoff', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('disposes the runtime and linkHandoff on stop and backend dispose without re-ensuring handoff on stop', async () => {
+    const initialDispose = vi.fn();
+    const proxiedDispose = vi.fn();
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: req.action === 'start' },
+      })),
+      dispose: initialDispose,
+    };
+    const proxiedRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: req.action === 'start' },
+      })),
+      dispose: proxiedDispose,
+    };
+    const handoff = { ensure: vi.fn(), dispose: vi.fn() };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? proxiedRuntime : initialRuntime),
+      createProxyAuth: () => ({ start: vi.fn(async () => {}), dispose: vi.fn(async () => {}) }),
+      isBrowserGone: vi.fn(async () => true),
+      createLinkHandoff: () => handoff,
+    });
+
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    const ensureCountBeforeStop = handoff.ensure.mock.calls.length;
+    await backend.call({ action: 'stop' });
+    expect(handoff.ensure).toHaveBeenCalledTimes(ensureCountBeforeStop);
+    expect(handoff.dispose).toHaveBeenCalledTimes(1);
+    expect(initialDispose).toHaveBeenCalledTimes(1);
+
+    const started = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(started.ok).toBe(true);
+    expect(initialDispose).toHaveBeenCalledTimes(2);
+    const disposeCountBeforeBackendDispose = handoff.dispose.mock.calls.length;
+    await backend.dispose();
+    expect(proxiedDispose).toHaveBeenCalledTimes(1);
+    expect(handoff.dispose.mock.calls.length).toBeGreaterThan(disposeCountBeforeBackendDispose);
+  });
+
+  it('skips linkHandoff.ensure on non-running status, quiesces on dispose(), and disposes previousRuntime when start fails', async () => {
+    const initialDispose = vi.fn();
+    const failedNextDispose = vi.fn();
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: true,
+        action: req.action,
+        status: 200,
+        data: { running: false },
+      })),
+      dispose: initialDispose,
+    };
+    const failedNextRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => ({
+        ok: req.action !== 'start',
+        action: req.action,
+        status: req.action === 'start' ? 500 : 200,
+        message: req.action === 'start' ? 'launch failed' : undefined,
+        data: { running: false },
+      })),
+      dispose: failedNextDispose,
+    };
+    const handoff = { ensure: vi.fn(), dispose: vi.fn() };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? failedNextRuntime : initialRuntime),
+      isBrowserGone: vi.fn(async () => true),
+      createLinkHandoff: () => handoff,
+    });
+
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    await backend.call({ action: 'status' });
+    expect(handoff.ensure).toHaveBeenCalledTimes(1);
+    expect(handoff.dispose).toHaveBeenCalledTimes(1);
+
+    const failedStart = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(failedStart.ok).toBe(false);
+    expect(initialDispose.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(failedNextDispose).toHaveBeenCalled();
+
+    const ensureBeforeDispose = handoff.ensure.mock.calls.length;
+    await backend.dispose();
+    const afterDispose = await backend.call({ action: 'tabs' });
+    expect(afterDispose.ok).toBe(false);
+    expect(afterDispose.errorCode).toBe('BROWSER_RUNTIME_UNAVAILABLE');
+    expect(handoff.ensure).toHaveBeenCalledTimes(ensureBeforeDispose);
+  });
+
+  it('disposes the previous linkHandoff before starting a replacement runtime and re-ensures it afterward', async () => {
+    const events: string[] = [];
+    let running = true;
+    const initialRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'stop') {
+          running = false;
+          events.push('stop-initial');
+          return { ok: true, action: 'stop', status: 200, data: { stopped: true } };
+        }
+        return { ok: true, action: req.action, status: 200, data: { running } };
+      }),
+      dispose: vi.fn(),
+    };
+    const replacementRuntime = {
+      call: vi.fn(async (req: BrowserControlRequest): Promise<BrowserControlResult> => {
+        if (req.action === 'start') {
+          running = true;
+          events.push('start-replacement');
+        }
+        return { ok: true, action: req.action, status: 200, data: { running } };
+      }),
+      dispose: vi.fn(),
+    };
+    const handoff = {
+      ensure: vi.fn(() => {
+        events.push('handoff-ensure');
+      }),
+      dispose: vi.fn(() => {
+        events.push('handoff-dispose');
+      }),
+    };
+    const backend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      createRuntime: (route) => (route.mode === 'proxied' ? replacementRuntime : initialRuntime),
+      createProxyAuth: () => ({ start: vi.fn(async () => {}), dispose: vi.fn(async () => {}) }),
+      isBrowserGone: vi.fn(async () => !running),
+      createLinkHandoff: () => handoff,
+    });
+    const adoptedBackend = new ExternalChromeBackend(initialRuntime, fakeLogger(), {
+      cdpHttpUrl: 'http://127.0.0.1:18800',
+      managedUserDataDir: '/managed/browser/Cindy/user-data',
+      createRuntime: () => replacementRuntime,
+      closeAdoptedBrowser: vi.fn(async () => {
+        running = false;
+        events.push('close-adopted');
+        return true;
+      }),
+      isBrowserGone: vi.fn(async () => !running),
+      createLinkHandoff: () => handoff,
+    });
+
+    events.length = 0;
+    const adoptedStart = await adoptedBackend.call({ action: 'start' });
+    expect(adoptedStart.ok).toBe(true);
+    expect(events).toEqual(['close-adopted', 'handoff-dispose', 'start-replacement', 'handoff-ensure']);
+
+    running = false;
+    const directStart = await backend.call({ action: 'start' });
+    expect(directStart.ok).toBe(true);
+    running = true;
+    events.length = 0;
+    const switchedStart = await backend.call({ action: 'start', proxyServer: 'http://proxy-a.test:8080' });
+    expect(switchedStart.ok).toBe(true);
+    expect(events).toEqual(['stop-initial', 'handoff-dispose', 'start-replacement', 'handoff-ensure']);
   });
 });

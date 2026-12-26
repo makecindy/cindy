@@ -38,7 +38,14 @@ const rows: UsageCostRow[] = [
     model: 'gpt-6.1',
     providerName: 'ChatGPT',
     billingSource: 'subscription',
-    money: money(1.11, true),
+    money: money(0.11, true),
+  },
+  {
+    category: 'conversation',
+    model: 'gpt-6.1[1m]',
+    providerName: 'ChatGPT',
+    billingSource: 'subscription',
+    money: money(1, true),
   },
   {
     category: 'conversation',
@@ -77,13 +84,26 @@ mountPage({
       },
     },
   }),
-  render: (ctx) => (
+  render: (ctx) => ctx.data.videoSettlement ? (
     <main className="h-screen bg-content-area p-5 text-foreground">
-      <div className="mx-auto max-w-xl pt-16">
+      <div className="mx-auto max-w-xl space-y-6 pt-8">
+        {(['pending', 'charged', 'zero'] as const).map(state => (
+          <section key={state}>
+            <p className="mb-2 text-14">{state === 'pending' ? '视频任务 A' : state === 'charged' ? '视频任务 B' : '视频任务 C'}</p>
+            <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} align="left" hovered copyText="Fixture video"
+              turnUsageDetails={{ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 0, cacheHitRate: null,
+                videoSettlements: [state === 'pending' ? { model: 'video-model', currency: 'CNY', state: 'pending' } :
+                  { model: 'video-model', currency: 'CNY', state: 'complete', chargedAmount: state === 'zero' ? '0' : '0.123456789' }] }} />
+          </section>
+        ))}
+      </div>
+    </main>
+  ) : (
+    <main className="h-screen bg-content-area p-5 text-foreground">
+      <div className="group/message mx-auto max-w-xl pt-16">
         <p className="mb-4 text-14">Mission Bay · 24 秒横屏样片</p>
         <MessageActionBar pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
           align="left"
-          hovered
           copyText="Mission Bay"
           sessionId="fixture-cost-session"
           clientId="fixture-reply"

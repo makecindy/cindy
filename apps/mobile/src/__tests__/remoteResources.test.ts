@@ -511,6 +511,11 @@ it('skips recently validated targets during home collection discovery while prob
     { ...targets[0], offline: true },
     targets[1],
   ]);
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 304_999)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 305_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
   const third = { deviceId: 'mac-3', deviceName: 'Mini' };
   expect(planRemoteHomeCollectionDiscovery(
     [...targets, third],
@@ -523,4 +528,16 @@ it('skips recently validated targets during home collection discovery while prob
     { ...targets[1], offline: true },
     third,
   ]);
+});
+
+it('normalizes optional teammate pinned and pinnedAt display fields', () => {
+  const row = (display: Record<string, unknown>) => normalizeRemoteCollectionItems({
+    items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy', ...display }, links: [], revision: '1' }],
+  }, 'teammates')[0].display;
+  expect(row({})).not.toHaveProperty('pinned');
+  expect(row({ pinned: false, pinnedAt: 1000 })).toMatchObject({ pinned: false });
+  expect(row({ pinned: false, pinnedAt: 1000 })).not.toHaveProperty('pinnedAt');
+  expect(row({ pinned: true, pinnedAt: 1_725_000_005_000 })).toMatchObject({ pinned: true, pinnedAt: 1_725_000_005_000 });
+  expect(row({ pinned: 'yes', pinnedAt: 'bad' })).not.toHaveProperty('pinned');
+  expect(row({ pinned: true, pinnedAt: -5 })).not.toHaveProperty('pinnedAt');
 });

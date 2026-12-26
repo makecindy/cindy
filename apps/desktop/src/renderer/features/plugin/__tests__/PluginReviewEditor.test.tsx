@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PluginReviewEditor } from '../PluginReviewEditor';
+import { PluginReviewEditorForm } from '../PluginReviewEditor';
+import { usePluginReviews } from '../lib/usePluginReviews';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import type { PluginReviewTarget } from '../../../../shared/pluginMarket';
 const motion = vi.hoisted(() => ({ reduced: false }));
@@ -14,6 +15,11 @@ const saved = { id: 'review-1', anonymous: true, stars: 3 as const, text: 'Old r
 const myReview = vi.fn();
 const putMyReview = vi.fn();
 let owner = 0;
+
+function PluginReviewEditor({ request, name, onSaved }: { request: PluginReviewTarget; name: string; onSaved?: () => void }) {
+  const state = usePluginReviews(request);
+  return <PluginReviewEditorForm state={state} name={name} onSaved={onSaved} detail={{ focusText: false }} />;
+}
 beforeEach(() => {
   motion.reduced = false;
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -160,10 +166,11 @@ describe('PluginReviewEditor', () => {
     const onSaved = vi.fn();
     render(<PluginReviewEditor request={target} name="Example" onSaved={onSaved} />);
     await waitFor(() => expect(myReview).toHaveBeenCalledTimes(2));
+    myReview.mockResolvedValueOnce({ review: null, authorPreview: { label: 'New User', avatarUrl: null } });
     setDataOwnerGeneration('different-owner', ++owner);
+    await waitFor(() => expect(myReview).toHaveBeenCalledTimes(3));
     await act(async () => resolve({ review: saved, authorPreview: { label: 'Example User', avatarUrl: null } }));
     expect(screen.queryByDisplayValue('Old review')).toBeNull();
-    expect(myReview).toHaveBeenCalledTimes(2);
     expect(onSaved).not.toHaveBeenCalled();
   });
 });

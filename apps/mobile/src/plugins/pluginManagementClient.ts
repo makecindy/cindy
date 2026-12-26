@@ -1,7 +1,7 @@
 import { isSharedTaskPeer, isProviderSharePeer, REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { isRemoteResourcesUnsupported } from '@/device-link/remoteResources';
+import { isRemoteResourcesUnsupported } from '@/device-link/remoteResourcesUnsupported';
 import {
   isBoundedPluginResponse, marketItemMatchesPlugin, parsePluginManagementDetail,
   parsePluginManagementReceipt, parsePluginManagementSnapshot, parsePluginUiConsent, pluginApprovalToken,
@@ -15,10 +15,12 @@ export interface PluginManagementClientOptions {
   invoke: PluginManagementInvoke;
   deviceId: string;
   isCurrent?: () => boolean;
+  captureOwner?: () => () => boolean;
 }
 export interface PluginManagementCapabilities { snapshot: boolean; uiConsent: boolean }
+export type MobileMarketInstallEntry = 'market_list' | 'market_search' | 'market_detail';
 export type PluginManagementBegin = { operationId: string; uiConsentVersion?: 1 } & (
-  | { kind: 'install'; detail: ManagedMarketDetail; installed?: ManagedPlugin }
+  | { kind: 'install'; detail: ManagedMarketDetail; installed?: ManagedPlugin; installSource?: MobileMarketInstallEntry }
   | { kind: 'uninstall' | 'enable' | 'disable' | 'approve-ui' | 'defer-ui'; installed: ManagedPlugin }
 );
 export class PluginManagementRequestError extends Error {
@@ -38,9 +40,12 @@ function utf8Bytes(value: string): number {
   return bytes;
 }
 export function createPluginManagementClient(options: PluginManagementClientOptions) {
-  const owner = getMobileAuthOwner();
+  const isOwnerCurrent = options.captureOwner?.() ?? (() => {
+    const owner = getMobileAuthOwner();
+    return () => !owner.switching && isMobileAuthOwnerCurrent(owner);
+  })();
   let uiCapabilityApproval = false;
-  const isOwnerCurrent = () => !owner.switching && isMobileAuthOwnerCurrent(owner);
+  let installSourceSupported = false;
   const isCurrent = () => isOwnerCurrent() && (options.isCurrent?.() ?? true);
   async function call<T>(channel: string, payload: unknown, parse: (value: unknown) => T, mutation = false, guard?: () => boolean, cleanup = false): Promise<T> {
     const requestCurrent = () => (cleanup ? isOwnerCurrent() : isCurrent()) && (!guard || guard());
@@ -112,6 +117,7 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
     snapshot: (read?: 'installed') => action('snapshot', read ? { read } : {}, (value) => {
       const snapshot = parsePluginManagementSnapshot(value);
       uiCapabilityApproval = snapshot.uiCapabilityApproval === true;
+      installSourceSupported = snapshot.installSource === true;
       return snapshot;
     }),
     async catalogPaging(ticket?: () => boolean): Promise<boolean> {
@@ -153,6 +159,7 @@ export function createPluginManagementClient(options: PluginManagementClientOpti
           || (!installed && detail.installState !== 'not-installed')) return localError('PLUGIN_INSTALL_CHANGED');
         input.pluginId = detail.pluginId;
         input.expectedReleaseId = detail.releaseId;
+        if (installSourceSupported && request.installSource && detail.sourceType === 'server') input.installSource = request.installSource;
         if (detail.sourceType !== 'server') input.expectedManifest = detail.manifest;
       }
       return action('begin', input, (v) => parsePluginManagementReceipt(v, request.operationId), installed?.instanceKey, true, guard);

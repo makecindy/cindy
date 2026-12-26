@@ -3,6 +3,7 @@ import type {
   HookCallbackMatcher,
   HookEvent,
   PreToolUseHookInput,
+  SyncHookJSONOutput,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from '@cindy/maker-core';
 import {
@@ -22,26 +23,24 @@ export const SHELL_DESKTOP_INPUT_DISABLED_REASON =
   'Accessibility and Screen Recording there), then send the next message or start a new task so the ' +
   'cindy_computer tools appear. See cindy_helper get_capabilities({key:"computer-use"}).';
 
-export function createDesktopInputShellGuardHooks(
+export function createDesktopInputShellGuardEvaluator(
   isComputerUseEnabled: () => boolean,
   logger?: Logger,
-): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
-  const guard: HookCallback = async (input) => {
-    if (input.hook_event_name !== 'PreToolUse') return { continue: true };
-    const pre = input as PreToolUseHookInput;
-    if (pre.tool_name !== BASH_TOOL_NAME) return { continue: true };
+): (input: PreToolUseHookInput) => SyncHookJSONOutput | undefined {
+  return (pre) => {
+    if (pre.tool_name !== BASH_TOOL_NAME) return undefined;
     let command: string | undefined;
     try {
       const value = (pre.tool_input as { command?: unknown } | undefined)?.command;
       command = typeof value === 'string' ? value : undefined;
       if (!command || !isShellDesktopInputCommand(command)) {
-        return { continue: true };
+        return undefined;
       }
     } catch (err) {
       logger?.warn('desktop input shell guard skipped', {
         error: err instanceof Error ? err.message : String(err),
       });
-      return { continue: true };
+      return undefined;
     }
     let enabled = true;
     try {
@@ -64,6 +63,17 @@ export function createDesktopInputShellGuardHooks(
           : SHELL_DESKTOP_INPUT_DISABLED_REASON,
       },
     };
+  };
+}
+
+export function createDesktopInputShellGuardHooks(
+  isComputerUseEnabled: () => boolean,
+  logger?: Logger,
+): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const evaluate = createDesktopInputShellGuardEvaluator(isComputerUseEnabled, logger);
+  const guard: HookCallback = async (input) => {
+    if (input.hook_event_name !== 'PreToolUse') return { continue: true };
+    return evaluate(input as PreToolUseHookInput) ?? { continue: true };
   };
   return { PreToolUse: [{ matcher: BASH_TOOL_NAME, hooks: [guard] }] };
 }

@@ -14,22 +14,58 @@ import {
   buildMobileModelSections,
   flattenProviderSections,
   isFastRestorable,
+  reconcileEffortForModel,
   type ProviderModelRow,
 } from "./providerModelSections";
 import type { draftModelMemoryFor } from "./draftModelMemory";
+import type { MobileModelOption } from "./agentCapabilities";
 
 type HiddenModelText = (key: string, options: { model: string }) => string;
+
+export interface ReconcileNewSessionCatalogOptions {
+  rowsAgentKind?: NewSessionDraft["agentKind"];
+  explicitModel?: string | null;
+  catalogLoading?: boolean;
+}
 
 export function reconcileNewSessionCatalogDraft(
   current: NewSessionDraft,
   modelRows: readonly ProviderModelRow[],
   deviceProviders: DeviceProvidersPayload,
+  options?: ReconcileNewSessionCatalogOptions,
 ): NewSessionDraft {
   if (
     !current.providerId &&
     !(current.agentKind === "pi" && isCindyAutoModelId(current.model))
   )
     return current;
+  if (
+    options?.rowsAgentKind !== undefined &&
+    options.rowsAgentKind !== current.agentKind
+  )
+    return current;
+  if (options?.catalogLoading === true && modelRows.length === 0)
+    return current;
+  if (
+    options?.explicitModel &&
+    options.explicitModel === current.model &&
+    !modelNeedsReselection(
+      deviceProviders.modelVisibilityOverrides,
+      current.agentKind,
+      current.model,
+      current.providerId,
+    )
+  ) {
+    const exactOffered = current.providerId
+      ? validateModelProviderId(
+          modelRows,
+          current.providerId,
+          current.model,
+          true,
+        ) !== null
+      : modelRows.some((row) => row.model.id === current.model);
+    if (!exactOffered) return current;
+  }
   const resolved = resolveRecentModelAndProvider(
     modelRows,
     { model: current.model, providerId: current.providerId },
@@ -232,6 +268,57 @@ export function restoreNewSessionFastPreference({
     current.model === draft.model &&
     current.providerId === draft.providerId
       ? { ...current, fastMode: rememberedFast }
+      : current,
+  );
+}
+
+export function restoreNewSessionEffortPreference({
+  selectedDeviceId,
+  draft,
+  activeSourceId,
+  modelRows,
+  availableModels,
+  draftMemory,
+  getRememberedEffort,
+  userTouched,
+  setDraft,
+}: {
+  selectedDeviceId: string;
+  draft: NewSessionDraft;
+  activeSourceId: string | null;
+  modelRows: readonly ProviderModelRow[];
+  availableModels?: readonly MobileModelOption[];
+  draftMemory: Pick<ReturnType<typeof draftModelMemoryFor>, "getEffort">;
+  getRememberedEffort?: (
+    agentKind: NewSessionDraft["agentKind"],
+    providerId: string | null,
+    model: string,
+  ) => string | undefined;
+  userTouched: boolean;
+  setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
+}): void {
+  if (!selectedDeviceId || userTouched) return;
+  if (draft.modelGroup?.id || draft.pluginEngine) return;
+  const pid = draft.providerId ?? activeSourceId;
+  if (!pid || !draft.model) return;
+  const remembered =
+    getRememberedEffort?.(draft.agentKind, pid, draft.model) ??
+    draftMemory.getEffort(draft.agentKind, pid, draft.model);
+  if (!remembered) return;
+  const model = modelRows.find((entry) => entry.provider.id === pid && entry.model.id === draft.model)?.model
+    ?? modelRows.find((entry) => entry.model.id === draft.model)?.model
+    ?? availableModels?.find((entry) => entry.id === draft.model);
+  if (!model) return;
+  const effort = reconcileEffortForModel(model, remembered);
+  if (!effort || effort !== remembered || effort === draft.effort) return;
+  setDraft((current) =>
+    current.agentKind === draft.agentKind &&
+    current.model === draft.model &&
+    (current.providerId ?? activeSourceId) === pid &&
+    !current.modelGroup?.id &&
+    !current.pluginEngine &&
+    current.effort !== effort
+      ? { ...current, effort }
       : current,
   );
 }

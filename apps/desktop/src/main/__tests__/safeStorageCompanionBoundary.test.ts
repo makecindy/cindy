@@ -3,6 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { callCloudManagement, cloudManagementProviderRegistry, cloudManagementExecution, isCloudManagementInvocation } from '../host-settings/managementCalls.js';
+import { createProviderSettingsChannel, type ProviderSettingsChannelDeps } from '../instance-runtime/providerSettingsChannel.js';
+import { createCredentialFiles } from '../stage5CredentialsCore.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { companionEnvironmentKey } from '../bot-import/environment.js';
 import * as mcp from '../../renderer/lib/customMcpServers.js';
 import { readCustomProviderKey } from '../../renderer/lib/customProviders.js';
@@ -24,7 +28,7 @@ let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-bridge-test-')); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
-function bridge({ cloud = false }: { cloud?: boolean } = {}) {
+function bridge({ cloud = false, restart = false, attached = false }: { cloud?: boolean; restart?: boolean; attached?: boolean } = {}) {
   const handlers = new Map<string, Handler>();
   const log = { error: vi.fn(), debug: vi.fn(), warn: vi.fn() };
   const readXdKey = vi.fn<(id: string) => string | null>(() => null);
@@ -32,14 +36,27 @@ function bridge({ cloud = false }: { cloud?: boolean } = {}) {
     ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler); } },
     isRendererSafeStorageOperationAllowed, isCustomProviderRuntimeKeyStorageKey,
     assertTrustedAppRendererEvent: vi.fn(),
+    createCredentialFiles, withCrossProcessLock,
+    captureWindowAction(event: object) {
+      if (attached) {
+        const context = cloudManagementExecution();
+        if (!isCloudManagementInvocation(event) || !context) throw new Error('Missing management context');
+        return { document: event, caller: 'management', signal: context.signal, assertCurrent: context.assertCurrent };
+      }
+      if (!cloud) deps.assertTrustedAppRendererEvent(event);
+      return { document: event, caller: cloud ? 'management' : 'window',
+        signal: new AbortController().signal, assertCurrent: deps.check };
+    },
+    check: vi.fn(), prepareCodexForAuthModeChange: vi.fn(), finalizeCodexAfterAuthModeChange: vi.fn(),
+    cancelCodexAuthModeChange: vi.fn(), createLogger: () => log,
     resolveOwnerScopedSecretStorageKey: vi.fn((key: string) => `owner_fixture_${key}`),
     app: { getPath: () => root }, fs, path, Buffer,
     safeStorage: {
-      isEncryptionAvailable: vi.fn(() => true),
+      isEncryptionAvailable: vi.fn(() => true), getSelectedStorageBackend: () => 'gnome_libsecret',
       encryptString: vi.fn((value: string) => Buffer.from(`fixture:${value}`)),
       decryptString: vi.fn((value: Buffer) => value.toString().slice('fixture:'.length)),
     },
-    getCodexProxyAuthInjectionState: () => 'oauth-bearer',
+    getCodexProxyAuthInjectionState: () => restart ? 'env-key' : 'oauth-bearer',
     activeOwnerScopeKey: vi.fn(() => 'fixture-owner'),
     getProviderSecretStore: vi.fn(() => ({ get: readXdKey })),
     noteCindyGatewayKeyReplaced: vi.fn(),
@@ -50,12 +67,13 @@ function bridge({ cloud = false }: { cloud?: boolean } = {}) {
     safeStorageReadLog: log, console: log,
     isIpcError: () => false,
     throwIpcError: (_code: string, message: string) => { throw new Error(message); },
-    cloudManagementProviderRegistry: (registry: unknown) => registry,
+    hostClientMode: attached, vaultWindow: undefined,
+    cloudManagementProviderRegistry: attached ? cloudManagementProviderRegistry : (registry: unknown) => registry,
     isCloudManagementInvocation: () => cloud,
     providerSecretStorageKey,
   };
   new Function(...Object.keys(deps), compiled)(...Object.values(deps));
-  expect([...handlers.keys()]).toEqual(['safe-storage-store', 'safe-storage-read', 'safe-storage-remove']);
+  expect([...handlers.keys()]).toEqual(attached ? ['safe-storage-read'] : ['safe-storage-store', 'safe-storage-read', 'safe-storage-remove']);
   return { ...deps, readXdKey, invoke: (operation: string, key: string, value?: string) => handlers.get(`safe-storage-${operation}`)!({}, key, value) };
 }
 
@@ -227,4 +245,53 @@ describe('cloud providers page removal', () => {
     expect(api.noteManualXdKeyRemoved).toHaveBeenCalledOnce();
     expect(api.notifyLocalProvidersChanged).toHaveBeenCalledOnce();
   });
+});
+
+it.each(['revoked', 'success', 'rollback'])('checks the original lease after Codex prepare and before removing the key: %s', async mode => {
+  const api = bridge({ restart: true });
+  const file = path.join(root, 'safe-storage', 'owner_fixture_api_key.enc');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, 'original');
+  const steps: string[] = [];
+  api.prepareCodexForAuthModeChange.mockImplementation(() => {
+    steps.push(fs.readFileSync(file, 'utf8'));
+    if (mode === 'revoked') api.check.mockImplementation(() => { throw Error('retired'); });
+  });
+  api.finalizeCodexAfterAuthModeChange.mockImplementation(() => {
+    steps.push(fs.existsSync(file) ? 'present' : 'removed');
+    if (mode === 'rollback') throw Error('restart failed');
+  });
+  await expect(api.invoke('remove', 'api_key')).resolves.toMatchObject({ success: mode === 'success' });
+  expect(steps).toEqual(mode === 'revoked' ? ['original'] : ['original', 'removed']);
+  if (mode !== 'success') expect(fs.readFileSync(file, 'utf8')).toBe('original');
+  expect(api.notifyLocalProvidersChanged).toHaveBeenCalledTimes(mode === 'success' ? 1 : 0);
+});
+
+it('attached XD disconnect remains a private instance-owner deletion with no window grant', async () => {
+  const f = bridge({ attached: true });
+  const vault = path.join(root, 'safe-storage');
+  const xd = path.join(vault, 'owner_fixture_api_key.enc');
+  fs.mkdirSync(vault);
+  fs.writeFileSync(xd, 'fixture');
+  let owner = false;
+  let key = 'api_key';
+  const channel = createProviderSettingsChannel({
+    isInstanceOwner: () => owner,
+    owner: () => ({ dataOwnerId: 'fixture', ownerGeneration: 3 }),
+    call: callCloudManagement,
+    get xdKey() { return key; },
+    setup: {}, modelAccess: () => ({ status: () => ({ state: 'off' }) }),
+  } as unknown as ProviderSettingsChannelDeps);
+  const disconnect = (ownerGeneration = 3) => channel.handle('synthetic', { op: 'xd', action: 'disconnect', ownerGeneration });
+  await expect(disconnect()).rejects.toThrow('PERMISSION_DENIED');
+  owner = true;
+  await expect(disconnect(2)).rejects.toThrow('OWNER_CHANGED');
+  key = 'mcp_token_other';
+  await expect(disconnect()).rejects.toThrow('INTERNAL');
+  expect(fs.existsSync(xd)).toBe(true);
+  key = 'api_key';
+  await expect(disconnect()).resolves.toMatchObject({ ok: true, catalogChanged: true, value: { state: 'off' } });
+  expect(fs.existsSync(xd)).toBe(false);
+  expect(f.assertTrustedAppRendererEvent).not.toHaveBeenCalled();
+  expect(f.noteManualXdKeyRemoved).toHaveBeenCalledTimes(1);
 });

@@ -1,13 +1,21 @@
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { SetupSnapshotRequest } from '@cindy/device-link';
+import type { IpcMainInvokeEvent } from 'electron';
 
+import { AppShortcutStore } from '../../app-shortcuts/AppShortcutStore.js';
+import { createOverrideSettingsFile } from '../../maker-host/override-settings-file.js';
 import {
   createSetupMigrationService,
   type PersistedSetupMigrationState,
   type SetupDeviceFact,
   type SetupMigrationServiceDeps,
 } from '../service.js';
+import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../setupWindowCore.js';
 import { snapshot } from './fixtures.js';
 import type { SetupTransferApplyDeps } from '../transferApply.js';
 
@@ -114,7 +122,212 @@ function harness(overrides: Partial<SetupMigrationServiceDeps> = {}) {
   };
 }
 
+describe('shortcut migration receipts', () => {
+  const key = 'settings:appShortcuts';
+  const combo = { code: 'KeyJ', key: 'j', meta: true, shift: false, alt: false, ctrl: false };
+  const f20 = { ...combo, code: 'F20', key: 'F20', meta: false };
+
+  function shortcuts(occupied?: ReadonlySet<string>) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-shortcuts-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const changed = vi.fn();
+    const open = (name: string, onChanged?: () => void) => new AppShortcutStore({
+      platform: 'darwin', getFilePath: () => path.join(root, name), onChanged,
+    });
+    const source = open('source.json');
+    const target = () => open('target.json');
+    expect(source.setOverride('toggle-sidebar', combo)).toBeNull();
+    expect(target().setOverride('open-terminal', combo)).toBeNull();
+    async function migrate(deviceId = 'dev-old', afterPatch?: () => void, beforeWrite?: () => void) {
+      const state = createOverrideSettingsFile<PersistedSetupMigrationState>({
+        filePath: () => path.join(root, 'setup-migration-state.json'),
+        defaults: { lastRun: null, suggestionDismissed: false },
+        normalize: raw => raw as PersistedSetupMigrationState,
+        log: { info: vi.fn(), warn: vi.fn() }, label: 'setup-migration',
+      });
+      const local = open('target.json', changed);
+      if (occupied) local.setGlobalShortcutReservation((_previous, next) => {
+        const binding = next['show-main-window'];
+        return binding && occupied.has(binding.code) ? { unavailable: binding } : undefined;
+      });
+      const settings = local.portableSettings();
+      const { service } = harness({
+        executionRoot: () => root,
+        readState: () => state.read(),
+        updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
+          ({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked },
+        ),
+        listDevices: async () => [device({ deviceId })],
+        settingsGroups: [{ id: 'appShortcuts', samePlatformOnly: true, settings }],
+        invokeRemote: async (_id, request) => request.action === 'caps' ? { setupSnapshot: 1 }
+          : snapshot({ settings: [{ id: 'appShortcuts', values: source.portableSettings().readCustomized() }] }),
+      });
+      const plan = await service.preview(deviceId, 7);
+      expect(plan.settings).toMatchObject([{ key, state: 'ready' }]);
+      if (afterPatch) {
+        const apply = settings.applyPatch;
+        settings.applyPatch = async (...args) => {
+          const written = await apply(...args);
+          afterPatch();
+          return written;
+        };
+      }
+      const result = await service.applyWindowRequest(
+        { planId: plan.planId, keys: [key], approvedPluginKeys: [] }, 7, async () => true,
+        progress => { if (progress.key === key && progress.phase === 'running') beforeWrite?.(); },
+      );
+      return result.results;
+    }
+    return { source, target, migrate, changed };
+  }
+
+  it.each([false, true])('retries only the shortcut skipped due to a conflict after reopening (partial write: %s)', async partial => {
+    const { source, target, migrate, changed } = shortcuts();
+    if (partial) expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: partial ? 'done' : 'skipped' }]);
+    expect(target().getOverrides()).toEqual({ 'open-terminal': combo, ...(partial ? { 'save-file': null } : {}) });
+    target().clearOverride('open-terminal');
+    changed.mockClear();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+    expect(changed).toHaveBeenCalledTimes(1);
+    target().clearOverride('toggle-sidebar');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a main window shortcut from the same source after another app releases it', async () => {
+    const occupied = new Set(['F20']);
+    const { source, target, migrate } = shortcuts(occupied);
+    source.clearOverride('toggle-sidebar');
+    expect(source.setOverride('show-main-window', f20)).toBeNull();
+    const before = target().getOverrides();
+
+    const first = await migrate().catch((error: Error) => error);
+    expect.soft(first).toEqual([{ key, outcome: 'failed', code: 'APP_SHORTCUT_UNAVAILABLE' }]);
+    expect(target().getOverrides()).toEqual(before);
+
+    occupied.delete('F20');
+    expect.soft(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual({ ...before, 'show-main-window': f20 });
+  });
+
+  it('keeps a prior shortcut receipt when a later reservation fails and the user removes the imported setting', async () => {
+    const occupied = new Set(['F20']);
+    const { source, target, migrate } = shortcuts(occupied);
+    source.clearOverride('toggle-sidebar');
+    expect(source.setOverride('show-main-window', f20)).toBeNull();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(target().setOverride('open-terminal', f20)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual({ 'open-terminal': f20, 'save-file': null });
+
+    target().clearOverride('open-terminal');
+    const retry = await migrate().catch((error: Error) => error);
+    expect.soft(retry).toEqual([{ key, outcome: 'failed', code: 'APP_SHORTCUT_UNAVAILABLE' }]);
+    expect(target().getOverrides()).toEqual({ 'save-file': null });
+
+    occupied.delete('F20');
+    target().clearOverride('save-file');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
+  });
+
+  it('refuses a removed write in a partial batch without blocking a different source', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    expect(await migrate()).toEqual([{ key, outcome: 'skipped' }]);
+    target().clearOverride('save-file');
+    target().clearOverride('open-terminal');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
+    expect(await migrate('other-mac')).toEqual([{ key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(source.getOverrides());
+  });
+
+  it('rechecks prior writes when a local edit lands between readback and the retry', async () => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    expect(await migrate('dev-old', () => target().clearOverride('save-file')))
+      .toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(target().getOverrides()).toEqual({});
+  });
+
+  it.each([false, true])('keeps prior writes across an interruption before reserving the retry (removed: %s)', async removed => {
+    const { source, target, migrate } = shortcuts();
+    expect(source.setOverride('save-file', null)).toBeNull();
+    expect(await migrate()).toEqual([{ key, outcome: 'done' }]);
+    target().clearOverride('open-terminal');
+    await expect(migrate('dev-old', undefined, () => { throw new Error('Window closed'); })).rejects.toThrow('Window closed');
+    if (removed) target().clearOverride('save-file');
+    expect(await migrate()).toEqual([removed
+      ? { key, outcome: 'failed', code: 'PRECONDITION_FAILED' }
+      : { key, outcome: 'done' }]);
+    expect(target().getOverrides()).toEqual(removed ? {} : source.getOverrides());
+  });
+
+  it('does not replay a published shortcut with an unknown outcome after removal', async () => {
+    const { target, migrate, changed } = shortcuts();
+    target().clearOverride('open-terminal');
+    expect(await migrate('dev-old', () => { throw new Error('Lost result'); }))
+      .toEqual([{ key, outcome: 'failed', code: 'FAILED' }]);
+    expect(target().getOverrides()).toEqual({ 'toggle-sidebar': combo });
+    target().clearOverride('toggle-sidebar');
+    expect(await migrate()).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('setup migration service', () => {
+  it('scans target Skills only when an older Host omits the preview facts', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-window-'));
+    onTestFinished(() => fs.rmSync(root, { recursive: true, force: true }));
+    const localSkills = vi.fn<SetupMigrationServiceDeps['localSkills']>()
+      .mockResolvedValueOnce(new Map())
+      .mockResolvedValueOnce(new Map([['notes', { enabled: false }]]))
+      .mockRejectedValueOnce(new Error('scan unavailable'));
+    const { service } = harness({ hostClient: true, executionRoot: () => root, localSkills });
+    const frame = { parent: null, detached: false, isDestroyed: () => false };
+    const sender = { id: 7, mainFrame: frame, isDestroyed: () => false };
+    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const document = { id: 'preview', signal: new AbortController().signal };
+    const channel = 'setup-migration:preview';
+    const source = snapshot({
+      skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: false }],
+    });
+    const attach = (canScanHostSkills: boolean) => installSetupWindow({
+      owner: () => 'owner-a', service, canScanHostSkills,
+      capture: () => ({ document: frame, senderId: sender.id, generation: 1, assertCurrent: vi.fn(), assertDelivery: vi.fn() }),
+    });
+    const read = (facts: Record<string, unknown>, data = source) =>
+      invokeSetupWindow(event, document, channel, ['dev-old'], async intent => {
+        const request = { ...(intent as object), channel, document: document.id };
+        await answerSetupWindow({ ...request, action: 'open' }, document.signal);
+        return answerSetupWindow({ ...request, action: 'plan', name: 'Source', snapshot: data, ...facts }, document.signal);
+      });
+
+    attach(false);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).not.toHaveBeenCalled();
+    attach(true);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'ready', enabledOnSource: false }] });
+    expect(localSkills).toHaveBeenCalledWith(source.skills);
+    expect(await read({})).toMatchObject({ skills: [{ state: 'present' }] });
+    expect(await read({})).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).toHaveBeenCalledTimes(3);
+
+    expect(await read({}, snapshot())).toMatchObject({ skills: [] });
+    expect(await read({ targetSkillsV1: [false] })).toMatchObject({ skills: [{ state: 'present' }] });
+    expect(await read({ targetSkillsV2: ['conflict'] })).toMatchObject({ skills: [{ state: 'kept' }] });
+    expect(await read({ targetSkillsV1: null })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(await read({ targetSkillsV2: null })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(await read({ targetSkillsV2: [], targetSkillsV1: [false] })).toMatchObject({ skills: [{ state: 'unavailable' }] });
+    expect(localSkills).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     ['missing', null, 'NOT_FOUND'],
     ['offline', { online: false }, 'SETUP_SOURCE_UNAVAILABLE'],
@@ -131,6 +344,18 @@ describe('setup migration service', () => {
     await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code });
     expect(listDevices).toHaveBeenCalledTimes(1);
     expect(remote).not.toHaveBeenCalled();
+  });
+
+  it('rechecks standalone Skills and distinguishes an unavailable scan from an empty installation', async () => {
+    const localSkills = vi.fn<SetupMigrationServiceDeps['localSkills']>()
+      .mockResolvedValueOnce(new Map([['deploy', { enabled: true }]]))
+      .mockRejectedValueOnce(new Error('scan failed'))
+      .mockResolvedValueOnce(new Map());
+    const { service } = harness({ localSkills });
+    const read = async () => (await service.preview('dev-old', 1)).skills[0].state;
+    expect(await read()).toBe('present');
+    expect(await read()).toBe('unavailable');
+    expect(await read()).toBe('ready');
   });
 
   it('uses one directory read to validate and preview exactly the chosen source', async () => {
@@ -167,6 +392,39 @@ describe('setup migration service', () => {
       },
     });
     await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: 'SETUP_SOURCE_OUTDATED' });
+  });
+
+  describe.each(['caps', 'snapshot'])('preview failure during %s', (action) => {
+    it.each([
+      ['SETUP_LOCAL_CONNECTION_UNAVAILABLE', 'SETUP_LOCAL_CONNECTION_UNAVAILABLE'],
+      ['DEVICE_OFFLINE', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['INVOKE_TIMEOUT', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['REMOTE_DISABLED', 'SETUP_SOURCE_UNAVAILABLE'],
+      ['CHANNEL_NOT_ALLOWED', 'SETUP_SOURCE_OUTDATED'],
+      ['NOT_CONNECTED', 'SETUP_READ_FAILED'],
+      [undefined, 'SETUP_READ_FAILED'],
+    ])('maps %s to %s', async (code, expected) => {
+      const { service } = harness({
+        invokeRemote: async (_id, request) => {
+          if (request.action === action) throw Object.assign(new Error('read failed'), { code });
+          return { setupSnapshot: 1 };
+        },
+      });
+      await expect(service.preview('dev-old', 1)).rejects.toMatchObject({ code: expected });
+    });
+  });
+
+  it('keeps a local connection failure eligible for retry without marking the source offline', async () => {
+    const { service, state } = harness({
+      invokeRemote: async () => {
+        throw Object.assign(new Error('local connection unavailable'), { code: 'SETUP_LOCAL_CONNECTION_UNAVAILABLE' });
+      },
+    });
+    const guide = await service.firstRunGuide();
+    const source = guide.otherDesktops?.find(item => item.deviceId === 'dev-old');
+    expect(source).toMatchObject({ online: true });
+    expect(source?.unavailable).toBeUndefined();
+    expect(state().pendingMigrationOffer).toBe(true);
   });
 
   it('reports an unreadable reply as invalid, not as a working snapshot', async () => {
@@ -356,6 +614,27 @@ describe('setup migration service', () => {
     expect(await upgraded.service.firstRunGuide()).toMatchObject({ show: true, legacyMigrated: true });
   });
 
+  it.each(['owner-b', 'owner-a:next-generation', null])('rejects a stale migration summary when the owner changes to %s during a checklist read', async next => {
+    let finish!: (done: boolean) => void;
+    const checking = new Promise<boolean>(resolve => { finish = resolve; });
+    const check = vi.fn(() => checking);
+    const seeded = harness({ checklistItemDone: check });
+    seeded.state().lastRun = {
+      sourceName: 'Original computer',
+      finishedAt: 1,
+      checklist: [{ id: 'skill-manual:original', kind: 'skill-manual', label: 'Original skill' }],
+    };
+    const pending = seeded.service.state();
+    expect(check).toHaveBeenCalledTimes(1);
+    seeded.setOwner(next);
+    finish(true);
+    const error = await pending.then(() => null, (reason: unknown) => reason as Error);
+    expect(error).toMatchObject({ code: 'SETUP_PLAN_EXPIRED' });
+    expect(`${error?.message} ${JSON.stringify(error)}`).not.toMatch(/Original/);
+    seeded.state().lastRun = null;
+    await expect(seeded.service.state()).resolves.toEqual({ lastRun: null });
+  });
+
   it('marks checklist items done from live state or by the user', async () => {
     const seeded = harness({ checklistItemDone: (item) => (item.kind === 'plugin-setup' ? true : null) });
     seeded.state().lastRun = {
@@ -460,6 +739,9 @@ describe('MCP copy evidence through the service state boundary', () => {
 
 
 const HOST_OWNED_GROUPS = [
+  { id: 'browserBackend', values: { kind: 'external' } },
+  { id: 'appearance', values: { density: 1.1 } },
+  { id: 'lspMode', values: { enabled: true } },
   { id: 'memory', values: { maker: true } },
   { id: 'auxiliaryModels', values: { models: ['codex-gpt-5.4-mini'] } },
 ];

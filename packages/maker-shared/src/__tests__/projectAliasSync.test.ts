@@ -638,3 +638,118 @@ describe('project notification mute protocol', () => {
     })).toBeUndefined();
   });
 });
+
+describe('project import job schema parsing', () => {
+  it('parses valid jobs and filters malformed entries', async () => {
+    const { parseProjectImportJob, parseProjectImportJobs } = await import('../projectCreation');
+    const valid = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      shallow: true,
+      icon: 'symbol:Rocket:blue',
+      status: 'cloning',
+      progress: {
+        phase: 'receiving',
+        percent: 42,
+        done: 420,
+        total: 1000,
+        bytes: 12_582_912,
+        bytesText: '12.00 MiB',
+        rateText: '3.20 MiB/s',
+      },
+      startedAt: 1000,
+      updatedAt: 2000,
+    };
+    expect(parseProjectImportJob(valid)).toEqual(valid);
+    expect(parseProjectImportJob({ ...valid, status: 'bogus' })).toBeNull();
+    expect(parseProjectImportJob({ ...valid, id: '' })).toBeNull();
+    expect(parseProjectImportJobs([valid, null, { id: 'bad' }])).toEqual([valid]);
+  });
+
+  it('preserves newer or terminal import job state when merging out-of-order replies', async () => {
+    const { mergeProjectImportJobState } = await import('../projectCreation');
+    const cloning = {
+      id: 'imp-1',
+      name: 'Cindy',
+      repositoryUrl: 'https://github.com/makecindy/cindy.git',
+      directory: '/Users/dev/Projects/Cindy',
+      icon: null,
+      status: 'cloning' as const,
+      progress: { phase: 'connecting' as const },
+      startedAt: 1000,
+      updatedAt: 1000,
+    };
+    const progress = {
+      ...cloning,
+      progress: { phase: 'receiving' as const, percent: 50 },
+      updatedAt: 1500,
+    };
+    const cancelling = { ...cloning, status: 'cancelling' as const, updatedAt: 1200 };
+    const failed = { ...cloning, status: 'failed' as const, errorCode: 'network_error' as const, updatedAt: 1000, finishedAt: 1000 };
+    const completed = { ...cloning, status: 'completed' as const, createdProjectKey: 'local:/Users/dev/Projects/Cindy', updatedAt: 1000, finishedAt: 1000 };
+
+    expect(mergeProjectImportJobState(undefined, cloning)).toBe(cloning);
+    expect(mergeProjectImportJobState(failed, cloning)).toBe(failed);
+    expect(mergeProjectImportJobState(completed, cloning)).toBe(completed);
+    expect(mergeProjectImportJobState(cancelling, cloning)).toBe(cancelling);
+    expect(mergeProjectImportJobState(progress, cloning)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, progress)).toBe(progress);
+    expect(mergeProjectImportJobState(cloning, failed)).toBe(failed);
+    expect(mergeProjectImportJobState(cloning, completed)).toBe(completed);
+  });
+
+  it('classifies clone errors only for repository imports and does not mislabel generic timeouts or edits', async () => {
+    const { classifyProjectSettingsSaveErrorKey } = await import('../projectCreation');
+
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: false,
+        isRepositoryImport: false,
+      }),
+    ).toBe('failed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Request timed out', {
+        create: true,
+        isRepositoryImport: false,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Device link invoke timed out', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('createFailed');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Repository clone timed out after 60 minutes.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.timeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Git reported no clone progress for 5 minutes. The clone timed out.', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.stalledTimeout');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Too many repository imports are already running', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.tooManyImports');
+    expect(
+      classifyProjectSettingsSaveErrorKey('Choose an empty directory for cloning', {
+        create: true,
+        isRepositoryImport: true,
+      }),
+    ).toBe('importErrors.directoryNotEmpty');
+  });
+});

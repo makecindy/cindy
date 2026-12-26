@@ -9,7 +9,11 @@ export function UserMessageImageLink({
   path: string;
   onOpen?: (url: string) => void;
 }) {
-  const fileMenu = useFileChipContextMenu({ fileName: path, getAbsPath: () => path });
+  const fileMenu = useFileChipContextMenu({
+    fileName: path,
+    getAbsPath: () => path,
+    location: { absPath: path },
+  });
   const open = () => onOpen?.(toLocalFileUrl(path));
   return (
     <>

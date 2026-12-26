@@ -97,6 +97,23 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
 });
 
+test('listRunningSessions reports when a background automatic run started', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'auto-run', agentKind: 'claude-code', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+  ] };
+  const sessions = listRunningSessions(
+    maker,
+    { summary: true, snapshotVersion: 2 },
+    () => new Map([['auto-run', {
+      phase: 'running', attention: false, autoRunStartedAtMs: 1_765_000_000_000,
+      currentActionSummary: '正在运行工具',
+    }]]),
+    () => [],
+  );
+  assert.equal(sessions.sessions[0].activityPhase, 'running');
+  assert.equal(sessions.sessions[0].activityAutoRunStartedAtMs, 1_765_000_000_000);
+});
+
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
   const owner = { userId: 'u1', clientEpoch: 1 };
   let blocked = true;
@@ -272,6 +289,31 @@ test('Host lists older pins without duplicating recent pins or exposing hidden t
   assert.deepEqual((await readHostSessionList(db)).map(row => row.id), ['recent', 'archived-pin', 'older-pin']);
 });
 
+test('Host task pages continue older tasks with a cursor for mobile pagination', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  const insert = sqlite.prepare(`INSERT INTO sessions
+    (id,source,status,created_at,updated_at,pinned_at,hidden_at,list_preview,list_message_count)
+    VALUES (?, 'desktop', 'active', 0, ?, ?, NULL, '', 0)`);
+  insert.run('task-a', 1, null);
+  insert.run('task-b', 2, null);
+  insert.run('task-c', 3, null);
+  insert.run('task-pin', 0, 10);
+  const first = await readHostSessionList(db, {
+    limit: 2, status: 'active', options: { includePinned: true, taskPage: true },
+  });
+  assert.deepEqual(first.sessions.map(row => row.id), ['task-c', 'task-b', 'task-pin']);
+  assert.deepEqual(first.nextCursor, { id: 'task-b', updatedAt: 2 });
+  const second = await readHostSessionList(db, {
+    limit: 2, status: 'active', options: { taskPage: true, before: first.nextCursor },
+  });
+  assert.deepEqual(second.sessions.map(row => row.id), ['task-a']);
+  assert.equal(second.nextCursor, null);
+  await assert.rejects(
+    readHostSessionList(db, { limit: 2, status: 'active', options: { taskPage: true, before: { id: '', updatedAt: 1 } } }),
+    { code: 'INVALID_PARAMS' },
+  );
+});
+
 test('Host list propagates a database failure instead of returning an empty list', async (t) => {
   const { sqlite, db } = sessionListDb(t);
   sqlite.close();
@@ -410,6 +452,19 @@ test('Host event history updates and retracts the original rows without duplicat
   clearCurrentDbClient(client);
   await history.drain();
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 4);
+});
+
+test('session storage persists creation source and keeps it through later updates', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const storage = new OwnerSessionStorage({ db: () => ({ drizzle: db }) });
+  await storage.create(row('automatic', { creationSource: 'scheduler' }));
+  await storage.create(row('ordinary'));
+  await storage.create(row('private', { reviewMode: true, creationSource: 'scheduler' }));
+  for (const [id, source] of [['automatic', 'scheduler'], ['ordinary', 'desktop'], ['private', 'review']]) {
+    await storage.update(id, { title: 'Renamed' });
+    assert.equal(sqlite.prepare('SELECT source FROM sessions WHERE id = ?').get(id).source, source);
+    assert.equal((await storage.get(id)).creationSource, source === 'scheduler' ? source : undefined);
+  }
 });
 
 test('session storage readback stays with the owner that accepted the write', async t => {

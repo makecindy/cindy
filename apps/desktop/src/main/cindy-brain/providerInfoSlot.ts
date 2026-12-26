@@ -56,7 +56,7 @@ function selectWindows(
   source: ProviderInfoSource, windows: ProviderInfoWindowInput[], model: string | undefined, now: number,
 ): ProviderInfoWindowInput[] {
   if (!model) return windows;
-  if (source.family === 'plugin' || source.family === 'shared' && windows.some(window => window.models?.length)) {
+  if (source.family === 'plugin' || source.family === 'shared' && windows.some(window => Array.isArray(window.models))) {
     const rows = windows.map(window => ({
       label: window.displayLabel ?? window.label ?? '',
       remainingPercent: 100 - window.usedPercent,

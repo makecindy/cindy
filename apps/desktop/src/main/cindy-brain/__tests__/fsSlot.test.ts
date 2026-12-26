@@ -173,7 +173,7 @@ describe('GhostFsSlot', () => {
   it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
     const { deps } = makeHarness(dataRoot);
     const reached = deferredSignal(), release = deferredSignal();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
@@ -216,7 +216,7 @@ describe('GhostFsSlot', () => {
         planModeEnabled: false, remoteHostId: null, reviewAction } });
       const broadcast = vi.fn();
       const bridge = new GhostGrantConfirmBridge({ broadcast });
-      const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
         invalidate: id => bridge.invalidate(id), revoke: async () => {} });
       const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
         getSessionSnapshot: async (...args) => {
@@ -257,7 +257,7 @@ describe('GhostFsSlot', () => {
     const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
     const bridge = new GhostGrantConfirmBridge({ broadcast });
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate: id => bridge.invalidate(id), revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
       requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
@@ -275,7 +275,7 @@ describe('GhostFsSlot', () => {
     const asked = deferredSignal(), answer = deferredSignal();
     const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
       confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     gate.admit(GHOST_ID);
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
@@ -984,7 +984,7 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
     const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
@@ -1168,6 +1168,131 @@ describe('GhostFsSlot', () => {
     expect(denied).toMatchObject({ ok: false });
     expect((denied as { message: string }).message).toContain('仅授权写入');
     expect(fs.existsSync(path.join(workdir, 'src', 'evil.ts'))).toBe(false);
+  });
+
+  it('data:batched dirUsage quota scan accurately accounts for nested files and enforces byte quota', async () => {
+    const { slot } = makeHarness(dataRoot);
+    const ghostDir = path.join(dataRoot, GHOST_ID);
+    const subA = path.join(ghostDir, 'batch-a');
+    const subB = path.join(ghostDir, 'batch-b');
+    await fs.promises.mkdir(subA, { recursive: true });
+    await fs.promises.mkdir(subB, { recursive: true });
+    for (let i = 0; i < 40; i += 1) {
+      const targetDir = i % 2 === 0 ? subA : subB;
+      await fs.promises.writeFile(path.join(targetDir, `f-${i}.txt`), 'x'.repeat(100));
+    }
+
+    const ok = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'write',
+      root: 'data',
+      path: 'batch-a/extra.txt',
+      content: 'hello',
+    });
+    expect(ok).toMatchObject({ ok: true, op: 'write', path: 'batch-a/extra.txt', bytes: 5 });
+
+    const listed = await slot.handleFsRequest(GHOST_ID, {
+      type: 'fs-request',
+      op: 'list',
+      root: 'data',
+    });
+    expect(listed).toMatchObject({ ok: true, op: 'list' });
+    expect((listed as { entries: unknown[] }).entries).toHaveLength(41);
+
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      const actual = await origLstat(targetPath, options as never);
+      if (String(targetPath).includes('batch-')) {
+        return Object.assign(Object.create(Object.getPrototypeOf(actual)), actual, {
+          size: 8 * 1024 * 1024,
+        });
+      }
+      return actual;
+    });
+    try {
+      const overQuota = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'overflow.txt',
+        content: 'overflow',
+      });
+      expect(overQuota).toMatchObject({ ok: false });
+      expect((overQuota as { message: string }).message).toContain('容量已达上限');
+    } finally {
+      lstatSpy.mockRestore();
+    }
+  });
+
+  it('data:dirUsage bounds lstat concurrency to <= 16 and performs 0 file stats when FUSE trips', async () => {
+    const { slot } = makeHarness(dataRoot);
+    const ghostDir = path.join(dataRoot, GHOST_ID);
+    const dir = path.join(ghostDir, 'conc');
+    await fs.promises.mkdir(dir, { recursive: true });
+    for (let i = 0; i < 48; i += 1) {
+      await fs.promises.writeFile(path.join(dir, `item-${i}.txt`), 'abcd');
+    }
+
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let concCalls = 0;
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      const isConcFile = String(targetPath).includes(`${path.sep}item-`);
+      if (isConcFile) {
+        concCalls += 1;
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+      }
+      try {
+        await Promise.resolve();
+        return await origLstat(targetPath, options as never);
+      } finally {
+        if (isConcFile) inFlight -= 1;
+      }
+    });
+    try {
+      const written = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'conc/new.txt',
+        content: 'ok',
+      });
+      expect(written).toMatchObject({ ok: true });
+      expect(concCalls).toBe(48);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(16);
+    } finally {
+      lstatSpy.mockRestore();
+    }
+
+    const fakeEntries = Array.from({ length: 8001 }, (_, idx) => ({
+      name: `f-${idx}.txt`,
+      isDirectory: () => false,
+      isFile: () => true,
+    }));
+    let fuseFileLstats = 0;
+    const fuseLstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (targetPath, options) => {
+      if (String(targetPath).includes('f-')) fuseFileLstats += 1;
+      return origLstat(targetPath, options as never);
+    });
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockResolvedValueOnce(fakeEntries as never);
+    try {
+      const tripped = await slot.handleFsRequest(GHOST_ID, {
+        type: 'fs-request',
+        op: 'write',
+        root: 'data',
+        path: 'tripped.txt',
+        content: 'no',
+      });
+      expect(tripped).toMatchObject({ ok: false });
+      expect((tripped as { message: string }).message).toContain('私有目录结构过大');
+      expect(fuseFileLstats).toBe(0);
+    } finally {
+      readdirSpy.mockRestore();
+      fuseLstatSpy.mockRestore();
+    }
   });
 
   it('watcher prefilter list contains only dot-prefixed entries rejected by isSafeGhostRelativePath and excludes legal dirs', () => {

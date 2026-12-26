@@ -19,6 +19,8 @@ export const TEST_CLIENT_ENDPOINTS: ClientEndpointMap = {
   slackHookWsUrl: 'wss://slack-hook.test.invalid',
   feishuHookWsUrl: 'wss://feishu-hook.test.invalid',
   discordHookWsUrl: 'wss://discord-hook.test.invalid',
+  wecomHookWsUrl: 'wss://wecom-hook.test.invalid',
+  dingtalkHookWsUrl: 'wss://dingtalk-hook.test.invalid',
   websiteUrl: 'https://website.test.invalid',
   modelAccessApiBaseUrl: 'https://model-access.test.invalid',
   voiceApiBaseUrl: 'https://voice.test.invalid',

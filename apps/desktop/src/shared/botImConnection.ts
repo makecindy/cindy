@@ -1,3 +1,7 @@
+import type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
+import { MESSAGE_SOURCE_RELAY_LIMITS } from '@cindy/maker-shared/message-source';
+export type { BotImPluginPairingCandidate } from '@cindy/plugin-protocol';
+
 export const BOT_IM_CHANNELS = ['telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage'] as const;
 export type BotImChannel = (typeof BOT_IM_CHANNELS)[number];
 
@@ -73,6 +77,7 @@ export interface BotImConnectionRecord {
   groupActivation?: Record<string, 'always'>;
   iMessageGroupRoutes?: Record<string, { botId: string; revision: string; authorization: string; replyMode: 'always' | 'mention' }>;
   discordChannelAccess?: BotImDiscordChannelAccess;
+  feishuReply?: FeishuReplySettings;
   archivedTaskRows?: Record<string, number>;
   archivedTaskActivity?: Record<string, BotImTaskArchiveActivity>;
 }
@@ -141,8 +146,77 @@ export interface BotImConnectionView extends BotImConnectionRecord {
   };
 }
 
+export type FeishuReplySetting = 'progressCard' | 'reactions';
+export type FeishuReplySettings = Partial<Record<FeishuReplySetting, false>>;
+export interface FeishuReplySettingInput {
+  id: string;
+  setting: FeishuReplySetting;
+  enabled: boolean;
+}
+
+export const PERSONAL_FEISHU_CONNECTION_ID = 'personal';
+
 export interface BotImConnectionListPayload {
+  personalFeishuReply?: FeishuReplySettings;
   connections: BotImConnectionView[];
+  pluginConnections?: BotImPluginConnectionView[];
+  pluginPairingCandidates?: Record<string, BotImPluginPairingCandidate[]>;
+  pluginGroupToolsSupported?: boolean;
+}
+
+export const PLUGIN_IM_GROUP_TOOLS_SUPPORTED = false;
+
+export function normalizePluginImPairingCandidates(value: unknown): BotImPluginPairingCandidate[] | null {
+  if (!Array.isArray(value) || value.length > 10) return null;
+  const candidates: BotImPluginPairingCandidate[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || Object.keys(entry).some(key => !['label', 'senderId', 'routeKey'].includes(key))
+      || typeof entry.label !== 'string' || !isPluginImSenderId(entry.senderId) || !isPluginImExternalId(entry.routeKey)) return null;
+    const label = entry.label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim();
+    if (!label || Array.from(label).length > 80) return null;
+    candidates.push({ label, senderId: entry.senderId, routeKey: entry.routeKey });
+  }
+  return candidates;
+}
+
+export const BOT_IM_PLUGIN_STATUSES = ['idle', 'connecting', 'connected', 'offline', 'error'] as const;
+export type BotImPluginStatusKind = (typeof BOT_IM_PLUGIN_STATUSES)[number];
+
+export interface BotImPluginStatus {
+  kind: BotImPluginStatusKind;
+  detail?: string;
+}
+
+export interface BotImPluginConnectionView {
+  id: string;
+  botId: string;
+  pluginId: string;
+  name: string;
+  availability: 'enabled' | 'disabled' | 'uninstalled';
+  allowGroupPluginTools?: boolean;
+  status: BotImPluginStatus;
+  ownerSenderId?: string;
+  ownerRouteKey?: string;
+}
+
+export interface BotImPluginBindInput {
+  channel: 'plugin';
+  botId: string;
+  pluginId: string;
+  connectionId?: string;
+  allowGroupPluginTools?: boolean;
+  ownerSenderId?: string;
+  ownerRouteKey?: string;
+}
+
+export function isPluginImExternalId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256
+    && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+export function isPluginImSenderId(value: unknown): value is string {
+  return isPluginImExternalId(value) && value.length <= MESSAGE_SOURCE_RELAY_LIMITS.senderId;
 }
 
 export type BotImConnectionAddInput =

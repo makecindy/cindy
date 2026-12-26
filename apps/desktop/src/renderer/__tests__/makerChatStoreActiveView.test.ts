@@ -51,7 +51,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-import { makerChatStore } from '@/lib/makerChatStore';
+import { invalidateLiveIngressForDataOwnerBoundary, makerChatStore } from '@/lib/makerChatStore';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import {
@@ -845,6 +845,57 @@ describe('makerChatStore active view tracking', () => {
     });
     expect(makerChatStore.getSnapshot(sessionId).oldestMessageId).toBe('idle-plan');
     expect(restoreSessionAutomaticHistoryLoadAttempts(sessionId, 5)).toBe(0);
+  });
+
+  it('keeps a successful idle lookup across visits until the history is reloaded', async () => {
+    const sessionId = sid('idle-plan-reentry');
+    const page = (offset: number) => Array.from({ length: 50 }, (_, index) => {
+      const id = offset + index;
+      return dbMessage(sessionId, String(id), 'text', new Date(BASE_TIME.getTime() + id * 1000).toISOString());
+    });
+    vi.mocked(messageService.list).mockResolvedValueOnce(page(100)).mockResolvedValueOnce(page(50));
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.advanceTimersByTimeAsync(100);
+    leave();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(messageService.list).toHaveBeenCalledOnce();
+    for (let visit = 0; visit < 3; visit++) {
+      const dispose = enter(sessionId);
+      await vi.advanceTimersByTimeAsync(300);
+      dispose();
+      expect(messageService.list).toHaveBeenCalledTimes(2);
+    }
+    vi.mocked(messageService.list).mockResolvedValueOnce(page(100)).mockResolvedValueOnce(page(50));
+    enter(sessionId);
+    makerChatStore.reloadMessages(sessionId);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(messageService.list).toHaveBeenCalledTimes(4);
+    expect(makerChatStore.getSnapshot(sessionId).messages).toHaveLength(100);
+  });
+
+  it('cancels pending idle discovery and forgets completed lookups at an owner boundary', async () => {
+    const sessionId = sid('idle-plan-owner');
+    const rows = Array.from({ length: 150 }, (_, index) =>
+      dbMessage(sessionId, String(index), 'text', new Date(BASE_TIME.getTime() + index * 1000).toISOString()));
+    vi.mocked(messageService.list)
+      .mockResolvedValueOnce(rows.slice(100))
+      .mockResolvedValueOnce(rows.slice(50, 100))
+      .mockResolvedValueOnce(rows.slice(0, 50));
+    const leave = enter(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await vi.advanceTimersByTimeAsync(100);
+    invalidateLiveIngressForDataOwnerBoundary();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(messageService.list).toHaveBeenCalledOnce();
+    leave();
+    for (const expectedCalls of [2, 3]) {
+      const dispose = enter(sessionId);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(messageService.list).toHaveBeenCalledTimes(expectedCalls);
+      dispose();
+      invalidateLiveIngressForDataOwnerBoundary();
+    }
   });
 
   it('continues idle discovery into plan resolution when the extra page is unresolved', async () => {
@@ -2001,6 +2052,7 @@ describe('makerChatStore active view tracking', () => {
       .toEqual([excerpt ? 'src/generated.ts' : 'src/large.ts']);
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
+    expect(compactedRes?.content).toBe(recoverableStdout.slice(0, 512));
     expect(compactedParallel?.payloadCompacted).toBe(true);
     expect(compactedParallel?.acp).toEqual(excerpt ? { kind: 'edit', path: '/repo/src/parallel.ts' } : { kind: 'edit' });
     expect(compactedParallel?.toolInput).toEqual(!excerpt && length <= 4096 ? { path: target } : undefined);

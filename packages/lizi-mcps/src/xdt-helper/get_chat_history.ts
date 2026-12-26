@@ -3,7 +3,8 @@ import { redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
-import type { XdtHelperHistoryDeps, HistoryRole } from './_history_types.js';
+import type { XdtHelperHistoryDeps } from './_history_types.js';
+import { DEFAULT_HISTORY_ROLES, HISTORY_ROLES } from './_history_roles.js';
 import { okPayload, errorPayload } from './_payload.js';
 import { parseIsoMs } from './_history_time.js';
 import { stringArrayParam } from './_array-param.js';
@@ -11,27 +12,16 @@ import { encodeCursor, decodeCursor } from './_history_cursor.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { containsManagedImageReference, HISTORY_IMAGE_VIEW_HINT } from './historyImageHint.js';
 
-const ROLE_VALUES = [
-  'user',
-  'assistant',
-  'tool_use',
-  'tool_result',
-  'ask_user',
-  'plan_review',
-  'thinking',
-  'error',
-] as const satisfies readonly HistoryRole[];
-
-const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
-
 const DEFAULT_WORKDIR_WINDOW_DAYS = 180;
 const DEFAULT_WORKDIR_WINDOW_MS = DEFAULT_WORKDIR_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
-const DESCRIPTION = [
+const describe = (history: XdtHelperHistoryDeps): string => [
   'sessions 元数据中的 sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
-  'Cross-device read-only history accepts exactly one session_id in the form deviceId::sessionId.',
-  'The source device must be online with an active authorized device-link; remote ids cannot be mixed with local or other remote ids.',
-  'Remote reads preserve the same filters, ordering, and cursor pagination. If a payload is too large, retry with a smaller limit.',
+  ...(history.remote ? [
+    'Cross-device read-only history accepts exactly one session_id in the form deviceId::sessionId.',
+    'The source device must be online with an active authorized device-link; remote ids cannot be mixed with local or other remote ids.',
+    'Remote reads preserve the same filters, ordering, and cursor pagination. If a payload is too large, retry with a smaller limit.',
+  ] : ['Reads tasks on this computer only. This host does not support cross-device history queries as an initiator yet; reconnecting or updating other computers does not help.']),
   '拉取本地数据库里的原始 message 数据 (raw role + JSON.parse 后的 content + agentMeta),',
   '按 session_ids / workdir / 时间段 / agent_kind / roles 任意组合过滤。',
   '',
@@ -74,6 +64,7 @@ const DESCRIPTION = [
   '【分页】游标分页, 默认 200/次, 最大 1000。串联 nextCursor 多次调用拿全量, 信息不丢。',
   '源设备可按完整记录的 64 KiB 软预算提前分页；单条超大记录仍完整返回。limit 是条数上限，继续读 nextCursor，不要按返回条数判断结束。',
   '默认按 createdAt desc + id desc, 同毫秒多消息靠 id 兜底排序稳定。',
+  '【伙伴云端历史】伙伴读取自己的主对话历史（传自己的主对话 session_ids 或按时间范围读取，且未设 workdir / agent_kind 过滤）时，会自动合并本机与自己云端房间中尚未落盘的记录并去重，统一按时间排序和游标分页。首页云端读取失败时仍可读取本机历史；合并分页期间如果 cloud_incomplete 且 nextCursor 与传入游标相同，请稍后用同一个游标重试。',
 ].join('\n');
 
 export interface GetChatHistoryToolDeps {
@@ -88,7 +79,7 @@ export function registerGetChatHistoryTool(
   registry.register({
     name: 'get_chat_history',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
       session_ids: stringArrayParam(z.array(z.string().min(1)).max(50))
         .optional()
@@ -109,10 +100,10 @@ export function registerGetChatHistoryTool(
         .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('按 session.agentKind 过滤; 不传 = 全部返。'),
-      roles: stringArrayParam(z.array(z.enum(ROLE_VALUES)))
+      roles: stringArrayParam(z.array(z.enum(HISTORY_ROLES)))
         .optional()
         .describe(
-          '只返这些 role 的消息。不传 = 默认只返问答类(user/assistant/ask_user/plan_review),' +
+          '只返这些 role 的消息。传 [] 表示不限角色。不传 = 默认只返问答类(user/assistant/ask_user/plan_review),' +
             '排除 tool_use/tool_result/thinking/error 等技术性 role。需要技术 role 时, 在数组里显式列出。' +
             'role="error" 是终端错误诊断行(默认不返), 数组里包含 "error" 即返回, 可与其他 role 混合;' +
             '其 content 在出口统一过 redactSensitiveTextDeep 递归脱敏(写入侧只脱敏过 message / sdkError),' +
@@ -191,7 +182,7 @@ export function registerGetChatHistoryTool(
       }
       const cursorObj = decodeCursor(cursor);
 
-      const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
+      const effectiveRoles = roles ?? [...DEFAULT_HISTORY_ROLES];
 
       const workdirOnly =
         workdir !== undefined && workdir.length > 0 &&
@@ -202,6 +193,7 @@ export function registerGetChatHistoryTool(
         ? Date.now() - DEFAULT_WORKDIR_WINDOW_MS
         : fromMs;
 
+      const sessionContext = deps.getSessionContext?.();
       const result = await deps.history.getMessages({
         sessionIds: scope.sessionIds,
         workdir: workdir ?? null,
@@ -214,6 +206,10 @@ export function registerGetChatHistoryTool(
         limit,
         cursor: cursorObj,
         order,
+        ...(sessionContext?.sessionId ? { callerSessionId: sessionContext.sessionId } : {}),
+        ...(sessionContext?.memoryScopeKey ? { callerMemoryScopeKey: sessionContext.memoryScopeKey } : {}),
+        requestedSessionIds: session_ids ?? null,
+        scopeUnrestricted: scope.unrestricted,
       });
       if (!result.ok) {
         if (result.errorCode === 'HOST_NOT_READY') {
@@ -224,7 +220,7 @@ export function registerGetChatHistoryTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
-      const { page } = result;
+      const { page, cloudIncomplete, cloudFailed } = result;
       const sessionsMap: Record<string, { workingDir: string | null; agentKind: string; title: string; sessionUrl?: string }> = {};
       const messagesOut = page.items.map((m) => {
         if (!sessionsMap[m.sessionId]) {
@@ -252,6 +248,8 @@ export function registerGetChatHistoryTool(
       return okPayload({
         sessions: sessionsMap,
         messages: messagesOut,
+        ...(cloudIncomplete ? { cloud_incomplete: true } : {}),
+        ...(cloudFailed?.length ? { cloud_failed: cloudFailed } : {}),
         ...imageViewHint,
         nextCursor: page.nextCursor ? encodeCursor(page.nextCursor) : null,
         hasMore: page.hasMore,

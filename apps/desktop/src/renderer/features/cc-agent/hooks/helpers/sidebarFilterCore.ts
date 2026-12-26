@@ -1,3 +1,4 @@
+import { parsePluginSessionFilter, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import type { ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
@@ -19,6 +20,7 @@ import {
   type SidebarSettingsSnapshot,
 } from '../../../../../shared/sidebarSettings';
 import { normalizeProjectKey, projectKeyComparisonKey } from '../../lib/projectGrouping';
+import { isPinnedProjectEntryId } from '../../lib/pinnedSidebarOrder';
 import { isFirstRunOfFreshInstall } from '../../lib/sidebarInstallVintage';
 
 const log = createLogger('SidebarFilterCore');
@@ -37,11 +39,13 @@ export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
+export const WORKTREE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.worktreeGroupCollapsed';
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
 export const DIALOGUE_GROUP_ALL_KEY = 'all';
 export const LAST_ACTIVITY_KEY = 'cc-agent.sidebar.filter.lastActivity';
+export const PLUGIN_SOURCES_KEY = 'cc-agent.sidebar.filter.pluginSources';
 export const SORT_BY_KEY = 'cc-agent.sidebar.filter.sortBy';
 export const PROJECT_ORDER_KEY = 'cc-agent.sidebar.filter.projectOrder';
 export const TASK_INFO_KEY = 'cc-agent.sidebar.filter.taskInfo';
@@ -53,7 +57,7 @@ export const DIALOGUE_FILTER_KEY = 'dialogue';
 export type FilterProjects = 'all' | string[];
 export type FilterVendor = 'all' | string[];
 export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
-export type FilterGroupBy = 'project' | 'flat';
+export type FilterGroupBy = 'project' | 'worktree' | 'flat';
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
 export type FilterSortBy = 'recency' | 'created' | 'priority';
 export type FilterProjectOrder = 'activity' | 'custom';
@@ -88,12 +92,14 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   CREATORS_KEY,
   VENDOR_KEY,
   LAST_ACTIVITY_KEY,
+  PLUGIN_SOURCES_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
   'cc-agent.sidebar.filter.inbox.hideAutomations',
   'cc-agent.sidebar.filter.hideIm',
   'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
+  'cc-agent.sidebar.filter.hideEmptyProjects',
 ] as const;
 
 let sidebarFilterChangeVersion = 0;
@@ -390,7 +396,7 @@ export function harnessFilterPredicate(
   };
 }
 
-const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'flat']);
+const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'worktree', 'flat']);
 
 export function loadGroupBy(): FilterGroupBy {
   const storage = safeStorage();
@@ -553,6 +559,49 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+export function pluginSourcesStorageKey(ownerId: string | null, mode: TaskListMode): string {
+  return JSON.stringify([PLUGIN_SOURCES_KEY, ownerId, mode]);
+}
+
+export function loadPluginSources(ownerId: string | null, mode: TaskListMode): PluginSessionFilter {
+  try {
+    const raw = safeStorage()?.getItem(pluginSourcesStorageKey(ownerId, mode));
+    return parsePluginSessionFilter(JSON.parse(raw ?? 'null'));
+  } catch {
+    return 'all';
+  }
+}
+
+export function persistPluginSources(
+  ownerId: string | null,
+  mode: TaskListMode,
+  value: PluginSessionFilter,
+): void {
+  try {
+    safeStorage()?.setItem(pluginSourcesStorageKey(ownerId, mode), JSON.stringify(value));
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist pluginSources:', err);
+  }
+}
+
+export const HIDE_EMPTY_PROJECTS_KEY = 'cc-agent.sidebar.filter.hideEmptyProjects';
+
+export function loadHideEmptyProjects(mode: TaskListMode = 'tasks'): boolean {
+  try { return safeStorage()?.getItem(sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode)) === 'true'; } catch { return false; }
+}
+
+export function persistHideEmptyProjects(hide: boolean, mode: TaskListMode = 'tasks'): void {
+  const key = sidebarModeKey(HIDE_EMPTY_PROJECTS_KEY, mode);
+  try {
+    if (hide) safeStorage()?.setItem(key, 'true');
+    else safeStorage()?.removeItem(key);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist empty-projects hide filter:', err);
+  }
+}
+
 export function sidebarNarrowFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
@@ -567,19 +616,30 @@ export function sidebarNarrowFilterCount(filter: {
     + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
 }
 
-export function sidebarHideCount(filter: {
+type ProjectRowScope = {
+  groupBy?: FilterGroupBy;
+  manualPinnedOrder?: readonly string[];
+};
+
+export function canHideEmptyProjects(filter: ProjectRowScope, mode: TaskListMode): boolean {
+  return mode === 'inbox' || filter.groupBy !== 'flat' || !!filter.manualPinnedOrder?.some(isPinnedProjectEntryId);
+}
+
+export function sidebarHideCount(filter: ProjectRowScope & {
   creators?: FilterCreators;
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated?: boolean;
-}): number {
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
   return (filter.hideAutomations ? 1 : 0)
     + (filter.hideIm ? 1 : 0)
     + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.hideEmptyProjects && canHideEmptyProjects(filter, mode) ? 1 : 0)
     + (filter.creators === 'none' ? 1 : 0);
 }
 
-export function sidebarContentFilterCount(filter: {
+export function sidebarContentFilterCount(filter: ProjectRowScope & {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
@@ -588,8 +648,9 @@ export function sidebarContentFilterCount(filter: {
   hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
-}): number {
-  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
+  hideEmptyProjects?: boolean;
+}, mode: TaskListMode = 'tasks'): number {
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter, mode);
 }
 
 export function loadGroupDevice(): boolean {
@@ -661,6 +722,31 @@ export function persistDialogueGroupCollapsedKeys(keys: ReadonlySet<string>): vo
     storage.setItem(DIALOGUE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist dialogueGroupCollapsed:', err);
+  }
+}
+
+export function loadWorktreeGroupCollapsedKeys(): ReadonlySet<string> {
+  const storage = safeStorage();
+  if (!storage) return new Set();
+  try {
+    const raw = storage.getItem(WORKTREE_GROUP_COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read worktreeGroupCollapsed:', err);
+    return new Set();
+  }
+}
+
+export function persistWorktreeGroupCollapsedKeys(keys: ReadonlySet<string>): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(WORKTREE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist worktreeGroupCollapsed:', err);
   }
 }
 

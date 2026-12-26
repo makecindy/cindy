@@ -13,10 +13,7 @@ import {
 
 const SERVICES = ['feishu', 'lark'] as const;
 
-const OPEN_PLATFORM_URL: Record<FeishuBotService, string> = {
-  feishu: 'https://open.feishu.cn/app?lang=zh-CN',
-  lark: 'https://open.larksuite.com/app',
-};
+import { FeishuCardSetupLinks } from './FeishuCardSetupLinks';
 
 export function FeishuBotQrConfig({
   service,
@@ -65,17 +62,7 @@ export function FeishuBotQrConfig({
       <p className="text-13 leading-relaxed text-[var(--settings-section-desc)]">
         {t('settings.feishuBot.qr.description')}
       </p>
-      <p className="text-12 leading-relaxed text-[var(--settings-section-desc)]">
-        {t('settings.feishuBot.qr.cardActionHint')}{' '}
-        <button
-          data-settings-search-action="Open the Feishu / Lark open platform"
-          type="button"
-          onClick={() => void window.electronAPI.openExternal(OPEN_PLATFORM_URL[service])}
-          className="cursor-pointer bg-transparent p-0 font-medium text-[var(--settings-source-link)] underline underline-offset-2"
-        >
-          {t('settings.feishuBot.qr.cardActionHintAction')}
-        </button>
-      </p>
+      <FeishuCardSetupLinks service={service} />
       {isAuthorizing && qrDataUrl && (
         <div className="flex flex-col items-center gap-3 py-2">
           <img

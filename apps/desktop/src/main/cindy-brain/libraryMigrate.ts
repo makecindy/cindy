@@ -7,6 +7,7 @@ import { validateLibraryCandidateLocation, type LibraryBindingDeps } from './lib
 export interface LibraryMigrateDeps extends LibraryBindingDeps {
   getDiskFreeBytes?(root: string): Promise<number | null>;
   checkSqliteHealthy(absPath: string): Promise<boolean>;
+  destinationCreated?(): void;
   copySqlite(from: string, to: string): Promise<void>;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -56,7 +57,7 @@ async function collectManifest(root: string): Promise<Map<string, { bytes: numbe
 async function copyPlain(from: string, to: string, assertCurrent?: () => void): Promise<void> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
   assertCurrent?.();
-  await fs.promises.copyFile(from, to);
+  await fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL);
 }
 
 export async function migrateGhostLibrary(req: {
@@ -104,6 +105,11 @@ export async function migrateGhostLibrary(req: {
     }
   }
   try {
+    if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
+      deps.assertCurrent?.();
+      await fs.promises.mkdir(toRoot);
+      deps.destinationCreated?.();
+    }
     for (const [rel, info] of manifest) {
       deps.assertCurrent?.();
       if (rel.endsWith('/')) {

@@ -41,6 +41,27 @@ function presentation(over: Partial<MobileHomePresentation>): MobileHomePresenta
 }
 
 describe('buildHomeSections', () => {
+  it('orders projects by the newest creation time including grouped runs, breaking ties by key', () => {
+    const task = (id: string, createdAt: string) => {
+      const item = listItem(id, '2026-06-01T00:00:00Z');
+      item.session.createdAt = createdAt;
+      return item;
+    };
+    const automation = task('bundle', '2026-05-01');
+    const run = task('run', '2026-06-03T02:00:00+02:00');
+    automation.automationGroup = {
+      key: 'bundle', baseKey: 'bundle', title: 'Recurring task', sessionCount: 1, items: [run],
+      primarySessionId: 'run', sessionIds: ['run'], children: [],
+    };
+    const beta = projectGroup('beta', '', [task('c', 'invalid'), task('b', '2026-06-03T00:00:00Z'), task('a', '2026-06-03')]);
+    const alpha = projectGroup('alpha', '', [task('old', '2026-05-05'), automation]);
+    const rows = buildGroupedHomeRows(presentation({ projects: [beta, alpha] }), { sortBy: 'created' });
+    expect(rows.map(row => row.key)).toEqual(['alpha', 'beta']);
+    expect(rows.map(row => row.kind === 'project' && row.project.sessions.map(item => item.session.id)))
+      .toEqual([['bundle', 'old'], ['a', 'b', 'c']]);
+    expect(beta.sessions.map(item => item.session.id)).toEqual(['c', 'b', 'a']);
+  });
+
   it('keeps dialogue group keys distinct across computers', () => {
     const chats = ['a', 'b'].map(id => {
       const item = listItem(id, '2026-06-02T00:00:00Z');
@@ -579,6 +600,50 @@ it('builds inbox sections and recomputes snooze expiry without losing collapsed 
   expect(buildInboxHomeSections(home, new Set(), signals, now + 3600000).find(s => s.key === 'inbox-inbox')?.count).toBe(4);
 });
 
+it('keeps the only working project visible in the collapsed inbox without counting its archived task', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const active = listItem('lead', new Date(now).toISOString());
+  const archived = listItem('past', new Date(now - 1000).toISOString());
+  archived.session.status = 'archived';
+  const project = { ...projectGroup('project', '', [active, archived]), title: 'Morning' };
+  const home = presentation({ projects: [project] });
+  const signals = { runningSessionIds: new Set(['lead']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const collapsed = buildInboxHomeSections(home, new Set(['inbox-working']), signals, now);
+  expect(collapsed.find(s => s.key === 'inbox-working')).toMatchObject({ count: 1, data: [], projectSummary: 'Morning' });
+  expect(collapsed.find(s => s.key === 'inbox-archived')).toMatchObject({ count: 1 });
+  const expanded = buildInboxHomeSections(home, new Set(), signals, now);
+  expect(expanded.find(s => s.key === 'inbox-working')?.data).toMatchObject([{ item: active }]);
+  signals.runningSessionIds.clear();
+  expect(buildInboxHomeSections(home, new Set(), signals, now).find(s => s.key === 'inbox-working')?.projectSummary).toBeUndefined();
+});
+
+it('summarizes distinct working projects in activity order without duplicating tasks or including chats', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const item = (id: string, age: number) => listItem(id, new Date(now - age * 1000).toISOString());
+  const home = presentation({
+    chats: [item('chat', 0)],
+    projects: [
+      { ...projectGroup('first', '', [item('a', 3)]), title: 'First' },
+      { ...projectGroup('recent', '', [item('b', 1), item('c', 2)]), title: 'Recent' },
+      { ...projectGroup('idle', '', [item('idle', 0)]), title: 'Idle' },
+    ],
+  });
+  const signals = { runningSessionIds: new Set(['a', 'b', 'c', 'chat']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const sections = buildInboxHomeSections(home, new Set(), signals, now);
+  expect(sections.find(s => s.key === 'inbox-working')).toMatchObject({ count: 4, projectSummary: 'Recent · First' });
+  expect(sections.find(s => s.key === 'inbox-inbox')?.projectSummary).toBeUndefined();
+});
+
+it('limits the working summary to three visible project names while retaining the full count', () => {
+  const now = Date.parse('2026-11-12T08:00:00Z');
+  const projects = ['A', 'B', 'C', 'D'].map((title, index) => ({
+    ...projectGroup(title, '', [listItem(title, new Date(now - index * 1000).toISOString())]), title,
+  }));
+  const signals = { runningSessionIds: new Set(['A', 'B', 'C', 'D']), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const sections = buildInboxHomeSections(presentation({ projects }), new Set(['inbox-working']), signals, now);
+  expect(sections.find(s => s.key === 'inbox-working')).toMatchObject({ count: 4, data: [], projectSummary: 'A · B · C…' });
+});
+
 it('orders each inbox section by latest activity, whether or not a task is unread', () => {
   const at = (daysAgo: number) => new Date(Date.parse('2026-11-25T08:00:00Z') - daysAgo * 86_400_000).toISOString();
   const items = ['old-unread', 'new-read', 'old-unread-done', 'new-read-done']
@@ -809,4 +874,81 @@ it('groups IM tasks into an im folder row when groupIm is enabled', () => {
     ['im', ['im-plugin', 'im-x']],
     ['project', ['desktop-1', 'wecom-project']],
   ]);
+});
+
+it('keeps silently completed tasks out of Pending after the offline sweep drops their live activity', () => {
+  const at = '2026-12-17T01:00:00.000Z';
+  const row = (id: string, lastTurnInboxPolicy?: 'silent' | 'notify' | null, liveActivity?: object) => ({
+    ...listItem(id, at),
+    session: { id, status: 'active', lastActivityAt: at, ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) },
+    ...(liveActivity ? { liveActivity } : {}),
+  }) as unknown as RemoteSessionListItem;
+  const home = presentation({
+    chats: [
+      row('silent-offline', 'silent'),
+      row('silent-then-notify', 'silent', { phase: 'completed', attention: true, turnInboxPolicy: 'notify' }),
+      row('ordinary', null),
+      row('older-host', undefined),
+    ],
+  });
+  const idle = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = buildInboxHomeSections(home, new Set(), idle, Date.parse('2026-12-17T02:00:00.000Z'))
+    .find(section => section.key === 'inbox-inbox')!.data
+    .flatMap(item => item.kind === 'session' ? [item.item.session.id] : []);
+  expect(ids.sort()).toEqual(['older-host', 'ordinary', 'silent-then-notify']);
+});
+
+it('keeps a result in Working while its next automatic run is due within ten minutes', () => {
+  const delivered = Date.parse('2026-12-23T03:00:00Z');
+  const minute = 60_000;
+  const task = (id: string, scheduleInfo: object) => {
+    const item = listItem(id, new Date(delivered).toISOString());
+    Object.assign(item.session, { status: 'active', lastActivityAt: new Date(delivered).toISOString(), inboxHandledAt: null });
+    return { ...item, scheduleInfo: { unreadCount: 1, hasActiveFollowUp: true, ...scheduleInfo } } as unknown as RemoteSessionListItem;
+  };
+  const autoRuns = [{ scheduleId: 'watch', nextFireAt: delivered + 5 * minute }];
+  const chats = [
+    task('soon', { autoRuns }),
+    task('failed', { autoRuns, hasUnreadFailedRun: true }),
+    task('failed-read', { autoRuns, unreadCount: 0, latestFailedRun: { runId: 'r', firedAt: delivered } }),
+    task('tomorrow', { autoRuns: [{ scheduleId: 'daily', nextFireAt: delivered + 1440 * minute }] }),
+    { ...task('asking', { autoRuns }), pendingInteractionCount: 1 },
+  ];
+  const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = (key: string, now: number) => buildInboxHomeSections(presentation({ chats }), new Set(), signals, now)
+    .find(section => section.key === key)!.data.map(row => row.kind === 'session' && row.item.session.id).sort();
+  expect(ids('inbox-working', delivered)).toEqual(['soon']);
+  expect(ids('inbox-inbox', delivered)).toEqual(['asking', 'failed', 'failed-read', 'tomorrow']);
+  expect(ids('inbox-working', delivered + 6 * minute)).toEqual([]);
+  expect(ids('inbox-inbox', delivered + 6 * minute)).toEqual(['asking', 'failed', 'failed-read', 'soon', 'tomorrow']);
+});
+
+it('keeps an unhandled result in Pending at the same place while an automatic follow-up runs', () => {
+  const minute = 60_000;
+  const now = Date.parse('2026-12-24T12:00:00Z');
+  const ago = (minutes: number) => new Date(now - minutes * minute).toISOString();
+  const row = (id: string, session: object, extra: object = {}) => ({
+    ...listItem(id, ago(0)),
+    session: { id, status: 'active', createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), inboxHandledAt: null, ...session },
+    ...extra,
+  }) as unknown as RemoteSessionListItem;
+  const following = { unreadCount: 0, hasActiveFollowUp: true };
+  const sections = (second: object, waiting = new Set<string>()) => {
+    const running = Object.keys(second).length > 0 ? ['second'] : [];
+    const result = buildInboxHomeSections(presentation({
+      chats: [
+        row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
+        row('second', { lastActivityAt: ago(60) }, { scheduleInfo: following, ...second }),
+        row('first', { lastActivityAt: ago(30) }),
+      ],
+    }), new Set(), { runningSessionIds: new Set(running), waitingSessionIds: waiting, unreadSessionIds: new Set() }, now);
+    const rows = (key: string) => result.find(section => section.key === key)!.data
+      .flatMap(item => item.kind === 'session' ? [[item.item.session.id, item.item.lastActivityAt]] : []);
+    return { inbox: rows('inbox-inbox'), working: rows('inbox-working').map(([id]) => id) };
+  };
+  const settled = { inbox: [['first', ago(30)], ['second', ago(60)], ['silent', ago(300)]], working: [] };
+  expect(sections({})).toEqual(settled);
+  expect(sections({ liveActivity: { phase: 'running', autoRunStartedAtMs: now } })).toEqual(settled);
+  expect(sections({ scheduleInfo: { ...following, running: true, latestRunAt: now } })).toEqual(settled);
+  expect(sections({ liveActivity: { phase: 'running' } }).working).toEqual(['second']);
 });

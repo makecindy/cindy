@@ -131,6 +131,22 @@ describe('OrcaWorkerPermissionConfirmBridge', () => {
     }
   });
 
+  it.each(['old', undefined])('dismisses only the captured confirmation when the team changes from %s', async teamId => {
+    const bridge = new OrcaWorkerPermissionConfirmBridge({ broadcast: vi.fn() });
+    const copy = { title: 'confirm', description: 'risk' };
+    const old = bridge.request('lead-1', copy, undefined, { batchId: 'first', teamId });
+    const replace = bridge.captureCleanupForReplacedTeam('lead-1');
+    replace('new');
+    await expect(old).resolves.toEqual({ confirmed: false, reason: 'team_ended' });
+
+    const next = bridge.request('lead-1', copy, undefined, { batchId: 'next', teamId: 'new' });
+    const [nextCard] = bridge.pendingSnapshots('lead-1');
+    replace('newer');
+    bridge.cleanupForTeam('old');
+    expect(bridge.resolve(nextCard!.request.requestId, { kind: 'permission', behavior: 'allow' })).toBe(true);
+    await expect(next).resolves.toEqual({ confirmed: true });
+  });
+
   it.each(['session_closed', 'session_aborted'] as const)(
     'fails closed when the Lead session ends as %s',
     async (reason) => {

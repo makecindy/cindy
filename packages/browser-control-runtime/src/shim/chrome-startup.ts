@@ -2,12 +2,52 @@ import type { ChildProcess } from 'node:child_process';
 
 const STDERR_DRAIN_TIMEOUT_MS = 250;
 
+export interface ManagedChromeLaunchIdentity {
+  cdpUrl: string;
+  cdpPort: number;
+  userDataDir: string;
+  executablePath: string;
+  launchedAt: number;
+}
+
+export interface ManagedChromeListener {
+  pid: number;
+  createdAt: number;
+}
+
+export interface WindowsChromeProcessControl {
+  find(launch: ManagedChromeLaunchIdentity, timeoutMs: number): Promise<ManagedChromeListener | null>;
+  close(launch: ManagedChromeLaunchIdentity, listener: ManagedChromeListener): Promise<boolean>;
+}
+
+export function isWindowsChromeLauncherExit(code: number | null, signal: NodeJS.Signals | null): boolean {
+  return process.platform === 'win32' && code === 0 && signal === null;
+}
+
+export async function findChromeListenerBefore(
+  control: WindowsChromeProcessControl,
+  launch: ManagedChromeLaunchIdentity,
+  deadline: number,
+): Promise<ManagedChromeListener | null> {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return null;
+  const { promise, resolve } = Promise.withResolvers<null>();
+  const timer = setTimeout(() => resolve(null), remainingMs);
+  try {
+    const listener = await Promise.race([control.find(launch, remainingMs), promise]);
+    return Date.now() < deadline ? listener : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function monitorChromeStartup(proc: ChildProcess, wrapped = false) {
   const { promise: failure, reject } = Promise.withResolvers<never>();
   let rejectFailure: ((error: Error) => void) | undefined = reject;
   void failure.catch(() => {});
   const onError = (error: Error) => rejectFailure?.(error);
   const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (isWindowsChromeLauncherExit(code, signal)) return;
     rejectFailure?.(Object.assign(
       new Error(`Chrome exited before startup completed (code ${code}, signal ${signal}).`),
       { exitCode: code, signal },

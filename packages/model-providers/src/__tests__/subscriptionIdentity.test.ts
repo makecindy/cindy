@@ -116,6 +116,21 @@ describe('listedSourceFolds', () => {
     expect(hidden(listedSourceFolds({ base, others }))).toEqual(['mini:openai', 'rog:openai']);
     expect(listedSourceFolds({ base: [source('openai')], others, honorRunLocation: true }).askBeforeUse.size).toBe(0);
   });
+  it('keeps other computers with known different accounts listed beside the current copy of an unusable local provider', () => {
+    const base = [source('anthropic', { connected: false, subscriptionAccountKeys: undefined })];
+    const others = ['a', 'b', 'c'].map(deviceId => ({ deviceId, providers: [source('anthropic', { subscriptionAccountKeys: [`acct-${deviceId}`] })] }));
+    const fresh = listedSourceFolds({ base, others, honorRunLocation: true });
+    expect(hidden(fresh)).toEqual([]);
+    expect([...fresh.askBeforeUse.keys()]).toEqual(['a\nanthropic', 'b\nanthropic', 'c\nanthropic']);
+    const existing = listedSourceFolds({ base, others, honorRunLocation: true, current: { deviceId: 'a', providerId: 'anthropic' } });
+    expect(hidden(existing)).toEqual(['base:anthropic']);
+    expect(existing.askBeforeUse.size).toBe(0);
+    const pinned = base.map(provider => ({ ...provider, runLocation: 'a' }));
+    expect(hidden(listedSourceFolds({ base: pinned, others, honorRunLocation: true }))).toEqual(['base:anthropic']);
+    const sameAccount = ['a', 'b', 'c'].map(deviceId => ({ deviceId, providers: [source('anthropic')] }));
+    expect(hidden(listedSourceFolds({ base, others: sameAccount, honorRunLocation: true, current: { deviceId: 'a', providerId: 'anthropic' } })))
+      .toEqual(['b:anthropic', 'base:anthropic', 'c:anthropic']);
+  });
   it('never folds exempt base sources such as provider groups or own shares', () => {
     const others = [{ deviceId: 'rog', providers: [source('openai')] }];
     expect(hidden(listedSourceFolds({ base: [source('openai')], others, baseExempt: id => id === 'openai' }))).toEqual([]);

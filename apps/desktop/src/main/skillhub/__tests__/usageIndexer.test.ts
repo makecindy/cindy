@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,8 @@ const currentDbClientMocks = vi.hoisted(() => ({
   getDbClient: vi.fn(),
   getCurrentDbClientSnapshot: vi.fn(),
 }));
+
+vi.mock('node:fs', { spy: true });
 
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: currentDbClientMocks.getDbClient,
@@ -586,6 +589,43 @@ describe('discoverTranscriptSources', () => {
       const row = db.prepare('SELECT COUNT(*) AS count FROM skill_usage_exposures').get() as { count: number };
       expect(row.count).toBe(1);
     } finally {
+      db.close();
+    }
+  });
+
+  it('closes an in-flight transcript stream on cancellation without emitting an error or persisting usage', async () => {
+    const root = await makeTempRoot();
+    const homeDir = path.join(root, 'home');
+    const codexHome = path.join(homeDir, '.codex');
+    await touchJsonl(path.join(codexHome, 'sessions', '2026', '06', '20', 'rollout-cancelled.jsonl'), nowMs);
+    const options = {
+      homeDir,
+      appDataDir: path.join(root, 'roaming'),
+      userDataDir: path.join(root, 'userData'),
+      platform: 'win32' as const,
+      env: { CODEX_HOME: codexHome },
+      nowMs,
+    };
+    const db = createUsageDb();
+    const controller = new AbortController();
+    const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    let closed: Promise<void> | undefined;
+    const readStream = vi.mocked(createReadStream).mockImplementationOnce((...args) => {
+      const stream = realFs.createReadStream(...args);
+      stream.once('open', () => controller.abort());
+      closed = new Promise<void>(resolve => stream.once('close', resolve));
+      return stream;
+    });
+
+    try {
+      await refreshLocalSkillUsageAnalytics(db, { ...options, signal: controller.signal });
+      expect(controller.signal.aborted).toBe(true);
+      await closed;
+      expect(db.prepare('SELECT COUNT(*) FROM skill_usage_sources').pluck().get()).toBe(0);
+      await refreshLocalSkillUsageAnalytics(db, options);
+      expect(db.prepare('SELECT status FROM skill_usage_sources').pluck().get()).toBe('ok');
+    } finally {
+      readStream.mockClear();
       db.close();
     }
   });

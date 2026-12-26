@@ -1,3 +1,4 @@
+import { subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -91,8 +92,25 @@ function stateMessages(state: LiveScreenRelayState): LiveScreenViewMessage[] {
 }
 
 export class PluginLiveScreenViews {
+  private hostIdentities = new Map<string, { identity: string; current(): boolean; ended(view: string): void }>();
+
+  bindHostIdentity(instance: string, identity: string, current: () => boolean, ended: (view: string) => void) {
+    const binding = { identity, current, ended };
+    this.hostIdentities.set(instance, binding);
+    return () => {
+      if (this.hostIdentities.get(instance) === binding) this.hostIdentities.delete(instance);
+    };
+  }
+
+  private identity(instance: string) {
+    const bound = this.hostIdentities.get(instance);
+    if (instance.startsWith('host-view:')) return bound?.current() ? bound.identity : null;
+    return this.deps.identity(instance);
+  }
+
   private views = new Map<string, View>();
   private host: WebContents | null = null;
+  private detachHost?: () => void;
   private server: http.Server | null = null;
   private starting: Promise<number> | null = null;
   private port = 0;
@@ -115,25 +133,35 @@ export class PluginLiveScreenViews {
     return false;
   }
 
+  relayHost() {
+    return this.host ?? undefined;
+  }
+
   setHost(sender: WebContents): void {
     if (this.host === sender) return;
     if (this.host) this.endHost(this.host);
-    this.host = sender;
     const gone = () => this.endHost(sender);
-    sender.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) gone();
-    });
-    sender.on('render-process-gone', gone);
-    sender.once('destroyed', gone);
+    this.detachHost = subscribeWebContentsEvents(sender,
+      ['did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) gone();
+      }],
+      ['render-process-gone', gone],
+      ['destroyed', gone, 'once'],
+    );
+    this.host = sender;
   }
   private endHost(sender: WebContents): void {
+    if (this.host !== sender) return;
+    this.detachHost?.();
+    this.detachHost = undefined;
+    this.host = null;
+    this.lists.clear();
     for (const view of [...this.views.values()])
       if (view.host === sender) this.end(view, 'VIEW_UNAVAILABLE', false);
-    if (this.host === sender) this.host = null;
   }
 
   async handle(instance: string, payload: unknown): Promise<unknown> {
-    const identity = this.deps.identity(instance);
+    const identity = this.identity(instance);
     if (!identity) return fail('PERMISSION_DENIED');
     if (!record(payload)) return fail('INVALID_ARGUMENT');
     if (payload.op === 'close') {
@@ -261,7 +289,7 @@ export class PluginLiveScreenViews {
   }
 
   private matchesIdentity(instance: string, identity: string): boolean {
-    return this.deps.identity(instance) === identity;
+    return this.identity(instance) === identity;
   }
 
   private byRelay(sender: WebContents, relayId: unknown): View | undefined {
@@ -355,6 +383,7 @@ export class PluginLiveScreenViews {
   private end(view: View, error: string, stopRelay: boolean): void {
     if (this.views.get(view.id) !== view) return;
     this.views.delete(view.id);
+    this.hostIdentities.get(view.instance)?.ended(view.id);
     if (view.idle) clearTimeout(view.idle);
     const last = json({ type: 'state', state: 'ended', error });
     for (const reader of view.readers) reader.response.end(last);

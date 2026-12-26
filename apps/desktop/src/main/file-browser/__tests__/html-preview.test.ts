@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { get } from 'node:http';
 import { runInNewContext } from 'node:vm';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { statEntry } from '@cindy/file-browser-core';
 import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from '@cindy/maker-shared/file-preview';
 import {
@@ -46,6 +47,30 @@ async function fixture() {
   };
 }
 describe('directory HTML preview', () => {
+  it('discards shared snapshots after each response and ignores a stale cache reader', async () => {
+    const { args, source } = await fixture();
+    const cached = vi.fn(async () => args.absPath);
+    const materialize = vi.fn(source.materialize);
+    const preview = await createHtmlPreview({
+      ...args, origin: { kind: 'device', deviceId: sharedTaskHostPeer('share', 'host') },
+    }, { ...source, cached, materialize });
+    cleanups.push(preview.close);
+    const entry = await fetch(preview.url, { redirect: 'manual' });
+    const cookie = entry.headers.get('set-cookie')!.split(';')[0];
+    const url = new URL('/index.html', preview.url);
+    for (const method of ['GET', 'HEAD']) {
+      const response = await fetch(url, { method, headers: { cookie } });
+      expect(response.status).toBe(200);
+      if (method === 'GET') expect(await response.text()).toContain('/dist/app.js');
+    }
+    expect(cached).not.toHaveBeenCalled();
+    expect(materialize).toHaveBeenCalledTimes(2);
+    for (const [, destination] of materialize.mock.calls) {
+      await vi.waitFor(async () =>
+        expect(fs.stat(path.dirname(destination))).rejects.toMatchObject({ code: 'ENOENT' }));
+    }
+  });
+
   it.each(['changed', 'unchanged', 'offline'] as const)('checks cached HTML once without blocking its first response (%s)', async (outcome) => {
     const { dir, source, args } = await fixture();
     const oldHtml = '\uFEFF<!doctype html><h1>old</h1>';

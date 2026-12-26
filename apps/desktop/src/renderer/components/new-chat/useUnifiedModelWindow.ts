@@ -113,6 +113,15 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
     return item?.isConnected ? item.querySelector<HTMLElement>(ROW_ROOT_SELECTOR) : undefined;
   }
 
+  function visibleRowElement(key: string | undefined) {
+    const row = key ? rowElement(key) : undefined;
+    const scroll = scrollRef.current;
+    if (!row || !scroll) return;
+    const rect = row.getBoundingClientRect();
+    const viewport = scroll.getBoundingClientRect();
+    return rect.bottom > viewport.top && rect.top < viewport.bottom ? row : undefined;
+  }
+
   useLayoutEffect(() => {
     if (!enabled) {
       pendingFocus.current = null;
@@ -129,7 +138,7 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
     if (focusedKey !== null && focusedIndex === undefined) {
       setFocusedKey(null);
       if (document.activeElement === document.body) {
-        const replacement = (visibleEntryKey ? rowElement(visibleEntryKey) : undefined) ?? listRef.current;
+        const replacement = visibleRowElement(visibleEntryKey) ?? listRef.current;
         replacement?.focus({ preventScroll: true });
       }
     }

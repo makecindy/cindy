@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
 import { Archive, MessageSquare, UsersRound, RadioTower, Pencil, Puzzle } from 'lucide-react-native';
+import { LoopMotion } from '@/components/LoopMotion';
+import { breatheTrack, RUNNING_BREATH_CYCLE_MS, RUNNING_BREATH_TRACKS } from '@/components/loopMotionTracks';
 import { MobileVendorIcon } from '@/components/MobileVendorIcon';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { getCachedReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -70,7 +72,7 @@ function PluginSessionMark({ item, color }: { item: RemoteSessionListItem; color
 }
 export const HOME_SESSION_ROW_HEIGHT = 70;
 export const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 52;
-export const SESSION_ROW_LONG_PRESS_MS = 400;
+export { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
 export function SessionStatusMark({
   identityIcon,
   identityIconKind,
@@ -160,6 +162,7 @@ const PROJECT_RING_HALF_CYCLE_MS = 900;
 const PROJECT_RING_MIN_OPACITY = 0.22;
 const PROJECT_RING_MAX_OPACITY = 0.85;
 const PROJECT_RING_STATIC_OPACITY = 0.65;
+const PROJECT_RING_TRACKS = [breatheTrack(PROJECT_RING_MIN_OPACITY, PROJECT_RING_MAX_OPACITY)];
 
 const PROJECT_RING_ENTER_SCALE = 1.14;
 const projectRingEnterEasing = Easing.bezier(...motionEasing.out);
@@ -168,12 +171,9 @@ const projectRingExitEasing = Easing.bezier(...motionEasing.in);
 function ProjectIconRunningRing({ children, running }: { children: ReactNode; running: boolean }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const animate = useLoopingAnimation(running);
-  const opacity = useRef(
-    new Animated.Value(running ? (animate ? PROJECT_RING_MIN_OPACITY : PROJECT_RING_STATIC_OPACITY) : 0),
-  ).current;
   const presence = useRef(new Animated.Value(running ? 1 : 0)).current;
   const [ringMounted, setRingMounted] = useState(running);
+  const animate = useLoopingAnimation(running || ringMounted);
   const firstRun = useRef(true);
 
   useEffect(() => {
@@ -212,38 +212,6 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
     });
   }, [presence, running]);
 
-  useEffect(() => {
-    opacity.stopAnimation();
-    if (!running) {
-      return;
-    }
-    if (!animate) {
-      opacity.setValue(PROJECT_RING_STATIC_OPACITY);
-      return;
-    }
-    opacity.setValue(PROJECT_RING_MIN_OPACITY);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          duration: PROJECT_RING_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: PROJECT_RING_MAX_OPACITY,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          duration: PROJECT_RING_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: PROJECT_RING_MIN_OPACITY,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-    };
-  }, [animate, opacity, running]);
-
   return (
     <View style={styles.projectRingContainer}>
       {running || ringMounted ? (
@@ -262,11 +230,12 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
             },
           ]}
         >
-          <Animated.View
-            style={[
-              styles.projectRingBorder,
-              { borderColor: colors.statusAccent, opacity },
-            ]}
+          <LoopMotion
+            duration={PROJECT_RING_HALF_CYCLE_MS * 2}
+            playing={animate}
+            restStyle={{ opacity: PROJECT_RING_STATIC_OPACITY }}
+            style={[styles.projectRingBorder, { borderColor: colors.statusAccent }]}
+            tracks={PROJECT_RING_TRACKS}
           />
         </Animated.View>
       ) : null}
@@ -275,42 +244,9 @@ function ProjectIconRunningRing({ children, running }: { children: ReactNode; ru
   );
 }
 
-const RUNNING_BREATH_HALF_CYCLE_MS = 750;
-const RUNNING_BREATH_MIN_OPACITY = 0.3;
-
 export function SessionStatusPulse({ children, running }: { children: ReactNode; running: boolean }) {
   const animate = useLoopingAnimation(running);
-  const opacity = useRef(new Animated.Value(animate ? RUNNING_BREATH_MIN_OPACITY : 1)).current;
-  useEffect(() => {
-    opacity.stopAnimation();
-    if (!animate) {
-      opacity.setValue(1);
-      return;
-    }
-    opacity.setValue(RUNNING_BREATH_MIN_OPACITY);
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          duration: RUNNING_BREATH_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: 1,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          duration: RUNNING_BREATH_HALF_CYCLE_MS,
-          easing: Easing.inOut(Easing.ease),
-          toValue: RUNNING_BREATH_MIN_OPACITY,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-    };
-  }, [animate, opacity]);
-
-  return <Animated.View style={{ opacity }}>{children}</Animated.View>;
+  return <LoopMotion duration={RUNNING_BREATH_CYCLE_MS} playing={animate} tracks={RUNNING_BREATH_TRACKS}>{children}</LoopMotion>;
 }
 
 

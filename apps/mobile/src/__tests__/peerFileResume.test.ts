@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createPeerFileResumeStore } from '@/device-link/peerFileResume';
+import { createPeerDownloadResumeStore, createPeerFileResumeStore } from '@/device-link/peerFileResume';
 
 describe('createPeerFileResumeStore', () => {
   it('saves and hands off a partial download scoped by owner, device, and url', () => {
@@ -112,4 +112,30 @@ describe('createPeerFileResumeStore', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('keeps larger interrupted videos longer without changing ordinary files and drops them on sign-out', () => {
+  vi.useFakeTimers();
+  const store = createPeerDownloadResumeStore();
+  try {
+    const video = { owner: 'o', device: 'mac', url: 'movie', uri: 'file:///movie', received: 90 * 1024 ** 2,
+      totalSize: 200 * 1024 ** 2, version: 'v1', mimeType: 'video/mp4', dispose: vi.fn() };
+    const doc = { ...video, url: 'doc', mimeType: 'application/pdf', dispose: vi.fn() };
+    expect(store.save(video)).toBe(true);
+    expect(store.save(doc)).toBe(false);
+    expect(store.save({ ...doc, received: 300 })).toBe(true);
+    vi.advanceTimersByTime(30 * 60_000);
+    expect(doc.dispose).toHaveBeenCalledOnce();
+    expect(video.dispose).not.toHaveBeenCalled();
+    expect(store.take('o', 'mac', 'movie')?.received).toBe(video.received);
+    store.save(video);
+    vi.advanceTimersByTime(6 * 60 * 60_000);
+    expect(video.dispose).toHaveBeenCalledOnce();
+    store.save(video);
+    store.clearAll();
+    expect(video.dispose).toHaveBeenCalledTimes(2);
+  } finally {
+    store.clearAll();
+    vi.useRealTimers();
+  }
 });

@@ -14,9 +14,11 @@ import { SplashScreen } from '../SplashScreen';
 import { LocalDbGate } from '../../auth/LocalDbGate';
 import { startBackup } from './hostMigrationFixture';
 
-const ipc = vi.hoisted(() => ({ invoke: vi.fn(), expose: vi.fn(), on: vi.fn(), removeListener: vi.fn() }));
+const ipc = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() }));
+const exposed = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('electron', async importOriginal => ({
-  ...await importOriginal<object>(), contextBridge: { exposeInMainWorld: ipc.expose },
+  ...await importOriginal<object>(),
+  contextBridge: { exposeInMainWorld: (name: string, api: unknown) => { exposed.set(name, api); } },
   ipcRenderer: { ...ipc, sendSync: () => ({}), send: vi.fn() },
 }));
 const progressFields = { phase: 'backing-up', copiedBytes: 0, totalBytes: 33554432, completedMigrations: 0,
@@ -76,8 +78,8 @@ it('cold main Splash reads the paused real backup before database installation a
     .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   process.argv.push(HOST_CLIENT_MODE_ARGUMENT);
   try { await import('../../../../preload/preload'); } finally { process.argv.pop(); }
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value:
-    ipc.expose.mock.calls.find(([name]) => name === 'electronAPI')![1] });
+  expect(exposed.get('electronAPI')).toBeDefined();
+  vi.stubGlobal('electronAPI', exposed.get('electronAPI'));
 
   const headers = { authorization: 'Bearer ' + config.token, 'x-cindy-host-instance': config.instanceId,
     [route.challenge]: crypto.randomUUID() };
@@ -147,6 +149,7 @@ it('cold main Splash reads the paused real backup before database installation a
     await waitFor(() => expect(screen.queryByTestId('splash-panel')).toBeNull(), { timeout: 750 });
     cleanup();
     delegatedHostAuth.state = attachment === before ? opening : await refresh();
+    await expect(window.electronAPI.localDb.migration.getStartupProgress()).resolves.toEqual(status.state);
     render(h(MemoryRouter, {}, h(LocalDbGate), h(SplashScreen)));
     await screen.findByText('splash.databaseMigration.phase.backingUp · ' + status.state.progress + '%');
   }

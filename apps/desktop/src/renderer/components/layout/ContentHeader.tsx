@@ -80,7 +80,7 @@ export function ContentHeader({
     <header
       data-plugin-ui-element="header"
       className={cn(
-        'relative flex h-[46px] w-full shrink-0 items-center select-none',
+        'group/content-header relative flex h-[46px] w-full shrink-0 items-center select-none',
         !isInvisibleChrome && 'border-b border-titlebar-border',
         'transition-[padding] duration-[var(--motion-base)] ease-[var(--motion-ease-move)]',
         needsTrafficLightInset ? 'pl-[78px]' : 'pl-2',
@@ -122,7 +122,11 @@ export function ContentHeader({
           <div aria-hidden className="h-full shrink-0" style={{ width: MAC_RIGHT_TOGGLE_WIDTH }} />
         )
       ) : (
-        <div aria-hidden className="h-full shrink-0" style={{ width: WIN_CONTROLS_WIDTH }} />
+        <div
+          aria-hidden
+          className="h-full shrink-0 group-has-[[data-windows-prs]]/content-header:max-w-[6.5rem]"
+          style={{ width: WIN_CONTROLS_WIDTH }}
+        />
       )}
     </header>
   );

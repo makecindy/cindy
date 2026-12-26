@@ -279,4 +279,31 @@ describe('Codex smart Subagent catalog', () => {
       fs.rmSync(codexHome, { recursive: true, force: true });
     }
   });
+
+  it('writes generated smart subagent catalog into outputCodexHome instead of external codexHome', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-smart-output-home-'));
+    const externalHome = path.join(root, '.codex');
+    const outputHome = path.join(root, 'cindy-codex-home');
+    fs.mkdirSync(externalHome, { recursive: true });
+    fs.mkdirSync(outputHome, { recursive: true });
+    try {
+      fs.writeFileSync(
+        path.join(externalHome, 'models_cache.json'),
+        JSON.stringify(baseCatalog),
+        'utf8',
+      );
+      const prepared = prepareCodexSmartSubagentConfig({
+        codexHome: externalHome,
+        outputCodexHome: outputHome,
+        providerViews: [provider('xd', [model('deepseek/deepseek-v4-flash')])],
+        allowChatGptOAuth: false,
+        catalogRevision: 1,
+      });
+      expect(prepared?.catalogPath).toBe(path.join(outputHome, 'cindy-smart-subagent-models.json'));
+      expect(fs.existsSync(path.join(outputHome, 'cindy-smart-subagent-models.json'))).toBe(true);
+      expect(fs.readdirSync(externalHome)).toEqual(['models_cache.json']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

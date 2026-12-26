@@ -16,8 +16,8 @@ class JsonWorktreesStore extends ProfileJsonStore implements WorktreesStoreBacke
     return this.getValue('worktrees', defaultValue) as Record<string, WorktreeMeta>;
   }
 
-  set(key: 'worktrees', value: Record<string, WorktreeMeta>): void {
-    this.setValue(key, value);
+  set(key: 'worktrees', value: Record<string, WorktreeMeta>, beforeWrite?: () => void): void {
+    this.setValue(key, value, beforeWrite);
   }
 }
 

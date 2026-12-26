@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setDeviceActivity } from '../group-control/ui-page.mjs';
 
 export async function checkSplit(page, ui) {
   const timeline = page.getByTestId('bot-group-timeline');
@@ -122,7 +123,7 @@ export async function checkSplit(page, ui) {
   await row.getByRole('button', { name: await ui.t('bots.groupChat.server.startTopic'), exact: true }).click();
   await panel.locator('table').waitFor();
   await drag('wide');
-  await ui.emit('controlledState', { controllers: [{ deviceId: 'fixture', name: '用于极值检查的很长设备名称 Mac Studio' }] });
+  await setDeviceActivity(page, 'viewing', '用于极值检查的很长设备名称 Mac Studio');
   await check('rich-content');
   for (const owner of [main, panel]) {
     const table = owner.locator('table');

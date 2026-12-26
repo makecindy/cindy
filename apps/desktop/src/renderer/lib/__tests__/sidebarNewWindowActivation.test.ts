@@ -183,6 +183,73 @@ describe('resolveSidebarSessionClickAction (Plan A)', () => {
       }),
     ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: true });
   });
+
+  it('keeps macOS Meta and Windows Ctrl primary modifiers symmetrical across selection and new-window flows', () => {
+    const getVisibleIds = () => ['s1', 's2', 's3', 's4'];
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { ctrlKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({ kind: 'open-new-window' });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { metaKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: false });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { ctrlKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'darwin',
+      }),
+    ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: false });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's4',
+        modifiers: { shiftKey: true, ctrlKey: true, button: 0 },
+        selectedIds: new Set(['s1']),
+        anchorId: 's3',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({
+      kind: 'update-selection',
+      selectedIds: new Set(['s1', 's3', 's4']),
+      anchorId: 's3',
+    });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's3',
+        modifiers: { shiftKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 'hidden-anchor',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({
+      kind: 'update-selection',
+      selectedIds: new Set(['s3']),
+      anchorId: 'hidden-anchor',
+    });
+  });
 });
 
 describe('companionWindowBootRoute', () => {
@@ -192,6 +259,13 @@ describe('companionWindowBootRoute', () => {
   it.each([
     ['/bots/mate', '/bots/mate'],
     ['/bots/remote/mac/mate', '/bots/remote/mac/mate'],
+    ['/bots/mate?partnerTaskDoneVisit=%22owner%22', '/bots/mate?partnerTaskDoneVisit=%22owner%22'],
+    ['/bots/remote/mac/mate?partnerTaskDoneVisit=null', '/bots/remote/mac/mate?partnerTaskDoneVisit=null'],
+    ['/bots/mate?partnerTaskDoneVisit=%7B%7D', null],
+    ['/bots/mate?partnerTaskDoneVisit=invalid', null],
+    ['/bots/mate?partnerTaskDoneVisit=null&partnerTaskDoneVisit=null', null],
+    ['/bots/mate?partnerTaskDoneVisit=null&settings=1', null],
+    ['/bots/groups/g1?partnerTaskDoneVisit=null', null],
     ['/bots/groups/g1', '/bots/groups/g1'],
     ['/bots/groups/g1?conversationKind=direct', '/bots/groups/g1?conversationKind=direct'],
     [

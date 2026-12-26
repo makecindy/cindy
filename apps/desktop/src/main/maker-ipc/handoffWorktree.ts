@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
+import { formatWorktreeError } from '../worktree/errorClassifier.js';
 
 import type {
   CreateWorktreeReq,
@@ -171,6 +172,40 @@ async function raceWithAbort<T>(
   });
 }
 
+export async function runCancellableHandoffWorktree<
+  T extends { ok: true } | { ok: false },
+>(
+  prepare: () => Promise<T>,
+  signal: AbortSignal | undefined,
+  discardOrphan: (result: Extract<T, { ok: true }>) => Promise<unknown>,
+): Promise<{ aborted: true } | { aborted: false; result: T }> {
+  if (signal?.aborted) {
+    return { aborted: true };
+  }
+  const task = prepare();
+  if (!signal) {
+    return { aborted: false, result: await task };
+  }
+  const raced = await raceWithAbort(task, signal);
+  if (raced.aborted) {
+    void task
+      .then((late) => {
+        if (late.ok) {
+          return discardOrphan(late as Extract<T, { ok: true }>).catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+    return { aborted: true };
+  }
+  if (signal.aborted) {
+    if (raced.value.ok) {
+      await discardOrphan(raced.value as Extract<T, { ok: true }>).catch(() => undefined);
+    }
+    return { aborted: true };
+  }
+  return { aborted: false, result: raced.value };
+}
+
 async function resolveDefaultHandoffSource(
   deps: HandoffWorktreeDeps,
   baseRepo: string,
@@ -198,6 +233,9 @@ export async function prepareHandoffWorktree(
   workingDir: string,
   options?: {
     sourceRef?: string;
+    onDemand?: true;
+    agentKind?: string;
+    sparseProfile?: string;
     signal?: AbortSignal;
     onStageChange?: (stage: 'queued' | 'creating') => void;
     onProgress?: (progress: WorktreeProvisioningProgress) => void;
@@ -285,16 +323,21 @@ export async function prepareHandoffWorktree(
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         }
       : undefined;
+  const request = {
+    sessionId, baseRepo, name, sourceBranch,
+    ...(options?.onDemand ? { onDemand: true as const, agentKind: options.agentKind } : {}),
+    ...(options?.sparseProfile ? { sparseProfile: options.sparseProfile } : {}),
+  };
   const resp = createOpts
-    ? await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch }, createOpts)
-    : await deps.createWorktree({ sessionId, baseRepo, name, sourceBranch });
+    ? await deps.createWorktree(request, createOpts)
+    : await deps.createWorktree(request);
   if (!resp.ok) {
     let hint = '';
     if (options?.sourceRef && (await deps.resolveCommit?.(baseRepo, sourceBranch)) === null) {
       hint = explicitSourceFailureHint(staleBaseReason)
         || ' If the branch only exists on the remote, pass it as "origin/<branch>".';
     }
-    return { ok: false, message: (resp.error.message || resp.error.kind) + hint };
+    return { ok: false, message: formatWorktreeError(resp.error) + hint };
   }
   return { ok: true, sessionId, meta: resp.meta, ...(staleBaseReason ? { staleBaseReason } : {}) };
 }

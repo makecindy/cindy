@@ -45,6 +45,10 @@ export interface McpServerHandshake {
   initialized: boolean;
   toolsListAttempted: boolean;
   toolsListed: boolean;
+  failure?: {
+    method: 'initialize' | 'tools/list' | 'server/discover' | 'batch';
+    outcome: Exclude<McpHandshakeOutcome, 'ok'>;
+  };
 }
 
 export type McpHandshakeSnapshot = Record<string, McpServerHandshake>;
@@ -115,6 +119,12 @@ function responseMessages(text: string): unknown[] | null {
 
 export type McpHandshakeOutcome = 'ok' | 'rpc-error' | 'failed' | 'unanswered';
 
+function handshakeMethod(info: McpHandshakeRequestInfo) {
+  if ([info.hasInitialize, info.hasToolsList, info.hasDiscover].filter(Boolean).length > 1) return 'batch';
+  if (info.hasInitialize) return 'initialize';
+  return info.hasToolsList ? 'tools/list' : 'server/discover';
+}
+
 export function mcpHandshakeOutcome(status: number, body: Buffer | undefined): McpHandshakeOutcome {
   if (status === 408 || status === 504) return 'unanswered';
   if (status >= 400 && status < 500 && status !== 429) return 'rpc-error';
@@ -153,6 +163,7 @@ export function createMcpHandshakeTracker() {
         } else {
           entry.failed += 1;
           if (result === 'unanswered') entry.unanswered += 1;
+          if (entry.failure?.outcome !== 'unanswered') entry.failure = { method: handshakeMethod(info), outcome: result };
           entry.toolsListed = false;
         }
       }
@@ -185,4 +196,18 @@ export function skippedStartupMcpServerCount(snapshot: McpHandshakeSnapshot): nu
   return Object.entries(snapshot)
     .filter(([name, entry]) => name !== REQUIRED_STARTUP_SERVER && !serverStalled(entry) && serverIncomplete(entry))
     .length;
+}
+
+export function startupMcpFailureFields(snapshot: McpHandshakeSnapshot, unready: readonly string[], applicationMcp?: string) {
+  const first = unready[0];
+  const entry = snapshot[first];
+  const required = applicationMcp ?? REQUIRED_STARTUP_SERVER;
+  return {
+    ...(applicationMcp ? {} : { execReady: !unready.includes(REQUIRED_STARTUP_SERVER) }),
+    unreadyServers: unready.length,
+    attemptedServers: Object.keys(snapshot).length,
+    serverRole: first !== required ? 'optional' : applicationMcp ? 'application' : 'executor',
+    handshakeMethod: entry?.failure?.method ?? (entry?.attempted ? 'initialize' : 'none'),
+    handshakeOutcome: entry?.failure?.outcome ?? 'not-observed',
+  };
 }

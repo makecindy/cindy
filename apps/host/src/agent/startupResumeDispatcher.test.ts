@@ -54,6 +54,7 @@ function queuedItem(clientId: string, text = 'follow-up input'): AgentInputQueue
 
 function coordinatorFor(sent: string[] = [], sentSessions: string[] = []) {
   return new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     emitProjection: () => {},
     isTurnRunning: () => false,
     hasPendingInteraction: () => false,

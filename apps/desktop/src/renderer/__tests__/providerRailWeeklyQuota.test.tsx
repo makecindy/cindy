@@ -7,7 +7,7 @@ import { ModelPickerAccountProvider, useModelPickerAccount } from '@/components/
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
 import { ModelPoolQuotaSummary, useModelPoolQuota } from '@/components/new-chat/ModelPoolQuota';
 import { MixedBalanceLookupProvider } from '@/components/new-chat/MixedBalance';
-import type { ProviderShareReceived } from '@cindy/device-link';
+import { sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderShareInsights } from '../../shared/providerShareInsights';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { ProviderShareQuotaViewingContext, useProviderShareQuotaViewing } from '@/features/provider-share/useProviderShareWeeklyQuota';
@@ -67,6 +67,7 @@ import {
   providerUsageReaderSource,
   providerWeeklyQuotaSource,
   useProviderWeeklyQuota,
+  useWeeklyQuotaFromSnapshots,
 } from '@/components/new-chat/useProviderWeeklyQuota';
 
 const provider = (id: string, extra: Partial<ProviderView> = {}): ProviderView => ({
@@ -353,6 +354,34 @@ describe('provider weekly quota identity and windows', () => {
     expect(result.current?.members.map((member) => member.remaining)).toEqual(oneLogin ? [100, 100] : [100, 100, 0]);
   });
 
+  it('keeps a shared-task host account unassigned without asking the host or this computer', async () => {
+    const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    const invoke = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [] });
+    let push: ((value: { deviceId: string; channel: string }, stamp?: unknown) => void) | undefined;
+    Object.assign(window, { electronAPI: {
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      deviceLink: { invoke, onRemotePush: (listener: typeof push) => { push = listener; return () => {}; } },
+    } });
+    const peer = sharedTaskHostPeer('shared-task', 'host-device');
+    function Account() {
+      const account = useModelPickerAccount('anthropic');
+      return <span>{account ? `${account.identity ?? 'unassigned'}` : 'none'}</span>;
+    }
+    const tree = (deviceId: string) =>
+      <ModelPickerAccountProvider enabled providerIds={['anthropic']} deviceId={deviceId} taskId="task-1"><Account /></ModelPickerAccountProvider>;
+    const view = render(tree(peer));
+    await act(async () => {});
+    act(() => window.dispatchEvent(new Event('focus')));
+    await act(async () => {});
+    expect(push).toBeUndefined();
+    expect(view.container.textContent).toBe('unassigned');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+    view.rerender(tree('another-device'));
+    await act(async () => {});
+    expect(invoke).toHaveBeenCalledWith('another-device', 'maker:subscription-accounts', [{ action: 'preview', providerId: 'anthropic' }]);
+  });
+
   it.each(['device', 'task', 'owner'] as const)('hides retained quota after a %s change and rejects the old reply', async change => {
     const pool = { providerId: 'anthropic', configured: true, accounts: [
       { id: 'a', identity: 'a@example.test', paused: false, status: 'ready', running: 0, limit: 4,
@@ -562,6 +591,48 @@ describe('provider weekly quota identity and windows', () => {
     ]);
   });
 
+  it('previews each local Codex source after the task account is split out', async () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    const independent = 'openai-sub-split';
+    const account = (id: string, usedPercent: number) => ({
+      id, identity: `${id}@example.test`, paused: false, status: 'ready', running: 0, limit: 4,
+      usage: { codex: { credits: null, buckets: { codex: {
+        secondary: { usedPercent, windowMinutes: 10080 },
+      } } } },
+    });
+    const moved = account('a', 37);
+    const remaining = account('b', 23);
+    const command = vi.fn(async ({ providerId, taskId }) => {
+      const bound = providerId === independent || !!taskId;
+      return {
+        providerId, kind: 'openai', configured: true, boundAccountId: bound ? moved.id : null,
+        accounts: providerId === independent ? [moved] : bound ? [remaining, moved] : [remaining],
+      };
+    });
+    const sessionAccount = vi.fn().mockResolvedValue({
+      providerId: 'openai', routeProviderId: 'openai', state: 'bound',
+      account: { ...moved, isDefault: false, number: 1, ownerProviderId: independent },
+    });
+    Object.assign(window, { electronAPI: { subscriptionAccounts: { command, sessionAccount } } });
+    const providers = ['openai', independent].map(id => provider(id, {
+      subscriptionAccountPool: 'openai', auth: { method: 'oauth', native: 'codex' },
+    }));
+    const scope = { deviceId: null, taskId: 'codex-split-picker' };
+    render(<SessionSubscriptionAccountProvider providerId="openai" routeProviderId="openai" deviceId={null}
+      sessionId={scope.taskId} nativeSessionId="native-a">
+      <ModelSourceUsageProvider providers={providers} scope={scope}>
+        <UnifiedModelRail items={providers.map(({ id }) => ({ kind: 'provider', providerId: id }))}
+          active={{ kind: 'all' }} providers={providers} providerUsage={scope} onSelect={() => {}}
+          providerLabel={id => id === 'openai' ? 'Built-in OpenAI' : 'Independent OpenAI'} />
+      </ModelSourceUsageProvider>
+    </SessionSubscriptionAccountProvider>);
+    await act(async () => {});
+    const remainingQuota = (label: string) => screen.getByRole('button', { name: new RegExp(label) })
+      .querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining');
+    expect(remainingQuota('Built-in OpenAI')).toBe('77');
+    expect(remainingQuota('Independent OpenAI')).toBe('63');
+  });
+
   it('keeps the bound Claude display name with its task through the picker projection', async () => {
     const command = vi.fn().mockResolvedValue({ providerId: 'anthropic', configured: true, accounts: [
       { id: 'default', identity: 'default@example.test', plan: 'pro', planDisplayName: 'Preview Plan',
@@ -616,6 +687,85 @@ describe('provider weekly quota identity and windows', () => {
       expect(remote).toHaveBeenCalledExactlyOnceWith('other-b', 'maker:usage:kimi-coding', [{ providerId: 'kimi-self', forceRefresh: false }]);
       expect(local).toHaveBeenCalledTimes(1);
     } finally { hook.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('uses tighter monthly caps for OpenCode Go and Kimi while preserving 5h short throttling', () => {
+    const now = Date.now();
+    const hour = 3_600_000;
+    const monthReset = now + 16 * hour;
+    const weekReset = now + 70 * hour;
+    const shortReset = now + 2 * hour;
+
+    const opencodeExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 1, limited: false, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 78, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 100, limited: true, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    opencodeExhaustedMonth.unmount();
+
+    const opencodeTightMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'opencode-go',
+      codex: null,
+      claude: null,
+      xai: null,
+      opencodeGo: {
+        kind: 'opencode-go-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'rolling', usedPercent: 100, limited: true, resetsAt: shortReset },
+          { id: 'weekly', usedPercent: 20, limited: false, resetsAt: weekReset },
+          { id: 'monthly', usedPercent: 85, limited: false, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(opencodeTightMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: shortReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+      cycleRemaining: 15,
+      shortThrottled: true,
+    });
+    opencodeTightMonth.unmount();
+
+    const kimiExhaustedMonth = renderHook(() => useWeeklyQuotaFromSnapshots({
+      source: 'kimi',
+      codex: null,
+      claude: null,
+      xai: null,
+      kimi: {
+        kind: 'kimi-coding-quota',
+        fetchedAt: now,
+        windows: [
+          { id: 'limit_5h', usedPercent: 10, resetsAt: shortReset },
+          { id: 'limit_7d', usedPercent: 40, resetsAt: weekReset },
+          { id: 'limit_month_total', usedPercent: 100, resetsAt: monthReset },
+        ],
+      },
+    }));
+    expect(kimiExhaustedMonth.result.current).toEqual({
+      usedPercent: 100,
+      resetsAt: monthReset / 1000,
+      monthly: true,
+      labelKey: 'providerAccountUsage.kimi.limit_month_total',
+    });
+    kimiExhaustedMonth.unmount();
   });
   it('selects only the weekly generic bucket, not the latest promotion or short window', () => {
     const data = snapshot(79);

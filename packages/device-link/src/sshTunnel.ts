@@ -86,8 +86,16 @@ function requestAction(channel: string, args: readonly unknown[] | undefined): u
   return record(args?.[0])?.action;
 }
 
+export function isSshTunnelOpenInvoke(channel: string, args: readonly unknown[] | undefined): boolean {
+  return requestAction(channel, args) === 'open';
+}
+
 export function isSshTunnelReadInvoke(channel: string, args: readonly unknown[] | undefined): boolean {
   return requestAction(channel, args) === 'read';
+}
+
+export function isSshTunnelCloseInvoke(channel: string, args: readonly unknown[] | undefined): boolean {
+  return requestAction(channel, args) === 'close';
 }
 
 export function isSshTunnelUnscheduledInvoke(channel: string, args: readonly unknown[] | undefined): boolean {

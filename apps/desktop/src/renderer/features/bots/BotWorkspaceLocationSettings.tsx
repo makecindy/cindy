@@ -19,6 +19,7 @@ import { SETTINGS_HINT, SettingsBlock, SettingsCard } from '@/components/ui/sett
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { waitForMaintenanceRestartOutcome } from '@/lib/maintenanceRestartOutcome';
 import type {
   WorkspaceMigrationPreview,
   WorkspaceMigrationStatus,
@@ -74,7 +75,14 @@ function badgeMetaForStatus(status: WorkspaceMigrationStatus): {
   Icon: LucideIcon;
   textClass: string;
 } {
-  if (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable)) {
+  const cancelledWithAvailableTarget =
+    status.phase === 'cancelled' &&
+    Boolean(status.currentTarget) &&
+    status.workspaceAvailable;
+  if (
+    cancelledWithAvailableTarget ||
+    (status.phase === 'completed' && (status.currentTarget || !status.workspaceAvailable))
+  ) {
     return status.workspaceAvailable
       ? {
           key: 'bots.homeFolder.workspaceLocation.status.moved',
@@ -120,18 +128,18 @@ type MoveAction = 'choose' | 'choose-default' | 'schedule' | 'schedule-restart' 
 export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
   const { t } = useBotTranslation();
   const api = window.electronAPI?.localDb?.bots?.workspaceMigration;
-  const [status, setStatus] = useState<WorkspaceMigrationStatus | null>(null);
+  const [status, setStatus] = useState<WorkspaceMigrationStatus | 'loading' | 'read-failed'>('loading');
   const [preview, setPreview] = useState<WorkspaceMigrationPreview | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [action, setAction] = useState<MoveAction | null>(null);
   const busy = Boolean(action);
-  const [loading, setLoading] = useState(true);
   const revision = useRef(0);
+  const restartWait = useRef(0);
 
   const loadStatus = useCallback(async () => {
     if (!api) return;
     const req = ++revision.current;
-    setLoading(true);
+    setStatus('loading');
     try {
       const next = await api.getStatus(botId);
       if (revision.current === req) {
@@ -140,10 +148,8 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
       }
     } catch {
       if (revision.current === req) {
-        setStatus(null);
+        setStatus('read-failed');
       }
-    } finally {
-      if (revision.current === req) setLoading(false);
     }
   }, [api, botId]);
 
@@ -153,6 +159,7 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     void loadStatus();
     return () => {
       revision.current += 1;
+      restartWait.current += 1;
     };
   }, [loadStatus]);
 
@@ -178,10 +185,22 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     }
   };
 
+  const restartRefused = async (attempt: string | undefined): Promise<boolean> => {
+    if (!attempt || !api) return false;
+    const wait = ++restartWait.current;
+    const alive = () => restartWait.current === wait;
+    const outcome = await waitForMaintenanceRestartOutcome(() => api.restartOutcome(attempt), alive);
+    if ((outcome !== 'refused' && outcome !== 'owner-changed') || !alive()) return false;
+    if (outcome === 'refused') toast.error(t('bots.homeFolder.workspaceLocation.restartRefused'));
+    void loadStatus();
+    return true;
+  };
+
   const scheduleMove = async (restartNow: boolean) => {
     if (busy || !preview) return;
     setAction(restartNow ? 'schedule-restart' : 'schedule');
     setErrorCode(null);
+    let awaitingRestart = false;
     try {
       const result = await api.schedule({
         botId,
@@ -192,11 +211,13 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
       setPreview(null);
       if (!result.relaunching) {
         toast.success(t('bots.homeFolder.workspaceLocation.scheduledToast'));
+      } else if (result.restartAttempt) {
+        awaitingRestart = !(await restartRefused(result.restartAttempt));
       }
     } catch (error) {
       setErrorCode(error instanceof Error ? error.message : 'WORKSPACE_MIGRATION_FAILED');
     } finally {
-      setAction(null);
+      if (!awaitingRestart) setAction(null);
     }
   };
 
@@ -220,10 +241,12 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     if (busy) return;
     setAction('restart');
     try {
-      const { relaunching } = await api.restart(botId);
+      const { relaunching, restartAttempt } = await api.restart(botId);
       if (!relaunching) {
         setAction(null);
         void loadStatus();
+      } else if (await restartRefused(restartAttempt)) {
+        setAction(null);
       }
     } catch {
       setAction(null);
@@ -251,7 +274,7 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     }
   };
 
-  if (loading && !status) {
+  if (status === 'loading') {
     return (
       <SettingsCard
         role="status"
@@ -266,7 +289,23 @@ export function BotWorkspaceLocationSettings({ botId }: { botId: string }) {
     );
   }
 
-  if (!status) return null;
+  if (status === 'read-failed') {
+    return (
+      <SettingsCard>
+        <ErrorNotice
+          role="alert"
+          className="border-0 bg-transparent px-5 py-4"
+          message={<h3 className="font-medium">{t('bots.homeFolder.workspaceLocation.title')}</h3>}
+          description={t('bots.remoteSettings.loadFailed')}
+          actions={
+            <Button type="button" variant="secondary" size="sm" compact onClick={() => void loadStatus()}>
+              {t('bots.retry')}
+            </Button>
+          }
+        />
+      </SettingsCard>
+    );
+  }
 
   const isMoved = Boolean(status.currentTarget);
   const isPending = status.phase === 'pending';

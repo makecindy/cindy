@@ -3,11 +3,14 @@ import type { MobileVoiceState } from '@/session/mobileVoiceInput';
 
 export const MOBILE_VOICE_PROCESSING_INDICATOR_DELAY_MS = 150;
 
-export function useMobileVoiceProcessingIndicator(state: MobileVoiceState): {
+export function useMobileVoiceProcessingIndicator(
+  state: MobileVoiceState,
+  { sending = false }: { sending?: boolean } = {},
+): {
   showProcessing: boolean;
   stopping: boolean;
 } {
-  const processing = state === 'submitting' || state === 'refining';
+  const processing = !sending && (state === 'submitting' || state === 'refining');
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     setVisible(false);

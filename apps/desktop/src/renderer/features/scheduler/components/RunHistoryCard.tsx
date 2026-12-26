@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-shared/schedule-model';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
+import { readScheduleSleepCatchUpNote } from '@cindy/maker-scheduler/sleep-catch-up-note';
 import type { SessionReference } from '../../../../shared/sessionReference';
 import {
   DropdownMenu,
@@ -231,11 +232,18 @@ export function RunHistoryCard({
   const host = run.status === 'skipped' && run.preRunHookResult?.automationHost?.hostOnly
     ? run.preRunHookResult.automationHost : undefined;
   const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
+  const sleepCatchUp = readScheduleSleepCatchUpNote(run.resultText, run.firedAt);
+  const resultText = sleepCatchUp?.result ?? run.resultText;
   const skippedResultText = host ? [
-    hostReasonKey ? t(hostReasonKey) : run.resultText,
+    hostReasonKey ? t(hostReasonKey) : resultText,
     host.selectedDeviceName && t('scheduler.runs.automationHost.selectedDevice', { name: host.selectedDeviceName }),
     host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
-  ].filter(Boolean).join(' · ') : run.resultText;
+  ].filter(Boolean).join(' · ') : resultText;
+  const prStatusOnly = skippedResultText?.startsWith('[PR_HOOK_STATUS_ONLY] ') === true;
+  const prStatusOnlyCheck =
+    run.status === 'skipped' &&
+    run.preRunHookResult?.checkSource === 'pr-status' &&
+    run.preRunHookResult.status === 'skipped';
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
@@ -486,6 +494,12 @@ export function RunHistoryCard({
         )}
       </div>
 
+      {sleepCatchUp && (
+        <p className="text-11 text-muted-foreground">
+          {t('scheduler.runs.sleepCatchUp', { time: formatRunTimestamp(sleepCatchUp.plannedAt, Date.now(), t) })}
+        </p>
+      )}
+
       {showError && (run.status === 'failed' ? (
         <ErrorNotice
           message={failureMessage}
@@ -535,12 +549,15 @@ export function RunHistoryCard({
         </p>
       ))}
 
-      {run.preRunHookResult && !run.preRunHookResult.automationHost?.hostOnly && <PreRunHookResultDetails result={run.preRunHookResult} />}
+      {run.preRunHookResult && !run.preRunHookResult.automationHost?.hostOnly && !prStatusOnlyCheck && (
+        <PreRunHookResultDetails result={run.preRunHookResult} />
+      )}
 
-      {run.status === 'skipped' && (run.preRunHookResult?.status !== 'skipped' || run.preRunHookResult.automationHost?.hostOnly) && skippedResultText && (
+      {run.status === 'skipped' && (prStatusOnlyCheck || run.preRunHookResult?.status !== 'skipped' || host) && skippedResultText && (
         <p
           className={cn(
-            'rounded-lg px-2 py-1.5 font-mono text-11 break-words',
+            'rounded-lg px-2 py-1.5 text-11 break-words',
+            prStatusOnly ? 'font-sans' : 'font-mono',
             'bg-[hsl(var(--content-area))] text-[var(--cmd-palette-item-meta)]',
           )}
         >
@@ -549,12 +566,7 @@ export function RunHistoryCard({
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
             </span>
           )}
-          {skippedResultText.startsWith('[PR_HOOK_STATUS_ONLY] ') && (
-            <span className="mb-1 block font-sans">
-              {t('scheduler.runs.prHookStatusOnlyRecovery')}
-            </span>
-          )}
-          {skippedResultText}
+          {prStatusOnly ? t('scheduler.runs.prHookStatusOnlyRecovery') : skippedResultText}
         </p>
       )}
     </article>

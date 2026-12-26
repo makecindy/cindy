@@ -50,6 +50,7 @@ export interface PluginHarnessHostModelProxyConfig {
 
 export interface PluginHarnessSpawnOptions {
   accountDir?: string;
+  workingDir?: string;
   remoteWorkspace?: boolean;
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
@@ -114,6 +115,10 @@ export interface PluginHarnessRegistryDeps {
   ): Promise<unknown>;
   accountRoot?(ghostId: string, harnessId: string): string | null;
   ownerScopeKey?(): string;
+  usagePersistence?: {
+    read(cacheKey: string): Promise<{ value: GhostHarnessUsage; savedAt: number } | null>;
+    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void>;
+  };
   now?(): number;
   usageTiming?: Partial<AdaptiveQuotaRefreshTiming>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -123,6 +128,8 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   onWorkerFailure?(): void;
   force?: boolean;
+  staleWhileRevalidate?: boolean;
+  treatAsActive?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
   onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
@@ -375,11 +382,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
         const after = nextByKey.get(prev.key);
+        const availabilityLost = after
+          && prev.availability.state !== after.availability.state
+          && !(prev.availability.state === 'unknown' && after.availability.state === 'available');
         if (
           !after
           || after.reportsUsage !== prev.reportsUsage
-          || after.availability.state !== prev.availability.state
-          || after.availability.version !== prev.availability.version
+          || availabilityLost
+          || (prev.availability.version !== undefined && after.availability.version !== prev.availability.version)
         ) {
           evictUsageByEngineKey(prev.key);
         }
@@ -457,8 +467,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const currentGen = usageGenerations.get(cacheKey) ?? 0;
       const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
         && (usageGenerations.get(cacheKey) ?? 0) === currentGen && !!find();
+      const swr = options?.staleWhileRevalidate === true && options?.force !== true;
+      let entry = usageCache.get(cacheKey);
       const existingFlight = usageInFlight.get(cacheKey);
       if (existingFlight && existingFlight.generation === currentGen) {
+        if (swr && entry?.hasValue && !entry.workerFailure) {
+          return entry.value;
+        }
         if (options?.onPreview) void existingFlight.preview.then(value => {
           if (isCurrent()) options.onPreview?.(value);
         });
@@ -467,7 +482,22 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
-      const entry = usageCache.get(cacheKey);
+      if (!entry && deps.usagePersistence) {
+        const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
+        if (!isCurrent()) return null;
+        entry = usageCache.get(cacheKey);
+        if (!entry && persisted) {
+          const parsed = parseGhostHarnessUsage(persisted.value);
+          if (parsed) {
+            const hydrated = getOrCreateUsageEntry(cacheKey);
+            hydrated.hasValue = true;
+            hydrated.value = parsed;
+            hydrated.lastRefreshAt = persisted.savedAt;
+            hydrated.lastAttemptAt = persisted.savedAt;
+            entry = hydrated;
+          }
+        }
+      }
       const now = nowFn();
       const shouldRefresh = options?.force === true
         ? entry?.workerFailure === 'timeout' || shouldAllowManualQuotaRefresh({ now, lastAttemptAt: entry?.lastAttemptAt ?? 0, cooldownMs: manualCooldownMs })
@@ -478,6 +508,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             resetsAtMs: harnessUsageResetTimesMs(entry?.value),
             backoffUntil: entry?.backoffUntil,
             timing,
+            treatAsActive: options?.treatAsActive,
           });
       if (!shouldRefresh && entry) {
         if (entry.workerFailure) options?.onWorkerFailure?.();
@@ -488,6 +519,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return entry.value;
       }
 
+      const staleValue = swr && entry?.hasValue && !entry.workerFailure ? entry.value : undefined;
+      const canReturnStale = swr && entry?.hasValue === true && !entry.workerFailure;
       const target = getOrCreateUsageEntry(cacheKey);
       const attemptSeq = target.activitySeq;
       const startGen = usageGenerations.get(cacheKey) ?? 0;
@@ -542,30 +575,40 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
+        if (deps.usagePersistence) {
+          void deps.usagePersistence.write(cacheKey, parsed, isCurrent);
+        }
         return { kind: 'value', value: parsed, probeResult: parsed };
       })();
       const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
       usageInFlight.set(cacheKey, flightRecord);
-      try {
-        const outcome = await flight;
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
-          return null;
+      const settleFlight = (async () => {
+        try {
+          const outcome = await flight;
+          if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
+            return null;
+          }
+          return usageFromFlight(outcome, now, options);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
+          const failedAt = nowFn();
+          if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen) {
+            target.lastAttemptAt = failedAt;
+            target.workerFailure = true;
+            target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+            target.backoffUntil = failedAt + target.backoffMs;
+            if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
+          }
+          throw err;
+        } finally {
+          if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
         }
-        return usageFromFlight(outcome, now, options);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
-        const failedAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen) {
-          target.lastAttemptAt = failedAt;
-          target.workerFailure = true;
-          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-          target.backoffUntil = failedAt + target.backoffMs;
-          if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
-        }
-        throw err;
-      } finally {
-        if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
+      })();
+      if (canReturnStale) {
+        void settleFlight.catch(() => undefined);
+        return staleValue ?? null;
       }
+      return settleFlight;
     },
     async readAccountStatus(key, accountDir) {
       const call = deps.callAccount;
@@ -649,6 +692,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
+        ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+          ? { workingDir: options.workingDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
       return Object.keys(spawnOptions).length
@@ -804,6 +849,22 @@ export function countRunningPluginEngineTurns(ghostId: string): number {
 
 export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   return countRunningPluginEngineTurns(ghostId) > 0;
+}
+
+export function countAllRunningPluginEngineTurns(): number {
+  let count = 0;
+  for (const ghostId of liveEngineSessions.keys()) {
+    count += countRunningPluginEngineTurns(ghostId);
+  }
+  return count;
+}
+
+export function countPendingRevokedByokEngineStops(): number {
+  let count = 0;
+  for (const entries of revokedByokStops.values()) {
+    count += entries.size;
+  }
+  return count;
 }
 
 export function resetPluginEngineSessionsForTests(): void {

@@ -1,4 +1,5 @@
 import {
+  addReclaimedWorktreeBytes,
   WORKTREE_DIRECT_CLEANUP_MAX_PATHS,
   type WorktreeDirectCleanupRequest,
   type WorktreeDirectCleanupResult,
@@ -6,7 +7,7 @@ import {
 
 export interface WorktreeBatchCleanupSummary {
   removedCount: number;
-  reclaimedBytes: number;
+  reclaimedBytes: number | null;
   failedCount: number;
   busyCount: number;
   lockedFileCount: number;
@@ -26,7 +27,7 @@ export async function cleanupWorktreeBatches(
   request: WorktreeDirectCleanupRequest,
 ): Promise<WorktreeBatchCleanupSummary> {
   let removedCount = 0;
-  let reclaimedBytes = 0;
+  let reclaimedBytes: number | null = 0;
   let failedCount = 0;
   let busyCount = 0;
   let lockedFileCount = 0;
@@ -36,7 +37,7 @@ export async function cleanupWorktreeBatches(
       paths: request.paths.slice(offset, offset + WORKTREE_DIRECT_CLEANUP_MAX_PATHS),
     });
     removedCount += batch.removedCount;
-    reclaimedBytes += batch.reclaimedBytes;
+    reclaimedBytes = addReclaimedWorktreeBytes(reclaimedBytes, batch.reclaimedBytes);
     if (Array.isArray(batch.results)) {
       for (const item of batch.results) {
         if (item.ok) continue;

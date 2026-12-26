@@ -114,6 +114,7 @@ test('window history uses one WAL snapshot across a clear and rejects a previous
   deliver.resolve();
   await assert.rejects(old, /OWNER_CHANGED/);
   assert.equal((await summary())?.recentTasks[0]?.title, 'B');
-  assert.equal(findHostIpcEntry('ghosts:usage-summary'), undefined);
+  assert.equal(HOST_IPC_FAMILIES.ghosts.some(entry => entry.channel === 'ghosts:usage-summary'), false);
+  assert.equal(findHostIpcEntry('ghosts:usage-summary')?.nativeOnly, true);
   assert.equal(findHostIpcEntry('ghosts:usage-clear'), undefined);
 });

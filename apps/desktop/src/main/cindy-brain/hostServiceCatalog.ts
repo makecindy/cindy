@@ -1,4 +1,4 @@
-import type { HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
+import type { HostDevicesResult, HostToolRuntime, LiziMcpProvider, LiziMcpSessionContext, XdtHelperMcpDeps } from '@cindy/mcps';
 import {
   declaredGhostHostToolGroups,
   GHOST_HOST_TOOL_GROUPS,
@@ -104,22 +104,42 @@ export function createHostServiceToolExecutor(catalog: HostServiceCatalog, ports
   pluginCall(): PluginHostToolCaller | undefined;
   getGhost(id: string): InstalledGhost | null;
   supportsPluginServer?(server: string): boolean;
+  listDevices?(context: LiziMcpSessionContext): Promise<HostDevicesResult>;
+  crossDeviceAvailable?: boolean;
 }): NonNullable<XdtHelperMcpDeps['hostServices']> {
-  return { list(context) {
+  const verifyPluginDiscovery = (context: LiziMcpSessionContext): InstalledGhost => {
     const caller = context.hostCaller;
-    if (!caller) return { scope: 'local', services: catalog.list(context) };
     const plugin = ports.pluginCall();
-    if (!plugin || context.sessionId !== undefined || plugin.caller.pluginId !== caller.pluginId ||
-        plugin.caller.dataOwnerId !== caller.dataOwnerId || plugin.caller.ownerGeneration !== caller.ownerGeneration)
+    if (!caller || !plugin || context.sessionId !== undefined || plugin.caller.pluginId !== caller.pluginId ||
+        plugin.caller.dataOwnerId !== caller.dataOwnerId || plugin.caller.ownerGeneration !== caller.ownerGeneration) {
       throw new Error('PERMISSION_DENIED');
+    }
     plugin.assertCurrent();
     const ghost = ports.getGhost(caller.pluginId);
     if (!hasPluginHostToolGroupApproval(ghost, 'discovery')) throw new Error('PERMISSION_DENIED');
-    const declared = declaredGhostHostToolGroups(ghost!.manifest);
-    return { scope: 'local', services: catalog.list(context).map(service => ({ ...service,
-      ...(ports.supportsPluginServer?.(service.server) === false
-        ? { available: false, reason: 'unsupported' as const, tools: [], entryTool: undefined } : {}),
-      declared: declared.includes(service.group),
-    })) };
-  } };
+    return ghost!;
+  };
+  return {
+    ...(ports.crossDeviceAvailable !== undefined ? { crossDeviceAvailable: ports.crossDeviceAvailable } : {}),
+    list(context) {
+      if (!context.hostCaller) return { scope: 'local', services: catalog.list(context) };
+      const ghost = verifyPluginDiscovery(context);
+      const declared = declaredGhostHostToolGroups(ghost.manifest);
+      return { scope: 'local', services: catalog.list(context).map(service => ({ ...service,
+        ...(ports.supportsPluginServer?.(service.server) === false
+          ? { available: false, reason: 'unsupported' as const, tools: [], entryTool: undefined } : {}),
+        declared: declared.includes(service.group),
+      })) };
+    },
+    ...(ports.listDevices
+      ? {
+          async listDevices(context) {
+            if (context.hostCaller) verifyPluginDiscovery(context);
+            const result = await ports.listDevices!(context);
+            if (context.hostCaller) verifyPluginDiscovery(context);
+            return result;
+          },
+        }
+      : {}),
+  };
 }

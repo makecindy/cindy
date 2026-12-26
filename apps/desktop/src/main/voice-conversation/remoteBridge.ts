@@ -550,6 +550,15 @@ export class RemoteVoiceCallBridge {
       return;
     }
 
+    if (inner.type === 'realtime-model') {
+      this.pushWireEvent(
+        call,
+        { type: 'realtime-model', ...(inner.serverModel ? { serverModel: inner.serverModel } : {}) },
+        event.inputGeneration,
+      );
+      return;
+    }
+
     if (inner.type === 'realtime-audio') {
       const sequence = this.deps.service.realtimeOutputSequence(call.sender, event.callId, inner.itemId);
       void this.pumpAudioStream(call, event.callId, inner.itemId, DOWNLINK_SAMPLE_RATE, sequence);
@@ -768,9 +777,12 @@ export class RemoteVoiceCallBridge {
     const flush = (done: boolean) => {
       if (pump.cancelled || this.active !== call) return;
       const merged = pending.length ? Buffer.concat(pending, pendingBytes) : Buffer.alloc(0);
+      const trailingBytes = merged.length % 2;
+      const alignedLength = merged.length - trailingBytes;
       pending.length = 0;
-      pendingBytes = 0;
-      if (!merged.length && !done) return;
+      pendingBytes = done ? 0 : trailingBytes;
+      if (pendingBytes) pending.push(Buffer.from(merged.subarray(alignedLength)));
+      if (!alignedLength && !done) return;
       try {
         call.sendPush(DL_VOICE_CALL_EVENT_CHANNEL, {
           callId,
@@ -778,7 +790,7 @@ export class RemoteVoiceCallBridge {
             type: 'realtime-audio-chunk',
             itemId,
             seq: seq++,
-            pcmBase64: merged.toString('base64'),
+            pcmBase64: merged.toString('base64', 0, alignedLength),
             sampleRate,
             done,
           },
@@ -1088,7 +1100,7 @@ export class RemoteVoiceCallBridge {
           }
           const selection = resolved.selection;
           if (!selection) throw new Error('model_unavailable');
-          await this.deps.service.start(
+          const started = await this.deps.service.start(
             sender,
             {
               ...selection,
@@ -1123,6 +1135,7 @@ export class RemoteVoiceCallBridge {
             protocol,
             modelName: resolved.modelName ?? selection.modelId,
             voice: selection.voice,
+            ...(started?.serverModel ? { serverModel: started.serverModel } : {}),
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
             submitRetainedText: true,

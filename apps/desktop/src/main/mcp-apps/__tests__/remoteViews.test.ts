@@ -11,10 +11,14 @@ const state = vi.hoisted(() => ({
   next: 0,
   mounts: new Map<string, { caller: string; document: McpAppDocument; frame: (raw: unknown) => Promise<unknown>; dispose: () => void }>(),
 }));
-vi.mock('../sandboxProtocol.js', () => ({
-  mountRemoteAppDocument(document: McpAppDocument, caller: string, frame: (raw: unknown) => Promise<unknown>, dispose: () => void) {
+vi.mock('../sandboxProtocol.js', async (original) => ({
+  assertMcpAppCarrierLive: (await original<typeof import('../sandboxProtocol.js')>()).assertMcpAppCarrierLive,
+  mountRemoteAppDocument(document: McpAppDocument, caller: string, invoke: (raw: unknown, assertDisplayCurrent: () => void) => Promise<unknown>, dispose: () => void) {
     const id = `local-${++state.next}`;
-    state.mounts.set(id, { caller, document, frame, dispose });
+    const assertDisplayCurrent = () => {
+      if (!state.mounts.has(id)) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    };
+    state.mounts.set(id, { caller, document, frame: (raw) => invoke(raw, assertDisplayCurrent), dispose });
     return id;
   },
   assertMcpAppDocumentCaller(id: string, caller: string) {
@@ -28,6 +32,7 @@ vi.mock('../sandboxProtocol.js', () => ({
   },
 }));
 import { MCP_APPS_MAX_REMOTE_BYTES } from '../protocol.js';
+import type { McpAppDisplayOptions } from '../sandboxProtocol.js';
 import { RemoteMcpAppViews } from '../remoteViews.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
 const document = { viewId: 'remote-view', html: '<p>Private server-authored App</p>',
@@ -57,7 +62,7 @@ function linkFixture(): {
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
-    broadcast: vi.fn(), DEVICE_LINK_PUSH,
+    refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink, onClose: onRemoteLinkClosed };')(...Object.values(deps));
@@ -84,6 +89,71 @@ beforeEach(() => { state.mounts.clear(); state.next = 0; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('Main-bound remote MCP App Views', () => {
+  it('streams granted remote plugin files by range through the remote View', async () => {
+    const f = fixture();
+    const block = 192 * 1024;
+    const bytes = Buffer.from(Array.from({ length: block + 10 }, (_, index) => index % 251));
+    const token = '00000000-0000-4000-8000-000000000001';
+    const link = { type: 'resource_link', uri: 'library:a.png', name: 'a', _meta: { 'cindy/file': {
+      url: `cindy-mcp-app://remote-view-view/__cindy/files/${token}`, mimeType: 'image/png', size: bytes.length } } };
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'poll') return [{ seq: 1, message: { jsonrpc: '2.0', id: 2, result: { content: [link] } } }];
+      if (input.op === 'file-read') {
+        const offset = input.offset as number;
+        return { offset, size: bytes.length, mimeType: 'image/png', data: bytes.subarray(offset, offset + block).toString('base64') };
+      }
+      return {};
+    });
+    const local = await f.open();
+    expect(f.invoke.mock.calls[0][2]).toMatchObject({ op: 'open', files: 1 });
+    const polled = await state.mounts.get(local.viewId)!.frame({ op: 'poll' });
+    expect(JSON.stringify(polled)).toContain(`cindy-mcp-app://${local.viewId}-view/__cindy/files/${token}`);
+    expect(JSON.stringify(polled)).not.toContain('remote-view-view');
+    const ranged = await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', { headers: { range: `bytes=${block - 8}-${block + 1}` } }));
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get('content-range')).toBe(`bytes ${block - 8}-${block + 1}/${bytes.length}`);
+    expect(Buffer.from(await ranged.arrayBuffer()).equals(bytes.subarray(block - 8, block + 2))).toBe(true);
+    const whole = await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/'));
+    expect(whole.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await whole.arrayBuffer()).equals(bytes)).toBe(true);
+    expect(f.invoke.mock.calls.filter(call => call[2].op === 'file-read').every(call => call[2].viewId === 'remote-view')).toBe(true);
+    expect((await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', { headers: { range: 'bytes=999999-' } }))).status).toBe(416);
+    expect((await f.views.readFile('local-unknown', token, new Request('https://cindy.invalid/'))).status).toBe(404);
+  });
+
+  it('serves an empty remote file for GET and HEAD while rejecting byte ranges', async () => {
+    const f = fixture();
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'file-read') return { offset: 0, size: 0, mimeType: 'text/plain', data: '' };
+      return {};
+    });
+    const local = await f.open();
+    const token = '00000000-0000-4000-8000-000000000001';
+    const read = (init: RequestInit) => f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', init));
+    for (const method of ['GET', 'HEAD']) {
+      const response = await read({ method });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe('0');
+      expect(response.headers.get('content-type')).toBe('text/plain');
+      expect((await response.arrayBuffer()).byteLength).toBe(0);
+    }
+    const range = await read({ headers: { range: 'bytes=0-' } });
+    expect(range.status).toBe(416);
+    expect(range.headers.get('content-range')).toBe('bytes */0');
+  });
+
+  it('keeps file URLs out of views whose executor did not grant files', async () => {
+    const f = fixture();
+    const local = await f.open();
+    expect(f.views.hasFiles(local.viewId)).toBe(false);
+    expect((await f.views.readFile(local.viewId, '00000000-0000-4000-8000-000000000001', new Request('https://cindy.invalid/'))).status).toBe(404);
+    expect(f.invoke.mock.calls.some(call => call[2].op === 'file-read')).toBe(false);
+  });
+
   it.each(['device-a', sharedTaskHostPeer('sharedTask', 'host')])('binds in-app link support to viewer %s', async deviceId => {
     const url = 'cindy://session/target';
     const open = vi.fn();
@@ -176,6 +246,32 @@ describe('Main-bound remote MCP App Views', () => {
     await failed;
     expect(state.mounts.size).toBe(0);
     expect(f.invoke).toHaveBeenCalledOnce();
+  });
+  it('tears down a completed remote open when its carrier was destroyed while awaiting the document', async () => {
+    const f = fixture();
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<typeof document>();
+    let destroyed = false;
+    const carrier = {
+      contents: { isDestroyed: () => destroyed, isCrashed: () => false },
+      frame: { detached: false },
+    } as NonNullable<McpAppDisplayOptions['carrier']>;
+    f.invoke.mockImplementationOnce(async (_device, _session, _input, preSend) => {
+      preSend();
+      entered.resolve();
+      return reply.promise;
+    });
+    const failed = expect(f.views.control('renderer:1', 'device-a', 'task',
+      { op: 'open', clientId: 'card' }, undefined, { carrier })).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    await entered.promise;
+    destroyed = true;
+    reply.resolve(document);
+    await failed;
+
+    expect(state.mounts.size).toBe(0);
+    expect(f.invoke.mock.calls.map(call => call[2].op)).toEqual(['open', 'teardown']);
+    expect(f.invoke.mock.lastCall?.[2]).toMatchObject({ viewId: document.viewId });
+    expect(f.released).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'renderer:1', 'device-a', 'pending');
   });
   it('rechecks the View generation at actual dispatch after it waited in the invoke queue', async () => {
     const f = fixture();

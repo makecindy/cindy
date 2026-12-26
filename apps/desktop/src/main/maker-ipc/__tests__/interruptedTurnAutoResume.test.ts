@@ -5,6 +5,8 @@ import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/us
 
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
@@ -17,6 +19,7 @@ import {
   interruptedTurnResumeDelayMs,
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
   isContinuationOnlyAutoResumeReason,
@@ -1532,12 +1535,24 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       true,
     ],
     [
-      '全新会话首拍可能是模型本身不可用，不自动重试',
+      '全新会话首拍遇到 agy 模型目录失效也放行重建',
       {
         reason: 'acp-request-failed',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         hasRecoverableSessionContext: false,
-        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+      },
+      true,
+      true,
+    ],
+    [
+      '显式 model_not_found SDK 错误标签不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        sdkError: 'model_not_found',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
       },
       true,
       false,
@@ -1592,7 +1607,7 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
   });
 
-  it('routes a stale agy model catalog through one continuation-only runtime rebuild', () => {
+  it('routes a stale agy model catalog through bounded continuation-only runtime rebuilds', () => {
     const reason = autoResumeReasonForSignals({
       reason: 'acp-request-failed',
       providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
@@ -1601,8 +1616,118 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     expect(reason).toBe(ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
     expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
     expect(acpTransientRebuildMaxAttemptsForReason(reason)).toBe(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
-    expect(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS).toBe(1);
+    expect(ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
     expect(acpTransientRebuildMaxAttemptsForReason('acp-request-failed')).toBeUndefined();
+  });
+
+  it.each<
+    [string, Parameters<typeof isInterruptedTurnError>[0], boolean, boolean]
+  >([
+    [
+      '已有上下文的本地 Antigravity 会话遇到工具步骤缺失放行重建续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      true,
+    ],
+    [
+      '远端/多账号作用域的执行器工具步骤缺失同样放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'remote:mac-1:acp-plugin:_root__cindy-antigravity-acp:agy~acct2',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 12, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      true,
+    ],
+    [
+      '全新会话无上下文时单来源不自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      false,
+    ],
+    [
+      '显式确定性 SDK 错误标签不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        sdkError: 'invalid_request',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      true,
+      false,
+    ],
+    [
+      '非 Antigravity ACP 引擎不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__other-plugin:dsh',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 CORTEX_STEP_TYPE_UNSPECIFIED 的执行器错误不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_RUN_COMMAND',
+      },
+      false,
+      false,
+    ],
+    [
+      '带结构化 HTTP 状态码不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 acp-request-failed 原因即使含同文案也不放行',
+      {
+        reason: 'acp-auth-required',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      },
+      false,
+      false,
+    ],
+  ])('Antigravity ACP 执行器工具步骤缺失边界：%s', (_label, signals, expectedClassifier, expectedAutoResume) => {
+    expect(isAcpTransientExecutorStepError(signals)).toBe(expectedClassifier);
+    expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
+  });
+
+  it('routes agy executor missing-tool-step failures through bounded continuation-only runtime rebuilds', () => {
+    const reason = autoResumeReasonForSignals({
+      reason: 'acp-request-failed',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+    });
+    expect(reason).toBe(ACP_TRANSIENT_EXECUTOR_STEP_AUTO_RESUME_REASON);
+    expect(isContinuationOnlyAutoResumeReason(reason)).toBe(true);
+    expect(acpTransientRebuildMaxAttemptsForReason(reason)).toBe(ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS);
+    expect(ACP_TRANSIENT_EXECUTOR_STEP_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
   });
 
   it('preserves waiting auto-resume across exact-instance runtime self-close only', () => {

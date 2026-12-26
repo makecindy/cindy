@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "auth:contact-change:request-current-code",
+  "row": "| `auth:contact-change:request-current-code` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

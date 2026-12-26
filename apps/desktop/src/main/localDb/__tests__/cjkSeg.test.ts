@@ -155,6 +155,12 @@ describe('buildSnippetFromContent', () => {
         expect(hit).toContain(id);
         expect(buildSnippetFromContent(orig, extractMessagesFtsTokens(query))).toBe(expectSnippet);
       }
+      expect(buildSnippetFromContent('prefix οδος suffix', ['ΟΔΟΣ'])).toBe(
+        'prefix <mark>οδος</mark> suffix',
+      );
+      expect(buildSnippetFromContent('prefix ΟΣΑ suffix', ['ΟΣ'])).toBe(
+        'prefix <mark>ΟΣ</mark>Α suffix',
+      );
     } finally {
       db.close();
     }
@@ -181,7 +187,7 @@ describe('cjkSeg 跨副本一致性', () => {
 
   it('inline worker 内嵌副本与正本输出一致', () => {
     const source = readFileSync(
-      path.resolve(__dirname, '../client/WorkerThreadTransport.ts'),
+      path.resolve(__dirname, '../client/inlineDbWorkerCode.ts'),
       'utf8',
     );
     const start = source.indexOf('function registerCjkSeg(nextDb) {');

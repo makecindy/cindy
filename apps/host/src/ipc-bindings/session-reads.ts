@@ -2,10 +2,12 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listInterruptedAwaitingAnswer } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
 import { readMessagesAround } from '../../../desktop/src/main/localDb/messagesAroundRead.js';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../../../desktop/src/main/localDb/messageNavIndex.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
 import { readContextBreakdown, type ReadSessionContextBreakdownOptions } from '../../../desktop/src/main/maker-ipc/contextBreakdownReadCore.js';
-import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { InterruptedAwaitingAnswer } from '../../../desktop/src/shared/interruptedTurn.js';
+import type { NavIndexCursor, NavIndexPageResult, NavRailEntry } from '../../../desktop/src/shared/messageNavIndex.js';
 import type { ContextWindowSession } from '../../../desktop/src/shared/sessionContextWindow.js';
 import type { SessionReference } from '../../../desktop/src/shared/sessionReference.js';
 import type { StartupResumeSummary } from '../agent/startupResumeCore.js';
@@ -19,16 +21,20 @@ export interface HostSessionReadPorts {
 export const SESSION_READ_CHANNELS = [
   'maker:get-context-breakdown',
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
-  'local-db:sessions:interrupted-awaiting-answer', 'local-db:messages:around',
+  'local-db:sessions:interrupted-awaiting-answer', 'local-db:messages:around', 'local-db:messages:nav-index',
 ] as const;
 
-export function ownerClient(ctx: HostIpcHandlerContext) {
+export function ownerClientSnapshot(ctx: HostIpcHandlerContext) {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
   }
   ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
-  return snapshot.client;
+  return snapshot;
+}
+
+export function ownerClient(ctx: HostIpcHandlerContext) {
+  return ownerClientSnapshot(ctx).client;
 }
 
 const unique = (value: unknown) => [...new Set(value as string[])];
@@ -49,6 +55,15 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
     },
     'local-db:sessions:interrupted-awaiting-answer': (_, ctx) => listInterruptedAwaitingAnswer(ownerClient(ctx)),
     'local-db:messages:around': ([sessionId, messageId, opts], ctx) => readMessagesAround(ownerClient(ctx), sessionId, messageId, opts),
+    'local-db:messages:nav-index': ([sessionId, opts], ctx) => {
+      const snapshot = ownerClientSnapshot(ctx);
+      return readSessionNavIndex(
+        requireString(sessionId, 'sessionId'),
+        parseNavIndexPageOptions(opts),
+        snapshot.client,
+        { isCurrent: () => !ctx.signal.aborted && getCurrentDbClientSnapshot() === snapshot },
+      );
+    },
     'local-db:sessions:startup-auto-resume-summary': () => ports.startupResumeSummary(),
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }
@@ -58,6 +73,30 @@ export const SESSION_READS_RESULT_FIELDS = {
     id: 'required', clientId: 'required', sessionId: 'required', role: 'required', content: 'required', toolUseId: 'required',
     agentMeta: 'required', agentKind: 'required', createdAt: 'required', rowid: 'required',
   } },
+  'local-db:messages:nav-index': {
+    result: {
+      entries: 'required',
+      hasMore: 'required',
+      nextCursor: 'required',
+      clearedAtMs: 'required',
+    } satisfies ResultFields<NavIndexPageResult>,
+    'result.entries[]': {
+      id: 'required',
+      sender: 'required',
+      orcaSource: 'optional',
+      isOwn: 'required',
+      isAnswer: 'optional',
+      answerRequestId: 'optional',
+      responderName: 'optional',
+      preview: 'required',
+      attachmentsOnly: 'optional',
+      answerExcerpt: 'optional',
+    } satisfies ResultFields<NavRailEntry>,
+    'result.nextCursor': {
+      createdAt: 'required',
+      rowid: 'required',
+    } satisfies ResultFields<NavIndexCursor>,
+  },
   'maker:get-context-breakdown': {
     result: { sessionId: 'required', reportedContextTokens: 'required', reportedContextWindow: 'required',
       estimatedVisibleTokens: 'required', totalBasisTokens: 'required', messageCount: 'required', categories: 'required',

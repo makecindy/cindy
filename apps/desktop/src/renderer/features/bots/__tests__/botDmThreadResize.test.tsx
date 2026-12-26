@@ -3,25 +3,34 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useCallback, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 
 const h = vi.hoisted(() => ({
+  t: (key: string) => key,
+  getProfile: vi.fn(),
+  profiles: [] as import('../botStore').BotProfile[],
+  openTab: vi.fn(),
   ensure: vi.fn(),
   around: vi.fn(),
   list: vi.fn(),
-  pushListeners: new Set<(payload: { sessionId: string }) => void>(),
+  pushListeners: new Set<(payload: { sessionId: string; message?: { clientId: string } }) => void>(),
   running: new Map(),
+  jump: null as unknown,
   params: new URLSearchParams(),
   snapshots: new Map<string, unknown>(),
   detached: false,
+  readThrough: undefined as ((at: number) => void) | undefined,
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ state: { searchJump: h.jump } }),
   useSearchParams: () => [h.params, vi.fn()],
 }));
+vi.mock('@/features/right-sidebar/lib/openTopicTab', () => ({ openDmThreadTab: h.openTab }));
 vi.mock('@/lib/messageService', () => ({ aroundClientId: h.around }));
 vi.mock('@/lib/makerChatStore', () => ({
   mapServerMessages: (rows: unknown[]) => rows,
@@ -32,26 +41,38 @@ vi.mock('@/lib/makerChatStore', () => ({
     getRunningSnapshot: () => h.running,
   },
 }));
-vi.mock('../botStore', () => ({ useBotProfiles: () => [] }));
-vi.mock('../botReadState', () => ({
-  botDmThreadReadKey: () => 'dm-thread-read',
-  markBotRead: vi.fn(),
-  isBotDmThreadUnread: () => false,
-  subscribeBotReadState: () => () => {},
-}));
+vi.mock('../botStore', () => ({ useBotProfiles: () => h.profiles, hasLoadedBotProfiles: () => true }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ enabled: false, demotedBotIds: [] }) }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ hideRuntimeControls, messageStreamHeader }: { hideRuntimeControls?: boolean; messageStreamHeader?: ReactNode }) => <div data-thread-session="rendered">
-    {messageStreamHeader}
-    {!hideRuntimeControls && <button type="button">Switch model</button>}
-  </div>,
+  CCAgentSessionView: ({ sessionIdProp, searchJumpProp, onSearchJumpConsumed, hideRuntimeControls, messageStreamHeader, onBotReadThrough }: {
+    sessionIdProp: string;
+    searchJumpProp?: { messageClientId: string } | null;
+    onSearchJumpConsumed?: () => void;
+    hideRuntimeControls?: boolean;
+    messageStreamHeader?: ReactNode;
+    onBotReadThrough?: (at: number) => void;
+  }) => {
+    h.readThrough = onBotReadThrough;
+    return <div data-thread-session={sessionIdProp} data-focus={searchJumpProp?.messageClientId}>
+      {messageStreamHeader}
+      {searchJumpProp && <button type="button" onClick={onSearchJumpConsumed}>Finish jump</button>}
+      {!hideRuntimeControls && <button type="button">Switch model</button>}
+    </div>;
+  },
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
-  BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
+  BotGroupTimelineItem: ({ message, ownBubble }: { message: { content: string }; ownBubble?: boolean }) => (
+    <p data-own-bubble={String(ownBubble)}>{message.content}</p>
+  ),
 }));
 
+import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { BotDmThreadsValue, useBotDmThreads } from '../botDmThreadsContext';
+import { DmThreadTabBody } from '@/features/right-sidebar/plugins/dm-thread/DmThreadTabBody';
+import { botDmThreadReadKey, getBotLastReadAtMap, isBotDmThreadUnread, markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { BotDmThreadHost } from '../BotDmThreadHost';
 import { BotDmThreadPanel } from '../BotDmThreadViews';
 import { useBotDmThreadList } from '../botDmThreads';
@@ -71,6 +92,11 @@ const AVAILABLE = 1200;
 let restoreGeometry: (() => void) | undefined;
 
 beforeEach(() => {
+  h.jump = null;
+  h.params = new URLSearchParams();
+  h.profiles = [];
+  h.openTab.mockClear();
+  h.getProfile.mockReset().mockImplementation(async id => h.profiles.find(profile => profile.id === id));
   h.detached = false;
   h.ensure.mockReset().mockResolvedValue({ ok: true, sessionId: 'thread-1', created: true });
   h.around.mockReset().mockResolvedValue([]);
@@ -78,8 +104,8 @@ beforeEach(() => {
   h.snapshots.set('chat', { messages: [{ clientId: 'c1', role: 'user', content: 'root message' }] });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
-      bots: { dmThread: { ensure: h.ensure, list: h.list } },
-      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string }) => void) => {
+      bots: { get: h.getProfile, dmThread: { ensure: h.ensure, list: h.list } },
+      messages: { aroundClientId: h.around, onCreated: (listener: (payload: { sessionId: string; message?: { clientId: string } }) => void) => {
         h.pushListeners.add(listener);
         return () => h.pushListeners.delete(listener);
       } },
@@ -117,7 +143,177 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('private topic read positions', () => {
+  beforeEach(() => {
+    setDataOwnerGeneration('topic-owner');
+    resetBotReadStateForTests();
+    h.readThrough = undefined;
+    h.profiles = [{ id: 'bot', sessions: [{ id: 'thread-1', role: 'thread',
+      threadRoot: { rootSessionId: 'chat', rootClientId: 'c1' } }] }] as unknown as typeof h.profiles;
+    markBotRead(botDmThreadReadKey('thread-1'), 100);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetBotReadStateForTests();
+    setDataOwnerGeneration(null);
+  });
+
+  const sidebar = (active: boolean, shellVisible = true, threadSessionId = 'thread-1') =>
+    <DmThreadTabBody active={active} shellVisible={shellVisible}
+      ctx={{ sessionId: 'chat', tabId: 'tab', workdir: '', remoteHostId: null,
+        patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
+      state={{ botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1', threadSessionId }} />;
+
+  it.each(['inline', 'sidebar'])('keeps background replies unread until the %s stream reports them', async entry => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const thread = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 2 };
+    const view = render(entry === 'sidebar' ? sidebar(true) :
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>);
+    if (entry === 'inline') fireEvent.click(screen.getByText('open topic'));
+    await screen.findByText('bots.groupChat.server.replies');
+    h.list.mockResolvedValue([thread]);
+    act(() => { for (const listener of h.pushListeners) listener({ sessionId: thread.sessionId }); });
+    await screen.findByText('bots.groupChat.server.replyCount');
+    expect(isBotDmThreadUnread(thread)).toBe(true);
+    act(() => h.readThrough!(200));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
+
+    focus.mockReturnValue(true);
+    fireEvent.focus(window);
+    expect(isBotDmThreadUnread(thread)).toBe(true);
+    act(() => h.readThrough!(150));
+    expect(isBotDmThreadUnread(thread)).toBe(true);
+    act(() => h.readThrough!(200));
+    expect(isBotDmThreadUnread(thread)).toBe(false);
+    act(() => h.readThrough!(150));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 200 });
+    expect(isBotDmThreadUnread({ ...thread, lastAssistantAt: 201 })).toBe(true);
+    view.unmount();
+  });
+
+  it('suspends reads during a reply jump and does not replay it when the panel returns', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const panel = (visible: boolean, focusNonce?: number) =>
+      <BotDmThreadPanel embedded visible={visible} bot={{ id: 'bot', name: 'Cindy' }}
+        rootSessionId="chat" rootClientId="c1" state={{ kind: 'ready', sessionId: 'thread-1' }}
+        focusMessageId={focusNonce ? 'reply' : undefined} focusNonce={focusNonce}
+        mentions={[]} onClose={vi.fn()} onRetry={vi.fn()} />;
+    const view = render(panel(true));
+    const beforeJump = h.readThrough!;
+    view.rerender(panel(true, 1));
+    expect(h.readThrough).toBeUndefined();
+    act(() => beforeJump(200));
+    fireEvent.click(screen.getByText('Finish jump'));
+    view.rerender(panel(false, 1));
+    expect(h.readThrough).toBeUndefined();
+    view.rerender(panel(true, 1));
+    expect(screen.queryByText('Finish jump')).toBeNull();
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100 });
+    act(() => h.readThrough!(150));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 150 });
+    view.rerender(panel(true, 2));
+    expect(screen.getByText('Finish jump')).toBeTruthy();
+    expect(h.readThrough).toBeUndefined();
+    view.unmount();
+  });
+
+  it('rejects delayed reads after hiding, switching topics or changing accounts', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const view = render(sidebar(true));
+    const first = h.readThrough!;
+    visibility.mockReturnValue('hidden');
+    act(() => first(200));
+    visibility.mockReturnValue('visible');
+    view.rerender(sidebar(false));
+    expect(h.readThrough).toBeUndefined();
+    act(() => first(200));
+    view.rerender(sidebar(true, false));
+    expect(h.readThrough).toBeUndefined();
+    await act(async () => view.rerender(sidebar(true, true, 'thread-2')));
+    act(() => { first(200); h.readThrough!(300); });
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 100, 'thread:thread-2': 300 });
+    const previousOwner = h.readThrough!;
+    await act(async () => {
+      setDataOwnerGeneration('other-owner');
+      previousOwner(400);
+      expect(getBotLastReadAtMap()).toEqual({});
+    });
+    const currentOwner = h.readThrough!;
+    view.unmount();
+    act(() => currentOwner(500));
+    expect(getBotLastReadAtMap()).toEqual({});
+  });
+});
+
 describe('private topic panel resize', () => {
+  it.each([true, false])('browses only this companion chat and resumes the original session (native sidebar=%s)', async native => {
+    const topic = (id: string, rootSessionId: string) => ({ id, title: id, role: 'thread', status: 'active', updatedAt: 1000,
+      threadRoot: { rootSessionId, rootClientId: 'old-message' } });
+    h.snapshots.set('previous', { messages: [] });
+    h.profiles = [
+      { id: 'bot', sessions: [topic('Trip budget', 'previous'), topic('Current topic', 'chat'), { ...topic('Archived', 'chat'), status: 'archived' },
+        { ...topic('Unlinked', 'previous'), threadLinkArchived: true }] },
+      { id: 'other-bot', sessions: [topic('Other companion', 'chat')] },
+    ] as unknown as typeof h.profiles;
+    h.getProfile.mockResolvedValue(h.profiles[0]);
+    h.profiles = h.profiles.map(profile => ({ ...profile, sessions: profile.sessions.map(({ threadLinkArchived: _marker, ...row }) => row) }));
+    function HeaderAction() {
+      const topics = useBotDmThreads();
+      return <button onClick={topics?.toggleIndex}>Topics</button>;
+    }
+    const view = render(<RightSidebarHostProvider value={native ? { isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() } : null}>
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <HeaderAction />
+    </BotDmThreadHost></RightSidebarHostProvider>);
+    fireEvent.click(screen.getByText('Topics'));
+    expect(await screen.findByText('Current topic')).toBeTruthy();
+    expect(screen.queryByText('Archived')).toBeNull();
+    expect(screen.queryByText('Unlinked')).toBeNull();
+    expect(screen.queryByText('Other companion')).toBeNull();
+    fireEvent.click(await screen.findByText('Trip budget'));
+    expect(h.list).toHaveBeenCalledWith({ botId: 'bot', rootSessionId: 'chat' });
+    if (native) {
+      expect(h.openTab).toHaveBeenCalledWith({ botId: 'bot', sidebarSessionId: 'chat', rootSessionId: 'previous', rootClientId: 'old-message',
+        threadSessionId: 'Trip budget', title: 'Trip budget' });
+    } else {
+      await waitFor(() => expect(view.container.querySelector('[data-thread-session]')).not.toBeNull());
+      expect(h.around).toHaveBeenCalledWith('previous', 'old-message', { radius: 0 });
+    }
+    expect(h.ensure).not.toHaveBeenCalled();
+  });
+
+  it('does not read local topic history for a Host client or resolve its historical deep link', async () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    h.params.set('thread', 'old-topic');
+    function HistoryAction() {
+      return useBotDmThreads()?.toggleIndex ? <button>Topic history</button> : null;
+    }
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <HistoryAction />
+    </BotDmThreadHost>);
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Topic history' })).toBeNull();
+    expect(h.getProfile).not.toHaveBeenCalled();
+    expect(h.ensure).not.toHaveBeenCalled();
+    expect(h.openTab).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing main-chat deep link behavior for archived topic projections', async () => {
+    h.params.set('thread', 'archived');
+    h.profiles = [{ id: 'bot', sessions: [{ id: 'archived', role: 'thread', status: 'archived',
+      threadRoot: { rootSessionId: 'chat', rootClientId: 'c1' } }] }] as unknown as typeof h.profiles;
+    render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+      <span>Chat</span>
+    </BotDmThreadHost>);
+    await waitFor(() => expect(h.ensure).toHaveBeenCalledWith(expect.objectContaining({
+      botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1',
+    })));
+  });
+
   it('distinguishes an unavailable topic list from a successful empty list', async () => {
     h.list.mockRejectedValueOnce(createIpcError('UNSUPPORTED_CAPABILITY', 'topic list'));
     const view = render(<BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }}
@@ -149,12 +345,59 @@ describe('private topic panel resize', () => {
     }
   });
 
+  function restoredTopic() {
+    return <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
+      rootSessionId="chat" rootClientId="older" state={{ kind: 'ready', sessionId: 'thread-1' }}
+      mentions={[]} onClose={vi.fn()} onRetry={vi.fn()} />;
+  }
+
+  it('waits for a cold root after remount and ignores an obsolete owner response', async () => {
+    const pending = () => Promise.withResolvers<{ clientId: string; role: string; content: string }[]>();
+    const first = pending();
+    const second = pending();
+    const third = pending();
+    h.around.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+    render(restoredTopic()).unmount();
+    const view = render(restoredTopic());
+    try {
+      expect(screen.queryByText('bots.dmThread.rootNotLoaded')).toBeNull();
+      act(() => setDataOwnerGeneration('next-owner'));
+      const row = (content: string) => [{ clientId: 'older', role: 'user', content }];
+      await act(async () => third.resolve(row('current root')));
+      await act(async () => { first.resolve(row('unmounted root')); second.resolve(row('previous owner')); });
+      expect(await screen.findByText('current root')).toBeTruthy();
+      expect(screen.queryByText('previous owner')).toBeNull();
+      expect(screen.queryByText('unmounted root')).toBeNull();
+    } finally {
+      view.unmount();
+      setDataOwnerGeneration(null);
+    }
+  });
+
+  it('recovers a visible cold root after the first read fails', async () => {
+    h.around.mockRejectedValueOnce(new Error('temporarily unavailable')).mockResolvedValueOnce([
+      { clientId: 'older', role: 'user', content: 'recovered original' },
+    ]);
+    render(restoredTopic());
+    expect(await screen.findByText('recovered original', {}, { timeout: 2000 })).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(2);
+    expect(h.around).toHaveBeenLastCalledWith('chat', 'older', { radius: 0 });
+  });
+
+  it('offers manual recovery after bounded retries and treats a missing root as terminal', async () => {
+    h.around.mockRejectedValueOnce(new Error('busy')).mockRejectedValueOnce(new Error('still busy')).mockResolvedValueOnce([]);
+    render(restoredTopic());
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.retry' }));
+    expect(await screen.findByText('bots.dmThread.rootNotLoaded')).toBeTruthy();
+    expect(h.around).toHaveBeenCalledTimes(3);
+  });
+
   it('fetches just the old root when a detached topic becomes visible', async () => {
     h.detached = true;
     h.around.mockResolvedValue([{ clientId: 'older', role: 'assistant', content: 'old root message' }]);
     const panel = (visible: boolean) => <BotDmThreadPanel embedded visible={visible}
       bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" rootClientId="older"
-      state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]} lastAssistantAt={null}
+      state={{ kind: 'ready', sessionId: 'thread-1' }} mentions={[]}
       onClose={vi.fn()} onRetry={vi.fn()} />;
     const view = render(panel(false));
     expect(h.around).not.toHaveBeenCalled();
@@ -208,6 +451,25 @@ describe('private topic panel resize', () => {
       await act(async () => pending.resolve([{ rootClientId: 'c1', replyCount: 99 }]));
       expect(h.list).toHaveBeenCalledTimes(4);
       expect(screen.getAllByText('3 replies')).toHaveLength(2);
+
+      h.list.mockResolvedValue([{ rootClientId: 'c1', replyCount: 4 }]);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'different-chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}other` } });
+          listener({ sessionId: 'chat', message: { clientId: 'ordinary-message' } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        for (const listener of h.pushListeners) {
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}one` } });
+          listener({ sessionId: 'chat', message: { clientId: `${BOT_DM_THREAD_ANCHOR_PREFIX}two` } });
+        }
+        vi.advanceTimersByTime(120);
+      });
+      expect(h.list).toHaveBeenCalledTimes(5);
+      expect(screen.getAllByText('4 replies')).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -269,4 +531,55 @@ describe('private topic panel resize', () => {
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(panel.style.width).toBe('448px');
   });
+
+  it('passes ownBubble only for personal user topic roots and excludes plugin-origin roots', () => {
+    h.snapshots.set('chat', {
+      messages: [
+        { clientId: 'personal', role: 'user', content: 'Personal question' },
+        { clientId: 'plugin-root', role: 'user', content: 'From plugin', sourcePlugin: { pluginId: 'ext-im' } },
+        { clientId: 'assistant-root', role: 'assistant', content: 'Bot reply' },
+      ],
+    });
+    const renderRoot = (rootClientId: string) => render(
+      <BotDmThreadPanel
+        embedded
+        visible
+        bot={{ id: 'bot', name: 'Cindy' }}
+        rootSessionId="chat"
+        rootClientId={rootClientId}
+        state={{ kind: 'ready', sessionId: 'thread-1' }}
+        mentions={[]}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+
+    const personal = renderRoot('personal');
+    expect(personal.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('true');
+    personal.unmount();
+
+    const pluginOrigin = renderRoot('plugin-root');
+    expect(pluginOrigin.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
+    pluginOrigin.unmount();
+
+    const assistantRoot = renderRoot('assistant-root');
+    expect(assistantRoot.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
+  });
+});
+
+it.each([true, false])('retargets replies without creating a new thread (native %s)', async native => {
+  h.profiles = [{ id: 'bot', sessions: ['one', 'two'].map((id, i) => ({ id, role: 'thread', status: 'active',
+    threadRoot: { rootSessionId: 'chat', rootClientId: 'c' + (i + 1) } })) }] as unknown as typeof h.profiles;
+  const host = () => <RightSidebarHostProvider value={native ? { isCollapsed: () => true, setAvailable: vi.fn(), setSessionId: vi.fn(), setWorkdir: vi.fn() } : null}>
+    <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>chat</BotDmThreadHost>
+  </RightSidebarHostProvider>;
+  const view = render(host());
+  for (const [sessionId, messageClientId] of [['one', 'second'], ['one', 'third'], ['two', 'fourth']] as const) {
+    h.params.set('thread', sessionId);
+    h.jump = { kind: 'conversation-search', sessionId, messageClientId, messageId: messageClientId, messageIdKind: 'clientId' };
+    await act(async () => view.rerender(host()));
+    if (native) expect(h.openTab).toHaveBeenLastCalledWith(expect.objectContaining({ threadSessionId: sessionId, focusMessageId: messageClientId }));
+    else await waitFor(() => expect(view.container.querySelector(`[data-thread-session="${sessionId}"][data-focus="${messageClientId}"]`)).toBeTruthy());
+  }
+  expect(h.ensure).not.toHaveBeenCalled();
 });

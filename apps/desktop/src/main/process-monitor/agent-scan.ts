@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { allUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
-import { classifyAgentCommandLine } from '../agent-process-priority.js';
+import { buildClaudePathMarkers, registerClaudeEngineRootMarkers } from '../claude-orphan-reaper.js';
 import {
   listWin32ProcessesNative,
   type Win32NativeProcessInfo,
@@ -30,6 +30,113 @@ export interface OsProcessRow {
 export interface OsProcessSnapshot {
   rows: OsProcessRow[];
   childrenByParent: Map<number, number[]>;
+}
+
+export function buildCodexPathMarkers(dirNames: readonly string[]): string[] {
+  return dirNames.flatMap((dirName) => {
+    const dir = dirName.toLowerCase();
+    return [
+      `appdata\\roaming\\${dir}\\codex\\`,
+      `appdata\\roaming\\${dir}\\codex-package\\`,
+      `appdata/roaming/${dir}/codex/`,
+      `appdata/roaming/${dir}/codex-package/`,
+      `/library/application support/${dir}/codex/`,
+      `/library/application support/${dir}/codex-package/`,
+    ];
+  });
+}
+
+export function buildLinuxPathMarkers(
+  dirNames: readonly string[],
+  kind: 'claude-code' | 'codex',
+): string[] {
+  return dirNames.flatMap((dirName) => {
+    const dir = dirName.toLowerCase();
+    const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
+    return [
+      ...installSubdirs.map((installSubdir) => `/.config/${dir}/${installSubdir}/`),
+      `/.config/${dir}/agent-runtime/${kind}/`,
+    ];
+  });
+}
+
+const CLAUDE_MARKERS = [
+  ...buildClaudePathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
+  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'claude-code'),
+  'apps\\claude-code-bin\\',
+  'apps/claude-code-bin/',
+];
+
+const CODEX_MARKERS = [
+  ...buildCodexPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION)),
+  ...buildLinuxPathMarkers(allUserDataDirNames(CURRENT_CINDY_REGION), 'codex'),
+  'apps\\codex-bin\\',
+  'apps\\codex-package-bin\\',
+  'apps/codex-package-bin/',
+  'apps/codex-bin/',
+];
+
+const runtimeUserDataMarkers: { claude: string[]; codex: string[]; pi: string[] } = {
+  claude: [],
+  codex: [],
+  pi: [],
+};
+
+const runtimeEngineRootMarkers: { claude: string[]; codex: string[] } = {
+  claude: [],
+  codex: [],
+};
+
+function markersForRoot(rootPath: string, kind: 'claude-code' | 'codex' | 'pi'): string[] {
+  const slashBase = rootPath.trim().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  if (!rootPath.trim()) return [];
+  const installSubdirs = kind === 'codex' ? ['codex', 'codex-package'] : [kind];
+  const out: string[] = [];
+  for (const [base, sep] of [[slashBase, '/'], [slashBase.replace(/\//g, '\\'), '\\']] as const) {
+    for (const installSubdir of installSubdirs) {
+      out.push(`${base}${sep}${installSubdir}${sep}`);
+    }
+    out.push(`${base}${sep}agent-runtime${sep}${kind}${sep}`);
+  }
+  return out;
+}
+
+export function registerUserDataMarkers(userDataPath: string): void {
+  runtimeUserDataMarkers.claude = markersForRoot(userDataPath, 'claude-code');
+  runtimeUserDataMarkers.codex = markersForRoot(userDataPath, 'codex');
+  runtimeUserDataMarkers.pi = markersForRoot(userDataPath, 'pi');
+}
+
+export function registerEngineRootMarkers(engineRootPath: string): void {
+  runtimeEngineRootMarkers.claude = markersForRoot(engineRootPath, 'claude-code');
+  runtimeEngineRootMarkers.codex = markersForRoot(engineRootPath, 'codex');
+  registerClaudeEngineRootMarkers(engineRootPath);
+}
+
+export function classifyAgentCommandLine(
+  cmdLineLower: string,
+): 'claude' | 'codex' | 'pi' | null {
+  if (
+    CLAUDE_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.claude.some((m) => cmdLineLower.includes(m)) ||
+    runtimeEngineRootMarkers.claude.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'claude';
+  }
+  if (
+    CODEX_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.codex.some((m) => cmdLineLower.includes(m)) ||
+    runtimeEngineRootMarkers.codex.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'codex';
+  }
+  if (
+    PI_MARKERS.some((m) => cmdLineLower.includes(m)) ||
+    runtimeUserDataMarkers.pi.some((m) => cmdLineLower.includes(m))
+  ) {
+    return 'pi';
+  }
+  return null;
 }
 
 export function buildPiPathMarkers(dirNames: readonly string[]): string[] {

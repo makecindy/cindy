@@ -16,7 +16,7 @@ describe('ACP buddy delivery capability', () => {
     const sendToSession = vi.fn();
     const authorizeCall = vi.fn();
     expect(await readAcpSendToSessionHint(fixture({ sendToSession, authorizeCall })))
-      .toEqual({ agentKind: 'acp', supportsRemote: false });
+      .toEqual({ agentKind: 'acp', supportsRemote: true });
     expect(sendToSession).not.toHaveBeenCalled();
     expect(authorizeCall).not.toHaveBeenCalled();
   });

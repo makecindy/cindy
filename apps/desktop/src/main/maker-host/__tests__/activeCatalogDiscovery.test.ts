@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { applyCustomModelEdit } from '../../../shared/customModelEdit.js';
+import { mapCodexModelsToCatalog } from '../codexModelMapping.js';
 
 import {
   BUNDLED_CATALOG,
   buildUserProvider,
+  loadCatalogWithSource,
+  mergeWithBundled,
+  parseCatalog,
+  providerPresetOAuth,
+  providerPresetOAuthRuntimes,
   type AgentKind,
   type Catalog,
   type CatalogModel,
@@ -13,6 +20,8 @@ import {
   getCindyModelContextWindow,
   getCindyModelEffortBaseline,
   setActiveCatalog,
+  setCustomProviderConfigs,
+  setCustomProviders,
   setAnthropicDiscoveredModels,
   setDiscoveredCodexModels,
   setXaiDiscoveredModels,
@@ -76,6 +85,254 @@ function legacyCatalog(): Catalog {
 }
 
 describe('active-catalog discovered augment', () => {
+  it('uses MiniMax plan specs offline and honors only declarations from the published preset', async () => {
+    const id = 'MiniMax-M2.7';
+    const highspeed = 'MiniMax-M2.7-highspeed';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtimes = providerPresetOAuthRuntimes(preset);
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const config = {
+      id: 'minimax-plan-specs', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes,
+    };
+    const projected = () => getActiveCatalog().providers
+      .find(provider => provider.id === config.id)!.models;
+    const planModel = (agent: AgentKind, modelId = id) => projected()[agent]!.find(model => model.id === modelId);
+    const assertOffline = () => {
+      for (const agent of agents) {
+        for (const modelId of [id, highspeed]) {
+          expect(planModel(agent, modelId)).toMatchObject({
+            contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+          });
+        }
+      }
+    };
+    const published = {
+      ...BUNDLED_CATALOG,
+      presets: [{ ...preset, runtimes: { codex: {
+        ...preset.runtimes.codex!,
+        models: [{ id, name: id, discoveredMetadata: { maxOutputTokens: 131_072, supportsImageInput: false } }],
+      } } }],
+    };
+    try {
+      setActiveCatalog(BUNDLED_CATALOG);
+      setCustomProviderConfigs([config]);
+      assertOffline();
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      expect(planModel('codex')).toMatchObject({
+        contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(planModel('pi')).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: true });
+      expect(planModel('claude-code')).toMatchObject({ maxOutput: 524_288, supportsImageInput: true });
+      const fallback = { ...published, presets: [{ ...preset, runtimes: { 'claude-code': {
+        ...runtimes['claude-code']!,
+        models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+      } } }] };
+      for (const [requestPath, expected] of [
+        ['/v1/messages', { maxOutput: 131_072, supportsImageInput: false }],
+        ['/v1/custom-messages', { maxOutput: 524_288, supportsImageInput: true }],
+      ] as const) {
+        const explicit = parseCatalog({
+          ...fallback, presets: [{ ...preset, runtimes: { 'claude-code': {
+            ...fallback.presets[0].runtimes['claude-code'], requestPath,
+          } } }],
+        });
+        setActiveCatalog(mergeWithBundled(explicit), { authorityCatalog: explicit });
+        expect(planModel('claude-code')).toMatchObject(expected);
+      }
+      for (const cache of [false, true]) {
+        const result = await loadCatalogWithSource({
+          baseUrl: 'https://primary.example.com', fallbackBaseUrl: 'https://cdn.example.com',
+        }, {
+          fetchText: async url => {
+            if (cache || !url.startsWith('https://cdn.example.com/')) throw new Error('offline');
+            return JSON.stringify(fallback);
+          },
+          readCache: async url => cache && url.startsWith('https://cdn.example.com/')
+            ? JSON.stringify(fallback) : null,
+        });
+        expect(result.source).toBe(cache ? 'cache' : 'remote');
+        expect(result.authorityCatalog).toBeNull();
+        setActiveCatalog(result.catalog, result);
+        expect(planModel('claude-code')).toMatchObject({ maxOutput: 131_072, supportsImageInput: false });
+      }
+      for (const agent of ['codex', 'pi'] as const) {
+        const messagesOnly = { ...published, presets: [{ ...preset, runtimes: { [agent]: {
+          ...runtimes[agent]!,
+          models: [{ id, name: id, maxOutputTokens: 131_072, supportsImageInput: false }],
+        } } }] };
+        setActiveCatalog(mergeWithBundled(messagesOnly), { authorityCatalog: messagesOnly });
+        expect(planModel('claude-code')).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 131_072, supportsImageInput: false,
+        });
+      }
+      const ceilingOnly = parseCatalog({
+        ...published,
+        presets: [{ ...preset, runtimes: { 'claude-code': {
+          ...runtimes['claude-code']!,
+          models: [{ id, name: id, discoveredMetadata: { contextWindowMax: 262_144 } }],
+        } } }],
+      });
+      setActiveCatalog(mergeWithBundled(ceilingOnly), { authorityCatalog: ceilingOnly });
+      expect(planModel('claude-code')).toMatchObject({
+        contextWindow: 262_144, contextWindowMax: 262_144,
+      });
+      const runtime = runtimes['claude-code']!;
+      const registry = BUNDLED_CATALOG.modelRegistry!;
+      const explicitPathCatalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [],
+        modelRegistry: {
+          ...registry,
+          updatedAt: new Date(Date.parse(registry.updatedAt) + 1).toISOString(),
+          interfaceProfiles: registry.interfaceProfiles!.map(profile => profile.id === 'minimax-cn-anthropic-messages'
+            ? { ...profile, defaults: { ...profile.defaults, maxOutputTokens: 131_072, supportsImageInput: false } }
+            : profile),
+        },
+      });
+      setActiveCatalog(mergeWithBundled(explicitPathCatalog), { authorityCatalog: explicitPathCatalog });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/messages' },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false,
+      });
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/messages' });
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: '/v1/custom-messages' },
+      } }]);
+      expect(planModel('claude-code')?.maxOutput).not.toBe(131_072);
+      expect(getActiveCatalog().providers.find(provider => provider.id === config.id)?.routing['claude-code'])
+        .toMatchObject({ requestPath: '/v1/custom-messages' });
+      const explicitModelRoute = {
+        baseUrl: 'https://api.minimaxi.com/anthropic',
+        wireProtocol: 'anthropic-messages',
+        requestPath: '/v1/messages',
+      } as const;
+      setCustomProviderConfigs([{ ...config, runtimes: {
+        ...runtimes,
+        'claude-code': { ...runtime, requestPath: undefined, models: runtime.models.map(model =>
+          model.id === 'MiniMax-M2.7' ? { ...model, route: explicitModelRoute } : model) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({
+        maxOutput: 131_072, supportsImageInput: false, userModelConfig: { route: explicitModelRoute },
+      });
+      setCustomProviderConfigs([config]);
+      setActiveCatalog(BUNDLED_CATALOG);
+      assertOffline();
+      expect(planModel('codex')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('codex')?.userModelConfig?.supportsImageInput).toBeUndefined();
+
+      const legacyRuntimes = Object.fromEntries(agents.map(agent => [agent, {
+        ...runtimes[agent]!,
+        models: runtimes[agent]!.models.map(model =>
+          model.id === id || model.id === highspeed
+            ? { ...model, contextWindow: 204_800, supportsImageInput: false }
+            : model,
+        ),
+      }]));
+      const legacyConfig = { ...config, runtimes: legacyRuntimes };
+      setCustomProviderConfigs([legacyConfig]);
+      assertOffline();
+      expect(planModel('codex')?.userModelConfig).toMatchObject({ contextWindow: 204_800, supportsImageInput: false });
+
+      setCustomProviderConfigs([{ ...legacyConfig, runtimes: {
+        ...legacyRuntimes,
+        'claude-code': { ...legacyRuntimes['claude-code']!, models: legacyRuntimes['claude-code']!.models.map(model =>
+          model.id === id ? { ...model, contextWindow: 163_840 }
+            : model.id === highspeed ? { ...model, discoveredMetadata: { supportsImageInput: false } } : model,
+        ) },
+      } }]);
+      expect(planModel('claude-code')).toMatchObject({ contextWindow: 163_840, supportsImageInput: false });
+      expect(planModel('claude-code', highspeed)).toMatchObject({ contextWindow: 1_000_000, supportsImageInput: false });
+
+      const editedLegacy = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(editedLegacy, 'claude-code', id, {
+        kind: 'interface', api: 'auto', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([editedLegacy]);
+      expect(planModel('claude-code')).toMatchObject({
+        contextWindow: 1_000_000, supportsImageInput: true, userModelConfig: { interfaceId: 'auto' },
+      });
+      expect(planModel('claude-code')?.userModelConfig?.contextWindow).toBeUndefined();
+      expect(planModel('claude-code')?.userModelConfig?.supportsImageInput).toBeUndefined();
+
+      for (const manualWindow of [204_800, 163_840] as const) {
+        const handConfigured = { ...config, runtimes: { 'claude-code': {
+          ...runtime,
+          models: [{ id, name: id, contextWindow: manualWindow, supportsImageInput: false }],
+        } } };
+        setCustomProviderConfigs([handConfigured]);
+        expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
+
+        for (const edit of [
+          { kind: 'interface' as const, api: 'auto', profile: false },
+          { kind: 'interface' as const, api: 'minimax-cn-anthropic-messages', profile: true },
+          { kind: 'interface' as const, api: 'minimax-cn-openai-responses', profile: true },
+        ]) {
+          const withInterface = structuredClone(handConfigured);
+          expect(applyCustomModelEdit(withInterface, 'claude-code', id, edit)).toBe(true);
+          setCustomProviderConfigs([withInterface]);
+          expect(planModel('claude-code')).toMatchObject({ contextWindow: manualWindow, supportsImageInput: false });
+        }
+      }
+
+      setActiveCatalog({
+        ...BUNDLED_CATALOG,
+        modelRegistry: {
+          ...BUNDLED_CATALOG.modelRegistry!,
+          interfaceProfiles: (BUNDLED_CATALOG.modelRegistry?.interfaceProfiles ?? [])
+            .filter(profile => profile.providerId !== 'minimax-cn'),
+        },
+      });
+      const piManual = { ...config, runtimes: { pi: {
+        ...runtimes.pi!,
+        models: [{ id, name: id, interfaceId: 'auto', contextWindow: 204_800, supportsImageInput: false }],
+      } } };
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'openai-completions', profile: false,
+      })).toBe(true);
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+        maxOutput: 524_288,
+        efforts: ['minimal', 'low', 'medium', 'high'],
+        defaultEffort: 'high',
+      });
+      expect(applyCustomModelEdit(piManual, 'pi', id, {
+        kind: 'interface', api: 'auto', profile: true,
+      })).toBe(true);
+      setCustomProviderConfigs([piManual]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 204_800,
+        contextWindowExplicit: true,
+        supportsImageInput: false,
+      });
+
+      const piLegacyEdited = structuredClone(legacyConfig);
+      expect(applyCustomModelEdit(piLegacyEdited, 'pi', id, {
+        kind: 'interface', api: 'anthropic-messages', profile: false,
+      })).toBe(true);
+      setCustomProviderConfigs([piLegacyEdited]);
+      expect(planModel('pi')).toMatchObject({
+        contextWindow: 1_000_000,
+        supportsImageInput: true,
+      });
+    } finally {
+      setCustomProviders([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);
@@ -432,15 +689,15 @@ describe('active-catalog discovered augment', () => {
     expect(xai?.models.pi).not.toEqual(xai?.models['claude-code']);
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.3')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -468,11 +725,11 @@ describe('active-catalog discovered augment', () => {
       contextWindow: 500_000,
       supportsImageInput: true,
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -543,11 +800,11 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -568,7 +825,7 @@ describe('active-catalog discovered augment', () => {
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -580,11 +837,11 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -597,15 +854,15 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.models['claude-code']?.find((model) => model.id === 'xai/grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.5')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
     expect(xai?.models.pi?.find((model) => model.id === 'grok-4.6')).toMatchObject({
       efforts: ['low', 'medium', 'high'],
-      defaultEffort: 'medium',
+      defaultEffort: 'high',
     });
   });
 
@@ -732,6 +989,32 @@ describe('active-catalog discovered augment', () => {
     const xai = getActiveCatalog().providers.find((provider) => provider.id === 'xai');
     expect(xai?.imageModels).toEqual([]);
     expect(xai?.videoModels).toEqual([]);
+  });
+
+  it('keeps persistent exclusive to Codex when projecting subscription models', () => {
+    setActiveCatalog(structuredClone(BUNDLED_CATALOG));
+    const shared = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+    const entries = [
+      { slug: 'gpt-6.3-astra', declared: 'medium', codex: 'high', claude: 'high' },
+      { slug: 'fixture-astra', declared: 'persistent', codex: 'persistent', claude: 'high' },
+      { slug: 'fixture-standard', declared: 'medium', codex: 'medium', claude: 'medium' },
+    ] as const;
+    setDiscoveredCodexModels(mapCodexModelsToCatalog({
+      models: entries.map(({ slug, declared }) => ({
+        slug, visibility: 'list', supported_in_api: true,
+        supported_reasoning_levels: [...shared, 'persistent'].map(effort => ({ effort })),
+        default_reasoning_level: declared,
+      })),
+    }));
+    const models = getActiveCatalog().providers.find(p => p.id === 'openai')!.models;
+    for (const { slug, codex, claude } of entries) {
+      expect(models.codex?.find(m => m.id === slug)).toMatchObject({
+        efforts: [...shared, 'persistent'], defaultEffort: codex,
+      });
+      expect(models['claude-code']?.find(m => m.id === `chatgpt/${slug}`)).toMatchObject({
+        efforts: shared, defaultEffort: claude,
+      });
+    }
   });
 
   it('bridge 投影保留上游声明的 max/ultra,由实际通道能力控制传参', () => {
@@ -926,35 +1209,35 @@ describe('anthropic 发现条目的 modelRegistry 元数据基线', () => {
     ).toEqual({
       'claude-fable-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-8': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-7': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-opus-4-5': {
         efforts: ['low', 'medium', 'high'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-5': {
         efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-6': {
         efforts: ['low', 'medium', 'high', 'max'],
-        defaultEffort: 'medium',
+        defaultEffort: 'high',
       },
       'claude-sonnet-4-5': {
         efforts: [],

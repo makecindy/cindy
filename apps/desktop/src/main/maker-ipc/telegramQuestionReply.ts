@@ -114,10 +114,10 @@ export async function withTelegramQuestionPolicy(
   return withImTurnPermissions(permissions, send);
 }
 
-export async function withImTurnPermissions(
+export async function withImTurnPermissions<Result extends SessionSendResult>(
   permissions: { session: Session; policy: TurnPermissionPolicy },
-  send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
-): Promise<SessionSendResult> {
+  send: (options: Partial<SessionSendOptions>) => Promise<Result>,
+): Promise<Result> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};

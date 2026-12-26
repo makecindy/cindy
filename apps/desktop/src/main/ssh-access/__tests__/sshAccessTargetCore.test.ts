@@ -31,6 +31,8 @@ interface Harness {
   settings: SshAccessSettings;
   cloudGuest: boolean;
   sshdReachable: boolean;
+  lanAddresses: Array<{ kind: 'lan'; host: string }>;
+  publicIpv4: string | null;
   peers: string[];
   directory: string[] | null;
   directoryReads: number;
@@ -48,7 +50,8 @@ beforeEach(async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-target-'));
   h = {
     home: path.join(root, 'home'), userData: path.join(root, 'profile'), owner: 'owner-a',
-    settings: { remoteControlEnabled: true, revokedControllers: [] }, cloudGuest: false, sshdReachable: true, peers: ['laptop', 'studio'],
+    settings: { remoteControlEnabled: true, revokedControllers: [] }, cloudGuest: false, sshdReachable: true,
+    lanAddresses: [{ kind: 'lan', host: '10.0.0.5' }], publicIpv4: '203.0.113.7', peers: ['laptop', 'studio'],
     directory: ['laptop', 'studio', 'phone'], directoryReads: 0, announces: [], terminated: [], revoked: [], endsKeySessions: true,
   };
 });
@@ -81,8 +84,8 @@ function makeTarget(platform = 'linux'): SshAccessTarget {
     },
     readDeviceDirectory: async () => { h.directoryReads += 1; return h.directory; },
     probeSshd: async () => h.sshdReachable,
-    readEndpointFacts: async () => ({ user: 'ubuntu', port: 22, lanAddresses: [{ kind: 'lan', host: '10.0.0.5' }], mdnsName: null, hostKeys: [KEY_C] }),
-    readPublicIpv4: async () => '203.0.113.7',
+    readEndpointFacts: async () => ({ user: 'ubuntu', port: 22, lanAddresses: h.lanAddresses, mdnsName: null, hostKeys: [KEY_C] }),
+    readPublicIpv4: async () => h.publicIpv4,
     terminator: {
       endsKeySessions: h.endsKeySessions,
       terminateFingerprints: async (fingerprints) => { h.terminated.push([...fingerprints].sort()); return { supported: true, terminated: fingerprints.size, unmapped: 0 }; },
@@ -101,6 +104,38 @@ const recordFile = (owner = 'owner-a') => path.join(h.userData, 'owners', owner,
 const enroll = (target: SshAccessTarget, deviceId: string, publicKey: string) =>
   target.handleRemote(deviceId, { action: 'enroll', requestId: `req-${deviceId}-0001`, publicKey });
 async function settle(target: SshAccessTarget) { for (let i = 0; i < 3; i += 1) await target.readLocal(); }
+
+it.each(['window', 'retry', 'owner', 'lease', 'retry-lease'])('settles a committed key revocation across %s', async boundary => {
+  const target = makeTarget();
+  await target.activate();
+  await target.setEnabled(true);
+  await target.addManualKey(KEY_A);
+  await target.addManualKey(KEY_B);
+  let committed = false, lease = true, failOnce = boundary.startsWith('retry');
+  const rename = fs.rename.bind(fs);
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === userFile() && failOnce) { failOnce = false; throw Error('temporary publication failure'); }
+    await rename(from, to);
+    if (to === recordFile()) { committed = true; if (boundary === 'owner') h.owner = 'owner-b'; }
+  });
+  try {
+    const document = () => { if (committed) throw Error('window closed'); };
+    const scope = () => { if (!lease || (committed && boundary === 'lease')) throw Error('lease retired'); };
+    await expect(handleSshAccessRequest(target, { operation: 'remove-key', fingerprint: FP_A }, document, scope)).rejects.toThrow('window closed');
+    expect(JSON.parse((await fs.readFile(recordFile(), 'utf8'))).manualKeys.map((k: { fingerprint: string }) => k.fingerprint)).toEqual([FP_B]);
+    if (boundary.startsWith('retry')) {
+      lease = boundary !== 'retry-lease';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(target);
+    }
+    const active = boundary === 'window' || boundary === 'retry';
+    const content = await readText(userFile());
+    expect(content?.includes(KEY_A)).toBe(!active);
+    expect(content).toContain(KEY_B);
+    expect(await readText(recordFile('owner-b'))).toBeNull();
+    expect(h.terminated).toEqual(active ? [[FP_A]] : []);
+  } finally { spy.mockRestore(); }
+});
 
 describe('SSH access target: effective setting', () => {
   it('stores only the person\'s choice, follows the default after "restore default", and empties the file while off', async () => {
@@ -156,6 +191,40 @@ describe('SSH access target: effective setting', () => {
     expect(status).toMatchObject({ enabled: false, blocked: 'PLATFORM_UNSUPPORTED', authorized: false, endpoint: null });
     await expect(enroll(target, 'laptop', KEY_A)).rejects.toThrow('[SSH_ACCESS_DISABLED]');
     expect(await readText(userFile())).toBeNull();
+  });
+});
+
+describe('SSH access target: fake-IP filtering before the address cap', () => {
+  it('filters fake IPv4, IPv4-mapped IPv6, and RFC 5180 IPv6 before applying the 8-address limit', async () => {
+    h.cloudGuest = true;
+    h.publicIpv4 = '198.18.0.1';
+    h.lanAddresses = [
+      { kind: 'lan', host: '198.18.0.2' },
+      { kind: 'lan', host: '198.19.255.1' },
+      { kind: 'lan', host: '192.168.1.1' },
+      { kind: 'lan', host: '192.168.1.2' },
+      { kind: 'lan', host: '192.168.1.3' },
+      { kind: 'lan', host: '192.168.1.4' },
+      { kind: 'lan', host: '192.168.1.5' },
+      { kind: 'lan', host: '192.168.1.6' },
+      { kind: 'lan', host: '::ffff:c612:1' },
+      { kind: 'lan', host: '2001:2::1' },
+      { kind: 'lan', host: '2001:2:1::1' },
+      { kind: 'lan', host: '2001:db8::9' },
+      { kind: 'lan', host: '2001:db8::10' },
+    ];
+    const target = makeTarget();
+    await target.activate();
+    expect((await target.readLocal()).endpoint?.addresses).toEqual([
+      { kind: 'lan', host: '192.168.1.1' },
+      { kind: 'lan', host: '192.168.1.2' },
+      { kind: 'lan', host: '192.168.1.3' },
+      { kind: 'lan', host: '192.168.1.4' },
+      { kind: 'lan', host: '192.168.1.5' },
+      { kind: 'lan', host: '192.168.1.6' },
+      { kind: 'lan', host: '2001:2:1::1' },
+      { kind: 'lan', host: '2001:db8::9' },
+    ]);
   });
 });
 

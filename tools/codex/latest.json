@@ -28,6 +28,11 @@
       "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
       "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc",
       "size": 128149324
+    },
+    "win32-arm64": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "21698b13d7d478f9e37eee875c8e1a2089077909d5362f01407f1b69333318dc",
+      "size": 117762805
     }
   }
 }

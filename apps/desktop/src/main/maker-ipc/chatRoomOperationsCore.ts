@@ -19,12 +19,17 @@ export interface RoomAuthority {
   assertWritable(room?: string): void;
 }
 
+interface StageRecovery<T> {
+  subject: unknown;
+  lookup?: (check: Check) => Promise<T>;
+}
+
 export interface RoomEffects {
   request<T>(stage: string, access: 'read' | 'write', send: (beforeSend: Check) => Promise<T>, refreshable: (error: unknown) => boolean,
     refresh: (beforeSend: Check) => Promise<boolean>): Promise<T>;
   read(): void;
   write(): void;
-  once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>): Promise<T>;
+  once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>, recovery?: StageRecovery<T>): Promise<T>;
 }
 
 async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, send: (beforeSend: Check) => Promise<T>,
@@ -39,10 +44,11 @@ async function authorizedChatRequest<T>(checkAccess: Check, beforeSend: Check, s
   }
 }
 
-type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers';
+type Projection = 'mask' | 'mentions' | 'thread' | 'listThreads' | 'readers' | 'reactorsPage';
 type Projections = { [K in Projection]: (input: Input<K>, effects: RoomEffects) => Promise<Reply<K>> };
 export interface ChatRoomPorts {
   projections: Projections;
+  lookup?: Pick<ChatRoomPorts, 'issueInvite' | 'shareInvite' | 'accept' | 'revoke' | 'react' | 'manage'>;
   status(): Awaited<ReturnType<ChatServerApi['status']>>;
   registerForeground(effects: RoomEffects): Promise<void>;
   ownedBots(): Reply<'ownedBots'>;
@@ -58,10 +64,10 @@ export interface ChatRoomPorts {
   issueInvite(room: string, operationId: string, actor: string, beforeSend: Check): Promise<{
     token: string; expiresAt: string | null; reusable?: boolean;
   }>;
-  shareInvite(room: string, token: string, actor: string, beforeSend: Check): Promise<string>;
+  shareInvite(room: string, token: string, actor: string, beforeSend: Check, operationId?: string): Promise<string>;
   resolveToken(link: string, check: Check): Promise<string>;
   preview(target: { address: string } | { token: string }, check: Check): Promise<Reply<'previewInvite'>>;
-  accept(target: { address: string } | { token: string }, operationId: string, beforeSend: Check): Promise<{ groupId: string }>;
+  accept(target: { address: string } | { token: string }, operationId: string, beforeSend: Check, options?: { mode?: 'accept' | 'request'; note?: string }): Promise<Reply<'acceptInvite'>>;
   revoke(room: string, token: string, operationId: string, actor: string, beforeSend: Check): Promise<{ revoked: true }>;
   notifyRevoke(shareId: string, beforeSend: Check): Promise<void>;
   changed(room: string): void;
@@ -79,7 +85,11 @@ export interface ChatRoomPorts {
   };
 }
 
-interface Stage { result: Promise<unknown> }
+interface Stage {
+  result: Promise<unknown>;
+  subject?: string;
+  uncertain: boolean;
+}
 export class ChatOperationReceipts {
   private readonly entries = new Map<string, { lifetime: AbortSignal; digest: string; stages: Map<string, Stage> }>();
 
@@ -103,10 +113,12 @@ export class ChatOperationReceipts {
 
 export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthority, receipts: ChatOperationReceipts) {
   function effects(method: string, input: unknown, room?: string, wireId?: string): RoomEffects {
-    const read = () => auth.assertReadable(room);
+    const read = () => {
+      auth.assertReadable(room);
+      if (auth.receiptLifetime.aborted) throw new Error('OPERATION_RETIRED');
+    };
     const write = () => {
       read();
-      if (auth.receiptLifetime.aborted) throw new Error('OPERATION_RETIRED');
       auth.assertWritable(room);
     };
     read();
@@ -117,23 +129,33 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
         const request = (beforeSend: Check) => authorizedChatRequest(checkAccess, beforeSend, send, refreshable, refresh, write);
         return access === 'write' ? scoped.once('request:' + stage, request) : request(checkAccess);
       },
-      async once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>) {
+      async once<T>(stage: string, dispatch: (beforeSend: Check) => Promise<T>, recovery?: StageRecovery<T>) {
         read();
         const stages = receipts.stages(auth, wireId ?? auth.requestId, method, input);
+        const subject = recovery && createHash('sha256').update(serialize(recovery.subject)).digest('hex');
         const previous = stages.get(stage);
-        if (previous) {
+        if (previous && previous.subject !== subject) throw new Error(stage === 'issue' ? 'ROLE_REQUIRED' : 'OPERATION_CONFLICT');
+        if (previous && (!previous.uncertain || !recovery?.lookup)) {
           const result = await previous.result;
           read();
           return result as T;
         }
-        write();
+        const lookup = previous && recovery?.lookup;
+        if (!lookup) write();
         let sent = false;
-        const result = Promise.resolve().then(() => dispatch(() => { write(); sent = true; })).catch(error => {
-          if (!sent) stages.delete(stage);
-          throw error;
-        });
-        stages.set(stage, { result });
-        const value = await result;
+        const entry: Stage = {
+          subject, uncertain: false,
+          result: Promise.resolve().then(() => {
+            if (lookup) { read(); return lookup(read); }
+            return dispatch(() => { write(); sent = true; });
+          }).catch(error => {
+            if (sent || lookup) entry.uncertain = true;
+            else stages.delete(stage);
+            throw error;
+          }),
+        };
+        stages.set(stage, entry);
+        const value = await entry.result as T;
         read();
         return value;
       },
@@ -147,9 +169,21 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     const address = parseGroupPublicAddress(link);
     return address ? { address } : { token: await deliver(e, ports.resolveToken(link, e.read)) };
   }
-  function announce(e: RoomEffects, room: string) {
-    return e.once('changed', async check => { check(); ports.changed(room); });
+  async function afterCommit(e: RoomEffects, room: string, stage: string, notify: (check: Check) => Promise<void>) {
+    const deliverReceipt = () => { e.read(); auth.assertReadable(room); };
+    deliverReceipt();
+    try {
+      await e.once(stage, async check => notify(() => { deliverReceipt(); check(); }));
+    } catch (error) {
+      deliverReceipt();
+      if (!(error instanceof Error && error.message === 'HOLD_ADVANCED')) throw error;
+    }
+    deliverReceipt();
   }
+  function announce(e: RoomEffects, room: string) {
+    return afterCommit(e, room, 'changed', async check => { check(); ports.changed(room); });
+  }
+  const lookup = ports.lookup;
   return {
     status() { auth.assertReadable(); return ports.status(); },
     async mask(i: Input<'mask'>) {
@@ -177,7 +211,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
     async thread(i: Input<'thread'>) {
       const e = effects('thread', i, i.groupId);
       const page = await deliver(e, ports.projections.thread({ ...i, markRead: false }, e));
-      const readBefore = !i.before && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
+      const readBefore = !i.before && !i.cacheOnly && i.markRead ? await deliver(e, ports.markThread(i, page, e)) : undefined;
       return readBefore === undefined ? page : { ...page, readBefore };
     },
     async listThreads(i: Input<'listThreads'>) {
@@ -206,28 +240,44 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       e.read();
       return { reactors: [...ids].map(project) };
     },
+    async reactorsPage(i: Input<'reactorsPage'>) {
+      const e = effects('reactors-page', i, i.groupId);
+      return deliver(e, ports.projections.reactorsPage(i, e));
+    },
     async react(i: Input<'react'>) {
       const e = effects('react', i, i.groupId);
-      await e.once('reaction', check => ports.react(i, auth.requestId, check));
+      await e.once('reaction', check => ports.react(i, auth.requestId, check), {
+        subject: i, lookup: lookup && (check => lookup.react(i, auth.requestId, check)),
+      });
       await announce(e, i.groupId);
       return {};
     },
     async manage(i: Input<'manage'>) {
       const e = effects('manage', i, i.groupId);
+      if (i.action.type === 'listJoinRequests') {
+        return deliver(e, ports.manage(i, auth.requestId, e.read, e));
+      }
       await deliver(e, ports.prepareManage?.(i, e));
-      return e.once('action', check => ports.manage(i, auth.requestId, check, e));
+      return e.once('action', check => ports.manage(i, auth.requestId, check, e), {
+        subject: i, lookup: lookup && (check => lookup.manage(i, auth.requestId, check, e)),
+      });
     },
     async createInvite(i: Input<'createInvite'>) {
       const e = effects('createInvite', i, i.groupId, i.clientId);
       const { publicLink, actor } = await deliver(e, ports.invitation(i.groupId, e.read));
       if (publicLink) return { link: publicLink, expiresAt: null, reusable: true, publicAddress: true };
       if (!actor) throw new Error('ROLE_REQUIRED');
-      const issued = await e.once('issue', async check => ({
-        actor, invite: await ports.issueInvite(i.groupId, i.clientId, actor, check),
-      }));
+      const issue = async (source: Pick<ChatRoomPorts, 'issueInvite'>, check: Check) => ({
+        actor, invite: await source.issueInvite(i.groupId, i.clientId, actor, check),
+      });
+      const issued = await e.once('issue', check => issue(ports, check), {
+        subject: actor, lookup: lookup && (check => issue(lookup, check)),
+      });
       if (issued.actor !== actor) throw new Error('ROLE_REQUIRED');
       const { token, ...fields } = issued.invite;
-      const link = await e.once('share', check => ports.shareInvite(i.groupId, token, actor, check));
+      const link = await e.once('share', check => ports.shareInvite(i.groupId, token, actor, check, i.clientId), {
+        subject: [actor, token], lookup: lookup && (check => lookup.shareInvite(i.groupId, token, actor, check, i.clientId)),
+      });
       return { link, ...fields };
     },
     async revokeInvite(i: Input<'revokeInvite'>) {
@@ -236,16 +286,24 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       const token = await deliver(e, ports.resolveToken(i.link, e.read));
       const { actor } = await deliver(e, ports.invitation(i.groupId, e.read));
       if (!actor) throw new Error('ROLE_REQUIRED');
-      const value = await e.once('revoke', check => ports.revoke(i.groupId, token, i.clientId, actor, check));
+      const value = await e.once('revoke', check => ports.revoke(i.groupId, token, i.clientId, actor, check), {
+        subject: [actor, token], lookup: lookup && (check => lookup.revoke(i.groupId, token, i.clientId, actor, check)),
+      });
       const shareId = parseChatInvitationShareId(i.link);
-      if (shareId) await e.once('notify-share', check => ports.notifyRevoke(shareId, check));
+      if (shareId) await afterCommit(e, i.groupId, 'notify-share', check => ports.notifyRevoke(shareId, check));
       return value;
     },
     async acceptInvite(i: Input<'acceptInvite'>) {
       const e = effects('acceptInvite', i, undefined, i.clientId);
       const invite = await target(i.link, e);
-      const room = await e.once('join', check => ports.accept(invite, i.clientId, check));
-      await e.once('subscribe', async check => { auth.assertReadable(room.groupId); check(); ports.joined(room.groupId); });
+      const options = i.mode || i.note !== undefined ? { ...(i.mode ? { mode: i.mode } : {}), ...(i.note !== undefined ? { note: i.note } : {}) } : undefined;
+      const room = await e.once('join', check => ports.accept(invite, i.clientId, check, options), {
+        subject: options ? [invite, options] : invite,
+        lookup: lookup && (check => lookup.accept(invite, i.clientId, check, options)),
+      });
+      if (room.status !== 'pending') {
+        await afterCommit(e, room.groupId, 'subscribe', async check => { check(); ports.joined(room.groupId); });
+      }
       return room;
     },
     async previewInvite(i: Input<'previewInvite'>) {
@@ -289,6 +347,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
 }
 
 export interface ScopedAvatarPorts {
+  authorize?(input: CompanionAvatarRequest): { key: string; assertCurrent(): void };
   scopeKey: string;
   localBlob(url: string): Promise<string | null>;
   get(key: string): Promise<string | null>;
@@ -301,7 +360,7 @@ export interface ScopedAvatarPorts {
 class AvatarAuthorityUnavailable extends Error {}
 
 export function createScopedAvatarResolver(now?: () => number) {
-  const execution = new AsyncLocalStorage<{ auth: RoomAuthority; files: ScopedAvatarPorts; device?: string | null }>();
+  const execution = new AsyncLocalStorage<{ auth: RoomAuthority; files: ScopedAvatarPorts; access?: string; device?: string | null }>();
   function checkAuthority(check: Check) {
     try { check(); } catch (cause) { throw new AvatarAuthorityUnavailable('AVATAR_AUTHORITY_UNAVAILABLE', { cause }); }
   }
@@ -316,10 +375,10 @@ export function createScopedAvatarResolver(now?: () => number) {
     shouldBackoff: error => !(error instanceof AvatarAuthorityUnavailable),
     localBlob: url => bound().files.localBlob(url),
     scope() {
-      const { files, auth, device } = bound();
+      const { files, auth, device, access } = bound();
       const check = () => checkAuthority(() => { auth.assertReadable(); auth.assertWritable(); });
       return {
-        key: JSON.stringify([auth.principal, files.scopeKey, device]),
+        key: JSON.stringify([auth.principal, files.scopeKey, device, access]),
         get: key => { auth.assertReadable(); return files.get(key); },
         put: (key, bytes, mime) => { check(); return files.put(key, bytes, mime, check); },
       };
@@ -337,10 +396,18 @@ export function createScopedAvatarResolver(now?: () => number) {
     sniff: bytes => bound().files.sniff(bytes),
   });
   return (auth: RoomAuthority, files: ScopedAvatarPorts, input: CompanionAvatarRequest) =>
-    execution.run({ auth, files, device: input.deviceId }, async () => {
-      auth.assertReadable();
+    resolve(auth, files, { ...input });
+
+  async function resolve(auth: RoomAuthority, files: ScopedAvatarPorts, input: CompanionAvatarRequest) {
+    auth.assertReadable();
+    const access = files.authorize?.(input);
+    const read = () => { auth.assertReadable(); access?.assertCurrent(); };
+    const scoped = { ...auth, assertReadable: read };
+    return execution.run({ auth: scoped, files, device: input.deviceId, access: access?.key }, async () => {
+      read();
       const result = await cache.resolve(input);
-      auth.assertReadable();
+      read();
       return result;
     });
+  }
 }

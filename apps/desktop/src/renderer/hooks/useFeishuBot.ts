@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { setFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { isFeishuAppId } from '../../shared/feishuAppId';
@@ -54,6 +55,9 @@ interface FeishuBotCache {
   lifecycleAnnouncement: boolean;
 }
 let cachedState: FeishuBotCache | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
 
 export function useFeishuBot(): UseFeishuBotReturn {
   const { t } = useTranslation();

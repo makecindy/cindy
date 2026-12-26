@@ -701,6 +701,7 @@ export interface PendingRemoteAttentionReplay {
   intent: RemoteAttentionReadIntent;
   incomingEpoch?: number;
   receiptVersion?: number;
+  expectedCompletionToken?: string;
 }
 
 export interface PendingRemoteScheduleReadReplay {
@@ -715,7 +716,14 @@ interface RemoteScheduleIndexScan {
 }
 
 export interface PendingRemoteReadQueue {
-  enqueueAttention(deviceId: string, sessionId: string, intent: RemoteAttentionReadIntent, incomingEpoch?: number, receiptVersion?: number): void;
+  enqueueAttention(
+    deviceId: string,
+    sessionId: string,
+    intent: RemoteAttentionReadIntent,
+    incomingEpoch?: number,
+    receiptVersion?: number,
+    expectedCompletionToken?: string,
+  ): void;
   clearAttention(deviceId: string, sessionId: string, receiptId?: number): boolean;
   isCurrentAttention(deviceId: string, sessionId: string, receiptId: number): boolean;
   markScheduleRunsRead(
@@ -746,6 +754,7 @@ interface RemoteAttentionQueueItem<Owner> {
   intent: RemoteAttentionReadIntent;
   incomingEpoch?: number;
   receiptVersion?: number;
+  expectedCompletionToken?: string;
   touchedAt: number;
 }
 
@@ -803,6 +812,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
     intent: RemoteAttentionReadIntent,
     incomingEpoch?: number,
     receiptVersion?: number,
+    expectedCompletionToken?: string,
   ): void {
     if (!deviceId || !sessionId) return;
     pruneOwners();
@@ -812,6 +822,8 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
       && (incomingEpoch === undefined || prev.incomingEpoch === undefined || prev.incomingEpoch === incomingEpoch);
     const mergedIntent: RemoteAttentionReadIntent =
       (sameEpoch && prev?.intent === 'explicit') || intent === 'explicit' ? 'explicit' : 'passive';
+    const mergedCompletionToken =
+      expectedCompletionToken ?? (sameEpoch ? prev?.expectedCompletionToken : undefined);
     attentionQueue.set(key, {
       owner: owners.current(),
       deviceId,
@@ -819,6 +831,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
       intent: mergedIntent,
       incomingEpoch: incomingEpoch ?? (sameEpoch ? prev?.incomingEpoch : undefined),
       receiptVersion,
+      ...(mergedCompletionToken ? { expectedCompletionToken: mergedCompletionToken } : {}),
       touchedAt: ++touchCounter,
     });
     if (attentionQueue.size > MAX_REMOTE_READ_ENTRIES) {
@@ -969,6 +982,7 @@ export function createPendingRemoteReadQueue<Owner>(owners: {
           intent: item.intent,
           incomingEpoch: item.incomingEpoch,
           ...(item.receiptVersion !== undefined ? { receiptVersion: item.receiptVersion } : {}),
+          ...(item.expectedCompletionToken ? { expectedCompletionToken: item.expectedCompletionToken } : {}),
         });
       }
     }

@@ -1,19 +1,19 @@
-import { getImMaker as getMaker, readImRuntimePorts } from './runtimePorts.js';
+import { getImMaker as getMaker, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import type { DesktopCcPrefs } from '../index.js';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { imText } from './imText';
 import fs from 'node:fs';
 
 import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
-import {
-  hasSessionPermissionUpdates,
-  type Effort,
-  type EngineKind,
-  type InteractionDecision,
-  type PermissionMode,
+import type {
+  Effort,
+  EngineKind,
+  InteractionDecision,
+  PermissionMode,
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
+import { isIpcError } from '../../../shared/ipc-errors';
 import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
 import {
   getSessionProvider,
@@ -23,7 +23,7 @@ import {
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
-import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
+import { admitLocalPluginEngineSwitchTargetFromEngines } from '../../maker-ipc/pluginEngineLocalAdmission';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -69,6 +69,7 @@ import {
   buildPlanDenyDecision,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
+  isAlwaysAllowPermissionDecision,
   MAX_OPTIONS,
   PERMISSION_USER_DENIED_REASON,
   PLAN_USER_REJECTED_REASON,
@@ -90,9 +91,10 @@ export function createCardActionHandler(
   adapter: ImChannelAdapter,
   cards: ImCardBuilders,
   turnRunner: ImTurnRunner,
+  inbound?: ImRuntimePorts['runInbound'],
 ): (im: ChannelIM) => () => void {
   const runtime = readImRuntimePorts();
-  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViews } = runtime;
+  const { getTaskDefaults: getDesktopCcPrefs, resolveLenientSessionRoute, listPluginEngineViewsForAdmission } = runtime;
   const {
     applyPiImModelSelectionUnderLock, cancelPendingAgentSwitchForSession,
     clearPendingCredentialSwitchForSession, getPendingCredentialSwitchTarget,
@@ -306,14 +308,22 @@ export function createCardActionHandler(
         try {
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
-            : listPluginEngineViews();
-          const admitted = admitPluginEngineSwitchTarget(
-            { providerId: targetProviderId, model: modelId, effort },
-            engines,
-            agentDeviceId ? undefined : readModelDisableOverrides(),
-          );
+            : await listPluginEngineViewsForAdmission(targetProviderId);
+          const admitted = agentDeviceId
+            ? admitPluginEngineSwitchTarget(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+                undefined,
+              )
+            : admitLocalPluginEngineSwitchTargetFromEngines(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+              );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {
+          if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+            return '模型列表暂无法确认，已保留所选模型，稍后刷新重试。';
+          }
           return error instanceof Error ? error.message : String(error);
         }
       }
@@ -1381,7 +1391,7 @@ export function createCardActionHandler(
     switch (d.kind) {
       case 'permission':
         if (d.behavior === 'deny') return ui.cards.permission.resolvedDeny;
-        return hasSessionPermissionUpdates(d)
+        return isAlwaysAllowPermissionDecision(d)
           ? ui.cards.permission.resolvedAllowAlways
           : ui.cards.permission.resolvedAllowOnce;
       case 'plan_review':
@@ -1404,7 +1414,7 @@ export function createCardActionHandler(
   ]);
 
   return function attachCardActionHandler(im: ChannelIM): () => void {
-    return im.onCardAction(async (event: IMCardActionEvent) => {
+    const handle = async (event: IMCardActionEvent) => {
       const accountGeneration = captureImAccountGeneration();
       if (accountGeneration === null) {
         log.info(`drop card action after account boundary closed channel=${channel}`);
@@ -1510,7 +1520,7 @@ export function createCardActionHandler(
             return;
           }
 
-          const resolved = resolvePending(requestId, decision);
+          const resolved = resolvePending(requestId, decision, event);
           if (!resolved) {
             log.warn(
               `no pending interaction for requestId=...${requestId.slice(-8)} (already resolved? user double-tapped?)`,
@@ -1544,6 +1554,10 @@ export function createCardActionHandler(
         }
         throw err;
       }
-    });
+    };
+    const runInbound = inbound ?? runtime.runInbound;
+    return im.onCardAction(event => runInbound
+      ? runInbound(channel, () => handle(event))
+      : handle(event));
   };
 }

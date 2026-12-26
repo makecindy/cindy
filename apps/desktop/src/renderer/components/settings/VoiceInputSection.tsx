@@ -4,7 +4,7 @@ import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { VoiceConversationGlobalSettingsCard } from './VoiceConversationGlobalSettingsCard';
@@ -43,7 +43,17 @@ import { getComposerSendShortcutPreference } from '@/hooks/useComposerSendShortc
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import { useVoiceInputUsageStats } from '@/hooks/useVoiceInputUsageStats';
 import { useVoiceInputHistory } from '@/hooks/useVoiceInputHistory';
-import { getAppShortcutCombos, getAppShortcutOverrides } from '@/lib/appShortcutStore';
+import {
+  getAppShortcutCombos,
+  getAppShortcutOverrides,
+  getWaylandGlobalShortcutsStatus,
+  subscribeAppShortcuts,
+} from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  formatWaylandTriggerDescription,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import {
@@ -79,10 +89,13 @@ import { resolveVoiceInputReadinessRecovery } from '@/voice-input/readinessRecov
 import { requestRendererMicrophonePermission } from '@/voice-input/startGuards';
 import {
   canReuseVoiceInputCustomAsrCredential,
+  isCustomHttpBatchAsrProtocol,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   MAX_CUSTOM_ASR_MODEL_CHARS,
   MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS,
+  validateVoiceInputCustomAsrHttpUrl,
   validateVoiceInputCustomAsrWebsocketUrl,
+  type VoiceInputCustomAsrProtocol,
 } from '../../../shared/voiceInputCustomAsr';
 import { formatVoiceInputAsrPerMinuteUsd } from '../../../shared/voiceInputAsrProfiles';
 import type { VoiceInputConnectionTestFailureReason } from '../../../shared/voiceInputConnectionTest';
@@ -306,6 +319,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     asrProfiles,
     readiness,
     customAsrApiKeyConfigured,
+    customAsrReusableProviders = [],
     saving,
     setServiceMode,
     setAsrProvider,
@@ -313,7 +327,8 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     clearCustomAsrApiKey,
     resetToDefault,
   } = modelSelection;
-  const [customAsrProtocol, setCustomAsrProtocol] = useState<'openai-realtime' | 'qwen-realtime'>('openai-realtime');
+  const [customAsrProtocol, setCustomAsrProtocol] = useState<VoiceInputCustomAsrProtocol>('openai-realtime');
+  const [customAsrProviderId, setCustomAsrProviderId] = useState('');
   const [customAsrWebsocketUrl, setCustomAsrWebsocketUrl] = useState('');
   const [customAsrModel, setCustomAsrModel] = useState('');
   const [customAsrApiKey, setCustomAsrApiKey] = useState('');
@@ -327,12 +342,15 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     : (selection?.serviceMode ?? 'cindy');
   const byok = serviceMode === 'byok';
   const customAsrSelected = selection?.asrProvider === 'custom-realtime-asr';
+  const customAsrIsHttpBatch = isCustomHttpBatchAsrProtocol(customAsrProtocol);
+  const customAsrReusingProvider = customAsrIsHttpBatch && Boolean(customAsrProviderId);
   const customAsrHasUnsavedChanges = customAsrSelected && (
     !selection?.customAsr
     || customAsrProtocol !== selection.customAsr.protocol
-    || customAsrWebsocketUrl.trim() !== selection.customAsr.websocketUrl
+    || (customAsrIsHttpBatch ? customAsrProviderId : '') !== (selection.customAsr.providerId ?? '')
+    || (customAsrReusingProvider ? '' : customAsrWebsocketUrl.trim()) !== (selection.customAsr.providerId ? '' : selection.customAsr.websocketUrl)
     || customAsrModel.trim() !== selection.customAsr.model
-    || Boolean(customAsrApiKey.trim())
+    || (!customAsrReusingProvider && Boolean(customAsrApiKey.trim()))
   );
 
   useEffect(() => {
@@ -340,12 +358,14 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     customAsrFormDirtyRef.current = false;
     if (!selection?.customAsr) {
       setCustomAsrProtocol('openai-realtime');
+      setCustomAsrProviderId('');
       setCustomAsrWebsocketUrl('');
       setCustomAsrModel('');
       setCustomAsrApiKey('');
       return;
     }
     setCustomAsrProtocol(selection.customAsr.protocol);
+    setCustomAsrProviderId(selection.customAsr.providerId ?? '');
     setCustomAsrWebsocketUrl(selection.customAsr.websocketUrl);
     setCustomAsrModel(selection.customAsr.model);
     setCustomAsrApiKey('');
@@ -359,9 +379,11 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     selection?.asrProvider,
     selection?.customAsr?.model,
     selection?.customAsr?.protocol,
+    selection?.customAsr?.providerId,
     selection?.customAsr?.websocketUrl,
     customAsrApiKeyConfigured,
     customAsrProtocol,
+    customAsrProviderId,
     customAsrWebsocketUrl,
     customAsrModel,
     customAsrApiKey,
@@ -513,6 +535,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     if (readiness.failureReason === 'custom-asr-key-missing') {
       return t('settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing');
     }
+    if (readiness.failureReason === 'custom-asr-provider-unavailable') {
+      return t('settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable');
+    }
     if (readiness.failureReason === 'codex-realtime-unsupported') {
       return t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');
     }
@@ -523,28 +548,88 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     return t('settings.voiceInput.serviceSource.credentialError.gatewayMissing');
   }, [byok, readiness, t]);
 
-  const customAsrUrlValidationError = validateVoiceInputCustomAsrWebsocketUrl(customAsrWebsocketUrl);
-  const customAsrUrlInvalid = Boolean(customAsrWebsocketUrl.trim() && customAsrUrlValidationError);
-  const customAsrEndpointRequiresNewKey = customAsrApiKeyConfigured
+  const selectedReusableProvider = useMemo(
+    () => (customAsrReusingProvider
+      ? customAsrReusableProviders.find((entry) => entry.id === customAsrProviderId) ?? null
+      : null),
+    [customAsrProviderId, customAsrReusableProviders, customAsrReusingProvider],
+  );
+  const reusableProviderOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<string>>>(() => {
+    const options: VoiceInputSelectOption<string>[] = [
+      {
+        value: '',
+        label: t('settings.voiceInput.serviceSource.customAsr.providerSource.standalone'),
+        description: t('settings.voiceInput.serviceSource.customAsr.providerSource.standaloneHint'),
+      },
+    ];
+    for (const provider of customAsrReusableProviders) {
+      const description = !provider.supported
+        ? t('settings.voiceInput.serviceSource.customAsr.providerSource.unsupported')
+        : !provider.credentialConfigured
+          ? t('settings.voiceInput.serviceSource.customAsr.providerSource.missingKey')
+          : provider.baseUrl;
+      options.push({
+        value: provider.id,
+        label: provider.name,
+        description,
+        disabled: !provider.supported,
+      });
+    }
+    if (
+      customAsrProviderId
+      && !customAsrReusableProviders.some((entry) => entry.id === customAsrProviderId)
+    ) {
+      options.push({
+        value: customAsrProviderId,
+        label: customAsrProviderId,
+        description: t('settings.voiceInput.serviceSource.customAsr.providerSource.unavailable'),
+        disabled: true,
+      });
+    }
+    return options;
+  }, [customAsrProviderId, customAsrReusableProviders, t]);
+
+  const customAsrUrlValidationError = customAsrReusingProvider
+    ? null
+    : customAsrIsHttpBatch
+      ? validateVoiceInputCustomAsrHttpUrl(customAsrWebsocketUrl)
+      : validateVoiceInputCustomAsrWebsocketUrl(customAsrWebsocketUrl);
+  const customAsrUrlInvalid = !customAsrReusingProvider
+    && Boolean(customAsrWebsocketUrl.trim() && customAsrUrlValidationError);
+  const customAsrEndpointRequiresNewKey = !customAsrReusingProvider
+    && customAsrApiKeyConfigured
     && customAsrUrlValidationError === null
     && !canReuseVoiceInputCustomAsrCredential(
-      selection?.customAsr?.websocketUrl,
+      selection?.customAsr?.providerId ? undefined : selection?.customAsr?.websocketUrl,
       customAsrWebsocketUrl,
     );
-  const customAsrCanSave = customAsrUrlValidationError === null
-    && Boolean(customAsrModel.trim())
-    && (!customAsrEndpointRequiresNewKey || Boolean(customAsrApiKey.trim()));
+  const customAsrCanSave = Boolean(customAsrModel.trim()) && (
+    customAsrReusingProvider
+      ? Boolean(selectedReusableProvider?.supported && selectedReusableProvider.credentialConfigured)
+      : (customAsrUrlValidationError === null
+        && (!customAsrEndpointRequiresNewKey || Boolean(customAsrApiKey.trim())))
+  );
   const credentialRecoveryInVoiceSettings = customAsrSelected
     || readiness?.failureReason === 'codex-realtime-unsupported'
     || Boolean(byok && readiness && !readiness.ok
       && resolveVoiceInputReadinessRecovery(readiness, 'byok').settingsTab === 'voice-input');
 
   const handleSaveCustomAsr = useCallback(async () => {
-    const saved = await saveCustomAsr({
-      protocol: customAsrProtocol,
-      websocketUrl: customAsrWebsocketUrl,
-      model: customAsrModel,
-    }, customAsrApiKey);
+    const saved = await saveCustomAsr(
+      customAsrReusingProvider
+        ? {
+            protocol: customAsrProtocol,
+            websocketUrl: '',
+            model: customAsrModel,
+            providerId: customAsrProviderId,
+          }
+        : {
+            protocol: customAsrProtocol,
+            websocketUrl: customAsrWebsocketUrl,
+            model: customAsrModel,
+          },
+      customAsrReusingProvider ? undefined : customAsrApiKey,
+    );
     if (saved) {
       customAsrFormDirtyRef.current = false;
       setCustomAsrApiKey('');
@@ -553,6 +638,8 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     customAsrApiKey,
     customAsrModel,
     customAsrProtocol,
+    customAsrProviderId,
+    customAsrReusingProvider,
     customAsrWebsocketUrl,
     saveCustomAsr,
   ]);
@@ -687,7 +774,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
             {customAsrSelected ? (
               <div className="flex flex-col gap-3 rounded-xl border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] p-3.5">
                 <p className="text-12 leading-[1.45] text-[var(--settings-section-sublabel)]">
-                  {t('settings.voiceInput.serviceSource.customAsr.notice')}
+                  {t(customAsrIsHttpBatch
+                    ? 'settings.voiceInput.serviceSource.customAsr.httpBatchNotice'
+                    : 'settings.voiceInput.serviceSource.customAsr.notice')}
                 </p>
 
                 <VoiceInputInlineSettingRow
@@ -700,47 +789,101 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
                     options={voiceInputSettings.customAsrProtocol.options.map(({ value, labelKey }) => ({value, label: t(labelKey)}))}
                     onChange={(value) => {
                       customAsrFormDirtyRef.current = true;
-                      setCustomAsrProtocol(value);
+                      setCustomAsrProtocol(value as VoiceInputCustomAsrProtocol);
+                      if (!isCustomHttpBatchAsrProtocol(value as VoiceInputCustomAsrProtocol)) {
+                        setCustomAsrProviderId('');
+                      }
                     }}
                     ariaLabel={t('settings.voiceInput.serviceSource.customAsr.protocol.ariaLabel')}
                   />
                 </VoiceInputInlineSettingRow>
 
-                <VoiceInputInlineSettingRow
-                  id={voiceInputSettings.customAsrWebsocketUrl.targetId}
-                  label={t(voiceInputSettings.customAsrWebsocketUrl.titleKey)}
-                  hint={t(voiceInputSettings.customAsrWebsocketUrl.descriptionKey)}
-                >
-                  <input data-setting-id={voiceInputSettings.customAsrWebsocketUrl.id}
-                    type="url"
-                    value={customAsrWebsocketUrl}
-                    aria-invalid={customAsrUrlInvalid || undefined}
-                    aria-describedby={customAsrUrlInvalid ? customAsrUrlErrorId : undefined}
-                    onChange={(event) => {
-                      customAsrFormDirtyRef.current = true;
-                      setCustomAsrWebsocketUrl(event.target.value);
-                    }}
-                    placeholder={t('settings.voiceInput.serviceSource.customAsr.websocketUrl.placeholder')}
-                    maxLength={MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS}
-                    spellCheck={false}
-                    autoComplete="off"
-                    className={cn(
-                      'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
-                      'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-                      'placeholder:text-[var(--settings-input-placeholder)]',
-                      'focus:border-[var(--settings-input-border-focus)]',
-                    )}
-                  />
-                </VoiceInputInlineSettingRow>
-                {customAsrUrlInvalid ? (
-                  <p
-                    id={customAsrUrlErrorId}
-                    role="alert"
-                    className="text-12 text-[var(--error-fg)]"
+                {customAsrIsHttpBatch ? (
+                  <VoiceInputInlineSettingRow
+                    label={t('settings.voiceInput.serviceSource.customAsr.providerSource.label')}
+                    hint={t('settings.voiceInput.serviceSource.customAsr.providerSource.hint')}
                   >
-                    {t('settings.voiceInput.serviceSource.customAsr.websocketUrl.invalid')}
-                  </p>
+                    <VoiceInputSelect
+                      data-setting-id={voiceInputSettings.voiceInput.id}
+                      value={customAsrProviderId}
+                      options={reusableProviderOptions}
+                      onChange={(value) => {
+                        customAsrFormDirtyRef.current = true;
+                        setCustomAsrProviderId(value);
+                        if (value) setCustomAsrApiKey('');
+                      }}
+                      ariaLabel={t('settings.voiceInput.serviceSource.customAsr.providerSource.ariaLabel')}
+                    />
+                  </VoiceInputInlineSettingRow>
                 ) : null}
+
+                {customAsrReusingProvider ? (
+                  selectedReusableProvider && selectedReusableProvider.supported && selectedReusableProvider.credentialConfigured ? (
+                    <p className="text-12 leading-[1.45] text-[var(--settings-section-sublabel)]">
+                      {t('settings.voiceInput.serviceSource.customAsr.providerSource.activeEndpoint', {
+                        baseUrl: selectedReusableProvider.baseUrl,
+                      })}
+                    </p>
+                  ) : (
+                    <ErrorNotice
+                      role="alert"
+                      aria-live="polite"
+                      message={t(
+                        !selectedReusableProvider
+                          ? 'settings.voiceInput.serviceSource.customAsr.providerSource.unavailable'
+                          : !selectedReusableProvider.supported
+                            ? 'settings.voiceInput.serviceSource.customAsr.providerSource.unsupported'
+                            : 'settings.voiceInput.serviceSource.customAsr.providerSource.missingKey',
+                      )}
+                    />
+                  )
+                ) : (
+                  <>
+                    <VoiceInputInlineSettingRow
+                      id={voiceInputSettings.customAsrWebsocketUrl.targetId}
+                      label={t(customAsrIsHttpBatch
+                        ? 'settings.voiceInput.serviceSource.customAsr.httpUrl.label'
+                        : voiceInputSettings.customAsrWebsocketUrl.titleKey)}
+                      hint={t(customAsrIsHttpBatch
+                        ? 'settings.voiceInput.serviceSource.customAsr.httpUrl.hint'
+                        : voiceInputSettings.customAsrWebsocketUrl.descriptionKey)}
+                    >
+                      <input data-setting-id={voiceInputSettings.customAsrWebsocketUrl.id}
+                        type="url"
+                        value={customAsrWebsocketUrl}
+                        aria-invalid={customAsrUrlInvalid || undefined}
+                        aria-describedby={customAsrUrlInvalid ? customAsrUrlErrorId : undefined}
+                        onChange={(event) => {
+                          customAsrFormDirtyRef.current = true;
+                          setCustomAsrWebsocketUrl(event.target.value);
+                        }}
+                        placeholder={t(customAsrIsHttpBatch
+                          ? 'settings.voiceInput.serviceSource.customAsr.httpUrl.placeholder'
+                          : 'settings.voiceInput.serviceSource.customAsr.websocketUrl.placeholder')}
+                        maxLength={MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS}
+                        spellCheck={false}
+                        autoComplete="off"
+                        className={cn(
+                          'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
+                          'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
+                          'placeholder:text-[var(--settings-input-placeholder)]',
+                          'focus:border-[var(--settings-input-border-focus)]',
+                        )}
+                      />
+                    </VoiceInputInlineSettingRow>
+                    {customAsrUrlInvalid ? (
+                      <p
+                        id={customAsrUrlErrorId}
+                        role="alert"
+                        className="text-12 text-[var(--error-fg)]"
+                      >
+                        {t(customAsrIsHttpBatch
+                          ? 'settings.voiceInput.serviceSource.customAsr.httpUrl.invalid'
+                          : 'settings.voiceInput.serviceSource.customAsr.websocketUrl.invalid')}
+                      </p>
+                    ) : null}
+                  </>
+                )}
 
                 <VoiceInputInlineSettingRow
                   id={voiceInputSettings.customAsrModel.targetId}
@@ -754,7 +897,9 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
                       customAsrFormDirtyRef.current = true;
                       setCustomAsrModel(event.target.value);
                     }}
-                    placeholder={t('settings.voiceInput.serviceSource.customAsr.model.placeholder')}
+                    placeholder={t(customAsrIsHttpBatch
+                      ? 'settings.voiceInput.serviceSource.customAsr.model.httpPlaceholder'
+                      : 'settings.voiceInput.serviceSource.customAsr.model.placeholder')}
                     maxLength={MAX_CUSTOM_ASR_MODEL_CHARS}
                     spellCheck={false}
                     autoComplete="off"
@@ -767,41 +912,55 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
                   />
                 </VoiceInputInlineSettingRow>
 
-                <VoiceInputInlineSettingRow
-                  id={voiceInputSettings.customAsrApiKey.targetId}
-                  label={t(voiceInputSettings.customAsrApiKey.titleKey)}
-                  hint={t(customAsrEndpointRequiresNewKey
-                    ? 'settings.voiceInput.serviceSource.customAsr.apiKey.endpointChangedHint'
-                    : customAsrApiKeyConfigured
-                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedHint'
-                      : 'settings.voiceInput.serviceSource.customAsr.apiKey.hint')}
-                >
-                  <input data-setting-id={voiceInputSettings.customAsrApiKey.id}
-                    type="password"
-                    value={customAsrApiKey}
-                    onChange={(event) => {
-                      customAsrFormDirtyRef.current = true;
-                      setCustomAsrApiKey(event.target.value);
-                    }}
-                    placeholder={t(customAsrEndpointRequiresNewKey
-                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder'
+                {!customAsrReusingProvider ? (
+                  <VoiceInputInlineSettingRow
+                    id={voiceInputSettings.customAsrApiKey.targetId}
+                    label={t(voiceInputSettings.customAsrApiKey.titleKey)}
+                    hint={t(customAsrEndpointRequiresNewKey
+                      ? 'settings.voiceInput.serviceSource.customAsr.apiKey.endpointChangedHint'
                       : customAsrApiKeyConfigured
-                        ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedPlaceholder'
-                        : 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder')}
-                    maxLength={MAX_CUSTOM_ASR_API_KEY_CHARS}
-                    spellCheck={false}
-                    autoComplete="new-password"
-                    className={cn(
-                      'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
-                      'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-                      'placeholder:text-[var(--settings-input-placeholder)]',
-                      'focus:border-[var(--settings-input-border-focus)]',
-                    )}
-                  />
-                </VoiceInputInlineSettingRow>
+                        ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedHint'
+                        : 'settings.voiceInput.serviceSource.customAsr.apiKey.hint')}
+                  >
+                    <input data-setting-id={voiceInputSettings.customAsrApiKey.id}
+                      type="password"
+                      value={customAsrApiKey}
+                      onChange={(event) => {
+                        customAsrFormDirtyRef.current = true;
+                        setCustomAsrApiKey(event.target.value);
+                      }}
+                      placeholder={t(customAsrEndpointRequiresNewKey
+                        ? 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder'
+                        : customAsrApiKeyConfigured
+                          ? 'settings.voiceInput.serviceSource.customAsr.apiKey.savedPlaceholder'
+                          : 'settings.voiceInput.serviceSource.customAsr.apiKey.placeholder')}
+                      maxLength={MAX_CUSTOM_ASR_API_KEY_CHARS}
+                      spellCheck={false}
+                      autoComplete="new-password"
+                      className={cn(
+                        'h-9 w-full rounded-full border px-3 text-13 outline-none transition-colors',
+                        'border-[var(--settings-input-border)] bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
+                        'placeholder:text-[var(--settings-input-placeholder)]',
+                        'focus:border-[var(--settings-input-border-focus)]',
+                      )}
+                    />
+                  </VoiceInputInlineSettingRow>
+                ) : null}
 
                 <div className="flex flex-wrap justify-end gap-2">
-                  {customAsrApiKeyConfigured ? (
+                  {customAsrReusingProvider ? (
+                    <Button
+                      data-settings-search-action="Open model providers"
+                      variant="secondary"
+                      size="md"
+                      compact
+                      type="button"
+                      onClick={openProvidersTab}
+                    >
+                      {t('settings.voiceInput.serviceSource.manageProviders')}
+                    </Button>
+                  ) : null}
+                  {!customAsrReusingProvider && customAsrApiKeyConfigured ? (
                     <Button data-setting-id={voiceInputSettings.voiceInput.id}
                       variant="secondary"
                       size="md"
@@ -1036,6 +1195,52 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { t, i18n } = useTranslation();
   const supportsGlobalShortcutSetting =
     window.electronAPI.voiceInput?.supportsGlobalShortcut ?? (window.electronAPI.platform !== 'linux');
+  const waylandGlobalShortcutsJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify(
+      typeof getWaylandGlobalShortcutsStatus === 'function'
+        ? getWaylandGlobalShortcutsStatus()
+        : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+    ),
+  );
+  const waylandGlobalShortcuts = useMemo(
+    () => JSON.parse(waylandGlobalShortcutsJson) as WaylandGlobalShortcutsStatus,
+    [waylandGlobalShortcutsJson],
+  );
+  const isLinuxWaylandShortcut =
+    !supportsGlobalShortcutSetting &&
+    window.electronAPI.platform === 'linux' &&
+    waylandGlobalShortcuts.isWayland;
+  const waylandPortalAvailable = isLinuxWaylandShortcut && waylandGlobalShortcuts.portalAvailable;
+  const waylandVoiceTrigger = formatWaylandTriggerDescription(
+    waylandGlobalShortcuts.triggers['voice-input'],
+  );
+  const waylandVoiceBound =
+    Boolean(waylandVoiceTrigger) ||
+    waylandGlobalShortcuts.boundShortcuts?.['voice-input'] === true;
+  const waylandVoicePortalShortcutId = `${waylandGlobalShortcuts.appId || 'cindy'}:voice-input`;
+  const showWaylandHyprlandBindHint =
+    waylandPortalAvailable &&
+    waylandGlobalShortcuts.isHyprland === true &&
+    waylandVoiceBound &&
+    !waylandVoiceTrigger;
+  const waylandConfigureAttemptRef = useRef(0);
+  const handleConfigureWaylandShortcuts = useCallback(async () => {
+    const configure = window.electronAPI.appShortcuts?.configureWaylandGlobalShortcuts;
+    if (!configure) return;
+    const attemptId = waylandConfigureAttemptRef.current + 1;
+    waylandConfigureAttemptRef.current = attemptId;
+    try {
+      const result = await configure();
+      if (waylandConfigureAttemptRef.current !== attemptId) return;
+      if (!result.ok && !result.cancelled) {
+        toast.error(t('settings.shortcuts.errors.saveFailed'));
+      }
+    } catch (error) {
+      if (waylandConfigureAttemptRef.current !== attemptId) return;
+      log.warn('configureWaylandGlobalShortcuts failed', error);
+      toast.error(t('settings.shortcuts.errors.saveFailed'));
+    }
+  }, [t]);
   const supportsSystemAudioMuteSetting =
     window.electronAPI.platform === 'darwin' ||
     window.electronAPI.platform === 'win32' ||
@@ -2554,47 +2759,103 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   ) : null}
                 </>
               )
-              : t('settings.voiceInput.shortcut.linuxUnsupported')
+              : waylandPortalAvailable
+                ? (
+                  <>
+                    {t(
+                      waylandGlobalShortcuts.isHyprland
+                        ? 'settings.voiceInput.shortcut.waylandPortalHyprlandAvailable'
+                        : 'settings.voiceInput.shortcut.waylandPortalAvailable',
+                    )}
+                    {showWaylandHyprlandBindHint ? (
+                      <span className="mt-1 block">
+                        {t('settings.voiceInput.shortcut.waylandPortalHyprlandHint', {
+                          shortcutId: waylandVoicePortalShortcutId,
+                          legacyBind: `bind = CTRL ALT, SPACE, global, ${waylandVoicePortalShortcutId}`,
+                          luaBind: `hl.bind("CTRL + ALT + SPACE", hl.dsp.global("${waylandVoicePortalShortcutId}"))`,
+                        })}
+                      </span>
+                    ) : null}
+                  </>
+                )
+                : isLinuxWaylandShortcut
+                  ? t(
+                    waylandGlobalShortcuts.unavailableReason === 'app-id-required'
+                      ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'
+                      : waylandGlobalShortcuts.unavailableReason === 'helper-dependency-missing'
+                        ? 'settings.voiceInput.shortcut.waylandPortalHelperDependencyMissing'
+                        : 'settings.voiceInput.shortcut.waylandPortalUnavailable',
+                  )
+                  : t('settings.voiceInput.shortcut.linuxUnsupported')
           }
-          trailing={supportsGlobalShortcutSetting ? (
-            <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
-              <button data-setting-id={voiceInputSettings.shortcutLabel.id}
-                ref={shortcutButtonRef}
-                type="button"
-                onClick={() => setRecordingShortcut(true)}
-                onKeyDown={handleShortcutKeyDown}
-                onKeyUp={handleShortcutKeyUp}
-                className={cn(
-                  'flex h-9 min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-full px-3.5',
-                  'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
-                  'text-left text-[var(--settings-input-text)] outline-none transition-colors',
-                  recordingShortcut
-                    ? 'border-[var(--settings-section-title)]'
-                    : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
-                )}
-                aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
-                  <span className="truncate text-13 font-medium leading-[1.25]">
-                    {shortcutLabel}
+          trailing={(
+            <div className="flex flex-col items-end gap-2">
+              <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                <button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  ref={shortcutButtonRef}
+                  type="button"
+                  onClick={() => setRecordingShortcut(true)}
+                  onKeyDown={handleShortcutKeyDown}
+                  onKeyUp={handleShortcutKeyUp}
+                  className={cn(
+                    'flex h-9 min-w-[180px] flex-1 items-center justify-between gap-2.5 rounded-full px-3.5',
+                    'border border-[var(--settings-input-border)] bg-[var(--settings-input-bg)]',
+                    'text-left text-[var(--settings-input-text)] outline-none transition-colors',
+                    recordingShortcut
+                      ? 'border-[var(--settings-section-title)]'
+                      : 'hover:border-[var(--settings-input-border-focus)] focus-visible:border-[var(--settings-input-border-focus)]',
+                  )}
+                  aria-label={t('settings.voiceInput.shortcut.ariaLabel')}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <Keyboard size={15} className="shrink-0 text-[var(--settings-section-sublabel)]" />
+                    <span className="truncate text-13 font-medium leading-[1.25]">
+                      {shortcutLabel}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
 
-              <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
-                variant="secondary"
-                size="md"
-                compact
-                type="button"
-                disabled={!settings.shortcut}
-                onClick={() => commitRecordedShortcut(null)}
-                className="shrink-0"
-              >
-                {t('settings.voiceInput.shortcut.clear')}
-              </Button>
+                <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  variant="secondary"
+                  size="md"
+                  compact
+                  type="button"
+                  disabled={!settings.shortcut}
+                  onClick={() => commitRecordedShortcut(null)}
+                  className="shrink-0"
+                >
+                  {t('settings.voiceInput.shortcut.clear')}
+                </Button>
+              </div>
+              {waylandPortalAvailable && (
+                <div role="group" aria-label={t('settings.shortcuts.waylandPortalConfigure')} className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                  <span
+                    className={cn(
+                      'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2 py-1 text-12 font-medium',
+                      waylandVoiceBound
+                        ? 'text-[var(--text-secondary)]'
+                        : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {waylandVoiceTrigger ||
+                      (waylandVoiceBound
+                        ? t('settings.voiceInput.shortcut.waylandPortalBound')
+                        : t('settings.voiceInput.shortcut.none'))}
+                  </span>
+                  <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                    variant="secondary"
+                    size="md"
+                    compact
+                    type="button"
+                    onClick={() => void handleConfigureWaylandShortcuts()}
+                    className="shrink-0"
+                  >
+                    {t('settings.shortcuts.waylandPortalConfigure')}
+                  </Button>
+                </div>
+              )}
             </div>
-          ) : null}
+          )}
         />
 
         <SettingsRow

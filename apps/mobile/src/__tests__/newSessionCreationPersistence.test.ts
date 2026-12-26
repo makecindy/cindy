@@ -793,6 +793,54 @@ async function saveDraftFixture() {
   }))!;
 }
 
+it('keeps collaboration edits through a dropped creation and clears them before a late host confirmation', async () => {
+  const { bindings } = harness();
+  const collabDraft = { role: 'reviewer', agent: 'codex', model: null, permissionMode: 'auto', initialTask: 'review' } as const;
+  const releases: Array<() => void> = [];
+  try {
+    await prepareNewSessionCreation({
+      ...bindings, collabDraft, creatingWorktree: false,
+      worktreeIntent: { ...bindings.worktreeIntent, applicable: false },
+      onHoldDurableCreation: release => releases.push(release), onHoldPrecreatedRegistration: vi.fn(),
+    }, { ...newSessionCreationPreparationServices, ...bindings });
+  } finally {
+    for (const release of releases) release();
+  }
+  const [first] = getCurrentMobileOutboxRecords();
+  expect(first.creation?.collabDraft).toEqual(collabDraft);
+  await mobileDurableOutbox.update(first, { state: 'failed', error: '[NOT_CONNECTED] offline' });
+  const reload = async () => {
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+    return findNewSessionEditDraft('pc', '/repo')!;
+  };
+  const selected = await reload();
+  const recovered = (await mergeNewSessionEditFollowUps(selected.item.sessionId, 'pc'))!;
+  expect(recovered.creation?.collabDraft).toEqual(collabDraft);
+  const changed = { ...collabDraft, initialTask: 'review again' };
+  await persistNewSessionDraftEdit(recovered, { collabDraft: changed });
+  const edited = await reload();
+  expect(edited.creation?.collabDraft).toEqual(changed);
+  const pending = await mobileDurableOutbox.update(edited, { creation: { ...edited.creation!,
+    orcaEnable: { workerAgent: 'codex', role: 'reviewer', label: 'reviewer' } } });
+  await persistNewSessionDraftEdit(pending, { collabDraft: { ...changed, role: 'editor' } });
+  const revised = await reload();
+  expect(revised.creation?.orcaEnable?.role).toBe('editor');
+  await persistNewSessionDraftEdit(revised, { firstMessage: 'updated message' });
+  const latest = await reload();
+  expect(latest.creation?.orcaEnable?.delegateTask).toContain('updated message');
+  await persistNewSessionDraftEdit(latest, { collabDraft: null });
+  const cleared = await reload();
+  expect(cleared.creation?.collabDraft).toBeNull();
+  expect(cleared.creation?.orcaEnable).toBeUndefined();
+  expect(cleared.item.text).toBe('updated message');
+  const retry = harness(cleared).bindings;
+  retry.maker.getSession.mockResolvedValueOnce({ id: cleared.item.sessionId, status: 'active' } as never);
+  await expect(reserveNewSessionCreation({ ...retry, onHoldDurableCreation: vi.fn(),
+    onHoldPrecreatedRegistration: vi.fn() })).rejects.toThrow('session.outbox.taskAlreadyCreated');
+  expect(getCurrentMobileOutboxRecords().map(r => r.item.sessionId)).toEqual([first.item.sessionId]);
+});
+
 it('reopens an unconfirmed creation from the blank editor with its original message and attachment', async () => {
   const saved = await saveDraftFixture();
   await mobileDurableOutbox.update(saved, { state: 'failed', creation: { ...saved.creation!, originalWorkingDir: undefined } });

@@ -32,6 +32,7 @@ export function CCAgentIndexRedirect() {
     () =>
       allSessions.filter(
         (session) =>
+          session.orcaRemoteLead == null &&
           session.status !== 'archived' &&
           session.status !== 'deleted' &&
           session.source !== 'bot' &&

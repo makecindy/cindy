@@ -17,6 +17,11 @@ public class CindyRemotePresentationModule: Module {
         if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
       }
     }.runOnQueue(agentNetRtc.queue)
+    AsyncFunction("rtcOfferWithPolicy") { (id: String, servers: [[String: Any]], iceTransportPolicy: String, promise: Promise) in
+      self.agentNetRtc.offer(id, servers, iceTransportPolicy) { sdp in
+        if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
     AsyncFunction("rtcAnswer") { (id: String, sdp: String, promise: Promise) in
       self.agentNetRtc.answer(id, sdp) { ok in
         if ok { promise.resolve() } else { promise.reject("RTC_ANSWER_FAILED", "RTC answer unavailable") }
@@ -173,11 +178,19 @@ enum RemoteClipboard {
     try foreground()
     let board = UIPasteboard.general
     let version = board.changeCount
+    guard board.numberOfItems > 0 else { throw failure("CLIPBOARD_EMPTY") }
+    guard board.numberOfItems == 1 else { throw failure("CLIPBOARD_UNSUPPORTED") }
+    let mayHaveSupported =
+      board.hasStrings || board.hasImages || board.hasURLs ||
+      board.types.contains("public.html") || board.types.contains("public.rtf")
+    guard mayHaveSupported else { throw failure("CLIPBOARD_UNSUPPORTED") }
     let items = board.items
-    guard !items.isEmpty else { throw failure("CLIPBOARD_EMPTY") }
+    guard version == board.changeCount else { throw failure("CLIPBOARD_CHANGED") }
+    guard !items.isEmpty else { throw failure("PASTE_DENIED") }
     guard items.count == 1 else { throw failure("CLIPBOARD_UNSUPPORTED") }
     let item = items[0]
-    let image = board.image
+    guard !item.isEmpty else { throw failure("PASTE_DENIED") }
+    let image = board.hasImages ? board.image : nil
     if image == nil && item.keys.contains(where: { UTType($0)?.conforms(to: .fileURL) == true }) {
       throw failure("CLIPBOARD_UNSUPPORTED")
     }

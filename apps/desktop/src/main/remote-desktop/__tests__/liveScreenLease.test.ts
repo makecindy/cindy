@@ -185,6 +185,8 @@ describe('live screen leases', () => {
       { op: 'displayModes', lease },
       { op: 'privacyScreen', lease, enabled: true },
       { op: 'windowAction', lease, action: 'list' },
+      { op: 'switchDisplay', lease, displayId: '2' },
+      { op: 'moveWindowHere', lease },
     ])
       await expect(h.controller.request('phone', request)).rejects.toThrow('DESKTOP_SCREEN_ONLY');
     expect(

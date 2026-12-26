@@ -15,6 +15,12 @@ export const MAKER_COLLABORATION_SETTINGS_IPC: readonly HostIpcEntry[] = [{
   params: [],
   result: { type: 'object', properties: {
     ...limits,
+    remoteWorkerModel: { type: 'object', optional: true, properties: {
+      agent: { type: 'string', enum: ['codex', 'claude-code', 'pi', 'acp'] },
+      model: { type: 'string', nonBlank: true, maxLength: 512 },
+      providerId: { type: 'string', optional: true, maxLength: 512 },
+      effort: { type: 'string', optional: true, maxLength: 32 },
+    } },
     defaults: { type: 'object', properties: limits },
     isCustomized: { type: 'boolean' },
     customizedKeys: { type: 'array', items: { type: 'string' } },

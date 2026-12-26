@@ -37,6 +37,23 @@ describe('custom provider credential readiness', () => {
     provider.routing.codex!.authStrategy = 'none';
     expect(hasCustomProviderCredential(provider, () => null)).toBe(true);
   });
+  it('recognizes an organization media-only provider through its media credential', () => {
+    const provider = {
+      ...custom(),
+      id: 'byok-media',
+      source: 'organization' as const,
+      agents: [],
+      routing: {},
+      byokMediaModels: [{ id: 'byok-media/clip', name: 'Clip', mode: 'video_generation' as const, nativeApi: 'tokenhub-vega-videos',
+        modalities: { input: ['text'], output: ['video'] } }],
+    };
+    const read = (id: string, agent: string) => id === 'byok-media' && agent === 'media' ? 'member-key' : null;
+    expect(hasCustomProviderCredential(provider, () => null)).toBe(false);
+    expect(hasCustomProviderCredential(provider, () => ' ')).toBe(false);
+    expect(hasCustomProviderCredential(provider, read)).toBe(true);
+    expect(hasCustomProviderCredential({ ...provider, byokMediaModels: [] }, read)).toBe(false);
+    expect(hasCustomProviderCredential({ ...provider, source: 'user' }, read)).toBe(false);
+  });
   it('recognizes an organization image-only provider through its image credential', () => {
     const provider = {
       ...custom(),

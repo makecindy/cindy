@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { engineRoot, usesCustomEngineRoot } from './managed-root.js';
 import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
 
 import path from 'node:path';
@@ -92,8 +94,10 @@ import type {
   BinaryProvisioner,
   BinaryDownloadProgressPayload,
   CachedBinaryStatus,
+  HotUpdateResult,
   PrepareOpts,
   PrepareResult,
+  ReadyBinaryChangeEvent,
   VendorKey,
   VendorRuntimeState,
 } from './types.js';
@@ -167,12 +171,74 @@ function getBase(kind: AgentBinaryKind): BinaryProvisioner {
   return base;
 }
 
-const lastReadyPath = new Map<AgentBinaryKind, string>();
+const lastReadyPath = new Map<AgentBinaryKind, { binary: string; identity?: string }>();
+
+function customBinaryIdentity(kind: 'claude-code' | 'codex', binary: string): string | undefined {
+  try {
+    const root = engineRoot(kind);
+    const directory = fs.statSync(root, { bigint: true });
+    const managed = resolveManagedVersionDir(kind, binary, root);
+    if (managed) {
+      const version = path.join(managed.installRoot, managed.versionDir);
+      if (!fs.lstatSync(version, { bigint: true }).isDirectory()) return;
+      if (!fs.lstatSync(path.join(version, '.verified'), { bigint: true }).isFile()) return;
+    } else if (process.platform !== 'linux') {
+      return;
+    }
+    fs.accessSync(binary, fs.constants.X_OK);
+    const file = fs.statSync(binary, { bigint: true });
+    if (!file.isFile()) return;
+    return [directory.dev, directory.ino, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':');
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberReadyPath(kind: AgentBinaryKind, binary: string, downloaded?: boolean): PrepareResult {
+  if (kind !== 'pi' && app.isPackaged && usesCustomEngineRoot()) {
+    const identity = customBinaryIdentity(kind, binary);
+    if (!identity) {
+      lastReadyPath.delete(kind);
+      log.warn('Cannot verify managed engine binary');
+      return { ready: false, error: 'engine_directory_unavailable', downloaded: false };
+    }
+    lastReadyPath.set(kind, { binary, identity });
+  } else {
+    lastReadyPath.set(kind, { binary });
+  }
+  return { ready: true, path: binary, ...(downloaded === undefined ? {} : { downloaded }) };
+}
+
+export function invalidateCodexBinary(binary: string): void {
+  if (lastReadyPath.get('codex')?.binary === binary) lastReadyPath.delete('codex');
+}
+
+const hotUpdatedKinds = new Set<'claude-code' | 'codex'>();
+const readyBinaryChangeListeners = new Set<(event: ReadyBinaryChangeEvent) => void>();
+
+export function onReadyBinaryChanged(
+  listener: (event: ReadyBinaryChangeEvent) => void,
+): () => void {
+  readyBinaryChangeListeners.add(listener);
+  return () => {
+    readyBinaryChangeListeners.delete(listener);
+  };
+}
+
+function notifyReadyBinaryChanged(event: ReadyBinaryChangeEvent): void {
+  for (const listener of readyBinaryChangeListeners) {
+    try {
+      listener(event);
+    } catch (error) {
+      log.warn(`ready binary change listener failed for ${event.kind}: ${String((error as Error)?.message ?? error)}`);
+    }
+  }
+}
 
 let piKernelManager: PiKernelManager | undefined;
 export function getPiKernelManager(): PiKernelManager {
   return piKernelManager ??= createPiKernelManager(path.join(app.getPath('userData'), 'pi'),
-    () => lastReadyPath.get('pi'), binary => { lastReadyPath.set('pi', binary); });
+    () => lastReadyPath.get('pi')?.binary, binary => { rememberReadyPath('pi', binary); });
 }
 
 export async function updateReadyPiBinary(force: boolean): Promise<string> {
@@ -180,7 +246,13 @@ export async function updateReadyPiBinary(force: boolean): Promise<string> {
 }
 
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
-  return lastReadyPath.get(kind);
+  const ready = lastReadyPath.get(kind);
+  if (kind !== 'pi' && ready?.identity && ready.identity !== customBinaryIdentity(kind, ready.binary)) {
+    lastReadyPath.delete(kind);
+    log.warn('Managed engine directory or binary changed');
+    return undefined;
+  }
+  return ready?.binary;
 }
 
 export async function prefetch(
@@ -193,6 +265,146 @@ export async function prefetch(
     return true;
   }
   return getBase(kind).prefetch(opts);
+}
+
+export async function hotUpdate(
+  kind: 'claude-code' | 'codex',
+  opts: { manifest?: Manifest; signal?: AbortSignal } = {},
+): Promise<HotUpdateResult> {
+  if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
+  const manifest = opts.manifest ?? getCachedManifest();
+  if (!manifest) return { ready: false, applied: false, changed: false };
+  const cfg = CONFIG[kind];
+  const asset = getVendorAsset(manifest, cfg.manifestField);
+  if (!asset) {
+    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+    return { ready: false, applied: false, changed: false };
+  }
+  const assetPlatform = asset.file.match(/\/(linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64|win32-arm64)\//)?.[1];
+  if (assetPlatform && assetPlatform !== getPlatformKey()) {
+    return { ready: false, applied: false, changed: false };
+  }
+  const targetVersion = normalizeBinaryVersion(asset.version);
+  if (!targetVersion) return { ready: false, applied: false, changed: false };
+
+  const previousPath = getReadyBinaryPath(kind);
+  const previousVersion = previousPath
+    ? await probeBinaryVersion(previousPath, opts.signal).catch(() => null)
+    : null;
+  if (previousPath && !previousVersion) {
+    return {
+      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+      applied: false,
+      changed: false,
+    };
+  }
+  if (previousPath && previousVersion && isBinaryVersionNotOlder(previousVersion, targetVersion)) {
+    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+    return { ready: true, applied: true, changed: false, path: previousPath, version: previousVersion };
+  }
+
+  const base = getBase(kind);
+  const prefetched = await base.prefetch({ manifest, signal: opts.signal });
+  if (!prefetched) return { ready: false, applied: false, changed: false };
+
+  const prepared = await base.prepare({
+    manifest,
+    checkForUpdates: true,
+    allowDownload: false,
+    preserveExistingVersions: true,
+    verifyBinary: async (binaryPath, signal) => {
+      const version = await probeBinaryVersion(binaryPath, signal).catch(() => null);
+      if (!version) return false;
+      if (!isBinaryVersionNotOlder(version, targetVersion)) return false;
+      if (previousVersion && !isBinaryVersionNotOlder(version, previousVersion)) return false;
+      return true;
+    },
+    signal: opts.signal,
+  });
+  const candidatePath = prepared.ready ? prepared.binaryPath : '';
+  const installedVersion = candidatePath
+    ? await probeBinaryVersion(candidatePath, opts.signal).catch(() => null)
+    : null;
+  if (
+    !candidatePath
+    || !installedVersion
+    || !isBinaryVersionNotOlder(installedVersion, targetVersion)
+    || (previousVersion && !isBinaryVersionNotOlder(installedVersion, previousVersion))
+  ) {
+    return {
+      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+      applied: false,
+      changed: false,
+    };
+  }
+
+  const currentReadyPath = getReadyBinaryPath(kind);
+  if (currentReadyPath && currentReadyPath !== previousPath) {
+    const currentVersion = await probeBinaryVersion(currentReadyPath, opts.signal).catch(() => null);
+    if (!currentVersion) {
+      return {
+        ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+        applied: false,
+        changed: false,
+      };
+    }
+    if (isBinaryVersionNotOlder(currentVersion, installedVersion)) {
+      return {
+        ready: true,
+        applied: true,
+        changed: false,
+        path: currentReadyPath,
+        version: currentVersion,
+      };
+    }
+  }
+
+  const changed = candidatePath !== currentReadyPath;
+  if (!rememberReadyPath(kind, candidatePath).ready) {
+    return { ready: false, applied: false, changed: false };
+  }
+  if (changed) {
+    hotUpdatedKinds.add(kind);
+    notifyReadyBinaryChanged({
+      kind,
+      previousPath: currentReadyPath,
+      binaryPath: candidatePath,
+      version: installedVersion,
+    });
+  }
+  return {
+    ready: true,
+    applied: true,
+    changed,
+    path: candidatePath,
+    version: installedVersion,
+  };
+}
+
+function resolveManagedVersionDir(
+  kind: 'claude-code' | 'codex',
+  binaryPath: string,
+  root = engineRoot(kind),
+): { installRoot: string; versionDir: string } | null {
+  const cfg = CONFIG[kind];
+  const installRoot = path.resolve(root, cfg.installSubdir);
+  const resolvedBinary = path.resolve(binaryPath);
+  const relative = path.relative(installRoot, resolvedBinary);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  const versionDir = relative.split(path.sep)[0];
+  if (!versionDir) return null;
+  if (path.resolve(installRoot, versionDir, cfg.binaryName) !== resolvedBinary) return null;
+  return { installRoot, versionDir };
+}
+
+export async function cleanupObsoleteVersions(
+  kind: 'claude-code' | 'codex',
+  activeBinaryPath: string,
+): Promise<void> {
+  if (!app.isPackaged || !activeBinaryPath || hotUpdatedKinds.has(kind)) return;
+  const managed = resolveManagedVersionDir(kind, activeBinaryPath);
+  if (!managed) return;
+  await getBase(kind).cleanup(managed.versionDir);
 }
 
 export function isVettedAgentBinaryPath(kind: AgentBinaryKind, candidate: string): boolean {
@@ -214,9 +426,21 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
+function availableEngineRoot(kind: AgentBinaryKind): string | undefined {
+  try {
+    return engineRoot(kind);
+  } catch {
+    lastReadyPath.delete(kind);
+    log.warn('Managed engine directory unavailable');
+    return undefined;
+  }
+}
+
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
   const cfg = CONFIG[kind];
-  const cachedReadyPath = lastReadyPath.get(kind);
+  const root = availableEngineRoot(kind);
+  if (!root) return { binaryReady: false };
+  const cachedReadyPath = getReadyBinaryPath(kind);
   const devPath = app.isPackaged
     ? null
     : findDevBinary({
@@ -226,7 +450,7 @@ export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus
   const status = readCachedBinaryStatus({
     kind,
     isPackaged: app.isPackaged,
-    userDataDir: app.getPath('userData'),
+    userDataDir: root,
     devCandidates: devPath ? [devPath] : [],
     cachedPath: cachedReadyPath,
     extraCandidate: kind === 'pi'
@@ -254,7 +478,7 @@ export async function prepare(
         }
         const selected = await manager.selectedBinary(opts.signal);
         if (selected) {
-          lastReadyPath.set('pi', selected);
+          rememberReadyPath('pi', selected);
           return { ready: true, path: selected, downloaded: false };
         }
       }
@@ -272,14 +496,17 @@ export async function prepare(
     if (devPath) {
       console.log(`[agent-binaries/${kind}] dev fallback hit: ${devPath}`);
       console.warn(`[agent-binaries/${kind}] dev fallback: SHA256 check SKIPPED — for development only`);
-      lastReadyPath.set(kind, devPath);
-      return { ready: true, path: devPath, downloaded: false };
+      return rememberReadyPath(kind, devPath, false);
     }
     return { ready: false, error: `${kind} dev binary not found for ${getPlatformKey()}`, downloaded: false };
   }
 
   if (opts.localOnly) {
     const local = await getBase(kind).prepare({ localOnly: true, signal: opts.signal });
+    if (local.error === 'engine_directory_unavailable') {
+      lastReadyPath.delete(kind);
+      return { ready: false, error: local.error, downloaded: false };
+    }
     let localPath = local.ready ? local.binaryPath : null;
     if (process.platform === 'linux' && kind !== 'pi') {
       const fallback = await findUsableLinuxRuntimeFallbackBinary(kind, opts.signal);
@@ -292,12 +519,14 @@ export async function prepare(
       }
     }
     if (localPath) {
-      lastReadyPath.set(kind, localPath);
-      return { ready: true, path: localPath, downloaded: false };
+      return rememberReadyPath(kind, localPath, false);
     }
     return { ready: false, error: local.error ?? 'runtime_not_installed', downloaded: false };
   }
 
+  if (kind !== 'pi' && !availableEngineRoot(kind)) {
+    return { ready: false, error: 'engine_directory_unavailable', downloaded: false };
+  }
   opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
 
   if (process.platform === 'linux' && app.isPackaged && kind !== 'pi') {
@@ -325,8 +554,7 @@ export async function prepare(
               && !isBinaryVersionNotOlder(localVersion, targetVersion));
           }
           if (!usePreparedDownload) {
-            lastReadyPath.set(kind, localPath);
-            return { ready: true, path: localPath, downloaded: false };
+            return rememberReadyPath(kind, localPath, false);
           }
           usableLocalFallbackPath = localPath;
           opts = { ...opts, allowDownload: false };
@@ -346,10 +574,9 @@ export async function prepare(
         cdnResult = { ready: false, error: 'cdn_chain_error', downloaded: false };
       }
     }
-    if (cdnResult.ready) return cdnResult;
+    if (cdnResult.ready || (cdnResult.error === 'engine_directory_unavailable' && usesCustomEngineRoot())) return cdnResult;
     if (usableLocalFallbackPath) {
-      lastReadyPath.set(kind, usableLocalFallbackPath);
-      return { ready: true, path: usableLocalFallbackPath, downloaded: false };
+      return rememberReadyPath(kind, usableLocalFallbackPath, false);
     }
 
     if (broadcastProgress) {
@@ -391,12 +618,7 @@ export async function prepare(
             vendor: cfg.vendorTag,
           });
         }
-        lastReadyPath.set(kind, fallback.binaryPath);
-        return {
-          ready: true,
-          path: fallback.binaryPath,
-          downloaded: fallback.installed,
-        };
+        return rememberReadyPath(kind, fallback.binaryPath, fallback.installed);
       }
       return { ready: false, error: fallback.error ?? 'unknown', downloaded: false };
     } catch (err) {
@@ -438,8 +660,7 @@ async function prepareViaCdn(
   if (!broadcastProgress) {
     const result = await base.prepare({ signal: opts.signal, checkForUpdates: opts.checkForUpdates, allowDownload: opts.allowDownload });
     if (result.ready) {
-      lastReadyPath.set(kind, result.binaryPath);
-      return { ready: true, path: result.binaryPath };
+      return rememberReadyPath(kind, result.binaryPath);
     }
     return { ready: false, error: result.error ?? 'unknown' };
   }
@@ -561,8 +782,7 @@ async function prepareViaCdn(
             : {}),
         });
       }
-      lastReadyPath.set(kind, result.binaryPath);
-      return { ready: true, path: result.binaryPath, downloaded: didDownload };
+      return rememberReadyPath(kind, result.binaryPath, didDownload);
     }
 
     if (broadcastFailure) {
@@ -586,6 +806,7 @@ export async function peekNeedsDownload(
   opts: Pick<PrepareOpts, 'checkForUpdates'> = {},
 ): Promise<boolean> {
   if (!app.isPackaged) return false;
+  if (kind !== 'pi' && !availableEngineRoot(kind)) return false;
   opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };
   if (process.platform === 'linux' && kind !== 'pi') {
     let manifest = getCachedManifest();
@@ -626,4 +847,12 @@ export function getBaseProvisioner(kind: AgentBinaryKind): BinaryProvisioner {
   return getBase(kind);
 }
 
-export type { BinaryProvisioner, BinaryDownloadProgressPayload, CachedBinaryStatus, PrepareOpts, PrepareResult };
+export type {
+  BinaryProvisioner,
+  BinaryDownloadProgressPayload,
+  CachedBinaryStatus,
+  HotUpdateResult,
+  PrepareOpts,
+  PrepareResult,
+  ReadyBinaryChangeEvent,
+};

@@ -266,9 +266,20 @@ function AskUserQuestionForm({
   const isMultiSelect = !isWithdrawn && currentQ?.multiSelect === true;
   const options = isWithdrawn ? [] : askQuestionOptions(currentQ);
   const pageIndicator = totalQuestions > 1 ? `${currentIndex + 1}/${totalQuestions}` : undefined;
-  const imageAttachmentsEnabled = Boolean(
-    allowImageAttachments && pending.delivery === 'async' && !currentQ?.answerConstraints,
-  );
+  const combinedAnswersEnabled = !currentQ?.answerConstraints;
+  const imageAttachmentsEnabled = Boolean(allowImageAttachments && pending.delivery === 'async' && combinedAnswersEnabled);
+  const existingAnswer = currentQ ? answers[answerKey(currentQ)] : undefined;
+  const seedSingleSelectionFromExisting = useCallback(() => {
+    if (
+      combinedAnswersEnabled &&
+      !isMultiSelect &&
+      !isWithdrawn &&
+      existingAnswer !== undefined &&
+      options.some((opt) => opt.label === existingAnswer)
+    ) {
+      setSelectedLabels((prev) => (prev.size > 0 ? prev : new Set([existingAnswer])));
+    }
+  }, [combinedAnswersEnabled, existingAnswer, isMultiSelect, isWithdrawn, options]);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -294,7 +305,10 @@ function AskUserQuestionForm({
     initialAttachments: draft && draft.requestId === requestId ? draft.attachments : undefined,
     onAttachmentsAdded: () => {
       markStarted();
-      if (options.length > 0) setShowCustomInput(true);
+      if (options.length > 0) {
+        seedSingleSelectionFromExisting();
+        setShowCustomInput(true);
+      }
     },
   });
   draftRef.current = {
@@ -311,7 +325,7 @@ function AskUserQuestionForm({
   };
   const hasAttachedImages = imageAttachmentsEnabled && attachedImages.length > 0;
   const singleSelectDraftMode =
-    imageAttachmentsEnabled && !isMultiSelect && !isWithdrawn && options.length > 0 && (showCustomInput || hasAttachedImages);
+    combinedAnswersEnabled && !isMultiSelect && !isWithdrawn && options.length > 0 && (showCustomInput || hasAttachedImages);
   const selectedSingleOption = singleSelectDraftMode
     ? options.find((opt) => selectedLabels.has(opt.label))?.label ?? ''
     : '';
@@ -372,7 +386,6 @@ function AskUserQuestionForm({
   const [isAnimating, setIsAnimating] = useState(false);
   const buttonsSnapshotRef = useRef<React.ReactNode>(null);
 
-  const existingAnswer = currentQ ? answers[answerKey(currentQ)] : undefined;
   const withdrawnDraftRef = useRef<string | null>(null);
   useEffect(() => {
     const key = `${requestId}:${currentIndex}`;
@@ -808,9 +821,10 @@ function AskUserQuestionForm({
 
   const handleCustomOptionClick = useCallback(() => {
     if (voiceSubmitRef.current || currentQ?.answerConstraints?.choices) return;
+    seedSingleSelectionFromExisting();
     setShowCustomInput(true);
     setTimeout(() => inputRef.current?.focus(), 0);
-  }, [currentQ]);
+  }, [currentQ, seedSingleSelectionFromExisting]);
 
   const beginVoiceInput = useCallback((): boolean => {
     if (voiceBridge || currentQ?.answerConstraints?.choices) return false;
@@ -822,12 +836,13 @@ function AskUserQuestionForm({
     }
     if (options.length > 0 && !showCustomInput) {
       pendingVoiceStartRef.current = true;
+      seedSingleSelectionFromExisting();
       setShowCustomInput(true);
       return true;
     }
     inputRef.current?.focus();
     return session.start();
-  }, [options.length, showCustomInput, voiceBridge, currentQ]);
+  }, [options.length, seedSingleSelectionFromExisting, showCustomInput, voiceBridge, currentQ]);
 
   useEffect(() => {
     if (voiceBridge || !showCustomInput || !pendingVoiceStartRef.current) return;
@@ -1054,7 +1069,11 @@ function AskUserQuestionForm({
         else if (!options.length) submitDirectAnswer();
       } else if (result.kind === 'select') {
         if (!isMultiSelect && result.indices.length === 1) {
-          handleSingleSelect(options[result.indices[0]].label);
+          markStarted();
+          const label = options[result.indices[0]].label;
+          const trimmed = combinedAnswersEnabled ? answerTextRef.current.trim() : '';
+          const submitAttachments = imageAttachmentsEnabled ? attachedImagesRef.current : undefined;
+          advance(trimmed ? JSON.stringify([label, trimmed]) : label, submitAttachments);
         } else if (isMultiSelect) {
           markStarted();
           setSelectedLabels((previous) => new Set([...previous, ...result.indices.map((index) => options[index].label)]));

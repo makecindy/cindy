@@ -319,7 +319,7 @@ async function importOne(
     });
 
     let materialized: NativeMaterialization | null = null;
-    if (adapter.native && adapter.materialize) {
+    if (adapter.native && adapter.materialize && !source.conversationOnly) {
       item.step = 'copy';
       emit(job);
       materialized = await adapter.materialize(source, {
@@ -645,9 +645,11 @@ async function recover() {
     const view = parsed.view;
     const abandoned = Array.isArray(parsed.abandoned) ? parsed.abandoned.filter((id): id is string => typeof id === 'string') : [];
     await abortAbandoned(view.requestId, abandoned);
+    request.preSend();
     if (view.status !== 'running') {
       if (view.finishedAt && Date.now() - view.finishedAt > 7 * 24 * 3600_000) {
-        await fsp.rm(file, { force: true }).catch(() => undefined);
+        const expiredFile = importPath(path.join(dir, name));
+        await fsp.rm(expiredFile, { force: true }).catch(() => undefined);
         continue;
       }
       const job = newJob(view, parsed.keys, runtime);
@@ -696,12 +698,11 @@ export async function relocateImportedSession(sessionId: string, workingDir: str
         throw Object.assign(new Error('original Pi session is no longer available'), { code: 'NOT_FOUND' });
       }
       request.preSend();
-      sdkPatch = {
-        sdkSessionId: (await adapter.materialize({ ...source, cwd: dir }, {
-          cindySessionId: sessionId,
-          ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
-        })).sdkSessionId,
-      };
+      const copy = await adapter.materialize({ ...source, cwd: dir }, {
+        cindySessionId: sessionId,
+        ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
+      });
+      if (copy) sdkPatch = { sdkSessionId: copy.sdkSessionId };
     }
     await runImportTx({
       action: 'commit',

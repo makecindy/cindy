@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import type { Session } from '@cindy/maker-core';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
+import * as schema from '../../../../desktop/src/main/localDb/schema.js';
+import { GLOBAL_MEMORY_TIDY_STATE_FILE } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { createHostMaintenanceLeafCommands } from './m3-electron-decoupled-sources.js';
+
+function fixture(t: test.TestContext) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-sources-'));
+  configureUserDataDir(profile);
+  commitVolatileAppSession('cloud', 'A', true);
+  const root = ownerScopedUserDataPath();
+  fs.mkdirSync(root, { recursive: true });
+  const sql = new Database(path.join(root, 'db.sqlite'));
+  sql.exec(`CREATE TABLE bot_profiles(id TEXT,display_name TEXT,status TEXT,current_version INTEGER);
+    CREATE TABLE bot_profile_versions(bot_id TEXT,version INTEGER,capabilities_json TEXT);
+    CREATE TABLE sessions(id TEXT,status TEXT,hidden_at INTEGER,updated_at INTEGER);
+    CREATE TABLE bot_session_links(bot_id TEXT,session_id TEXT);
+    CREATE TABLE messages(id TEXT,session_id TEXT,role TEXT,content TEXT,agent_meta TEXT,rewind_at INTEGER,created_at INTEGER);`);
+  const client: DbClient = {
+    drizzle: drizzle(sql, { schema }), withMemberDatabase: fn => fn(sql),
+    query: async <T>(statement: string, params: unknown[] = []) => sql.prepare(statement).all(...params) as T[],
+    queryOne: async <T>(statement: string, params: unknown[] = []) => sql.prepare(statement).get(...params) as T | undefined,
+    exec: async () => assert.fail(), tx: async () => assert.fail(), vecAvailable: false, dispose: async () => {},
+  };
+  setCurrentDbClient(client, 'A');
+  t.after(() => {
+    clearCurrentDbClient(client);
+    commitVolatileAppSession('signed-out');
+    sql.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  const state = path.join(root, GLOBAL_MEMORY_TIDY_STATE_FILE);
+  const policy = path.join(profile, 'worktree-cleanup-policy.json');
+  const activity = { writable: true, authorized: true, starts: 0, sends: 0, notifications: 0, prompt: '', onWrite() {}, onPolicy() {}, beforeRoute() {}, beforeSend() {} };
+  const grant = {
+    assertAuthorized() { if (!activity.authorized) throw Error('lease lost'); },
+    assertWritable() { activity.onWrite(); if (!activity.writable) throw Error('held'); },
+  };
+  const local = { harness: 'codex' as const, model: 'fixture', providerId: null, effort: '', fastMode: false };
+  const commands = createHostMaintenanceLeafCommands({
+    getMaker: () => ({
+      async createSession(opts, _context, admission) {
+        await admission?.assertStartCurrent?.();
+        activity.starts++;
+        sql.prepare("INSERT INTO sessions(id,status) VALUES(?,'active')").run(opts.id);
+        let emit: Parameters<Session['onEvent']>[0];
+        return {
+          id: opts.id,
+          onEvent(listener) { emit = listener; return () => {}; },
+          async send(message, options) {
+            activity.beforeSend();
+            options?.onDispatching?.();
+            activity.sends++;
+            activity.prompt = typeof message === 'string' ? message : String(message.content);
+            emit({ type: 'text', data: { text: 'Updated skills', isFinal: true } });
+            emit({ type: 'done', data: {} });
+            return { accepted: true };
+          },
+        } as Session;
+      },
+      async closeSession() {},
+    }),
+    async inspectModel() { activity.beforeRoute(); return { current: local, available: [{ route: local }] }; },
+    demotedBotIds: () => ['demoted'],
+    policyChanged() { activity.notifications++; activity.onPolicy(); },
+    sessionPatched() {}, log: { info() {}, warn() {} },
+  });
+  const workspace = teammateWorkspaceDir(root, 'bot');
+  function seedBot() {
+    fs.mkdirSync(workspace, { recursive: true });
+    sql.exec(`INSERT INTO bot_profiles VALUES('bot','Teammate','active',2),('demoted','Retired','active',1);
+      INSERT INTO bot_profile_versions VALUES('bot',1,'{"memory":true}'),('bot',2,'{"memory":false}');`);
+    fs.writeFileSync(state, JSON.stringify({ baselineAt: 1 }));
+  }
+  return { commands, grant, activity, state, sql, policy, root, workspace, seedBot };
+}
+
+test('cleanup policy persists Desktop overrides, notifies its scheduler once and delivers after a hold', async t => {
+  const { commands, grant, activity, policy } = fixture(t);
+  fs.writeFileSync(policy, JSON.stringify({ extra: 1, overrides: { enabled: false } }));
+  activity.onPolicy = () => { activity.writable = false; };
+  const result = await commands['worktree:set-auto-cleanup-policy'](grant, { idleDays: 7 });
+  assert.equal(result.idleDays, 7);
+  assert.equal(activity.notifications, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(policy, 'utf8')), { extra: 1, overrides: { enabled: false, idleDays: 7 } });
+  await assert.rejects(commands['worktree:set-auto-cleanup-policy'](grant, { enabled: true }), /held/);
+  assert.equal(activity.notifications, 1);
+});
+
+test('cleanup policy validates the writer after parsing and refuses a retired recipient after commit', async t => {
+  const { commands, grant, activity, policy } = fixture(t);
+  await assert.rejects(commands['worktree:set-auto-cleanup-policy'](grant, {
+    get enabled() { activity.writable = false; return false; },
+  }), /held/);
+  assert.equal(fs.existsSync(policy), false);
+  assert.equal(activity.notifications, 0);
+  activity.writable = true;
+  activity.onPolicy = () => { activity.authorized = false; };
+  await assert.rejects(commands['worktree:set-auto-cleanup-policy'](grant, { enabled: true }), /lease lost/);
+  assert.equal(JSON.parse(fs.readFileSync(policy, 'utf8')).overrides.enabled, true);
+  assert.equal(activity.notifications, 1);
+});
+
+test('tidy cold status is read only, and account or hold changes at cadence publication have distinct receipts', async t => {
+  const { commands, grant, activity, state } = fixture(t);
+  assert.equal((await commands['maker:memory:tidy-status'](grant)).cadence, 'weekly');
+  assert.equal(fs.existsSync(state), false);
+  const rename = fs.promises.rename;
+  let switchAccount = false;
+  t.mock.method(fs.promises, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === state) {
+      if (switchAccount) commitVolatileAppSession('cloud', 'B');
+      else activity.writable = false;
+    }
+  });
+  assert.equal((await commands['maker:memory:tidy-set-cadence'](grant, 'off')).cadence, 'off');
+  activity.writable = true;
+  switchAccount = true;
+  await assert.rejects(commands['maker:memory:tidy-set-cadence'](grant, 'monthly'), /account changed/);
+  assert.equal(JSON.parse(fs.readFileSync(state, 'utf8')).cadenceOverride, 'monthly');
+});
+
+test('tidy resolves the current SQLite version, starts once, archives the session and takes a real Git snapshot', async t => {
+  const { commands, grant, activity, sql, seedBot, workspace } = fixture(t);
+  seedBot();
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.autocrlf=false', '-C', workspace, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@invalid.test');
+  git('commit', '--allow-empty', '--no-gpg-sign', '-qm', 'base');
+  fs.writeFileSync(path.join(path.dirname(workspace), 'project-gitignore.json'), '{}');
+  fs.writeFileSync(path.join(workspace, 'updated.txt'), 'local fixture');
+  const result = await commands['maker:memory:tidy-run'](grant);
+  assert.equal(result.outcome, 'updated', result.summary);
+  assert.deepEqual(result.touchedBots, ['Teammate']);
+  assert.match(activity.prompt, /memory_enabled: false/);
+  assert.equal(activity.starts, 1);
+  assert.equal(activity.sends, 1);
+  assert.equal(sql.prepare("SELECT count(*) FROM sessions WHERE status='archived' AND hidden_at IS NOT NULL").pluck().get(), 1);
+  assert.equal(git('show', 'HEAD:updated.txt'), 'local fixture');
+});
+
+test('a retired writer after model lookup cannot create a tidy session, dispatch a turn or update state', async t => {
+  const { commands, grant, activity, state, seedBot, sql } = fixture(t);
+  seedBot();
+  const before = fs.readFileSync(state);
+  activity.beforeRoute = () => { activity.writable = false; };
+  await assert.rejects(commands['maker:memory:tidy-run'](grant), /held/);
+  assert.equal(activity.starts, 0);
+  assert.equal(activity.sends, 0);
+  assert.equal(sql.prepare('SELECT count(*) FROM sessions').pluck().get(), 0);
+  assert.deepEqual(fs.readFileSync(state), before);
+});
+
+test('cadence revocation after preparing the owner directory prevents the first temporary-file write', async t => {
+  const { commands, grant, activity, root, state } = fixture(t);
+  const mkdir = fs.promises.mkdir;
+  t.mock.method(fs.promises, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+    const result = await mkdir(...args);
+    if (args[0] === root) activity.writable = false;
+    return result;
+  });
+  const open = fs.promises.open;
+  let filesCreated = 0;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (typeof args[0] === 'string' && args[0].startsWith(state + '.')) filesCreated++;
+    return handle;
+  });
+  const write = fs.promises.writeFile;
+  const bytesAfterRevocation: number[] = [];
+  t.mock.method(fs.promises, 'writeFile', async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (!activity.writable && typeof args[0] === 'string' && args[0].startsWith(state + '.'))
+      bytesAfterRevocation.push(fs.readFileSync(args[0]).length);
+  });
+  await assert.rejects(commands['maker:memory:tidy-set-cadence'](grant, 'off'), /held/);
+  assert.equal(fs.existsSync(state), false);
+  assert.deepEqual(bytesAfterRevocation, []);
+  assert.equal(filesCreated, 0);
+});
+
+test('failed first tidy state write closes and removes only its temporary file', async t => {
+  const { commands, grant, root, state } = fixture(t);
+  const original = 'previous-state';
+  fs.writeFileSync(state, original);
+  const other = state + '.other.tmp';
+  fs.writeFileSync(other, 'other-writer');
+  const files = fs.readdirSync(root);
+  const open = fs.promises.open;
+  let partialBytes = 0;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (typeof args[0] === 'string' && args[0].startsWith(state + '.')) {
+      t.mock.method(handle, 'writeFile', async () => {
+        partialBytes = (await handle.write('partial')).bytesWritten;
+        throw Object.assign(Error('fixture full disk'), { code: 'ENOSPC' });
+      });
+    }
+    return handle;
+  });
+  await assert.rejects(commands['maker:memory:tidy-set-cadence'](grant, 'off'), { code: 'ENOSPC' });
+  assert.equal(partialBytes, 7);
+  assert.deepEqual(fs.readdirSync(root), files);
+  assert.equal(fs.readFileSync(state, 'utf8'), original);
+  assert.equal(fs.readFileSync(other, 'utf8'), 'other-writer');
+});
+
+test('tidy rechecks its request at turn delivery and inside the original SQLite transaction', async t => {
+  const { commands, grant, activity, sql, seedBot } = fixture(t);
+  seedBot();
+  sql.function('retire_writer', () => { activity.writable = false; return 1; });
+  sql.exec('CREATE TRIGGER retire_when_hidden AFTER UPDATE OF hidden_at ON sessions BEGIN SELECT retire_writer(); END');
+  await assert.rejects(commands['maker:memory:tidy-run'](grant), /held/);
+  assert.equal(sql.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NOT NULL').pluck().get(), 0);
+  assert.equal(activity.sends, 0);
+  sql.exec('DROP TRIGGER retire_when_hidden');
+  activity.writable = true;
+  activity.beforeSend = () => { activity.writable = false; };
+  await assert.rejects(commands['maker:memory:tidy-run'](grant), /held/);
+  assert.equal(activity.starts, 2);
+  assert.equal(activity.sends, 0);
+});
+
+test('revocation while opening the cadence file closes it before any bytes are written', async t => {
+  const { commands, grant, activity, state, root } = fixture(t);
+  const open = fs.promises.open;
+  const files = fs.readdirSync(root);
+  let opened = 0;
+  let bytes = 0n;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (typeof args[0] === 'string' && args[0].startsWith(state + '.')) {
+      opened++;
+      activity.writable = false;
+      const write = handle.writeFile.bind(handle);
+      t.mock.method(handle, 'writeFile', async (...writeArgs: Parameters<typeof write>) => {
+        await write(...writeArgs);
+        bytes = (await handle.stat({ bigint: true })).size;
+      });
+    }
+    return handle;
+  });
+  await assert.rejects(commands['maker:memory:tidy-set-cadence'](grant, 'off'), /held/);
+  assert.equal(opened, 1);
+  assert.equal(bytes, 0n);
+  assert.deepEqual(fs.readdirSync(root), files);
+});

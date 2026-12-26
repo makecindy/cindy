@@ -65,6 +65,7 @@ vi.mock('../analytics-settings-store', () => ({
   migrateExistingLoginAsConsented: (signedIn: boolean) => migrateExistingLoginAsConsented(signedIn),
   closeLegacyConsentMigration: () => closeLegacyConsentMigration(),
   acceptPrivacyConsent: vi.fn(),
+  acknowledgeConsent: () => { fakeSettings.privacyConsentAccepted = true; },
   setAnalyticsEnabled: (enabled: boolean) => { fakeSettings.analyticsEnabled = enabled; },
   clearAnalyticsEnabledOverride: vi.fn(),
   isAnalyticsAllowed: () => fakeSettings.privacyConsentAccepted && fakeSettings.analyticsEnabled,
@@ -78,6 +79,7 @@ vi.mock('../legal-terms-store', async () => {
   return {
     readLegalTermsConsentStatus: () =>
       fakeLegalTerms.acceptedVersion === LEGAL_TERMS_VERSION ? 'current' : 'outdated',
+    acknowledgeCurrentTerms: () => { fakeLegalTerms.acceptedVersion = LEGAL_TERMS_VERSION; },
     acceptCurrentLegalTerms: () => {
       fakeLegalTerms.acceptedVersion = LEGAL_TERMS_VERSION;
     },
@@ -439,4 +441,76 @@ describe('legal terms update consent', () => {
 
     expect(service.analyticsSettingsPayload().legalTermsUpdateRequired).toBe(false);
   });
+});
+
+describe('native approval and embedded writer exclusion', () => {
+  it('retires the two local handlers, applies a receipt once and leaves a disabled preference intact', async () => {
+    const service = await importService();
+    const { ipcMain } = await import('electron');
+    vi.mocked(ipcMain.handle).mockClear();
+    fakeSettings.analyticsEnabled = false;
+    service.attachConsentWriter();
+    service.initAnalyticsSettingsService();
+    const names = vi.mocked(ipcMain.handle).mock.calls.map(([name]) => name);
+    expect(names).not.toContain('analytics:consent-accept');
+    expect(names).not.toContain('analytics:legal-terms-accept');
+    const published = vi.fn();
+    service.onAnalyticsPermissionChange(published);
+    const receive = async () => () => {};
+    const unused = () => Promise.reject(new Error('unexpected write'));
+    const terms = await service.invokeHostConsent('analytics:legal-terms-accept', receive, unused);
+    expect(terms).toMatchObject({ allowed: false, privacyConsentAccepted: false });
+    expect(published).not.toHaveBeenCalled();
+    await expect(service.invokeHostConsent('analytics:consent-accept', async () => {
+      throw new Error('no receipt');
+    }, unused)).rejects.toThrow('no receipt');
+    expect(published).not.toHaveBeenCalled();
+    for (let i = 0; i < 2; i++) {
+      const result = await service.invokeHostConsent('analytics:consent-accept', receive, unused);
+      expect(result).toMatchObject({ privacyConsentAccepted: true, analyticsEnabled: false, allowed: false });
+    }
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(published).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it('refuses overlapping acceptances and a notification from a previous permission epoch', async () => {
+    const service = await importService();
+    service.attachConsentWriter();
+    service.initAnalyticsSettingsService();
+    const waiting = Promise.withResolvers<() => void>();
+    const start = () => service.invokeHostConsent('analytics:consent-accept', () => waiting.promise, vi.fn());
+    const pending = start();
+    await expect(start()).rejects.toThrow();
+    authStateListener?.();
+    waiting.resolve(() => {});
+    await expect(pending).rejects.toThrow();
+    expect(fakeSettings.privacyConsentAccepted).toBe(false);
+  });
+});
+
+it('uses a single admission slot for consent, terms and preference writes, released on failure', async () => {
+  const { createPrivacyDispatch } = await import('../privacyConsentCore.js');
+  const dispatch = createPrivacyDispatch();
+  const calls = vi.fn(async () => 'accepted');
+  const channels = ['analytics:consent-accept', 'analytics:legal-terms-accept',
+    'analytics:settings-set-enabled', 'analytics:settings-reset-enabled'];
+  for (const key of channels) {
+    const pending = Promise.withResolvers<string>();
+    const action = dispatch(key, [], () => pending.promise);
+    for (const other of channels) {
+      if (channels.indexOf(key) >= 2 && channels.indexOf(other) >= 2) {
+        const denied = vi.fn(async () => { throw new Error('original scope denied'); });
+        await expect(dispatch(other, [], denied)).rejects.toThrow('original scope denied');
+        expect(denied).toHaveBeenCalledOnce();
+      } else {
+        expect(() => dispatch(other, [], calls)).toThrow();
+      }
+    }
+    const failure = expect(action).rejects.toThrow('cancelled');
+    pending.reject(new Error('cancelled'));
+    await failure;
+  }
+  expect(() => dispatch(channels[0], [{ proof: 'renderer' }], calls)).toThrow();
+  expect(calls).not.toHaveBeenCalled();
+  await expect(dispatch(channels[1], [], calls)).resolves.toBe('accepted');
 });

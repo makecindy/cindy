@@ -110,6 +110,19 @@ export const providersSettings = defineSettings({
     descriptionKey: 'settings.providers.models.advanced.enginesHint',
     sectionKey: 'settings.tabs.providers',
   },
+  modelReasoning: {
+    id: 'providers.modelReasoning',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'newChat.modelSelector.effortLabel',
+    sectionKey: 'settings.tabs.providers',
+    keywordKeys: [
+      'settings.providers.models.advanced.reasoningUnknownHint',
+      'settings.providers.models.advanced.reasoningManualHint',
+      'settings.providers.models.advanced.reasoningOmitHint',
+      'settings.providers.models.advanced.reasoningToggle',
+    ],
+  },
   modelContextLimit: {
     id: 'providers.modelContextLimit',
     tab: 'providers',
@@ -177,9 +190,13 @@ export const providersSettings = defineSettings({
     targetId: 'settings-search-settings-providers-addProvider',
     titleKey: 'settings.providers.addProvider',
     keywordKeys: [
+      'settings.providers.connection.manualContextWindow',
+      'settings.providers.connection.manualContextWindowHint',
+      'settings.providers.connection.manualContextWindowUnverifiedHint',
       'settings.providers.local.title',
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
+      'settings.providers.connection.piOnlyHint',
       'settings.providers.wizard.officialModelPlugins',
       'settings.providers.detail.googleAiPlan.title',
       'settings.providers.detail.googleAiPlan.description',

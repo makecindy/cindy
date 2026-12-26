@@ -56,7 +56,7 @@ export function useDevicesProviders(
         }
         staleIdleRef.current.delete(deviceId);
         if (retainDisplaySnapshot && event.status === 'ready') displayRef.current.set(deviceId, event);
-        if ((event.status === 'error' && !(retainDisplaySnapshot && isTemporaryCatalogFailure(event.error)))
+        if ((event.status === 'error' && (event.clearDisplay || !(retainDisplaySnapshot && isTemporaryCatalogFailure(event.error))))
           || (event.status === 'loading' && !event.retainDisplaySnapshot)) {
           displayRef.current.delete(deviceId);
         }

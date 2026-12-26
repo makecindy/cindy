@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker } from '@cindy/maker-core';
+import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
+import type { GlobalMemoryTidyExecutionResult, TidyFailureReason } from './globalMemoryTidy.js';
+import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
 
 export interface TidyTurnResources {
   getMaker(): Pick<Maker, 'createSession' | 'closeSession'> | null;
@@ -20,14 +22,14 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   workingDir: string;
   extraDirs: string[];
   writableDirs: string[];
-}): Promise<{ ok: boolean; output: string; sessionId?: string }> {
+}): Promise<GlobalMemoryTidyExecutionResult> {
   const maker = resources.getMaker();
   if (!maker) {
-    return { ok: false, output: 'Maker runtime is not ready' };
+    return { ok: false, output: 'Maker runtime is not ready', reason: 'not-ready' };
   }
   const route = await resources.resolveRoute();
   if (!route) {
-    return { ok: false, output: 'No available model configured for memory tidy' };
+    return { ok: false, output: 'No available model configured for memory tidy', reason: 'no-model' };
   }
 
   const ephemeralId = `global-memory-tidy-${randomUUID()}`;
@@ -46,9 +48,25 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
   };
-  const session = resources.assertCurrent
-    ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
-    : await maker.createSession(sessionOptions);
+  let session: Session;
+  try {
+    session = resources.assertCurrent
+      ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
+      : await maker.createSession(sessionOptions);
+  } catch (error) {
+    const parsed = parseAgentErrorCode(error instanceof Error ? error.message : String(error));
+    if (parsed?.code !== 'SUBSCRIPTION_POOL_MODEL_LIMITED') throw error;
+    resources.assertCurrent?.();
+    const reset = parseSubscriptionResetAtMs(parsed.fallback);
+    const signedOut = parsed.fallback.split('\n').includes('otherAccountSignedOut=true');
+    return {
+      ok: false,
+      reason: 'usage-limited',
+      output: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model'
+        + (reset !== undefined ? '\nresetAtMs=' + reset : '')
+        + (signedOut ? '\notherAccountSignedOut=true' : ''),
+    };
+  }
   try {
     resources.assertCleanupCurrent();
     await resources.hide(session.id);
@@ -59,6 +77,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   let finalText = '';
   let streamedText = '';
   let terminalError: string | null = null;
+  let terminalReason: TidyFailureReason | undefined;
   let settled = false;
   let resolveTurn!: () => void;
   const turnFinished = new Promise<void>((resolve) => {
@@ -97,6 +116,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
       terminalError = typeof data?.message === 'string' && data.message.trim()
         ? data.message.trim()
         : 'Tidy turn failed';
+      if (parseAgentErrorCode(terminalError)?.code === 'SUBSCRIPTION_POOL_MODEL_LIMITED') terminalReason = 'usage-limited';
       finish();
     }
   });
@@ -109,6 +129,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
   try {
     timer = setTimeout(() => {
       terminalError = 'Global memory tidy timed out';
+      terminalReason = 'timeout';
       void session.abort().catch(() => {});
       finish();
     }, turnTimeoutMs);
@@ -123,7 +144,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     await turnFinished;
 
     if (terminalError) {
-      return { ok: false, output: terminalError, sessionId: session.id };
+      return { ok: false, output: terminalError, ...(terminalReason && { reason: terminalReason }), sessionId: session.id };
     }
     return { ok: true, output: (finalText || streamedText).trim(), sessionId: session.id };
   } catch (error) {
@@ -131,6 +152,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     return {
       ok: false,
       output: error instanceof Error ? error.message : String(error),
+      ...(terminalReason && { reason: terminalReason }),
       sessionId: session.id,
     };
   } finally {

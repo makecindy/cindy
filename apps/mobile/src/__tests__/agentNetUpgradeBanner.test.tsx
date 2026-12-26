@@ -89,21 +89,24 @@ describe('AgentNetUpgradeBanner', () => {
         );
       });
 
-      expect(container.textContent).toContain('Settings → Remote Control');
+      expect(container.textContent).toContain('Settings → Remote Connection');
       expect(container.querySelector('[data-testid="agentNetUpgrade.openSettings"]')).toBeNull();
     }
   });
 
-  it('shows manual open fallback feedback when remote settings navigation fails', async () => {
-    const onOpenSettings = vi.fn(async () => {
-      throw new Error('AGENT_NET_SETTINGS_TARGET_INVALID');
-    });
+  it.each([
+    ['card', false, 'Settings → Remote Connection'],
+    ['bar', false, 'Settings → Remote Connection'],
+    ['bar', true, 'Opened Remote Connection settings on Mac Studio.'],
+  ] as const)('shows %s feedback when remote navigation success is %s', async (variant, succeeded, feedback) => {
+    const onOpenSettings = vi.fn().mockResolvedValue(undefined);
+    if (!succeeded) onOpenSettings.mockRejectedValue(new Error('AGENT_NET_SETTINGS_TARGET_INVALID'));
 
     act(() => {
       root.render(
         createElement(AgentNetUpgradeBanner, {
           mode: 'enable',
-          variant: 'card',
+          variant,
           deviceName: 'Mac Studio',
           canOpenSettings: true,
           onOpenSettings,
@@ -119,8 +122,6 @@ describe('AgentNetUpgradeBanner', () => {
     });
 
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-testid="agentNetUpgrade.feedback"]')?.textContent).toContain(
-      'Settings → Remote Control',
-    );
+    expect(container.textContent).toContain(feedback);
   });
 });

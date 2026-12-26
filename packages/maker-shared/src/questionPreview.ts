@@ -1,6 +1,7 @@
 import { mailTextParagraphs } from './mailTextEdit.js';
 import { forwardedRequestDisplayText, isHookSchedulerOrigin } from './messageSource.js';
 import { stripChatQuoteMarkerLines } from './chatQuotes.js';
+import type { AskUserCardClassification } from './interaction.js';
 
 export interface OrcaCommunicationContent {
   orcaSource: 'lead' | 'worker';
@@ -13,6 +14,7 @@ export function isOwnImSender(origin?: { sender?: { isOwner: boolean } }): boole
 
 export function parseOrcaCommunicationContent(content: string): OrcaCommunicationContent | null {
   try {
+    if (typeof content === 'string' && !content.trimStart().startsWith('{')) return null;
     const parsed = JSON.parse(content) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const record = parsed as Record<string, unknown>;
@@ -119,11 +121,59 @@ export function isOwnQuestion(source: {
 }
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
+
+function truncatePreview(text: string): string {
+  if (text.length <= NAV_RAIL_PROMPT_MAX_CHARS) return text;
+  const preview = text.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+  const lastCodeUnit = preview.charCodeAt(preview.length - 1);
+  return lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? preview.slice(0, -1) : preview;
+}
+
+export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
+  if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
+  const preview = truncatePreview(classification.items
+    .filter((item) => item.status === 'answered')
+    .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
+    .join(' · '));
+  const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
+  return {
+    preview,
+    isOwn,
+    attachmentsOnly: preview ? undefined : imageCount,
+    responderName: isOwn ? undefined : classification.answeredBy?.displayName,
+  };
+}
+
+const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'gu');
+
+function appendPreviewWords(preview: string, line: string): { text: string; full: boolean } {
+  for (const [word] of line.matchAll(previewWord)) {
+    preview += (preview ? ' ' : '') + word;
+    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) {
+      return { text: truncatePreview(preview), full: true };
+    }
+  }
+  return { text: preview, full: false };
+}
+
 export function promptPreviewLine(visibleText: string, isOwn = false): string {
-  const lines = stripChatQuoteMarkerLines(visibleText).split('\n');
-  const ownLines = lines.filter((line) => line.trim() && !line.trimStart().startsWith('>'));
-  const own = isOwn ? ownLines.join(' ') : ownLines[0];
-  const anyLine = lines.find((line) => line.trim()) ?? '';
-  const preview = (own || anyLine).replace(/^\s*>\s?/, '').trim();
-  return isOwn ? preview.replace(/\s+/g, ' ').slice(0, NAV_RAIL_PROMPT_MAX_CHARS) : preview;
+  let firstQuote: string | undefined;
+  let preview = '';
+  for (let start = 0; start < visibleText.length;) {
+    const newline = visibleText.indexOf('\n', start);
+    const raw = visibleText.slice(start, newline < 0 ? undefined : newline);
+    start += raw.length + 1;
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('>')) {
+      if (!preview && firstQuote === undefined && stripChatQuoteMarkerLines(raw)) firstQuote = line.slice(1).trim();
+      continue;
+    }
+    if (!isOwn) return line;
+    const result = appendPreviewWords(preview, line);
+    preview = result.text;
+    if (result.full) return preview;
+  }
+  if (preview || !firstQuote) return preview;
+  return isOwn ? appendPreviewWords('', firstQuote).text : firstQuote;
 }

@@ -24,7 +24,7 @@ import { CountBadge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { AttentionDot, type DotTone } from '@/components/sidebar/AttentionDot';
-import { useAnyGhostUnread } from '@/cindy-brain/ghostUnreadStore';
+import { useAnyGhostUnread, useGhostUnread } from '@/cindy-brain/ghostUnreadStore';
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
@@ -191,6 +191,53 @@ function useSidebarNavigationEntries(): {
   return { order, hidden, isVisible, appFor, unseen, markSeen };
 }
 
+function SidebarNavigationMoreAppItem({ app, unseen }: { app: GhostMainViewItem; unseen: boolean }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const openDetailsRef = useRef(false);
+  const unread = useGhostUnread(app.instanceId);
+  const AppIcon = MAIN_VIEW_ICONS[app.icon];
+  const manageLabel = t('settings.ghosts.page.manageAria', { name: app.manifest.name });
+  const ghostId = encodeURIComponent(app.instanceId);
+  return (
+    <DropdownMenuItem
+      onSelect={() => {
+        const openDetails = openDetailsRef.current;
+        openDetailsRef.current = false;
+        if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
+        else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
+      }}
+      aria-description={unread ? t('bots.avatarStatus.unread') : undefined}
+      className="group/more-app gap-2.5"
+    >
+      <PluginNavIcon
+        fallback={AppIcon}
+        src={app.navIconDataUrl}
+        staticSrc={app.navIconStaticDataUrl}
+        playbackDurationMs={app.navIconPlaybackDurationMs}
+        size={16}
+        strokeWidth={1.8}
+      />
+      <span className="min-w-0 flex-1 truncate">{app.title}</span>
+      {unread && <AttentionDot size={6} />}
+      {unseen && <NewTag />}
+      <Tip text={manageLabel} side="right">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={manageLabel}
+          onClick={() => {
+            openDetailsRef.current = true;
+          }}
+          className="-mr-1 grid size-6 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] opacity-0 transition-[background-color,color,opacity] duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] group-data-[highlighted]/more-app:opacity-100"
+        >
+          <SlidersHorizontal size={14} aria-hidden="true" />
+        </button>
+      </Tip>
+    </DropdownMenuItem>
+  );
+}
+
 function SidebarNavigationMoreMenu({
   trigger,
   hiddenIds,
@@ -211,8 +258,6 @@ function SidebarNavigationMoreMenu({
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
-  const openDetailsRef = useRef(false);
   const menu = useHoverOpenMenu({
     onOpenChange: (open) => { if (!open && unseen.size > 0) onSeen(); },
     onCloseAutoFocus,
@@ -233,45 +278,7 @@ function SidebarNavigationMoreMenu({
         {hiddenIds.map((id) => {
           const app = appFor(id);
           if (app) {
-            const AppIcon = MAIN_VIEW_ICONS[app.icon];
-            const manageLabel = t('settings.ghosts.page.manageAria', { name: app.manifest.name });
-            const ghostId = encodeURIComponent(app.instanceId);
-            return (
-              <DropdownMenuItem
-                key={id}
-                onSelect={() => {
-                  const openDetails = openDetailsRef.current;
-                  openDetailsRef.current = false;
-                  if (openDetails) navigate(`/settings?tab=ghosts&ghost=${ghostId}`);
-                  else navigate(`/apps/${ghostId}`, { state: pluginViewNavigationState(app.instanceId, 'main-view') });
-                }}
-                className="group/more-app gap-2.5"
-              >
-                <PluginNavIcon
-                  fallback={AppIcon}
-                  src={app.navIconDataUrl}
-                  staticSrc={app.navIconStaticDataUrl}
-                  playbackDurationMs={app.navIconPlaybackDurationMs}
-                  size={16}
-                  strokeWidth={1.8}
-                />
-                <span className="min-w-0 flex-1 truncate">{app.title}</span>
-                {unseen.has(id) && <NewTag />}
-                <Tip text={manageLabel} side="right">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={manageLabel}
-                    onClick={() => {
-                      openDetailsRef.current = true;
-                    }}
-                    className="-mr-1 grid size-6 shrink-0 place-items-center rounded-full text-[var(--text-secondary)] opacity-0 transition-[background-color,color,opacity] duration-150 hover:bg-[var(--surface-hover-soft)] hover:text-[var(--text-primary)] group-data-[highlighted]/more-app:opacity-100"
-                  >
-                    <SlidersHorizontal size={14} aria-hidden="true" />
-                  </button>
-                </Tip>
-              </DropdownMenuItem>
-            );
+            return <SidebarNavigationMoreAppItem key={id} app={app} unseen={unseen.has(id)} />;
           }
           const action = isBuiltInEntry(id) ? actions[id] : null;
           if (!action) return null;
@@ -400,20 +407,39 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
 
   const originalScrollPadding = scroller.style.scrollPaddingTop;
   const originalClips = new Map<HTMLElement, string>();
+  const appliedClips = new Map<HTMLElement, string>();
+  let appliedScrollPadding = originalScrollPadding;
+  let appliedFadeStart: string | null = null;
   const restoreClips = () => {
     for (const [element, clip] of originalClips) element.style.clipPath = clip;
     originalClips.clear();
+    appliedClips.clear();
   };
   const updateClip = () => {
     const rowRect = row.getBoundingClientRect();
-    scroller.style.scrollPaddingTop = `${rowRect.height}px`;
     const scrollTopEdge = scroller.getBoundingClientRect().top;
+    const nextScrollPadding = `${rowRect.height}px`;
     const fadeStart = rowRect.top < scrollTopEdge + 24 ? rowRect.bottom - scrollTopEdge : 0;
+    const nextFadeStart = `${fadeStart}px`;
+    const nextClips: Array<[HTMLElement, string]> = [];
     for (const [sibling, clip] of originalClips) {
       const overlap = Math.max(0, rowRect.bottom - sibling.getBoundingClientRect().top);
-      sibling.style.clipPath = overlap > 0 ? `inset(${overlap}px 0 0)` : clip;
+      nextClips.push([sibling, overlap > 0 ? `inset(${overlap}px 0 0)` : clip]);
     }
-    scroller.style.setProperty('--sidebar-scroll-fade-start', `${fadeStart}px`);
+    if (appliedScrollPadding !== nextScrollPadding) {
+      scroller.style.scrollPaddingTop = nextScrollPadding;
+      appliedScrollPadding = nextScrollPadding;
+    }
+    for (const [sibling, nextClip] of nextClips) {
+      if (appliedClips.get(sibling) !== nextClip) {
+        sibling.style.clipPath = nextClip;
+        appliedClips.set(sibling, nextClip);
+      }
+    }
+    if (appliedFadeStart !== nextFadeStart) {
+      scroller.style.setProperty('--sidebar-scroll-fade-start', nextFadeStart);
+      appliedFadeStart = nextFadeStart;
+    }
   };
   const resizeObserver = new ResizeObserver(updateClip);
   const observeRows = () => {
@@ -424,6 +450,7 @@ function observeStickySearchRow(row: HTMLDivElement | null) {
       resizeObserver.observe(sibling);
       if (sibling instanceof HTMLElement && (row.compareDocumentPosition(sibling) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         originalClips.set(sibling, sibling.style.clipPath);
+        appliedClips.set(sibling, sibling.style.clipPath);
       }
     }
     updateClip();
@@ -488,6 +515,7 @@ export function SidebarTopNav({
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
+  const newTaskHint = t('ccAgent.layout.newHint');
 
   useEffect(() => {
     if (!showScrollable) return;
@@ -636,31 +664,34 @@ export function SidebarTopNav({
     >
       {showPinned && (
         <>
-          <button
-            type="button"
-            onClick={handleNew}
-            onContextMenu={newTaskMenu.onContextMenu}
-            onKeyDown={newTaskMenu.onKeyDown}
-            aria-haspopup="menu"
-            className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
-            {...themeDecorRowProps(false)}
-            aria-label={t('ccAgent.layout.new')}
-          >
-            <CirclePlus
-              size={15}
-              strokeWidth={1.8}
-              className="shrink-0 text-[var(--sidebar-nav-text)]"
-            />
-            <span className="leading-none">{t('ccAgent.layout.new')}</span>
-            {newTaskShortcut ? (
-              <span
-                aria-hidden="true"
-                className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
-              >
-                {newTaskShortcut}
-              </span>
-            ) : null}
-          </button>
+          <Tip text={newTaskHint} side="right">
+            <button
+              type="button"
+              onClick={handleNew}
+              onContextMenu={newTaskMenu.onContextMenu}
+              onKeyDown={newTaskMenu.onKeyDown}
+              aria-haspopup="menu"
+              aria-description={newTaskHint}
+              className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
+              {...themeDecorRowProps(false)}
+              aria-label={t('ccAgent.layout.new')}
+            >
+              <CirclePlus
+                size={15}
+                strokeWidth={1.8}
+                className="shrink-0 text-[var(--sidebar-nav-text)]"
+              />
+              <span className="leading-none">{t('ccAgent.layout.new')}</span>
+              {newTaskShortcut ? (
+                <span
+                  aria-hidden="true"
+                  className="ml-auto text-12 font-normal tracking-widest text-[var(--cmd-palette-item-meta)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                >
+                  {newTaskShortcut}
+                </span>
+              ) : null}
+            </button>
+          </Tip>
           {newTaskMenu.contextMenu}
         </>
       )}

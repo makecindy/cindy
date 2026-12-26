@@ -144,6 +144,25 @@ describe('Worker management of its own reports queued at the Lead', () => {
     expect(leadReads()[0]).toContain('b1:');
   });
 
+  it('keeps system follow-up events out of the Worker report controls', async () => {
+    const event = queued('event', 'PR merged', {
+      kind: 'orca', senderLabel: 'system', senderSessionId: WORKER.workerSessionId,
+      autoBridge: true, followUpEvent: true,
+    });
+    const { service, leadReads } = makeLeadQueue([event, ownReport('r1', 'single')]);
+
+    await expect(service.list(WORKER)).resolves.toMatchObject({
+      queuedCount: 2, reports: [expect.objectContaining({ queuedMessageId: 'r1' })],
+    });
+    await expect(service.update({ ...WORKER, queuedMessageId: 'event', message: 'overwrite' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_YOUR_MESSAGE' });
+    await expect(service.cancel({ ...WORKER, queuedMessageId: 'event' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'NOT_YOUR_MESSAGE' });
+    await expect(service.merge({ ...WORKER, queuedMessageIds: ['event', 'r1'], message: 'combined' }))
+      .resolves.toMatchObject({ ok: false });
+    expect(leadReads()).toEqual(['event:PR merged', 'r1:single']);
+  });
+
   it('rewrites an own report in place and refuses anyone else\'s message', async () => {
     const { service, leadReads } = makeLeadQueue([
       typedByUser('user-1', 'typed'),

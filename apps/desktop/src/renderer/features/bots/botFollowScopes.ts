@@ -31,6 +31,7 @@ const EMPTY: readonly BotFollowScope[] = [];
 let scopes: readonly BotFollowScope[] = EMPTY;
 let owner = getDataOwnerGeneration();
 let requested = false;
+let ready = false;
 let loadSeq = 0;
 let changeSubscribed = false;
 const listeners = new Set<() => void>();
@@ -44,25 +45,36 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 function load(attempt = 0): void {
   const api = window.electronAPI?.localDb?.bots?.workbench?.followScopes;
-  if (!api) return;
+  if (!api) {
+    ready = true;
+    emit();
+    return;
+  }
   if (retryTimer) {
     clearTimeout(retryTimer);
     retryTimer = null;
   }
   const seq = ++loadSeq;
   const loadOwner = getDataOwnerGeneration();
+  if (ready) {
+    ready = false;
+    emit();
+  }
   void api()
-    .then((next) => {
+    .then(async (next) => {
       if (seq !== loadSeq || !isDataOwnerGenerationCurrent(loadOwner)) return;
-      scopes = Array.isArray(next) ? next : EMPTY;
-      if (scopes.length > 0 && !hasLoadedBotProfiles()) {
-        void ensureBotProfilesLoaded().catch((error: unknown) => log.warn('Bot profiles load failed', error));
+      const loaded = Array.isArray(next) ? next : EMPTY;
+      if (loaded.length > 0 && !hasLoadedBotProfiles()) {
+        await ensureBotProfilesLoaded();
       }
+      if (seq !== loadSeq || !isDataOwnerGenerationCurrent(loadOwner)) return;
+      scopes = loaded;
+      ready = true;
       emit();
     })
     .catch((error: unknown) => {
       if (seq !== loadSeq || !isDataOwnerGenerationCurrent(loadOwner)) return;
-      scopes = EMPTY;
+      ready = false;
       emit();
       log.warn('Bot follow scopes load failed', error);
       const delay = RETRY_DELAYS_MS[attempt];
@@ -78,7 +90,11 @@ function ensureOwner(): void {
   if (isDataOwnerGenerationCurrent(owner)) return;
   owner = getDataOwnerGeneration();
   scopes = EMPTY;
+  ready = false;
   requested = false;
+  loadSeq++;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -127,6 +143,15 @@ export function useBotFollowScopes(): readonly BotFollowScope[] {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+function getReadySnapshot(): boolean {
+  getSnapshot();
+  return ready || !window.electronAPI?.localDb?.bots?.workbench?.followScopes;
+}
+
+export function useBotFollowScopesReady(): boolean {
+  return useSyncExternalStore(subscribe, getReadySnapshot, getReadySnapshot);
+}
+
 export type TaskBotIdentity = Pick<BotProfile, 'id' | 'name' | 'avatar' | 'avatarColor'> & {
   deviceId?: string;
   deviceName?: string;
@@ -162,7 +187,7 @@ export function useTaskCreatorOptions(): TaskBotIdentity[] {
       const member = taskBotKey(bot);
       if (option && !option.filterMemberKeys?.includes(member)) option.filterMemberKeys = [...(option.filterMemberKeys ?? []), member];
     }
-    return [...grouped.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...grouped.values()].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
   }, [profiles, remote, cloud, cindyIds]);
 }
 

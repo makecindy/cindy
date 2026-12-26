@@ -10,6 +10,7 @@ import {
   buildAttachmentOssRef,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createComposerDraftStore } from '../composerDraftsCore.js';
 
@@ -633,6 +634,39 @@ describe('composerDraftsCore', () => {
     persisted.drafts[COMPOSER_DRAFT_NEW_SESSION_KEY].revision = 'invalid';
     await fs.writeFile(file, JSON.stringify(persisted));
     expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
+  it('returns live non-new draft session keys synchronously and fails closed on unreadable draft files', async () => {
+    let clock = 1_700_000_000_000;
+    const store = makeStore({ now: () => clock });
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual([]);
+
+    await store.mutate({ op: 'setText', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, text: 'new task' }, { caller: 'local' });
+    await store.mutate({ op: 'setText', sessionKey: 'sess-text', text: 'hello' }, { caller: 'remote', sourceDeviceId: 'phone-1' });
+    await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-attach',
+        attachment: { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image', mediaUrl: BLOB_A },
+      },
+      { caller: 'local' },
+    );
+    expect(new Set(store.getProtectedDraftSessionKeysSync({ requireOwner: true }))).toEqual(new Set(['sess-text', 'sess-attach']));
+    expect(new Set(store.getProtectedDraftSessionKeysSync({ requireOwner: true }))).toEqual(new Set(['sess-text', 'sess-attach']));
+
+    await store.mutate({ op: 'clear', sessionKey: 'sess-text' }, { caller: 'local' });
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual(['sess-attach']);
+
+    clock += COMPOSER_DRAFT_TTL_MS + 1;
+    expect(store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toEqual([]);
+
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    await fs.writeFile(file, '{corrupt');
+    expect(() => store.getProtectedDraftSessionKeysSync({ requireOwner: true })).toThrow();
+
+    expect(() => makeStore({ hasDataOwner: () => false }).getProtectedDraftSessionKeysSync({ requireOwner: true })).toThrow(
+      'Draft session protection requires an active account',
+    );
   });
 
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
@@ -1687,5 +1721,60 @@ describe('composerDraftsCore', () => {
     expect(textAfterForeignAtt.draft?.attachments.map((item) => item.id)).toEqual([
       'att-after-restart',
     ]);
+  });
+
+  it('persists and reads drafts when the configured userData root or its ancestor is a startup-approved link while rejecting post-startup swaps', async () => {
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const previousUserDataDir = getUserDataDir();
+    const physicalBase = await fs.realpath(tmpDir);
+    try {
+      const physicalRoot = path.join(physicalBase, 'physical-userdata');
+      const linkedRoot = path.join(physicalBase, 'linked-userdata');
+      const alternateRoot = path.join(physicalBase, 'alternate-userdata');
+      await fs.mkdir(physicalRoot, { recursive: true });
+      await fs.mkdir(alternateRoot, { recursive: true });
+      await fs.symlink(physicalRoot, linkedRoot, dirLinkType);
+      configureUserDataDir(linkedRoot);
+
+      const linkedStore = makeStore({
+        resolveProfileRoot: () => linkedRoot,
+        resolveFilePath: () => path.join(linkedRoot, owner, 'composer-drafts.json'),
+      });
+      const written = await linkedStore.mutate(
+        { op: 'setText', sessionKey: 'sess-linked', text: 'saved via link' },
+        { caller: 'local' },
+      );
+      expect(written.applied).toBe(true);
+      linkedStore.resetCache();
+      expect((await linkedStore.get('sess-linked')).draft?.text).toBe('saved via link');
+
+      await fs.unlink(linkedRoot);
+      await fs.symlink(alternateRoot, linkedRoot, dirLinkType);
+      configureUserDataDir(linkedRoot);
+      await expect(
+        linkedStore.mutate({ op: 'setText', sessionKey: 'sess-linked', text: 'hijack' }, { caller: 'local' }),
+      ).rejects.toThrow();
+
+      const physicalRoaming = path.join(physicalBase, 'physical-roaming');
+      const linkedRoaming = path.join(physicalBase, 'linked-roaming');
+      const ancestorUserData = path.join(linkedRoaming, 'Cindy');
+      await fs.mkdir(path.join(physicalRoaming, 'Cindy'), { recursive: true });
+      await fs.symlink(physicalRoaming, linkedRoaming, dirLinkType);
+      configureUserDataDir(ancestorUserData);
+
+      const ancestorStore = makeStore({
+        resolveProfileRoot: () => ancestorUserData,
+        resolveFilePath: () => path.join(ancestorUserData, owner, 'composer-drafts.json'),
+      });
+      const ancestorWritten = await ancestorStore.mutate(
+        { op: 'setText', sessionKey: 'sess-ancestor', text: 'saved via ancestor link' },
+        { caller: 'local' },
+      );
+      expect(ancestorWritten.applied).toBe(true);
+      ancestorStore.resetCache();
+      expect((await ancestorStore.get('sess-ancestor')).draft?.text).toBe('saved via ancestor link');
+    } finally {
+      configureUserDataDir(previousUserDataDir);
+    }
   });
 });

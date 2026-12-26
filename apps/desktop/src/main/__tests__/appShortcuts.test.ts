@@ -1,16 +1,56 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const shortcutBroadcast = vi.hoisted(() => vi.fn());
+const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
+const waylandConfigureShortcuts = vi.hoisted(() =>
+  vi.fn(async () => ({
+    ok: true,
+    status: { isWayland: true, portalAvailable: true, triggers: {}, boundShortcuts: {} },
+  })),
+);
+const voiceShortcutState = vi.hoisted(() => ({
+  shortcut: null as {
+    trigger: 'keyboard' | 'modifier';
+    code: string;
+    key: string;
+    modifiers: { ctrl: boolean; alt: boolean; shift: boolean; meta: boolean; fn: boolean };
+  } | null,
+}));
 vi.mock('electron', () => ({
-  app: { getPath: () => '' },
+  app: { getPath: () => '', isPackaged: false, getAppPath: () => '/app' },
   BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: shortcutBroadcast } }] },
-  ipcMain: {},
+  ipcMain: {
+    on: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    }),
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    }),
+  },
+}));
+vi.mock('../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+}));
+vi.mock('../i18n.desktop.js', () => ({
+  t: (key: string) => key,
+}));
+vi.mock('../voice-input/VoiceInputDataStore.js', () => ({
+  voiceInputDataStore: {
+    getSnapshot: () => ({ settings: { shortcut: voiceShortcutState.shortcut } }),
+  },
+}));
+vi.mock('../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js', () => ({
+  waylandGlobalShortcutsService: {
+    subscribeStatus: vi.fn(() => () => {}),
+    getStatus: vi.fn(() => ({ isWayland: true, portalAvailable: true, triggers: {}, boundShortcuts: {} })),
+    configureShortcuts: waylandConfigureShortcuts,
+  },
 }));
 vi.mock('../app-shortcuts/AppShortcutStore.js', () => ({
   APP_SHORTCUTS_FILE_NAME: 'unused.json',
   AppShortcutStore: class { getOverrides() { return {}; } },
 }));
-import { setGlobalShortcutRegistrationFailures } from '../app-shortcuts';
+import { registerAppShortcutIpc, setGlobalShortcutRegistrationFailures } from '../app-shortcuts';
 
 import {
   APP_SHORTCUT_DEFINITIONS,
@@ -71,6 +111,21 @@ function electronInput(code: string, mods: Partial<AppShortcutCombo> = {}) {
 }
 
 describe('matching', () => {
+  it('keeps show-window defaults behind existing user shortcuts on Windows and macOS, and unbound on Linux X11', () => {
+    for (const platform of ['darwin', 'win32', 'linux']) {
+      const effective = (overrides = {}, voice: AppShortcutCombo[] = []) =>
+        getEffectiveAppShortcuts(overrides, platform, voice, true).get('show-main-window');
+      const binding = combo('KeyC', { alt: true, meta: platform === 'darwin', ctrl: platform === 'win32' });
+      expect(effective()).toEqual(platform === 'linux' ? [] : [binding]);
+      expect(effective({ 'region-screenshot': binding })).toEqual([]);
+      expect(effective({}, [binding])).toEqual([]);
+      expect(effective({ 'show-main-window': null })).toEqual([]);
+      const custom = { 'show-main-window': combo('F17') };
+      expect(effective(custom)).toEqual([custom['show-main-window']]);
+      expect(effective(custom, [combo('F17')])).toEqual([]);
+      expect(findYieldedAppShortcutReason('show-main-window', custom, platform, [combo('F17')], true)).toEqual({ kind: 'voice' });
+    }
+  });
   it('matches exact modifier state only', () => {
     const c = combo('KeyB', { meta: true });
     expect(matchesKeyboardEvent(keyboardEvent('KeyB', { meta: true }), c)).toBe(true);
@@ -424,13 +479,13 @@ it('keeps each global registration failure until its own source clears it', () =
   setGlobalShortcutRegistrationFailures(['region-screenshot']);
   setGlobalShortcutRegistrationFailures(['away-guard'], 'away-guard');
   setGlobalShortcutRegistrationFailures([], 'away-guard');
-  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', {
+  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', expect.objectContaining({
     overrides: {}, globalFailures: ['region-screenshot'],
-  });
+  }));
   setGlobalShortcutRegistrationFailures([]);
-  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', {
+  expect(shortcutBroadcast).toHaveBeenLastCalledWith('app-shortcuts:changed', expect.objectContaining({
     overrides: {}, globalFailures: [],
-  });
+  }));
 });
 
 describe('expanded desktop shortcuts & backward compatibility', () => {
@@ -605,5 +660,52 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
     expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);
     expect(isAppShortcutModifierCode('KeyK')).toBe(false);
+  });
+
+  it('uses CTRL+ALT+space for Wayland configure IPC when shortcut is unset or Alt+Space and keeps custom bindings', async () => {
+    registerAppShortcutIpc();
+    const handler = ipcHandlers.get('app-shortcuts:configure-wayland-global');
+    expect(handler).toBeDefined();
+
+    waylandConfigureShortcuts.mockClear();
+    voiceShortcutState.shortcut = null;
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+ALT+space',
+      },
+    ]);
+
+    voiceShortcutState.shortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { ctrl: false, alt: true, shift: false, meta: false, fn: false },
+    };
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+ALT+space',
+      },
+    ]);
+
+    voiceShortcutState.shortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { ctrl: true, alt: false, shift: true, meta: false, fn: false },
+    };
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+SHIFT+space',
+      },
+    ]);
   });
 });

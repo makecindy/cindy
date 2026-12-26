@@ -169,9 +169,16 @@ function isFenceClosing(text: string, state: FenceState): boolean {
   return pattern.test(text);
 }
 
+export function composerListIndent(prefix: string): string {
+  let width = 0;
+  for (const character of prefix) width += character === '\t' ? 4 - (width % 4) : 1;
+  return ' '.repeat(width);
+}
+
 function paragraphToBlocks(
   paragraph: JSONContent,
   initialFence: FenceState | null,
+  listContinuations: boolean,
 ): { blocks: JSONContent[]; fence: FenceState | null } {
   const lines = splitParagraphLines(paragraph);
   let scannedFence: FenceState | null = initialFence;
@@ -193,6 +200,7 @@ function paragraphToBlocks(
   let plainLines: ComposerLine[] = [];
   let listLines: ComposerLine[] = [];
   let listMarker: ListMarker | null = null;
+  let continuationIndent = '';
   let fence = initialFence;
 
   const flushPlain = () => {
@@ -205,6 +213,7 @@ function paragraphToBlocks(
     blocks.push(listFromLines(listLines, listMarker, paragraph.attrs));
     listLines = [];
     listMarker = null;
+    continuationIndent = '';
   };
 
   for (const line of lines) {
@@ -213,6 +222,13 @@ function paragraphToBlocks(
       plainLines.push(line);
       if (isFenceClosing(line.text, fence)) fence = null;
       continue;
+    }
+    if (continuationIndent && line.text.startsWith(continuationIndent)) {
+      const continuation = stripPrefix(line.content, continuationIndent.length);
+      if (continuation) {
+        listLines.at(-1)!.content.push({ type: 'hardBreak' }, ...continuation);
+        continue;
+      }
     }
     const opening = fenceOpening(line.text);
     if (opening) {
@@ -237,6 +253,7 @@ function paragraphToBlocks(
     flushPlain();
     listMarker ??= marker;
     listLines.push(line);
+    if (listContinuations) continuationIndent = composerListIndent(line.text.slice(0, marker.prefixLength));
   }
   flushList();
   flushPlain();
@@ -270,14 +287,14 @@ function mergeLists(left: JSONContent, right: JSONContent): JSONContent {
   };
 }
 
-export function normalizeComposerDocumentJSON(document: JSONContent): JSONContent {
+export function normalizeComposerDocumentJSON(document: JSONContent, { listContinuations = false } = {}): JSONContent {
   if (document.type !== 'doc' || !Array.isArray(document.content)) return document;
 
   const normalized: JSONContent[] = [];
   let fence: FenceState | null = null;
   for (const node of stripHostCapabilityChips(document).content!) {
     const result: { blocks: JSONContent[]; fence: FenceState | null } =
-      node.type === 'paragraph' ? paragraphToBlocks(node, fence) : { blocks: [node], fence };
+      node.type === 'paragraph' ? paragraphToBlocks(node, fence, listContinuations) : { blocks: [node], fence };
     fence = result.fence;
     for (const block of result.blocks) {
       const previous = normalized.at(-1);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMPUTER_TOOL_ERROR_CODES,
   extractToolResultDiagnostics,
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
@@ -45,6 +46,18 @@ describe('tool result compaction marker', () => {
 
 
 describe('tool result diagnostics', () => {
+  it('keeps every declared computer error code in the self-contained sanitizer', () => {
+    for (const errorCode of COMPUTER_TOOL_ERROR_CODES) {
+      expect(extractToolResultDiagnostics({ ok: false, errorCode })?.errorCode).toBe(errorCode);
+    }
+  });
+
+  it('sanitizes diagnostics without module-level references (it is serialized with toString())', async () => {
+    const { sanitizeToolResultDiagnostics } = await import('../toolResultCompaction.js');
+    const standalone = new Function(`return (${sanitizeToolResultDiagnostics.toString()})`)() as typeof sanitizeToolResultDiagnostics;
+    expect(standalone({ errorCode: 'STALE_SNAPSHOT' })?.errorCode).toBe('STALE_SNAPSHOT');
+  });
+
   it('preserves an automation closure receipt through archive compaction', () => {
     const previousFailure = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', firedAt: 100, laterRunSucceeded: true };
     const diagnostics = extractToolResultDiagnostics({ content: [{ type: 'text', text: JSON.stringify({
@@ -94,6 +107,7 @@ describe('tool result diagnostics', () => {
     'no_focused_text_input', 'window_not_key', 'delivery_failed', 'target_occluded', 'px_frame_mismatch', 'screen_locked',
     'app_unresponsive', 'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SECURE_FIELD_CHECK_UNAVAILABLE',
     'COMPUTER_DRIVER_UPDATING', 'POSTCONDITION_UNVERIFIABLE',
+    'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'zoom_context_missing', 'SYSTEM_DIALOG_REQUIRES_PERSON',
   ])(
     'retains the audited tool failure without retaining its private message: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
@@ -123,6 +137,23 @@ describe('tool result diagnostics', () => {
     expect(extractToolResultDiagnostics({ content: [
       { type: 'text', text: '{"ok":true}' }, { type: 'text', text: '{"ok":false}' },
     ] })).toBeUndefined();
+  });
+
+  it('only retains allowed rejection codes before a complete Claude schema reminder', () => {
+    const prefix = '{"ok":false,"errorCode":"tool_invocation_failed","data":{"message":"PRIVATE"}}';
+    const tail = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+      + '{"type":"object","properties":{"PRIVATE":{}}}'
+      + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_computer__call_tool" to load the tool, then call it again.';
+    const wrap = (text: string) => '<tool_use_error>' + text + '</tool_use_error>';
+    const expected = { ok: false, isError: true, errorCode: 'tool_invocation_failed' };
+    expect(extractToolResultDiagnostics(JSON.stringify(wrap(prefix + tail)))).toEqual(expected);
+    expect(extractToolResultDiagnostics(wrap(prefix.replace('tool_invocation_failed', 'PRIVATE') + tail)))
+      .toEqual({ ok: false, isError: true });
+    expect(extractToolResultDiagnostics(prefix + tail)).toBeUndefined();
+    for (const invalid of [prefix + tail + 'extra', prefix + tail.slice(0, -1), prefix + tail.replace('{"type"', '{!'),
+      prefix.replace('false', 'true') + tail, prefix.replace('PRIVATE', 'x'.repeat(1024 * 1024)) + tail]) {
+      expect(extractToolResultDiagnostics(wrap(invalid))).toEqual({ isError: true });
+    }
   });
 
   it('handles encoded errors without inventing a code from free text', () => {

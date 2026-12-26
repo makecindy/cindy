@@ -29,8 +29,6 @@ const VOLCENGINE_MAX_CONTEXT_CHARS = 300;
 
 const QWEN_MAX_HOTWORDS = 50;
 const QWEN_MAX_HOTWORD_CHARS = 500;
-const QWEN_MAX_CONTEXT_ITEMS = 3;
-const QWEN_MAX_TOTAL_CHARS = 800;
 
 const OPENAI_MAX_HOTWORDS = 40;
 const OPENAI_MAX_TOTAL_CHARS = 600;
@@ -101,7 +99,7 @@ export function buildVolcengineSaucCorpusContext(
 export function buildQwenAsrCorpusText(
   hints: AsrRecognitionHints | undefined,
 ): string | undefined {
-  if (!hints) return undefined;
+  if (!hints || hints.hotwords.length === 0) return undefined;
   const selectedHotwords: string[] = [];
   let hotwordChars = 0;
   for (const term of hints.hotwords) {
@@ -112,31 +110,11 @@ export function buildQwenAsrCorpusText(
     hotwordChars = nextChars;
   }
 
-  const parts: string[] = [];
-  if (selectedHotwords.length > 0) {
-    parts.push(selectedHotwords.join(', '));
-  }
-  const currentChars = parts.join('\n').length;
-  const contextBudget = QWEN_MAX_TOTAL_CHARS - currentChars - (parts.length > 0 ? 1 : 0);
-  if (contextBudget >= 16 && hints.recentContext.length > 0) {
-    const contextSnippets: string[] = [];
-    let used = 0;
-    for (const item of hints.recentContext.slice(0, QWEN_MAX_CONTEXT_ITEMS)) {
-      const separator = contextSnippets.length > 0 ? ' ' : '';
-      const remaining = contextBudget - used - separator.length;
-      if (remaining < 8) break;
-      const bounded = item.length > remaining ? item.slice(0, remaining).trim() : item;
-      if (!bounded) continue;
-      contextSnippets.push(bounded);
-      used += separator.length + bounded.length;
-    }
-    if (contextSnippets.length > 0) {
-      parts.push(contextSnippets.join(' '));
-    }
-  }
-
-  const text = parts.join('\n').trim();
-  return text || undefined;
+  const text = selectedHotwords.join(', ').trim();
+  if (!text) return undefined;
+  return text.length > QWEN_MAX_HOTWORD_CHARS
+    ? text.slice(0, QWEN_MAX_HOTWORD_CHARS).trim()
+    : text;
 }
 
 export function buildOpenAiTranscriptionPrompt(

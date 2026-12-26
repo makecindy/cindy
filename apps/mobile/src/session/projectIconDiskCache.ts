@@ -182,7 +182,7 @@ export function createProjectIconDiskCache(
     if (entries) return entries;
     initPromise ??= (async () => {
       await io.ensureDir();
-      const text = await io.readIndexText().catch(() => null);
+      const text = await io.readIndexText();
       const map = new Map(Object.entries(parseIndex(text)));
       const knownFiles = new Set<string>();
       for (const entry of map.values()) {

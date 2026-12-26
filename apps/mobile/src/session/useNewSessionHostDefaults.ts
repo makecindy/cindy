@@ -106,8 +106,7 @@ export function useNewSessionHostDefaults({
         if (!isCurrent()) return null;
         if (defaults === undefined || isHostDraftDefaultsReady(defaults) || attempt >= 2) {
           if (!isHostDraftDefaultsReady(defaults)) {
-            if (cached) return { runtime: cached.byAgent[agentKind] ?? null };
-            return { runtime: null };
+            return { runtime: getNewSessionHostDefaults(deviceId)?.byAgent[agentKind] ?? null };
           }
           successfulAgents.add(agentKind);
           return {

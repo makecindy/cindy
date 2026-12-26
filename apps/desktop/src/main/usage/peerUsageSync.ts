@@ -65,7 +65,7 @@ export interface PeerUsageSyncDeps {
     { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }
   >;
   readCache(userId: string): Promise<string | null>;
-  writeCache(userId: string, contents: string): Promise<void>;
+  writeCache(userId: string, contents: string): Promise<boolean>;
   now(): number;
 }
 
@@ -117,6 +117,7 @@ export function mergeIncrementalRows(
     !cached || sinceDay === null
       ? { ...incoming, tasks }
       : {
+          ...(incoming.providerYears ? { providerYears: incoming.providerYears } : {}),
           spendDays: [
             ...cached.spendDays.filter((row) => row.day < sinceDay),
             ...incoming.spendDays,
@@ -210,6 +211,8 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   const statuses = new Map<string, UsageDeviceStatus>();
   const unsupportedVersions = new Map<string, string | null>();
   let version = 0;
+  let persistRevision = 0;
+  let persistedRevision = 0;
   let epoch = 0;
   let inflight: Promise<void> | null = null;
   let lastSyncStartedAt = 0;
@@ -230,6 +233,8 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     statuses.clear();
     unsupportedVersions.clear();
     lastSyncStartedAt = 0;
+    persistRevision = 0;
+    persistedRevision = 0;
     bumpRows();
   };
 
@@ -254,10 +259,12 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
   };
 
   const persist = async (userId: string, isCurrent: () => boolean): Promise<void> => {
-    if (!isCurrent()) return;
+    if (!isCurrent() || persistRevision === persistedRevision) return;
+    const targetRevision = persistRevision;
     const file: CacheFile = { version: CACHE_VERSION, peers };
     try {
-      await deps.writeCache(userId, JSON.stringify(file));
+      const written = await deps.writeCache(userId, JSON.stringify(file));
+      if (written && isCurrent()) persistedRevision = Math.max(persistedRevision, targetRevision);
     } catch (err) {
       log.debug('write peer usage cache failed:', err instanceof Error ? err.message : String(err));
     }
@@ -320,6 +327,12 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
         effectiveSince ? decoded.tasksDelta : undefined,
       );
       const rowsChanged = !sameRows(cached?.rows, rows);
+      const metadataChanged =
+        !cached ||
+        cached.name !== device.name ||
+        cached.platform !== device.platform ||
+        cached.todayKey !== decoded.todayKey ||
+        (cached.tasksToken ?? undefined) !== (decoded.tasksToken ?? undefined);
       peers[device.deviceId] = {
         name: device.name,
         platform: device.platform,
@@ -329,6 +342,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
         rows,
       };
       if (rowsChanged) bumpRows();
+      if (rowsChanged || metadataChanged) persistRevision += 1;
       setStatus('ok');
     } catch (error) {
       markFailed(errorCodeOf(error));
@@ -372,6 +386,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
       if (known.has(deviceId)) continue;
       delete peers[deviceId];
       bumpRows();
+      persistRevision += 1;
     }
     const targets = devices.filter(
       (device) => !device.isSelf && !MOBILE_PLATFORMS.has(device.platform ?? ''),
@@ -500,11 +515,12 @@ export async function readPeerUsageCacheFile(file: string): Promise<string | nul
   }
 }
 
-export async function writePeerUsageCacheFile(file: string, contents: string): Promise<void> {
+export async function writePeerUsageCacheFile(file: string, contents: string): Promise<boolean> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(tmp, contents, 'utf8');
   await fs.rename(tmp, file);
+  return true;
 }
 
 export function __resetPeerUsageSyncForTesting(): void {

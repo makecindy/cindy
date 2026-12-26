@@ -11,21 +11,18 @@ import { createBetterSqliteDatabase } from '../betterSqliteFactory';
 import { runMigrationReplay } from '../migrationRunner';
 import * as schema from '../schema';
 import { seedUiMockData } from '../uiMockSeed';
+import { loadSqliteVec, supportsBundledSqliteVec } from './sqliteVecTestUtils';
 
-const canReplayMigrations = process.platform === 'win32' || process.platform === 'darwin';
 const desktopRoot = path.resolve(__dirname, '../../../..');
 
 function createMigratedDb(dir: string): Database.Database {
   const db = createBetterSqliteDatabase(path.join(dir, 'mock.db'));
-  db.loadExtension(path.join(
-    desktopRoot, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`,
-    process.platform === 'win32' ? 'vec0.dll' : 'vec0.dylib',
-  ));
+  loadSqliteVec(db);
   runMigrationReplay(db, { drizzleDir: path.join(desktopRoot, 'drizzle') });
   return db;
 }
 
-describe.skipIf(!canReplayMigrations)('ui mock seed', () => {
+describe.skipIf(!supportsBundledSqliteVec)('ui mock seed', () => {
   it('fills a migrated database once and keeps edits on the next start', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cindy-ui-mock-'));
     const sqlite = createMigratedDb(dir);

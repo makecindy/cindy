@@ -50,8 +50,19 @@ export type GhostAgentTurnRunner = (
   request: GhostAgentTurnRunRequest,
 ) => Promise<GhostAgentTurnRunResult>;
 
+export type GhostAgentUserActionPeek =
+  | { ok: true; sessionId: string }
+  | { ok: false; errorCode: 'TOKEN_EXPIRED' | 'PERMISSION_DENIED'; message: string };
+
+export interface GhostAgentUserActions {
+  peek(token: string, ghostId: string): GhostAgentUserActionPeek;
+  consume(token: string, ghostId: string, sessionId: string): boolean;
+  isAssociated(ghostId: string, sessionId: string): boolean;
+}
+
 export interface GhostAgentSlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  userActions?: GhostAgentUserActions;
   runner?: GhostAgentTurnRunner | null;
   now?: () => number;
   createToken?: () => string;
@@ -131,10 +142,8 @@ export class GhostAgentSlot {
   }
 
   consumeUserActionToken(token: string, ghostId: string): boolean {
-    const peeked = this.peekGrant(token, ghostId);
-    if (!peeked.ok) return false;
-    this.grants.delete(token);
-    return true;
+    const peeked = this.peekUserAction(token, ghostId);
+    return peeked.ok && this.takeUserAction(token, ghostId, peeked.sessionId);
   }
 
   async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeAgentResult> {
@@ -214,9 +223,9 @@ export class GhostAgentSlot {
           message: '需要使用本次用户点击产生的一次性通行票',
         };
       }
-      const grant = this.peekGrant(payload.userActionToken, ghostId);
-      if (!grant.ok) return grant.result;
-      sourceSessionId = grant.grant.sessionId;
+      const grant = this.peekUserAction(payload.userActionToken, ghostId);
+      if (!grant.ok) return { ok: false, errorCode: grant.errorCode, message: grant.message };
+      sourceSessionId = grant.sessionId;
     } else {
       if (ghost.manifest.agent?.background !== true) {
         return {
@@ -228,7 +237,9 @@ export class GhostAgentSlot {
       if (typeof payload.sessionId !== 'string' || payload.sessionId.length === 0 || payload.sessionId.length > 128) {
         return invalid('后台触发必须提供合法的 sessionId');
       }
-      if (!this.associatedSessions.get(ghostId)?.has(payload.sessionId)) {
+      if (!(this.deps.userActions
+        ? this.deps.userActions.isAssociated(ghostId, payload.sessionId)
+        : this.associatedSessions.get(ghostId)?.has(payload.sessionId))) {
         return {
           ok: false,
           errorCode: 'PERMISSION_DENIED',
@@ -261,8 +272,11 @@ export class GhostAgentSlot {
       };
     }
 
-    if (trigger === 'user-action') this.grants.delete(payload.userActionToken as string);
-    else this.lastBackgroundAt.set(ghostId, this.now());
+    if (trigger === 'user-action') {
+      if (!this.takeUserAction(payload.userActionToken as string, ghostId, sourceSessionId)) {
+        return { ok: false, errorCode: 'TOKEN_EXPIRED', message: '通行票不存在、已用过或已过期' };
+      }
+    } else this.lastBackgroundAt.set(ghostId, this.now());
 
     const persistedContent = JSON.stringify({
       text: prompt,
@@ -339,6 +353,25 @@ export class GhostAgentSlot {
     }
   }
 
+  private peekUserAction(token: string, ghostId: string): GhostAgentUserActionPeek {
+    if (this.deps.userActions) return this.deps.userActions.peek(token, ghostId);
+    const peeked = this.peekGrant(token, ghostId);
+    if (peeked.ok) return { ok: true, sessionId: peeked.grant.sessionId };
+    const errorCode = peeked.result.ok ? 'PERMISSION_DENIED' : peeked.result.errorCode;
+    return {
+      ok: false,
+      errorCode: errorCode === 'TOKEN_EXPIRED' ? 'TOKEN_EXPIRED' : 'PERMISSION_DENIED',
+      message: peeked.result.ok ? '' : peeked.result.message,
+    };
+  }
+
+  private takeUserAction(token: string, ghostId: string, sessionId: string): boolean {
+    if (this.deps.userActions) return this.deps.userActions.consume(token, ghostId, sessionId);
+    const grant = this.grants.get(token);
+    if (!grant || grant.ghostId !== ghostId || grant.sessionId !== sessionId || grant.expiresAt <= this.now()) return false;
+    return this.grants.delete(token);
+  }
+
   private peekGrant(
     token: string,
     ghostId: string,
@@ -379,7 +412,8 @@ export class GhostAgentSlot {
     if (code.startsWith('FORK_') || code === 'SOURCE_NEVER_RAN' || code === 'NO_PRIOR_ASSISTANT') {
       return { ok: false, errorCode: 'FORK_FAILED', message: result.message };
     }
-    if (code === 'MODEL_UNAVAILABLE' || code === 'ARCHIVED' || code === 'DELETED' || code === 'BUSY') {
+    if (code === 'MODEL_UNAVAILABLE' || code === 'ARCHIVED' || code === 'DELETED' || code === 'BUSY'
+      || code === 'SESSION_UNAVAILABLE') {
       return { ok: false, errorCode: 'SESSION_UNAVAILABLE', message: result.message };
     }
     return { ok: false, errorCode: 'INTERNAL', message: result.message };

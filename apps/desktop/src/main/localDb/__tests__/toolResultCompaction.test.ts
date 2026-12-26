@@ -79,4 +79,43 @@ describe('tool result compaction trigger', () => {
     ).resolves.toBeUndefined();
     expect(tx).toHaveBeenCalledTimes(1);
   });
+
+  it('skips the compaction transaction when assertCurrent fails during drainWrites and forwards it as preSend', async () => {
+    let releaseDrain!: () => void;
+    h.drainPersistQueue.mockReturnValue(
+      new Promise<void>((resolve) => {
+        releaseDrain = resolve;
+      }),
+    );
+    let allowed = true;
+    const assertCurrent = () => {
+      if (!allowed) throw new Error('Lease revoked');
+    };
+    const tx = vi.fn(async () => ({ compactedRows: 1, originalBytes: 10 }));
+
+    const blocked = compactSessionToolResultsBestEffort({
+      client: createClient(tx),
+      sessionId: 'session-1',
+      assertCurrent,
+    });
+    await Promise.resolve();
+    allowed = false;
+    releaseDrain();
+    await blocked;
+    expect(tx).not.toHaveBeenCalled();
+
+    allowed = true;
+    h.drainPersistQueue.mockResolvedValue(undefined);
+    await compactSessionToolResultsBestEffort({
+      client: createClient(tx),
+      sessionId: 'session-1',
+      assertCurrent,
+    });
+    expect(tx).toHaveBeenCalledWith(
+      'toolResults.compactSession',
+      { sessionId: 'session-1', now: expect.any(Number) },
+      [],
+      assertCurrent,
+    );
+  });
 });

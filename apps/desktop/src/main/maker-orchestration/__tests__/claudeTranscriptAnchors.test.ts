@@ -5,8 +5,27 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   defaultClaudeConfigDirCandidates,
   findClaudeSessionJsonl,
+  loadClaudeTranscriptAnchorIndex,
+  resolveClaudeForkAssistantAnchor,
+  resolveClaudeRewindAssistantAnchor,
   __resetClaudeTranscriptPathCacheForTesting,
 } from '../claudeTranscriptAnchors';
+
+vi.mock('node:readline', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:readline')>();
+  const createInterface = (options: Parameters<typeof actual.createInterface>[0]) => {
+    const inner = actual.createInterface(options);
+    return {
+      close: () => inner.close(),
+      async *[Symbol.asyncIterator]() {
+        for await (const line of inner) {
+          for (const part of String(line).split(/[\u2028\u2029]/)) yield part;
+        }
+      },
+    };
+  };
+  return { ...actual, createInterface, default: { ...actual, createInterface } };
+});
 
 const roots: string[] = [];
 
@@ -126,5 +145,79 @@ describe('defaultClaudeConfigDirCandidates', () => {
       '/custom/claude',
       path.join('/home/tester', '.claude'),
     ]);
+  });
+});
+
+describe('loadClaudeTranscriptAnchorIndex', () => {
+  it('streams multi-chunk lines with CRLF and malformed entries into anchor maps', async () => {
+    const configDir = await createRoot();
+    const projectDir = path.join(configDir, 'projects', 'proj-a');
+    await mkdir(projectDir, { recursive: true });
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const transcript = path.join(projectDir, `${sessionId}.jsonl`);
+    await writeFile(
+      transcript,
+      [
+        JSON.stringify({
+          type: 'user',
+          uuid: 'u-1',
+          message: { role: 'user', content: [{ type: 'text', text: 'A'.repeat(140_000) }] },
+        }),
+        '{malformed json',
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          message: { id: 'req-1', role: 'assistant', content: [{ type: 'text', text: 'reply' }] },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'side-1',
+          isSidechain: true,
+          message: { id: 'req-side', role: 'assistant' },
+        }),
+      ].join('\r\n') + '\r\n',
+      'utf8',
+    );
+
+    const index = await loadClaudeTranscriptAnchorIndex({
+      sdkSessionId: sessionId,
+      claudeConfigDir: configDir,
+    });
+
+    expect(index?.filePath).toBe(transcript);
+    expect(index?.byUuid.size).toBe(2);
+    expect(index?.assistantByUuid.get('a-1')?.parentUuid).toBe('u-1');
+    expect(index?.assistantByRequestId.get('req-1')?.uuid).toBe('a-1');
+    expect(index?.byUuid.has('side-1')).toBe(false);
+  });
+
+  it('keeps anchors for replies containing Unicode line separators', async () => {
+    const configDir = await createRoot();
+    const projectDir = path.join(configDir, 'projects', 'proj-a');
+    await mkdir(projectDir, { recursive: true });
+    const sessionId = '22222222-2222-4222-8222-222222222222';
+    await writeFile(
+      path.join(projectDir, `${sessionId}.jsonl`),
+      [
+        JSON.stringify({ type: 'user', uuid: 'u-1', message: { role: 'user', content: 'question' } }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          message: { id: 'req-1', role: 'assistant', content: [{ type: 'text', text: 'one\u2028two\u2029three' }] },
+        }),
+        JSON.stringify({ type: 'user', uuid: 'u-2', parentUuid: 'a-1', message: { role: 'user', content: 'next' } }),
+      ].join('\n'),
+      'utf8',
+    );
+
+    const index = await loadClaudeTranscriptAnchorIndex({
+      sdkSessionId: sessionId,
+      claudeConfigDir: configDir,
+    });
+
+    expect(resolveClaudeRewindAssistantAnchor('u-2', index)).toBe('a-1');
+    expect(resolveClaudeForkAssistantAnchor({ requestId: 'req-1' }, index)).toBe('a-1');
   });
 });

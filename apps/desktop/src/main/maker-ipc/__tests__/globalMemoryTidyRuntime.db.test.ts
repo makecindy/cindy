@@ -7,6 +7,7 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { eq } from 'drizzle-orm';
 import { expect, it, vi } from 'vitest';
 import { Scheduler } from '@cindy/maker-scheduler';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import * as schema from '../../localDb/schema.js';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage.js';
 import { ProjectAutomationLoader, type ProjectScheduleConfig } from '../../scheduler-host/project-automation-loader.js';
@@ -33,7 +34,7 @@ vi.mock('../../maker-host/index.js', () => ({}));
 vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({}));
 vi.mock('../appDefaultModelControl.js', () => ({}));
 
-it('preserves customized orphan definitions through startup while retiring production-created defaults', async () => {
+it('preserves custom orphans and explicitly saved worktree reviews with old reconciliation hashes through startup', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'tidy13656-'));
   const sqlite = new Database(':memory:');
   for (const table of [schema.schedules, schema.scheduleRuns, schema.sessions,
@@ -98,6 +99,19 @@ it('preserves customized orphan definitions through startup while retiring produ
     expect(rows.get('desktop-opt-out')?.notifyDesktop).toBe(false);
     expect(rows.get('engine-codex')?.agentKind).toBe('codex');
     expect(rows.get('engine-pi')?.agentKind).toBe('pi');
+    const explicitIds: string[] = [];
+    for (const container of ['.cindy-worktrees', '.xdt-worktrees']) {
+      const dir = path.join(root, 'owners', 'old-owner', 'bots', 'default-present', 'workspace', container, 'review');
+      const loader = newLoader();
+      await loader.upsertSchedule(dir, { ...makeConfig('default-present'), followTeammateModel: true });
+      const saved = (await storage.list()).find(s => s.workingDir === dir)!;
+      const file = await fs.readFile(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8');
+      db.insert(schema.projectAutomationConsents).values({
+        workingDir: dir, consentedAt: saved.updatedAt + 1, configHash: loader.computeHash(file),
+      }).run();
+      if (container === '.cindy-worktrees') await fs.rm(dir, { recursive: true });
+      explicitIds.push(saved.id);
+    }
     const historyBefore = db.select().from(schema.messages).all();
     runtime.loader = newLoader();
     const summary = await runLegacyTeammateMemoryReviewCleanup(root, () => {});
@@ -117,7 +131,8 @@ it('preserves customized orphan definitions through startup while retiring produ
     expect(fire).not.toHaveBeenCalled();
     runtime.loader = newLoader();
     expect(await runLegacyTeammateMemoryReviewCleanup(root, () => {})).toMatchObject({ skipped: true });
-    expect(await storage.list()).toHaveLength(rows.size - 2);
+    expect(await storage.list()).toHaveLength(rows.size - 2 + explicitIds.length);
+    for (const id of explicitIds) expect(await storage.get(id)).toMatchObject({ status: 'active' });
   } finally {
     sqlite.close();
     runtime.db = null;

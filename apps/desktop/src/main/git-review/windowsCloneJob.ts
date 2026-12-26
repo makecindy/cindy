@@ -19,10 +19,13 @@ $info = New-Object System.Diagnostics.ProcessStartInfo
 $info.FileName = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
 $info.UseShellExecute = $false
 $info.CreateNoWindow = $true
+$info.RedirectStandardError = $true
 $info.Arguments = $env:CINDY_CLONE_ARGUMENTS
 Remove-Item Env:CINDY_CLONE_ARGUMENTS
 $git = [Diagnostics.Process]::Start($info)
+$stderr = $git.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
 $git.WaitForExit()
+[void]$stderr.Wait(500)
 exit $git.ExitCode
 `);
 
@@ -42,8 +45,10 @@ ${WINDOWS_PROCESS_JOB_SOURCE}
   $info.CreateNoWindow = $true
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
+  $info.RedirectStandardError = $true
   $child = [Diagnostics.Process]::Start($info)
   $drain = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+  $stderr = $child.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
   [CindyWindowsProcessJob]::Attach($child.Handle)
   $released = $true
   $child.StandardInput.WriteLine('start')
@@ -53,6 +58,7 @@ ${WINDOWS_PROCESS_JOB_SOURCE}
   while (!$child.WaitForExit(100) -and !$cancel.IsCompleted) {}
   [CindyWindowsProcessJob]::TerminateAndWait()
   $child.WaitForExit()
+  if (!$cancel.IsCompleted) { [void]$stderr.Wait(500) }
   $status = 0
   if ($cancel.IsCompleted) { $status = ${WINDOWS_CLONE_CANCELLED} }
   elseif ($child.ExitCode -ne 0) { $status = 1 }

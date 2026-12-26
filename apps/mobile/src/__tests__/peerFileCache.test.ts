@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+vi.mock("react-native", () => ({ Platform: { OS: "android" } }));
 vi.mock("@/config/env", () => ({ getActiveMobileSessionRealm: () => 'global' }));
 const disk = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),
@@ -42,6 +43,27 @@ vi.mock("expo-file-system", () => ({
       if (!bytes) throw new Error("missing");
       disk.files.set(target.uri, bytes.slice());
       return new File(target.uri);
+    }
+    create() { disk.files.set(this.uri, new Uint8Array()); }
+    textSync() { return new TextDecoder().decode(disk.files.get(this.uri)); }
+    open() {
+      const uri = this.uri;
+      if (!this.exists) throw new Error('missing');
+      return {
+        offset: 0,
+        close() {},
+        writeBytesSync(bytes: Uint8Array) {
+          const previous = disk.files.get(uri)!;
+          const next = new Uint8Array(Math.max(previous.length, this.offset + bytes.length));
+          next.set(previous);
+          next.set(bytes, this.offset);
+          this.offset += bytes.length;
+          disk.files.set(uri, next);
+        },
+        async readBytes(count: number) {
+          return disk.files.get(uri)!.slice(this.offset, this.offset + count);
+        },
+      };
     }
     get exists() {
       return disk.files.has(this.uri);
@@ -90,7 +112,10 @@ import { createPeerFileCache } from "@/device-link/peerFileCache";
 import { createMobileHtmlPreviewCache } from '@/session/mobileHtmlPreviewCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { File } from 'expo-file-system';
-import { FILE_PEER_MAX_BYTES, sharedTaskHostPeer } from '@cindy/device-link';
+import { peerDownloadResumes } from '@/device-link/peerFileResume';
+import { createPlaybackReader } from '@/device-link/peerMediaRead';
+import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES as HEAD, FILE_PEER_WRITE_BATCH_BYTES as BLOCK,
+  type FilePeerRange, sharedTaskHostPeer } from '@cindy/device-link';
 import { remoteFileMediaUrl } from '@/session/fileBrowserGallery';
 import {
   clearPeerMedia,
@@ -100,6 +125,7 @@ import {
 } from "@/device-link/peerFileRegistry";
 afterEach(() => {
   setMobileAuthOwner(null);
+  peerDownloadResumes.clearAll();
   clearPeerMedia();
   disk.gate = undefined;
   disk.copying = false;
@@ -318,4 +344,213 @@ it('rejects non-image avatar responses and persists recovered image bytes using 
   expect(hit?.mimeType).toBe('image/jpeg');
   expect(await new File(hit!.uri).base64()).toBe(Buffer.from(jpeg).toString('base64'));
   expect([...disk.files.keys()].filter(uri => uri.includes('/remote-media-share/'))).toEqual([]);
+});
+
+it('shares only complete video snapshots and counts overlapping and out-of-order bytes once', async () => {
+  const cache = await createPeerFileCache('snapshot');
+  const video = { ...metadata, size: 6, mimeType: 'video/mp4' };
+  const ranges = (await cache.videoRanges('mac', 'clip', video))!;
+  expect(ranges.snapshot()).toEqual({ bytes: 0, start: 0, limit: 6 });
+  ranges.write(4, new Uint8Array([5, 6]));
+  expect(ranges.snapshot()).toEqual({ bytes: 2, start: 0, limit: 4 });
+  ranges.write(0, new Uint8Array([1, 2]));
+  ranges.write(1, new Uint8Array([2, 3]));
+  expect(ranges.snapshot()).toEqual({ bytes: 5, start: 3, limit: 4 });
+  ranges.write(3, new Uint8Array([4]));
+  const snapshot = ranges.snapshot()!;
+  expect(snapshot).toEqual({ bytes: 6, start: 6, limit: 6, uri: expect.stringMatching(/\.part$/) });
+  const content = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  expect(disk.files.get(snapshot.uri!)).toEqual(content);
+  await vi.waitFor(async () => expect((await cache.lookupVideo('mac', 'clip'))?.isOpen()).toBe(true));
+  expect(ranges.snapshot()).toEqual(snapshot);
+  expect(await ranges.read(0, 5)).toEqual(content);
+  ranges.close();
+  expect(ranges.snapshot()).toBeUndefined();
+});
+
+it('resumes sparse video reads across players and publishes to the download cache only after filling every hole', async () => {
+  const cache = await createPeerFileCache('video-playback');
+  const content = Buffer.alloc(HEAD + 2 * BLOCK + 11);
+  for (let i = 0; i < content.length; i++) content[i] = i % 251;
+  const video = { ...metadata, size: content.length, mimeType: 'video/mp4', ossKey: '' };
+  const reply = (start: number, end: number) => ({ ...video, playbackOffset: start,
+    playbackBase64: content.subarray(start, end + 1).toString('base64') });
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange) => reply(start, end));
+  const open = async () => {
+    const ranges = (await cache.videoRanges('mac', 'clip', video))!;
+    const read = createPlaybackReader('mac', reply(0, HEAD - 1), 1, () => true, fetch, ranges)!;
+    return { read, close() { read.close(); ranges.close(); } };
+  };
+  const tail = HEAD + BLOCK * 2;
+  const first = await open();
+  await first.read(HEAD, HEAD + 4);
+  await first.read(tail, tail + 4);
+  const second = await open();
+  expect(Buffer.from((await second.read(HEAD + 1, HEAD + 5))!)).toEqual(content.subarray(HEAD + 1, HEAD + 6));
+  first.close();
+  second.close();
+  expect(await cache.lookupVideo('mac', 'clip')).toBeUndefined();
+  const start = (await cache.lookupVideoStart('mac', 'clip'))!;
+  expect(start.version).toBe(video.version);
+  expect(start.size).toBe(content.length);
+  expect(Buffer.from(start.prefix).equals(content.subarray(0, HEAD))).toBe(true);
+  const resumed = await open();
+  expect(Buffer.from((await resumed.read(tail, tail + 5))!)).toEqual(content.subarray(tail, tail + 6));
+  expect(Buffer.from((await resumed.read(HEAD, HEAD + 5))!)).toEqual(content.subarray(HEAD, HEAD + 6));
+  expect(fetch.mock.calls.map(([r]) => r.start)).toEqual([HEAD, tail]);
+  await resumed.read(HEAD + BLOCK, HEAD + BLOCK + 1);
+  resumed.close();
+  expect(fetch.mock.calls.map(([r]) => r.start)).toEqual([HEAD, tail, HEAD + BLOCK]);
+  const local = await vi.waitFor(async () => {
+    const hit = await cache.lookupVideo('mac', 'clip');
+    expect(hit?.isOpen()).toBe(true);
+    return hit!;
+  });
+  const release = local.retain();
+  expect(Buffer.from(disk.files.get(local.url)!).equals(content)).toBe(true);
+  release();
+  const exported = await cache.read('mac', 'clip', video, () => true);
+  expect(Buffer.from(disk.files.get(peerMediaUri(exported!)!)!).equals(content)).toBe(true);
+});
+
+it('isolates partial video by account, device, source, version and size, and skips invalid or low-space writes', async () => {
+  const cache = await createPeerFileCache('one');
+  const other = await createPeerFileCache('two');
+  const video = { ...metadata, mimeType: 'video/mp4' };
+  const source = (await cache.videoRanges('mac', 'sample', video))!;
+  source.write(1, new Uint8Array([4, 3]));
+  source.close();
+  for (const entry of [
+    await other.videoRanges('mac', 'sample', video),
+    await cache.videoRanges('mac2', 'sample', video),
+    await cache.videoRanges('mac', 'sample-compat', video),
+    await cache.videoRanges('mac', 'sample', { ...video, version: 'b'.repeat(64) }),
+    await cache.videoRanges('mac', 'sample', { ...video, size: 6 }),
+  ]) {
+    expect(entry!.read(1, 2)).toBeUndefined();
+    entry!.close();
+  }
+  const original = (await cache.videoRanges('mac', 'sample', video))!;
+  expect(await original.read(1, 2)).toEqual(new Uint8Array([4, 3]));
+  expect(original.read(0, 2)).toBeUndefined();
+  original.close();
+  expect(await cache.videoRanges('mac', 'x', { ...video, version: undefined })).toBeUndefined();
+  disk.available = 0;
+  expect(await cache.videoRanges('mac', 'low', video)).toBeUndefined();
+});
+
+it('borrows only verified bytes of an interrupted video download and releases the partial after promotion', async () => {
+  const owner = 'partial-download';
+  const cache = await createPeerFileCache(owner);
+  const video = { ...metadata, mimeType: 'video/mp4' };
+  const uri = 'file:///interrupted';
+  disk.files.set(uri, new Uint8Array([20, 21, 22]));
+  const dispose = vi.fn(() => { disk.files.delete(uri); });
+  peerDownloadResumes.save({ owner, device: 'mac', url: 'clip', uri, received: 3, totalSize: video.size,
+    version: video.version, mimeType: video.mimeType, dispose });
+  const changed = (await cache.videoRanges('mac', 'clip', { ...video, version: 'c'.repeat(64) }))!;
+  expect(changed.read(0, 2)).toBeUndefined();
+  changed.close();
+  const current = (await cache.videoRanges('mac', 'clip', video))!;
+  expect(current.read(1, 3)).toBeUndefined();
+  expect(await current.read(0, 2)).toEqual(new Uint8Array([20, 21, 22]));
+  expect(dispose).not.toHaveBeenCalled();
+  current.write(3, new Uint8Array([23, 24]));
+  current.close();
+  await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+  const complete = (await cache.lookupVideo('mac', 'clip'))!;
+  expect(disk.files.get(complete.url)).toEqual(new Uint8Array([20, 21, 22, 23, 24]));
+});
+
+it('charges only downloaded bytes for large videos and evicts old idle fragments without interrupting players', async () => {
+  const cache = await createPeerFileCache('pressure');
+  const video = { ...metadata, size: FILE_PEER_MAX_BYTES, mimeType: 'video/mp4' };
+  const open = async (url: string) => (await cache.videoRanges('mac', url, video))!;
+  const bytes = new Uint8Array([1, 2]);
+  const active = await open('playing');
+  active.write(0, bytes);
+  for (let i = 0; i < 25; i++) {
+    const file = await open(String(i));
+    file.write(0, bytes);
+    file.close();
+  }
+  expect(await active.read(0, 1)).toEqual(bytes);
+  const recent = await open('23');
+  expect(await recent.read(0, 1)).toEqual(bytes);
+  recent.close();
+  const evicted = await open('0');
+  expect(evicted.read(0, 1)).toBeUndefined();
+  evicted.close();
+  active.close();
+});
+
+it('falls back when a partial disappears or its saved ranges no longer fit the file', async () => {
+  const cache = await createPeerFileCache('evicted');
+  const video = { ...metadata, mimeType: 'video/mp4' };
+  const open = async () => (await cache.videoRanges('mac', 'clip', video))!;
+  const before = new Set(disk.files.keys());
+  const active = await open();
+  active.write(0, new Uint8Array([1, 2, 3]));
+  active.close();
+  const path = [...disk.files.keys()].find(uri => uri.endsWith('.part') && !before.has(uri))!;
+  disk.files.set(path, new Uint8Array(1));
+  const again = await open();
+  expect(again.read(0, 1)).toBeUndefined();
+  again.write(0, new Uint8Array([8, 9]));
+  disk.files.delete(path);
+  expect(again.snapshot()).toBeUndefined();
+  await expect(again.read(0, 1)).rejects.toThrow();
+  expect(again.read(0, 1)).toBeUndefined();
+  again.close();
+});
+
+it('never promotes zero-filled holes if the OS truncates an active sparse video', async () => {
+  const cache = await createPeerFileCache('truncated-active');
+  const video = { ...metadata, size: 6, mimeType: 'video/mp4' };
+  const before = new Set(disk.files.keys());
+  const active = (await cache.videoRanges('mac', 'clip', video))!;
+  active.write(0, new Uint8Array([1, 2, 3]));
+  const path = [...disk.files.keys()].find(uri => uri.endsWith('.part') && !before.has(uri))!;
+  disk.files.set(path, new Uint8Array(1));
+  expect(active.snapshot()).toBeUndefined();
+  active.write(3, new Uint8Array([4, 5, 6]));
+  expect(active.snapshot()).toBeUndefined();
+  expect(active.read(0, 5)).toBeUndefined();
+  active.close();
+  expect(disk.files.has(path)).toBe(false);
+  expect(await cache.lookupVideo('mac', 'clip')).toBeUndefined();
+});
+
+it('validates the last watched version first when a video has been replaced at the same path', async () => {
+  const cache = await createPeerFileCache('replaced-clip');
+  for (const letter of ['a', 'b']) {
+    const video = { version: letter.repeat(64), size: HEAD + 1, mimeType: 'video/mp4' };
+    const active = (await cache.videoRanges('mac', 'clip', video))!;
+    active.write(0, new Uint8Array(HEAD).fill(letter.charCodeAt(0)));
+    active.close();
+  }
+  const start = await cache.lookupVideoStart('mac', 'clip');
+  expect(start?.version).toBe('b'.repeat(64));
+  expect(start?.prefix[0]).toBe(98);
+});
+
+it('reconstructs covered spans and the local playback start from the manifest after a cold start', async () => {
+  const owner = 'cold-start';
+  const video = { ...metadata, size: HEAD + 20, mimeType: 'video/mp4' };
+  const cache = await createPeerFileCache(owner);
+  const entry = (await cache.videoRanges('mac', 'clip', video))!;
+  entry.write(0, new Uint8Array(HEAD).fill(27));
+  entry.write(HEAD + 19, new Uint8Array([82]));
+  entry.close();
+  // reset-modules: simulate a cold start without the in-memory video range index.
+  vi.resetModules();
+  const reopened = await (await import('@/device-link/peerFileCache')).createPeerFileCache(owner);
+  const start = await reopened.lookupVideoStart('mac', 'clip');
+  expect(start?.prefix.length).toBe(HEAD);
+  expect(start?.prefix[HEAD - 1]).toBe(27);
+  expect(await reopened.lookupVideoStart('another', 'clip')).toBeUndefined();
+  const restored = (await reopened.videoRanges('mac', 'clip', video))!;
+  expect(restored.read(HEAD, HEAD + 19)).toBeUndefined();
+  expect(await restored.read(HEAD + 19, HEAD + 19)).toEqual(new Uint8Array([82]));
+  restored.close();
 });

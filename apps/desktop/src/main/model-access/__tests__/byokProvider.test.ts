@@ -247,13 +247,21 @@ it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in pi
 it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
   const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
     applyUrl: 'https://apply.example.test/22' };
+  const upstreamGuide = { hint: 'Complete onboarding', description: 'Check the onboarding steps.' };
+  const pluginModel = { ...chatModel, id: 'byok-a/plugin', agents: [], perAgent: {},
+    pluginEngine: { wireProtocol: 'anthropic-messages' as const } };
+  const pluginEngine = { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
   const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
-    models: [chatModel], upstreamAccess }, credential });
+    models: [chatModel, pluginModel, imageModel], upstreamAccess, upstreamGuide, pluginEngine }, credential });
   const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
     models: [{ ...chatModel, id: 'byok-b/chat' }] }, credential: { ...credential, providerId: 'byok-b' } });
   expect(locked.models.pi).toEqual([expect.objectContaining({
-    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess,
+    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess, upstreamGuide,
   })]);
+  expect(locked.byokPluginModels?.[0]).toMatchObject({
+    id: 'byok-a/plugin', availability: 'requires_payment', upstreamAccess, upstreamGuide,
+  });
+  expect(locked.imageModels?.[0]).not.toHaveProperty('upstreamGuide');
   expect(isModelSelectableForNewRoute(locked.models.pi![0]!)).toBe(false);
   expect(open.models.pi?.[0]).not.toHaveProperty('upstreamAccess');
   expect(open.models.pi?.[0]?.availability).toBeUndefined();
@@ -270,7 +278,7 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   const pluginOnlyModel = {
     ...chatModel, id: 'byok-a/plugin-only', agents: [], perAgent: {},
     pluginEngine: { wireProtocol: 'anthropic-messages' as const },
-    inputCostPerToken: 0.000001, outputCostPerToken: 0.000002,
+    inputCostPerToken: 0.000002, outputCostPerToken: 0.000004, costDiscount: 0.5,
   };
   const free = { ...pluginOnlyModel, id: 'byok-a/free', inputCostPerToken: 0, outputCostPerToken: 0 };
   const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
@@ -280,6 +288,7 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
     models: [chatModel, pluginOnlyModel, free, unknown],
   };
   const projected = buildByokProvider({ provider: directory, credential });
+  expect(projected.byokPluginModels?.find(model => model.id === pluginOnlyModel.id)?.costDiscount).toBe(0.5);
   const referencePricing = buildByokPricing([directory]);
   const priceOf = (modelId: string) => resolveModelPricePresentation({
     providerId: directory.id, modelId, agent: null, providers: [{ ...projected, connected: true }],

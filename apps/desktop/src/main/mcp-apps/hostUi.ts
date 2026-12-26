@@ -1,9 +1,10 @@
-import { BrowserWindow, webContents } from 'electron';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-bridge';
-import { isInlineComposerAction } from '@cindy/plugin-protocol';
+import { isInlineComposerAction, isMessageAction } from '@cindy/plugin-protocol';
 import { readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import type { McpAppResourceBinding } from './host.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -25,10 +26,8 @@ export function finishPluginUiAction(caller: string, id: string, result: unknown
 }
 
 function callerWindow(caller: string) {
-  const match = /^renderer:(\d+)$/.exec(caller);
-  const contents = match ? webContents.fromId(Number(match[1])) : undefined;
-  const window = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-  if (!window || window.isDestroyed()) throw new Error('MCP_APP_OWNER_ONLY');
+  const window = pluginViewControllerWindow(caller);
+  if (!window) throw new Error('MCP_APP_OWNER_ONLY');
   return window;
 }
 
@@ -41,6 +40,7 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
   const window = !composerQuery && (input.kind === 'open' || isRsbWindowWebContentsId(source.webContents.id))
     ? getDeepLinkMainWindow() : source;
   if (!window || window.isDestroyed()) throw new Error('MCP_APP_ACTION_UNAVAILABLE');
+  const contents = window.webContents;
   const requestId = randomUUID();
   const ownerStamp = getSafeDataOwnerPushStamp();
   const result = await new Promise<unknown>((resolve, reject) => {
@@ -48,12 +48,12 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const cleanup = () => {
       if (!active) return;
       active = false;
+      replies.delete(requestId);
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      window.webContents.removeListener('destroyed', abort);
-      replies.delete(requestId);
-      if (observe && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        try { window.webContents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
+      offDestroyed();
+      if (observe && !window.isDestroyed() && !contents.isDestroyed()) {
+        try { contents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
       }
     };
     const finish = (value: unknown, error?: string) => {
@@ -67,10 +67,10 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const abort = () => finish(undefined, 'MCP_APP_ACTION_CANCELLED');
     const timer = setTimeout(() => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), 30_000);
     timer.unref();
-    replies.set(requestId, { caller: `renderer:${window.webContents.id}`, finish });
+    replies.set(requestId, { caller: `renderer:${contents.id}`, finish });
     signal.addEventListener('abort', abort, { once: true });
-    window.webContents.once('destroyed', abort);
-    try { window.webContents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
+    const offDestroyed = onceWebContentsEvent(contents, 'destroyed', abort);
+    try { contents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
     catch (failure) { cleanup(); reject(failure); }
   });
   await assertCurrent();
@@ -96,18 +96,22 @@ const tool = (name: string, description: string, properties: Record<string, obje
 export function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
-  inlineAction?: { id: string; contributionId: string; openId: string }): McpAppResourceBinding {
+  inlineAction?: { id: string; contributionId: string; openId: string }, messageActionId?: string): McpAppResourceBinding {
   const entry = readPluginHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
   const window = callerWindow(caller);
+  const messageDisplay = messageActionId !== undefined;
+  if (messageDisplay && (inlineAction || !sessionId || !entry.host.contributions?.some(item =>
+    item.id === messageActionId && isMessageAction(item) && item.messageAccess !== 'read')))
+    throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   if (inlineAction && (sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
-  const capabilities = entry.host.capabilities ?? [];
+  const capabilities = messageDisplay ? [] : entry.host.capabilities ?? [];
   const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
   const assertBindingCurrent = () => {
@@ -122,12 +126,12 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
   let draft: Record<string, unknown> | null = null;
-  const tools: Tool[] = [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
+  const tools: Tool[] = messageDisplay ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
   if (composerAction) tools.push(tool('composerAction', 'Start once or finish this composer presentation.', {
     phase: { enum: ['start', 'finish'] }, status: { enum: ['success', 'error'] },
     message: { type: 'string', maxLength: 160 },
   }, ['phase']));
-  if (entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
+  if (!messageDisplay && entry.host.settings?.length) tools.push(tool('settings', 'Read, update or reset this plugin’s registered settings.', {
     operation: { enum: ['get', 'update', 'reset'] }, patch: { type: 'object' },
   }, ['operation']));
   if (capabilities.includes('draft') && sessionId !== null) tools.push(tool('draft',
@@ -145,6 +149,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   }));
   return {
     config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
+    ...(messageDisplay ? { messageDisplay: true } : {}),
     serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
       async observeContext(changed: () => void, signal: AbortSignal) {

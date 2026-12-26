@@ -1,9 +1,10 @@
 import { createContext, use, useContext, useMemo, useSyncExternalStore } from 'react';
 import { Dimensions, type ScaledSize } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import { GeometryContext } from './geometryContext';
 import type { WindowGeometry } from './windowGeometry';
 
-export const GeometryContext = createContext<WindowGeometry | null>(null);
+export { GeometryContext };
 const PaneContext = createContext<{ width: number; height: number; x?: number; y?: number } | null>(null);
 export const FloatingSheetContext = createContext(false);
 

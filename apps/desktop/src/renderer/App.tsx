@@ -65,6 +65,7 @@ const VimiumHintOverlay = lazy(() =>
   })),
 );
 const PluginUiHost = lazy(() => import('@/cindy-brain/PluginUiHost').then(module => ({ default: module.PluginUiHost })));
+import { CompanionPortraitMigration } from '@/features/bots/animated-avatar/companionPortraitMigration';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 const SetupMigrationHost = lazy(() =>
   import('@/features/setup-migration/SetupMigrationHost').then((module) => ({
@@ -473,8 +474,8 @@ export function App() {
       },
     );
     const offSession = listenForSessionModelPreferences(window.electronAPI);
-    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled }) => {
-      setWorktreePreference(worktreeEnabled === true);
+    const offWorktree = window.electronAPI.onMakerWorktreePrefApply(({ worktreeEnabled, worktreeMode }) => {
+      setWorktreePreference(worktreeEnabled === true, worktreeMode);
     });
     return () => {
       offDraft();
@@ -520,6 +521,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <SplashScreen />}
                             <EnvCheckGuard>
                               <MakerBootstrap />
+                              {!import.meta.env.DEV && !isSecondaryWindow() && !isSidebarWindow() && <CompanionPortraitMigration />}
                               <AppWindowSync />
                               {!isSecondaryWindow() && !isSidebarWindow() && <RemoteDesktopHost />}
                               <ProjectAutomationNotifyBridge />

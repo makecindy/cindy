@@ -8,8 +8,9 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false, beforeRename?: () => void): void {
   for (let attempt = 0; ; attempt += 1) {
+    beforeRename?.();
     try {
       fs.renameSync(from, to);
       return;
@@ -95,29 +96,32 @@ export function readAtomicFileSync(filePath: string, { repair = true }: { repair
 export function atomicWriteFileSync(
   filePath: string,
   contents: string,
-  { preserveExistingBackup = false, durable = false }: { preserveExistingBackup?: boolean; durable?: boolean } = {},
+  { preserveExistingBackup = false, durable = false, beforeWrite }:
+    { preserveExistingBackup?: boolean; durable?: boolean; beforeWrite?: () => void } = {},
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
   const backupPath = `${filePath}.bak`;
+  beforeWrite?.();
   if (preserveExistingBackup) {
-    fs.statSync(backupPath);
+    fs.statSync(backupPath, { bigint: true });
   } else if (restoreBackupIfMainMissing(filePath) === 'not-needed') {
     rmSyncQuiet(backupPath);
   }
-  let created = false;
+  let created: fs.BigIntStats | null = null;
   try {
     const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
     const fd = fs.openSync(tempPath, flags, 0o600);
-    created = true;
     try {
+      created = fs.fstatSync(fd, { bigint: true });
+      beforeWrite?.();
       fs.writeFileSync(fd, contents);
       if (durable) fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
     try {
-      renameSyncWithRetry(tempPath, filePath);
+      renameSyncWithRetry(tempPath, filePath, false, beforeWrite);
       if (preserveExistingBackup) rmSyncQuiet(backupPath);
       return;
     } catch (error) {
@@ -128,13 +132,14 @@ export function atomicWriteFileSync(
       if (code !== 'EPERM' && code !== 'EEXIST') {
         throw error;
       }
+      beforeWrite?.();
       if (preserveExistingBackup) {
         fs.rmSync(filePath, { force: true });
       } else {
         renameSyncWithRetry(filePath, backupPath);
       }
       try {
-        renameSyncWithRetry(tempPath, filePath);
+        renameSyncWithRetry(tempPath, filePath, false, beforeWrite);
       } catch (swapError) {
         try {
           renameSyncWithRetry(backupPath, filePath);
@@ -145,6 +150,15 @@ export function atomicWriteFileSync(
       rmSyncQuiet(backupPath);
     }
   } finally {
-    if (created) rmSyncQuiet(tempPath);
+    if (created && sameFile(tempPath, created)) rmSyncQuiet(tempPath);
+  }
+}
+
+function sameFile(target: string, identity: fs.BigIntStats): boolean {
+  try {
+    const current = fs.lstatSync(target, { bigint: true });
+    return current.dev === identity.dev && current.ino === identity.ino;
+  } catch {
+    return false;
   }
 }

@@ -1,16 +1,18 @@
-import { promises as fs } from 'node:fs';
+import { lstatSync, promises as fs } from 'node:fs';
+import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { and, eq, isNotNull } from 'drizzle-orm';
 
-import type {
-  CreateScheduleInput,
-  Logger,
-  Schedule,
-  ScheduleNotifyConfig,
-  Scheduler,
-  UpdateScheduleInput,
+import {
+  resolveSystemTimezone,
+  type CreateScheduleInput,
+  type Logger,
+  type Schedule,
+  type ScheduleNotifyConfig,
+  type Scheduler,
+  type UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
@@ -393,6 +395,32 @@ export class ProjectAutomationLoader {
     });
   }
 
+  async migrateProjectSchedules(
+    fromWorkingDir: string,
+    toWorkingDir: string,
+    assertCurrent?: () => void,
+  ): Promise<number> {
+    if (sameWorkingDir(fromWorkingDir, toWorkingDir)) return 0;
+    const oldSpelling = workingDirStoragePath(fromWorkingDir);
+    return this.serializeProjectMutation(fromWorkingDir, async () => {
+      assertCurrent?.();
+      const allSchedules = await this.deps.storage.list();
+      const moving = allSchedules.filter(schedule => sameWorkingDir(schedule.workingDir, fromWorkingDir));
+      for (const schedule of moving) {
+        assertCurrent?.();
+        await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
+      }
+      assertCurrent?.();
+      const db = this.deps.getDb();
+      if (typeof db?.delete === 'function') {
+        await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, oldSpelling));
+      }
+      this.cache.delete(path.resolve(fromWorkingDir));
+      this.cache.delete(path.resolve(toWorkingDir));
+      return moving.length;
+    });
+  }
+
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {
     const run = () => this.enqueueProjectMutation(workingDir, mutation);
     return this.deps.runProjectMutation ? this.deps.runProjectMutation(workingDir, run) : run();
@@ -522,19 +550,56 @@ export class ProjectAutomationLoader {
     workingDir: string,
     file: ProjectAutomationsFile,
   ) {
-    const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH));
-    const dir = path.dirname(filePath);
-    await fs.mkdir(dir, { recursive: true });
-    const tmpPath = path.join(dir, `schedules.json.tmp.${randomUUID()}`);
+    const logical = path.join(workingDir, AUTOMATIONS_REL_PATH);
+    let filePath = projectOperationPath(logical);
     const content = `${JSON.stringify(file, null, 2)}\n`;
-    await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    try {
-      const identity = projectHasResource() ? await fs.lstat(tmpPath, { bigint: true }) : null;
+    const scoped = projectHasResource();
+    const pins: ReturnType<typeof pinDirectory>[] = [];
+    const verify = () => {
       assertProjectWrite();
-      await fs.rename(tmpPath, filePath);
-      this.cache.delete(path.resolve(workingDir));
-      return { content, identity };
-    } finally { await fs.rm(tmpPath, { force: true }); }
+      if (!pins.length) return;
+      const named = lstatSync(path.dirname(projectOperationPath(logical)), { bigint: true });
+      const pin = pins[pins.length - 1];
+      if (!named.isDirectory() || !named.ino || named.dev !== pin.stat.dev || named.ino !== pin.stat.ino) {
+        throw new Error('Project automation directory changed');
+      }
+    };
+    try {
+      if (scoped) {
+        let directory = workingDir;
+        let parent = pinDirectory(workingDir, directory, { allowChildChanges: true });
+        pins.push(parent);
+        for (const component of PROJECT_AUTOMATION_REL_SEGMENTS.slice(0, -1)) {
+          directory = path.join(directory, component);
+          const anchored = path.join(parent.path, component);
+          assertProjectWrite();
+          if (!lstatSync(anchored, { bigint: true, throwIfNoEntry: false })) {
+            try { await fs.mkdir(anchored); } catch (error) { if (!isNodeError(error) || error.code !== 'EEXIST') throw error; }
+          }
+          assertProjectWrite();
+          const next = pinDirectory(workingDir, directory, { allowChildChanges: true });
+          pins.push(next);
+          const named = lstatSync(anchored, { bigint: true });
+          if (!named.isDirectory() || !named.ino || named.dev !== next.stat.dev || named.ino !== next.stat.ino) {
+            throw new Error('Project automation directory changed');
+          }
+          parent = next;
+        }
+        filePath = path.join(parent.path, path.basename(logical));
+      } else {
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+      }
+      const tmpPath = path.join(path.dirname(filePath), `schedules.json.tmp.${randomUUID()}`);
+      verify();
+      await fs.writeFile(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      try {
+        const identity = scoped ? await fs.lstat(tmpPath, { bigint: true }) : null;
+        verify();
+        await fs.rename(tmpPath, filePath);
+        this.cache.delete(path.resolve(workingDir));
+        return { content, identity };
+      } finally { await fs.rm(tmpPath, { force: true }); }
+    } finally { for (const pin of pins.reverse()) pin.close(); }
   }
 
   private async projectSchedulesIn(workingDir: string): Promise<Schedule[]> {
@@ -635,7 +700,7 @@ function scheduleConfigToCreateInput(
     projectConfigId: config.id,
     kind: 'cron',
     cronExpr: config.cronExpr,
-    timezone: config.timezone ?? 'Asia/Shanghai',
+    timezone: config.timezone?.trim() || resolveSystemTimezone(),
     recurring: config.recurring ?? true,
     manual: config.manual ?? false,
     intervalMs: config.intervalMs,
@@ -729,11 +794,12 @@ function sameWorkingDir(a: string | undefined, b: string): boolean {
 }
 
 async function physicalWorkingDir(workingDir: string, preserveCase = false): Promise<string> {
+  const resolved = path.resolve(workingDir);
   let physical: string;
   try {
-    physical = await fs.realpath(workingDir);
+    physical = await fs.realpath(resolved);
   } catch {
-    physical = path.resolve(workingDir);
+    physical = resolved;
   }
   const normalized = normalizeWorkingDirForStorage(physical) ?? physical;
   return process.platform === 'win32' && !preserveCase ? normalized.toLowerCase() : normalized;

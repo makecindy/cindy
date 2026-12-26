@@ -25,7 +25,8 @@ import {
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
-import { imText } from '../../im/shared/imText';
+import { imText, imTextIn } from '../../im/shared/imText';
+import { CompanionDispatchFailure } from '../companionDispatchFailure';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
@@ -40,6 +41,9 @@ import {
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
   HOOK_FEATURE_TURN_REOPEN,
+  makeTaskDispatch,
+  parseHookMessage,
+  serializeHookMessage,
   type HookMessage,
   type TaskDispatchPayload,
 } from '@cindy/slack-hook-protocol';
@@ -223,6 +227,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: HookDispatcherDeps['isDirectWorkspace'];
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -253,6 +258,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     onDemandWorktree: overrides?.onDemandWorktree,
+    isDirectWorkspace: overrides?.isDirectWorkspace,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -871,6 +877,28 @@ describe('buildHookSessionTitle', () => {
 });
 
 describe('normalizeTaskSource', () => {
+  it.each([
+    ['forced thread from the main chat', false, true, true],
+    ['native topic with default settings', true, undefined, false],
+    ['explicit in-place reply', false, false, false],
+    ['main chat with default settings', false, undefined, false],
+  ] as const)('passes the right Feishu placement to a dispatched turn (%s)', async (_label, inThread, replyInThread, inherits) => {
+    const { d, fr } = makeDispatcher();
+    const feishuGroup = {
+      chatId: 'oc_group', chatMode: 'group' as const, mentioned: true, repliedToBot: false, inThread,
+      ...(replyInThread === undefined ? {} : { replyInThread }),
+    };
+    d.handleDispatch('conn-1', dispatch({
+      externalKey: `feishu:topic:cli_app:oc_group:${inThread ? 'om_root' : 'oc_group'}:ou_user:g1`,
+      source: { im: 'feishu', triggerMessageId: 'om_trigger', feishuGroup },
+    }), collector().send);
+    await tick();
+
+    expect(fr.calls[0]?.source?.feishuGroup).toEqual(feishuGroup);
+    expect(fr.calls[0]?.feishuPlacementRequestId).toBe(inherits ? 'req-1' : undefined);
+    fr.finish();
+  });
+
   it('excludes the X trigger from references without mutating the wire chain', () => {
     const current = { messageId: 'current', author: '@user', text: '@bot request' };
     const source = {
@@ -958,7 +986,7 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  it('laneKind 派生: telegram group/topic、飞书话题与 Discord 频道 externalKey → group, DM 与 Slack → dm', async () => {
+  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道、企业微信群与钉钉群 externalKey → group, DM 与 Slack → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -972,6 +1000,10 @@ describe('normalizeTaskSource', () => {
       'feishu:dm:cli_app:ou_user:g0',
       'discord:ch:100000000000000001:300000000000000003:200000000000000002:g0',
       'discord:dm:100000000000000001:200000000000000002:g0',
+      'wecom:grp:aib-bot-1:wrchat-1:member-1:g0',
+      'wecom:dm:aib-bot-1:member-1:g0',
+      'dingtalk:grp:official:corp-1:cid1:staff-1:g0',
+      'dingtalk:dm:dingrobot1:staff-1:g0',
     ];
     for (const [i, externalKey] of keys.entries()) {
       d.handleDispatch('conn-1', dispatch({ requestId: `req-lane-${i}`, externalKey }), c.send);
@@ -979,7 +1011,9 @@ describe('normalizeTaskSource', () => {
       fr.finish();
       await tick();
     }
-    expect(fr.calls.map((call) => call.laneKind)).toEqual(['group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm']);
+    expect(fr.calls.map((call) => call.laneKind)).toEqual([
+      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
+    ]);
     expect(fr.calls[0]?.groupHistoryAccess).toEqual({
       access: 'lane',
       provider: 'telegram:9',
@@ -2944,6 +2978,78 @@ describe('dispatcher 核心语义', () => {
     expect(fr.calls).toHaveLength(1);
     expect(c.ofType('task.ack')).toHaveLength(1);
     fr.finish();
+  });
+
+  it('warns on a buffered Telegram upload after reconnect to a legacy server without persisting its bytes or token', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const upload = vi.fn(async () => '12345678-1234-1234-1234-123456789abc');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    await fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4');
+    expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
+    c.setOnline(false);
+    d.onDisconnected('conn-1');
+    fr.finish({ finalText: 'done', attachments: [
+      { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: await upload() },
+    ] });
+    await tick();
+    expect(terminalLedger.records[0]?.turnEnd?.attachments).toBeUndefined();
+    c.setOnline(true);
+    d.onConnected('conn-1', c.send, []);
+    expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
+  it.each([true, false])('replays pending Telegram delivery once with usable attachments after losing upload support (ACK %s)', async (ack) => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const poster = { name: 'poster.png', mimeType: 'image/png', dataBase64: 'YWJj' };
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY, 'telegram-upload-v1'], async () => id);
+      d.handleDispatch('conn-1', telegramDispatch(), c.send);
+      await tick();
+      fr.finish({ finalText: 'done', attachments: [
+        poster, { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: id },
+      ] });
+      await tick();
+      expect(c.last('turn.end')?.payload.attachments).toHaveLength(2);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+      expect(c.ofType('turn.end')).toHaveLength(2);
+      const replay = c.last('turn.end')?.payload;
+      expect(replay?.attachments).toEqual([poster]);
+      expect(replay?.finalText).toContain('done');
+      expect(replay?.finalText).toContain('demo.mp4');
+      expect(replay?.finalText).not.toContain('poster.png');
+      expect(terminalLedger.records[0]?.delivery).toBe(ack ? 'pending' : 'sent');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    const stale = Object.assign(vi.fn(async () => 'stale'), { maxBytes: 20 });
+    const fresh = Object.assign(vi.fn(async () => 'fresh'), { maxBytes: 50 });
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(20);
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(50);
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    expect(stale).not.toHaveBeenCalled();
+    d.onDisconnected('conn-1');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
   });
 
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
@@ -5368,6 +5474,50 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     }
   });
 
+  it('official Telegram continuation removes a plan-only frame through the negotiated carrier', async () => {
+    vi.useFakeTimers();
+    try {
+      const { cr, sig, c, d, sessionId } = await failOneTask({
+        features: [...REOPEN_FEATURES, HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_PROGRESS_OPS],
+        dispatchOverrides: { externalKey: 'telegram:dm:bot:user:g0', source: { im: 'telegram' } },
+      });
+      sig.retry(sessionId);
+      await tick();
+      const { requestId } = c.last('turn.reopen')!.payload;
+      const watch = cr.latest();
+      const plan = {
+        title: '检查文件',
+        items: [{ content: '检查文件', status: 'in_progress' as const }],
+      };
+      const progressOps = () => c.ofType('msg.op').filter((op) =>
+        op.payload.requestId === requestId && op.payload.purpose === 'turn-progress',
+      );
+      watch.onProgress('检查文件', { textWithoutPlan: '', plan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      const [first] = progressOps();
+      expect(first.payload.action).toMatchObject({ kind: 'send', text: '检查文件' });
+      d.onMessageOpResult({ opId: first.payload.opId, ok: true, messageId: '701' });
+      await tick();
+
+      watch.onProgress('', { textWithoutPlan: '', plan: null });
+      expect(c.last('turn.progress')?.payload).toEqual({ requestId, text: '' });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(2);
+      const [, edit] = progressOps();
+      expect(edit.payload.action).toMatchObject({ kind: 'edit', messageId: '701', text: '…' });
+      d.onMessageOpResult({ opId: edit.payload.opId, ok: true, messageId: '701' });
+      await tick();
+      watch.onSettling?.();
+      watch.onProgress('迟到计划', { textWithoutPlan: '', plan });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(progressOps()).toHaveLength(2);
+      watch.onEnd({ status: 'ok', finalText: '', errorMessage: null, durationMs: 1 });
+      await tick();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('server 没宣告 turn-reopen 能力时完全不启用(不记账, 信号空转)', async () => {
     const { cr, sig, c, sessionId } = await failOneTask({ features: [] });
     sig.retry(sessionId);
@@ -6968,7 +7118,7 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  it.each(['telegram', 'feishu', 'discord', 'slack'] as const)(
+  it.each(['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {
       const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
@@ -6993,6 +7143,131 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('官方渠道交给伙伴但伙伴不能接活', () => {
+  const MODEL_KEY = 'imBot.text.hook.dispatch.companionModelUnavailable';
+  const companionPayload = (provider: string, source: Record<string, unknown> = {}) =>
+    provider === 'telegram'
+      ? telegramDispatch({ source: { im: 'telegram', triggerMessageId: '55', ...source } })
+      : dispatch({ externalKey: `${provider}:dm:principal`, source: { im: provider, ...source } });
+  const fromWire = (payload: TaskDispatchPayload): TaskDispatchPayload => {
+    const parsed = parseHookMessage(serializeHookMessage(makeTaskDispatch(payload)));
+    if (!parsed.ok || parsed.message.type !== 'task.dispatch') throw new Error('dispatch frame rejected');
+    return parsed.message.payload;
+  };
+  function companionDispatcher(provider: string, failure: unknown, terminalLedger?: HookRequestLedger) {
+    const fake = fakeRunner();
+    const resolver = vi.fn(async () => { throw failure; });
+    const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
+    const dispatcher = createHookDispatcher({ getConnection: () => config, bindings: memoryBindings(),
+      runner: fake.runner, resolveCompanionTarget: resolver, terminalLedger, log: noopLog });
+    return { dispatcher, fake, resolver, connectionId: config.id };
+  }
+
+  it.each(['slack', 'telegram', 'feishu', 'discord'])(
+    '%s 先受理再以绑定用户的语言说明原因, 不带模型与会话标识',
+    async (provider) => {
+      const { dispatcher, fake, connectionId } = companionDispatcher(provider,
+        new CompanionDispatchFailure('model-unavailable', 'Nova', new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"')));
+      const out = collector();
+      dispatcher.handleDispatch(connectionId, fromWire(companionPayload(provider, { ownerLocale: 'ja' })), out.send);
+      await tick(30);
+      expect(fake.calls).toHaveLength(0);
+      expect(out.sent.map(m => m.type).filter(t => t !== 'msg.op')).toEqual(['task.ack', 'turn.end']);
+      expect(out.last('task.ack')?.payload).toEqual({
+        requestId: 'req-1', result: 'accepted', reason: null, sessionId: 'companion-unavailable:req-1', queuePosition: null,
+      });
+      const end = out.last('turn.end')?.payload;
+      expect(end).toMatchObject({ requestId: 'req-1', sessionId: null, status: 'error', finalText: '' });
+      expect(end?.errorMessage).toBe(imTextIn('ja', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toBe(imTextIn('zh-CN', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toMatch(/byok-example|model-a|companion-unavailable/);
+      dispatcher.dispose();
+    },
+  );
+
+  it.each([
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: undefined, key: MODEL_KEY },
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'tlh', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 42, key: 'imBot.text.hook.dispatch.companionUnavailable' },
+  ] as const)('$reason: 缺少或认不出 ownerLocale 时用主进程语言', async ({ reason, name, ownerLocale, key }) => {
+    const { dispatcher, connectionId } = companionDispatcher('slack', new CompanionDispatchFailure(reason, name));
+    const out = collector();
+    const wire = ownerLocale === undefined ? companionPayload('slack') : companionPayload('slack', { ownerLocale });
+    dispatcher.handleDispatch(connectionId, fromWire(wire), out.send);
+    await tick(30);
+    expect(out.last('turn.end')?.payload.errorMessage).toBe(imTextIn('zh-CN', key, { name }));
+    dispatcher.dispose();
+  });
+
+  it.each([
+    { provider: 'x', failure: new CompanionDispatchFailure('model-unavailable', 'Nova') },
+    { provider: 'slack', failure: new Error('Companion workspace is unavailable') },
+  ])('$provider 上的 $failure.message 仍拒单 invalid', async ({ provider, failure }) => {
+    const { dispatcher, connectionId } = companionDispatcher(provider, failure);
+    const out = collector();
+    dispatcher.handleDispatch(connectionId, companionPayload(provider), out.send);
+    await tick(30);
+    expect(out.sent.map(m => m.type)).toEqual(['task.ack']);
+    expect(out.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'invalid', sessionId: null });
+    dispatcher.dispose();
+  });
+
+  it('Telegram 表情从受理收尾为失败, 终态写入真实账本, 重启后带合成会话重投只回放终态', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'hook-companion-ledger-'));
+    const openLedger = () => createHookRequestLedger({ filePath: path.join(directory, 'ledger.json'), log: noopLog });
+    try {
+      const first = companionDispatcher('telegram', new CompanionDispatchFailure('no-model', 'Nova'), openLedger());
+      const out = collector();
+      first.dispatcher.onConnected(first.connectionId, out.send, [HOOK_FEATURE_MESSAGE_OPS]);
+      first.dispatcher.setEmojiReactionsMode('minimal');
+      first.dispatcher.handleDispatch(first.connectionId, companionPayload('telegram'), out.send);
+      await tick(30);
+      expect(reactionEmojis(out.sent)).toEqual(['👀', '👎']);
+      const ack = out.last('task.ack')!.payload;
+      const end = out.last('turn.end')!.payload;
+      expect(openLedger().get(first.connectionId, 'req-1')).toMatchObject({ ack, turnEnd: end, delivery: 'sent' });
+      first.dispatcher.dispose();
+
+      const second = companionDispatcher('telegram', new Error('must not resolve again'), openLedger());
+      const replay = collector();
+      second.dispatcher.handleDispatch(second.connectionId,
+        fromWire({ ...companionPayload('telegram'), sessionId: ack.sessionId, workspace: null }), replay.send);
+      await tick(30);
+      expect(second.resolver).not.toHaveBeenCalled();
+      expect(second.fake.calls).toHaveLength(0);
+      expect(replay.sent.map(m => m.type)).toEqual(['task.ack', 'turn.end']);
+      expect(replay.last('task.ack')?.payload).toEqual(ack);
+      expect(replay.last('turn.end')?.payload).toEqual(end);
+      expect(end).toMatchObject({ sessionId: null, status: 'error' });
+      second.dispatcher.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'ja', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 'en', key: 'imBot.text.hook.dispatch.companionUnavailable' },
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: 'ja', key: MODEL_KEY },
+  ] as const)('Telegram /new 建任务遇到伙伴不能接活 ($reason) 也给出本地化说明, 不暴露内部原因', async ({ reason, name, ownerLocale, key }) => {
+    const failure = reason === 'model-unavailable'
+      ? new CompanionDispatchFailure(reason, name, new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"'))
+      : new CompanionDispatchFailure(reason, name);
+    const { dispatcher, resolver, connectionId } = companionDispatcher('telegram', failure);
+    const error = await dispatcher.createSession(connectionId, {
+      previousExternalKey: 'telegram:dm:bot:user:g1',
+      externalKey: 'telegram:dm:bot:user:g2',
+      workspace: 'xdmaker',
+      source: { im: 'telegram', userText: '', ownerLocale },
+    }).catch((err: unknown) => err);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(imTextIn(ownerLocale, key, { name }));
+    expect((error as Error).message).not.toMatch(/companion no-model|companion-unavailable|companion model-unavailable|byok-example|model-a/);
+    dispatcher.dispose();
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
@@ -7189,6 +7464,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');
@@ -7245,6 +7543,32 @@ describe('on-demand official project dispatch', () => {
     }
   });
 
+  it('logs the underlying failure reason when on-demand worktree preparation fails', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
+    mkdirSync(path.join(root, '.git'));
+    const warn = vi.fn();
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep,
+      onDemandWorktree: true,
+      log: { info: () => {}, warn },
+      prepareWorktree: async () => ({ ok: false, message: 'Worktree creation timed out after 300000ms' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch(), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow(
+        imText('imBot.text.hook.dispatch.worktreeRetry'),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Worktree creation timed out after 300000ms'));
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the same binding for ten queries without creating a checkout and rejects an obsolete request', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     try {
@@ -7270,6 +7594,44 @@ describe('on-demand official project dispatch', () => {
       bindings.remove('conn-1', 'team-slack:C1:1.1');
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips on-demand read-only mode and worktree creation when a Git project opts into direct mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-direct-'));
+    try {
+      mkdirSync(path.join(root, '.git'));
+      let direct = true;
+      const sessions: Record<string, { workingDir: string; usable: boolean; directWorkspace?: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const prepareWorktree = vi.fn();
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dialogueDep().dep,
+        onDemandWorktree: true,
+        isDirectWorkspace: (alias) => alias === 'xdmaker' && direct,
+        prepareWorktree,
+      });
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-1', prompt: 'run local script' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].workingDir).toBe(root);
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      sessions[fr.calls[0].sessionId] = { workingDir: root, usable: true, directWorkspace: true };
+      fr.finish();
+      await tick();
+
+      direct = false;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-2', prompt: 'follow up' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1].workingDir).toBe(root);
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      fr.finish();
       await d.deactivateAccount();
     } finally {
       rmSync(root, { recursive: true, force: true });

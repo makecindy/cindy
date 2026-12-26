@@ -1,6 +1,7 @@
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events';
@@ -11,6 +12,8 @@ import {
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
+  ProviderGroupCoolingError,
+  ProviderGroupUsageLimitError,
   providerGroupFailureSignals,
   providerGroupUnavailableError,
   type ProviderGroupFailurePhase,
@@ -36,9 +39,14 @@ it.each([
   [`400: ${gatewayBody}`, stay('invalid-request')],
   ['400: {"message":"Too many images","type":"invalid_request_error"}', stay('invalid-request')],
   [`HTTP 401: ${gatewayBody}`, switchTo('auth')],
+  [`401 ${JSON.stringify({ error: {
+    message: 'The API Key appears to be invalid or may have expired. Please verify your credentials and try again.',
+    type: 'invalid_authentication_error',
+  } })}`, switchTo('auth')],
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+  ['invalid_authentication_error: The API Key appears to be invalid or may have expired', switchTo('auth')],
 ] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
   const ctx = createPiTranslateContext(createConsoleLogger());
   const queue = createAsyncQueue<AgentEvent>();
@@ -63,8 +71,63 @@ it.each([
   }
 });
 
+it('switches source when Codex reports the selected model missing with HTTP 400', async () => {
+  const ctx = { rt: newCodexRuntimeState(), log: createConsoleLogger() };
+  const queue = createAsyncQueue<AgentEvent>();
+  translateErrorNotification({
+    threadId: 't1',
+    turnId: 'turn-1',
+    willRetry: false,
+    error: { message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}' },
+  }, queue, ctx);
+  queue.end();
+  const decisions = [];
+  for await (const event of queue) {
+    const data = event.data as { isTerminal?: unknown; reason?: unknown; errorStatus?: unknown } | null;
+    if (event.type === 'error' && data?.isTerminal === true) {
+      expect(data).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+      decisions.push(decideProviderGroupFailure(providerGroupFailureSignals(data), 'run'));
+    }
+  }
+  expect(decisions).toEqual([switchTo('failed')]);
+});
+
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    ['invalid_request_error: The API Key appears to be invalid or may have expired', 'failed'],
+    ['other_invalid_authentication_error: The API Key appears to be invalid or may have expired', 'failed'],
+  ])('classifies unstructured provider errors by their exact type (%s)', (message, cause) => {
+    expect(decideProviderGroupFailure({ message }, 'run')).toEqual(switchTo(cause));
+  });
+
+  it.each([
+    { sdkError: 'invalid_authentication_error', message: 'The API Key appears to be invalid or may have expired' },
+    { message: '{"error":{"type":"invalid_authentication_error","message":"The API Key appears to be invalid or may have expired"}}' },
+  ])('recognizes the provider authentication error type without an HTTP status', signals => {
+    expect(decideProviderGroupFailure(signals, 'run')).toEqual(switchTo('auth'));
+    expect(decideProviderGroupFailure({ ...signals, errorStatus: 503 }, 'run')).toEqual(switchTo('failed'));
+  });
+
+  it.each([
+    'Check settings',
+    'Check quota or usage limit settings',
+    'authentication failed',
+    'HTTP 529 overloaded_error',
+    '[SUBSCRIPTION_ACCOUNT_LIMITED] Link this workspace',
+    '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] Link this workspace',
+    '[REMOTE_AGENT_DEVICE_UNREACHABLE] Link this workspace',
+  ])('keeps an action-required failure on the same account regardless of wording: %s', (message) => {
+    const signals = { reason: 'acp-action-required', message };
+    for (const phase of PHASES) expect(decideProviderGroupFailure(signals, phase)).toEqual(stay('action-required'));
+    expect(mixedPoolRecoveryDisposition(signals, false)).toBeNull();
+    expect(describeProviderGroupFailure(signals, decideProviderGroupFailure(signals, 'run'))).not.toHaveProperty('code');
+  });
+
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
+    ['ACP quota', { reason: 'acp-usage-limit' }, switchTo('usage-limit')],
+    ['ACP login', { reason: 'acp-auth-required' }, switchTo('auth')],
+    ['ACP overload', { reason: 'acp-overloaded' }, switchTo('overload')],
+    ['legacy quota text', { message: 'quota exhausted' }, switchTo('usage-limit')],
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
     ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
@@ -74,6 +137,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
     ['signed out (401)', { errorStatus: 401 }, switchTo('auth')],
+    ['disabled ACP model source', { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, switchTo('auth')],
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
     ['Claude account on hold', {
       sdkError: 'account_on_hold',
@@ -81,6 +145,8 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     }, switchTo('auth')],
     ['signed out (Codex)', { codexErrorInfo: 'unauthorized' }, switchTo('auth')],
     ['invalid API key text', { message: 'Invalid API key provided' }, switchTo('auth')],
+    ['underscore authentication_error type', { message: '{"type":"invalid_authentication_error"}' }, switchTo('auth')],
+    ['API key appears to be invalid', { message: 'The API Key appears to be invalid or may have expired.' }, switchTo('auth')],
     ['agent not authenticated at start', { message: 'Claude Code is not authenticated' }, switchTo('auth')],
     ['overloaded (529)', { errorStatus: 529 }, switchTo('overload')],
     ['overloaded (Codex)', { codexErrorInfo: 'serverOverloaded' }, switchTo('overload')],
@@ -243,6 +309,17 @@ describe('decideProviderGroupFailure — not that computer’s problem (stay)', 
     for (const phase of PHASES) {
       expect(decideProviderGroupFailure({ message: error.message }, phase)).toEqual(stay('group-unavailable'));
     }
+    const coolingError = providerGroupUnavailableError({
+      cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+    });
+    expect(coolingError).toBeInstanceOf(ProviderGroupCoolingError);
+    expect(coolingError).not.toBeInstanceOf(ProviderGroupUsageLimitError);
+    expect(coolingError.message).toContain('[REMOTE_AGENT_GROUP_COOLING]');
+    expect(coolingError.message).toContain('\nmodel=claude-fable-5-2\nresetAtMs=1900000000000');
+    expect(coolingError.message).not.toContain('usage_limit_reached');
+    for (const phase of PHASES) {
+      expect(decideProviderGroupFailure({ message: coolingError.message }, phase)).toEqual(stay('group-unavailable'));
+    }
   });
 
   it('the task itself cannot be switched right now (start / target only)', () => {
@@ -299,4 +376,17 @@ describe('mixedPoolRecoveryDisposition', () => {
     expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
     expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
+});
+
+it('preserves the model and the exact reset time for a local provider group cooling diagnosis', () => {
+  const error = providerGroupUnavailableError({ cooling: { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 } });
+  expect(error.message).toBe('[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=team/model-x:preview\nresetAtMs=1900000000000');
+});
+
+it('omits unsafe cooling metadata from both the error text and the attached object', () => {
+  for (const model of ['api_key=fixture-value', 'Bearer sample', 'demo\nresetAtMs=1', 'demo\u202ealias', 'x{{resetAt}}']) {
+    const error = providerGroupUnavailableError({ cooling: { model, resetAtMs: 1_900_000_000_000 } });
+    expect(error.message).not.toContain(model);
+    expect(JSON.stringify(error)).not.toContain(model);
+  }
 });

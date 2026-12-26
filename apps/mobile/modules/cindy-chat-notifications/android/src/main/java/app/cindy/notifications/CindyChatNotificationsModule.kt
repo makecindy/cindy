@@ -1,6 +1,8 @@
 package app.cindy.notifications
 
+import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.ContextCompat
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -8,6 +10,29 @@ import expo.modules.kotlin.functions.Queues
 import java.net.URI
 
 class CindyChatNotificationsModule : Module() {
+  companion object {
+    private const val TAG = "CindyChatNotifications"
+  }
+
+  private fun isPaused(context: Context): Boolean =
+    context.getSharedPreferences("cindy-chat-background", Context.MODE_PRIVATE).getBoolean("paused", false)
+
+  private fun startConnectionService(context: Context) {
+    ChatConnectionService.state.startForegroundServiceIfNeeded(
+      isPaused = isPaused(context),
+      hasWindowFocus = appContext.currentActivity?.hasWindowFocus() == true,
+      startService = { generation ->
+        ContextCompat.startForegroundService(
+          context,
+          Intent(context, ChatConnectionService::class.java)
+            .putExtra(ChatConnectionService.EXTRA_START_GENERATION, generation),
+        )
+      },
+      onStartFailure = { error ->
+        Log.w(TAG, "stage=start-foreground-service error=${error.javaClass.simpleName}")
+      },
+    )
+  }
   override fun definition() = ModuleDefinition {
     Name("CindyChatNotifications")
     Events("refreshRequested")
@@ -24,7 +49,10 @@ class CindyChatNotificationsModule : Module() {
     AsyncFunction("resume") {
       appContext.reactContext?.getSharedPreferences("cindy-chat-background", android.content.Context.MODE_PRIVATE)?.edit()?.putBoolean("paused", false)?.apply()
     }
-    OnCreate { ChatConnectionService.refreshRequested = { sendEvent("refreshRequested") } }
+    OnCreate {
+      ChatConnectionService.refreshRequested = { force -> sendEvent("refreshRequested", mapOf("force" to force)) }
+      ChatConnectionService.onRefreshListenerAttached()
+    }
     OnDestroy { ChatConnectionService.refreshRequested = null }
     AsyncFunction("setIdentity") { actor: String ->
       val context = appContext.reactContext ?: return@AsyncFunction
@@ -54,11 +82,9 @@ class CindyChatNotificationsModule : Module() {
       require(token.isNotBlank() && token.length <= 16000 && actor.length <= 128 && user.length <= 128 && owner.length <= 512)
       if (actor.isNotEmpty()) ChatDelivery.identity(context, actor)
       ChatDelivery.taskIdentity(context, user)
+      if (isPaused(context)) return@AsyncFunction
       ChatConnectionService.configure(ChatConnection(owner, actor, chatBase.trimEnd('/'), token, title, stop, preview, language, taskBase.trimEnd('/'), user))
-      if (!ChatConnectionService.running) {
-        check(appContext.currentActivity?.hasWindowFocus() == true) { "CHAT_OPEN_APP_REQUIRED" }
-        ContextCompat.startForegroundService(context, Intent(context, ChatConnectionService::class.java))
-      }
+      startConnectionService(context)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("configure") { owner: String, actor: String, baseUrl: String, token: String, title: String, stop: String, preview: Boolean, language: String? ->
       val context = appContext.reactContext ?: throw Exception("CHAT_CONTEXT_UNAVAILABLE")
@@ -66,11 +92,9 @@ class CindyChatNotificationsModule : Module() {
       require(endpoint.scheme == "https" && endpoint.host != null && endpoint.userInfo == null && endpoint.query == null && endpoint.fragment == null) { "CHAT_ENDPOINT_INVALID" }
       require(token.isNotBlank() && token.length <= 16000 && actor.length <= 128 && owner.length <= 512)
       ChatDelivery.identity(context, actor)
+      if (isPaused(context)) return@AsyncFunction
       ChatConnectionService.configure(ChatConnection(owner, actor, baseUrl.trimEnd('/'), token, title, stop, preview, language ?: "en"))
-      if (!ChatConnectionService.running) {
-        check(appContext.currentActivity?.hasWindowFocus() == true) { "CHAT_OPEN_APP_REQUIRED" }
-        ContextCompat.startForegroundService(context, Intent(context, ChatConnectionService::class.java))
-      }
+      startConnectionService(context)
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("stop") {
       appContext.reactContext?.let { ChatConnectionService.clear(); it.stopService(Intent(it, ChatConnectionService::class.java)) }

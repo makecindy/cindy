@@ -11,6 +11,48 @@ function urls(text: string): string[] {
 }
 
 describe('userMessageLinkify', () => {
+  it('keeps non-image filenames as text when the image suffix is only a prefix', () => {
+    expect(findLinkifyMatches('请看 /tmp/图标.svg.tsx 和 C:\\Art\\draft.PNG.bak')).toEqual([]);
+    expect(findLinkifyMatches('/tmp/logo.svgz /tmp/favicon.icon /tmp/photo.jpg2')).toEqual([]);
+  });
+
+  it('links the complete image path without consuming adjacent punctuation or paths', () => {
+    const first = '/tmp/图标.png.v2.JPEG';
+    const second = 'C:\\Art\\shot.webp';
+    const text = `请看 /tmp/a.svg.tsx，${first}、${second}.`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('leaves matching emphasis markers outside the image link', () => {
+    const first = '/tmp/图_1.png';
+    const second = 'C:\\Art\\a_b.png.v2.JPEG';
+    const text = `看 _${first}_ 和 __${second}__。`;
+    expect(findLinkifyMatches(text)).toEqual([
+      { kind: 'img', index: text.indexOf(first), length: first.length, text: first },
+      { kind: 'img', index: text.indexOf(second), length: second.length, text: second },
+    ]);
+  });
+
+  it('keeps real underscores and non-image suffixes out of image links', () => {
+    expect(findLinkifyMatches('/tmp/a.png_ /tmp/b.png_backup tag_/tmp/c.png_')).toEqual([]);
+    expect(findLinkifyMatches('_/tmp/d.svg.tsx_ __/tmp/e.png_backup__')).toEqual([]);
+    expect(findLinkifyMatches('__/tmp/f.png_ _/tmp/g.png__')).toEqual([]);
+  });
+
+  it('preserves the two image targets around an unspaced arrow', () => {
+    const first = '/tmp/old.png';
+    const second = '/tmp/new.png';
+    expect(findLinkifyMatches(`${first}->${second}`).map(match => match.text)).toEqual([first, second]);
+  });
+
+  it('keeps a web image URL intact when its path contains multiple extensions', () => {
+    const url = 'https://example.com/assets/logo.svg.tsx';
+    expect(findLinkifyMatches(url)).toEqual([{ kind: 'url', index: 0, length: url.length, text: url }]);
+  });
+
   it('strips prose punctuation from plain-text URL matches', () => {
     expect(urls('看 https://example.com/path, 然后')).toEqual(['https://example.com/path']);
     expect(urls('看 https://example.com/path. 然后')).toEqual(['https://example.com/path']);
@@ -506,4 +548,11 @@ describe('userMessageLinkify', () => {
       primary,
     ]);
   });
+});
+
+it('links bare and labeled group replies without accepting a valid prefix of an invalid target', () => {
+  const link = 'cindy://group-thread/12345678-1234-4234-8234-123456789001/12345678-1234-4234-8234-123456789002/12345678-1234-4234-8234-123456789003';
+  expect(findLinkifyMatches(link)).toMatchObject([{ href: link }]);
+  expect(findLinkifyMatches('[reply](' + link + ')')).toMatchObject([{ href: link, label: 'reply' }]);
+  expect(findLinkifyMatches(link + '?device=other')).toEqual([]);
 });

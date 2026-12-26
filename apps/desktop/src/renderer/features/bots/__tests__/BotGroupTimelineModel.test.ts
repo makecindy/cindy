@@ -201,9 +201,9 @@ describe('names in multi-owner groups', () => {
   const plain = { ...theirs, name: 'Dash', ownerName: 'Chris', isOwned: false };
   const mine = { ...theirs, name: 'LiZi', ownerName: 'Me', isOwned: true };
 
-  it('shows another owner’s teammate as 伙伴名 (所属用户昵称), once', () => {
+  it('preserves projected disambiguation suffix for colliding bots and keeps unique bots plain', () => {
     expect(botGroupMemberDisplayName(theirs)).toBe('Cindy (Chris)');
-    expect(botGroupMemberDisplayName(plain)).toBe('Dash (Chris)');
+    expect(botGroupMemberDisplayName(plain)).toBe('Dash');
     expect(botGroupMemberDisplayName(mine)).toBe('LiZi');
     expect(botGroupMemberDisplayName(human)).toBe('Chris');
     expect(botGroupMemberBaseName(theirs)).toBe('Cindy');

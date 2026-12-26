@@ -24,6 +24,7 @@ import {
   type WindowsPackagedInstanceBarrierLease,
   __testing,
 } from '../windowsPackagedInstanceBarrier.js';
+import { windowsProfileWindow } from '../utils/pinnedDirectory.js';
 import { createSharedBarrierGuard } from '../worktree/legacyRuntimeGuard.js';
 
 describe('windowsPackagedInstanceBarrier', () => {
@@ -222,6 +223,9 @@ public static class CindyBarrierWindowFixture {
         });
         stopWaitingForSetup();
         expect(ownerPid).toBe(fixture.pid);
+        expect(windowsProfileWindow(userDataDir, ownerPid)).toBeGreaterThan(0n);
+        expect(() => windowsProfileWindow(userDataDir, process.pid)).toThrow();
+        expect(() => windowsProfileWindow(userDataDir + '-other', ownerPid)).toThrow();
         helperFault.scriptPrefix = 'function ConvertTo-Json { throw "serializer unavailable during native probe" }';
         const options = { userDataDir, programName, timeoutMs: 1_000 };
         await expect(acquireWindowsPackagedInstanceBarrier(options)).rejects.toThrow(
@@ -256,6 +260,7 @@ public static class CindyBarrierWindowFixture {
         await __testing.waitForExit(fixture);
       }
       expect(fixture.exitCode).toBe(0);
+      expect(() => windowsProfileWindow(userDataDir, fixture.pid!)).toThrow();
       const afterExit = await acquireWindowsPackagedInstanceBarrier({ userDataDir, programName });
       try {
         expect(afterExit.isHeld()).toBe(true);

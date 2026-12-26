@@ -1,4 +1,4 @@
-import type { AuthState } from '../types/common.js';
+import type { AuthState, Effort } from '../types/common.js';
 
 export type AgentCredentialMode = 'gateway-key' | 'oauth-bearer' | 'provider-oauth';
 export type AgentLoginMode = 'browser' | 'device-code' | 'local';
@@ -13,6 +13,15 @@ export interface AuthAdapterOptions {
   credentialMode?: AgentCredentialMode;
   providerId?: string | null;
   model?: string;
+  retrySharedLink?: boolean;
+}
+
+export interface CodexAccountReadRetryIdentity {
+  owner: string;
+  providerId: string;
+  accountId: string;
+  nativeKey: string;
+  accountKey: string;
 }
 
 export interface NativeSubscriptionAccount {
@@ -20,9 +29,11 @@ export interface NativeSubscriptionAccount {
   readonly sharedProviderId?: string;
   readonly contextProviderId?: string;
   configDir: string;
+  readonly historyDir?: string;
   defaultProfile?: boolean;
   assertCurrent(): void;
   readState(): Promise<AuthState>;
+  readCodexModelEfforts?(modelId: string): readonly Effort[] | undefined;
   readCodexTokens?(refresh?: boolean): Promise<{ accessToken: string; chatgptAccountId: string; canDispatch?: () => boolean }>;
   invalidateAuth?(reason: string, failedAccessToken: string): void;
 }

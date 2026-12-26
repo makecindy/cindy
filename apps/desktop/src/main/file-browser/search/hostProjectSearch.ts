@@ -5,6 +5,7 @@ import type { HostClient } from '../../host-delegation.js';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { HOST_PROJECT_SEARCH } from '@cindy/maker-shared/host-channel-contract';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { onceWebContentsEvent, onWebContentsEvent } from '../../webContentsEventHubCore.js';
 
 type Stream = { id: string; owner: DataOwnerPushStamp; signal: AbortSignal; client: HostClient };
 type Job = { id: string; uiId: string; target: WebContents; stream: Stream; window: WindowState };
@@ -45,9 +46,9 @@ export function registerHostProjectSearch(input: {
       w = { id: randomUUID(), generation: 0 };
       windows.set(target, w);
       const invalidate = () => { if (w?.job) void cancel(w.job); };
-      target.once('destroyed', invalidate);
-      target.on('render-process-gone', invalidate);
-      target.on('did-start-navigation', (details, _url, inPlace, mainFrame) => {
+      onceWebContentsEvent(target, 'destroyed', invalidate);
+      onWebContentsEvent(target, 'render-process-gone', invalidate);
+      onWebContentsEvent(target, 'did-start-navigation', (details, _url, inPlace, mainFrame) => {
         if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? inPlace)) invalidate();
       });
     }

@@ -3,6 +3,7 @@ import {
   buildMessageRenderItems,
   extractTodosFromSourceMessage,
   formatDuration,
+  isRunningAgentTaskItem,
   isSteerUserRow,
   type MessageRenderAgentTaskItem,
   type MessageRenderItem,
@@ -24,7 +25,6 @@ import { normalizeRemoteMessages, type NormalizedRemoteMessage } from '@/session
 import type { RemoteMessage } from '@/session/types';
 import {
   buildSubagentAwareRenderItems,
-  buildSubagentResultMeta,
   hasSubagentMessages,
 } from '@/session/subagentGrouping';
 
@@ -111,10 +111,15 @@ export function buildMobileMessageRenderItems(
   }
   collapseConsecutiveAutoResumeCards(normalized);
   const items = hasSubagentMessages(normalized)
-    ? buildSubagentAwareRenderItems(normalized, buildSubagentResultMeta(messages), options)
+    ? buildSubagentAwareRenderItems(normalized, messages, options)
     : buildMessageRenderItems(normalized, options, taskUpdates);
   return items.filter(item => !isHiddenSyntheticTriggerItem(item)
     || (options.keepHiddenTurnBoundaries && isHiddenTurnBoundary(item)));
+}
+
+export function countRunningAgentTasks(items: readonly MobileWorkChildItem[]): number {
+  return items.reduce((count, item) => count
+    + (item.type === 'work_group' ? countRunningAgentTasks(item.children) : isRunningAgentTaskItem(item) ? 1 : 0), 0);
 }
 
 export function isHiddenSyntheticTriggerItem(item: MobileMessageRenderItem): boolean {

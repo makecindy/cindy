@@ -14,6 +14,7 @@ export type OfficialBindingManager = Pick<HookControlManager, 'providerBindStart
 export interface OfficialBindingPorts {
   manager(): OfficialBindingManager;
   captureAccount(): () => void;
+  captureSelectionOwner?(): () => void;
   listKnownGroups: typeof listTelegramKnownGroupsForStableBinding;
   userScreenOpener: boolean;
 }
@@ -22,6 +23,13 @@ export function throwHookPrefsError(err: unknown): never {
   if (err instanceof HookNotConnectedError) throwIpcError('HOOK_NOT_CONNECTED', hookNotConnectedIpcMessage(err.provider));
   if (err instanceof HookPrefsTimeoutError) throwIpcError('HOOK_PREFS_TIMEOUT', 'hook server did not answer prefs request (server too old or stalled)');
   throw err;
+}
+
+export function captureOfficialManager<T>(manager: T, read: () => T, assertAccount: () => void) {
+  return () => {
+    assertAccount();
+    if (read() !== manager) throwIpcError('PRECONDITION_FAILED', 'Official IM connection changed');
+  };
 }
 
 export function createOfficialBindingControl(ports: OfficialBindingPorts) {
@@ -33,10 +41,7 @@ export function createOfficialBindingControl(ports: OfficialBindingPorts) {
   const scope = () => {
     const manager = ports.manager();
     const assertAccount = ports.captureAccount();
-    const settle = () => {
-      assertAccount();
-      if (ports.manager() !== manager) throwIpcError('PRECONDITION_FAILED', 'Official IM connection changed');
-    };
+    const settle = (check = assertAccount) => captureOfficialManager(manager, () => ports.manager(), check)();
     return { manager, assertAccount, settle };
   };
 
@@ -84,14 +89,19 @@ export function createOfficialBindingControl(ports: OfficialBindingPorts) {
       const provider = requireNeutralProvider(payload);
       const request = requireObject(payload);
       const bindingId = request.bindingId === undefined ? undefined : requireString(request.bindingId, 'bindingId');
+      const checkOwner = ports.captureSelectionOwner?.();
       try {
         await manager.providerBindSelect(provider, bindingId);
       } catch (error) {
         if (error instanceof HookNotConnectedError) throwIpcError('HOOK_NOT_CONNECTED', hookNotConnectedIpcMessage(provider));
         throwIpcError('PRECONDITION_FAILED', 'Unable to set working computer');
       }
-      settle();
-      return { hook: manager.snapshot() };
+      settle(checkOwner);
+      const hook = manager.snapshot();
+      const lane = hook[provider];
+      if (!lane || ![lane.binding, ...(lane.bindings ?? [])].some(row =>
+        row?.state === 'confirmed' && row.bindingId && (!bindingId || row.bindingId === bindingId))) settle();
+      return { hook };
     },
 
     async openAction(payload: unknown) {

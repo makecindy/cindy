@@ -24,18 +24,18 @@ case "${1:-}" in
     head=$(git rev-parse HEAD)
     remote=$(git ls-remote --refs origin "$ref")
     test "${remote%%[[:space:]]*}" = "$parent" || { echo 'Snapshot advanced; retry from its new cursor.' >&2; exit 1; }
-    parents=()
+    commit_args=(-m "Update generated guides through $head"
+      -m 'Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>')
     if [[ -n "$parent" ]]; then
       git fetch -q --no-tags --depth=1 origin "$parent"
-      parents=(-p "$parent")
+      commit_args+=(-p "$parent")
     fi
     pages=$(git hash-object -w "$dir/active.json")
     marker=$(printf '%s\n' "$head" | git hash-object -w --stdin)
     cutoff=$(git hash-object -w "$dir/through")
     tree=$(printf '100644 blob %s\tguides.json\n100644 blob %s\treviewed\n100644 blob %s\tthrough\n' "$pages" "$marker" "$cutoff" | git mktree)
     commit=$(git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-      commit-tree "$tree" "${parents[@]}" -m "Update generated guides through $head" \
-      -m 'Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>')
+      commit-tree "$tree" "${commit_args[@]}")
     git push origin "$commit:$ref"
     ;;
   *) echo 'Expected read or publish [previous snapshot commit]' >&2; exit 2 ;;

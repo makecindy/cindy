@@ -4,6 +4,7 @@ import * as wsClient from './wsClient.js';
 import * as storage from './storage.js';
 import * as ownerGuard from './ownerGuard.js';
 import * as outbound from './outbound.js';
+import { loadFeishuSdk } from './sdk.js';
 import {
   pollAppRegistration,
   requestAppRegistration,
@@ -20,6 +21,7 @@ function createIpcState() {
     registered: false,
     registrationRunId: 0,
     credentialAttempt: 0,
+    cancelEpoch: 0,
     registrationScope: null as CapturedAccountScope | null,
   };
 }
@@ -111,8 +113,9 @@ export function registerFeishuIpc(): void {
   });
 
   handle('feishuBot:registration-begin', async (payload) => {
-    const p = payload as { service?: unknown; assertWritable?: unknown } | undefined;
+    const p = payload as { service?: unknown; assertWritable?: unknown; assertRollback?: unknown } | undefined;
     const assertWritable = typeof p?.assertWritable === 'function' ? (p.assertWritable as () => void) : undefined;
+    const assertRollback = typeof p?.assertRollback === 'function' ? (p.assertRollback as () => void) : undefined;
     if (p?.service !== 'feishu' && p?.service !== 'lark') {
       return { ok: false, error: '[INVALID_PAYLOAD] service required' };
     }
@@ -139,6 +142,7 @@ export function registerFeishuIpc(): void {
         begin.expiresIn,
         accountScope,
         assertWritable,
+        assertRollback,
       );
       return { ok: true, ...begin, runId };
     } catch (err) {
@@ -199,29 +203,25 @@ export async function saveAndConnect(
   service: LarkBrand = 'feishu',
   options: SaveAndConnectOptions = {},
 ): Promise<{ verdict: 'connected' | 'conflict' | 'error' | 'pending' }> {
-  S().credentialAttempt += 1;
+  const ticket = openCredentialTicket(options.assertWritable);
   const saved = storage.readCredentials();
   const credentialsUnchanged =
     saved?.appId === appId && saved.appSecret === appSecret && saved.service === service;
   const ownerChanged = credentialsUnchanged && options.replacementOwnerOpenId &&
     storage.readOwnerOpenId() !== options.replacementOwnerOpenId;
-  if (ownerChanged && options.replacementOwnerOpenId) {
-    options.assertWritable?.();
-    persistReplacementOwner(options.replacementOwnerOpenId);
-  }
+  const persistOwner = () => {
+    if (ownerChanged && options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
+  };
   if (credentialsUnchanged) {
     const status = wsClient.getCurrentStatus();
-    if (status === 'connected') {
-      if (ownerChanged) wsClient.emitRendererStatus();
-      getLog().info('[feishu/ipc] saveAndConnect skipped: same credentials already connected');
-      return { verdict: 'connected' };
-    }
-    if (status === 'testing' || status === 'reconnecting') {
+    if (status === 'connected' || status === 'testing' || status === 'reconnecting') {
+      if (!confirmTicket(ticket)) return { verdict: 'error' };
+      persistOwner();
       if (ownerChanged) wsClient.emitRendererStatus();
       getLog().info(`[feishu/ipc] saveAndConnect skipped: same credentials already ${status}`);
-      return { verdict: 'pending' };
+      return { verdict: status === 'connected' ? 'connected' : 'pending' };
     }
-    return reconnectSavedCredentials(options.assertWritable);
+    return reconnectWithTicket(ticket, persistOwner);
   }
 
   const creds = { appId, appSecret, service };
@@ -232,29 +232,67 @@ export async function saveAndConnect(
   };
   const startReplacement = () => {
     if (options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
-    return wsClient.start(creds, { reason: 'credentials-replaced' });
+    return wsClient.start(creds, {
+      reason: 'credentials-replaced',
+      ...(ticket.assertWritable ? { assertWritable: () => assertTicket(ticket) } : {}),
+    });
   };
-  if (options.assertWritable) {
+  if (ticket.assertWritable) {
+    if (!(await sdkReadyFor(ticket))) return { verdict: 'error' };
     const writeFailed = new Error('Feishu credential write failed');
     let start: ReturnType<typeof startReplacement> | undefined;
     try {
       await wsClient.stop({
         ...stopOptions,
         beforeTeardown() {
-          options.assertWritable?.();
+          assertTicket(ticket);
           if (!storage.writeCredentials(creds)) throw writeFailed;
         },
         afterTeardown() { start = startReplacement(); },
       });
     } catch (error) {
-      if (error === writeFailed) return { verdict: 'error' };
+      if (error === writeFailed || error === TICKET_STALE) return { verdict: 'error' };
       throw error;
     }
     return { verdict: await start! };
   }
   if (!storage.writeCredentials(creds)) return { verdict: 'error' };
   await wsClient.stop(stopOptions);
+  if (!confirmTicket(ticket)) return { verdict: 'error' };
   return { verdict: await startReplacement() };
+}
+
+interface CredentialTicket {
+  readonly attempt: number;
+  readonly cancelEpoch: number;
+  readonly assertWritable?: () => void;
+}
+
+const TICKET_STALE = new Error('[IM_NOT_READY] Feishu credential operation was superseded');
+
+function openCredentialTicket(assertWritable?: () => void): CredentialTicket {
+  return { attempt: ++S().credentialAttempt, cancelEpoch: S().cancelEpoch, assertWritable };
+}
+
+function confirmTicket(ticket: CredentialTicket): boolean {
+  if (S().credentialAttempt !== ticket.attempt || S().cancelEpoch !== ticket.cancelEpoch) return false;
+  getScope().requestGuard?.assertCurrent();
+  ticket.assertWritable?.();
+  return true;
+}
+
+function assertTicket(ticket: CredentialTicket): void {
+  if (!confirmTicket(ticket)) throw TICKET_STALE;
+}
+
+export function cancelPendingCredentialWork(): void {
+  S().cancelEpoch += 1;
+}
+
+async function sdkReadyFor(ticket: CredentialTicket): Promise<boolean> {
+  if (!confirmTicket(ticket)) return false;
+  await loadFeishuSdk();
+  return confirmTicket(ticket);
 }
 
 function persistReplacementOwner(ownerOpenId: string): void {
@@ -265,9 +303,16 @@ function persistReplacementOwner(ownerOpenId: string): void {
   ownerGuard.loadFromDisk();
 }
 
-export async function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
+export function reconnectSavedCredentials(assertWritable?: () => void): Promise<{
   verdict: 'connected' | 'conflict' | 'error';
 }> {
+  return reconnectWithTicket(openCredentialTicket(assertWritable));
+}
+
+async function reconnectWithTicket(
+  ticket: CredentialTicket,
+  beforeReconnect: () => void = () => {},
+): Promise<{ verdict: 'connected' | 'conflict' | 'error' }> {
   const creds = storage.readCredentials();
   if (!creds) {
     throw new Error('[NO_CREDENTIALS] IM bot credentials are not configured');
@@ -280,13 +325,29 @@ export async function reconnectSavedCredentials(assertWritable?: () => void): Pr
   const startSaved = () => wsClient.start(creds, {
     announceLifecycle: false,
     reason: 'manual-reconnect',
+    ...(ticket.assertWritable ? { assertWritable: () => assertTicket(ticket) } : {}),
   });
-  if (assertWritable) {
+  if (ticket.assertWritable) {
+    if (!(await sdkReadyFor(ticket))) return { verdict: 'error' };
     let start: ReturnType<typeof startSaved> | undefined;
-    await wsClient.stop({ ...stopOptions, beforeTeardown: assertWritable, afterTeardown() { start = startSaved(); } });
+    try {
+      await wsClient.stop({
+        ...stopOptions,
+        beforeTeardown() {
+          assertTicket(ticket);
+          beforeReconnect();
+        },
+        afterTeardown() { start = startSaved(); },
+      });
+    } catch (error) {
+      if (error === TICKET_STALE) return { verdict: 'error' };
+      throw error;
+    }
     return { verdict: await start! };
   }
+  beforeReconnect();
   await wsClient.stop(stopOptions);
+  if (!confirmTicket(ticket)) return { verdict: 'error' };
   return { verdict: await startSaved() };
 }
 
@@ -297,6 +358,7 @@ async function pollRegistrationInBackground(
   expiresIn: number,
   accountScope: CapturedAccountScope,
   assertWritable?: () => void,
+  assertRollback?: () => void,
 ): Promise<void> {
   const host = getHost();
   const log = getLog();
@@ -374,9 +436,19 @@ async function pollRegistrationInBackground(
       const service = success.tenantBrand ?? pollBrand;
       let verdict: 'connected' | 'conflict' | 'error' | 'pending';
       let attempt = 0;
+      const canClearRollback = () => {
+        const guard = assertRollback ?? assertWritable;
+        if (!guard) return true;
+        try { guard(); return true; } catch { return false; }
+      };
+      const isOurAttempt = () =>
+        attempt > 0 && S().credentialAttempt === attempt && storage.readCredentials()?.appId === success.clientId;
       try {
         const saved = await runInAccountScope(accountScope, async () => {
           const writable = () => {
+            if (runId !== S().registrationRunId) {
+              throw new Error('[IM_NOT_READY] Feishu registration cancelled');
+            }
             if (!isAccountScopeCurrent(accountScope)) throw new Error('[IM_NOT_READY] IM account changed during registration');
             assertWritable?.();
           };
@@ -392,6 +464,10 @@ async function pollRegistrationInBackground(
         if (saved === null) return;
         verdict = saved.verdict;
       } catch (err) {
+        if (runId !== S().registrationRunId) {
+          await rollbackCancelledRegistration(accountScope, isOurAttempt, canClearRollback);
+          return;
+        }
         if (!isAccountScopeCurrent(accountScope)) return;
         const error = err instanceof Error ? err.message : String(err);
         broadcast('feishuBot:registration-status', {
@@ -402,10 +478,7 @@ async function pollRegistrationInBackground(
         return;
       }
       if (runId !== S().registrationRunId) {
-        await rollbackCancelledRegistration(accountScope, () => {
-          if (S().credentialAttempt !== attempt || storage.readCredentials()?.appId !== success.clientId) return false;
-          try { assertWritable?.(); return true; } catch { return false; }
-        });
+        await rollbackCancelledRegistration(accountScope, isOurAttempt, canClearRollback);
         return;
       }
       if (verdict === 'error') {
@@ -457,19 +530,24 @@ async function pollRegistrationInBackground(
 async function rollbackCancelledRegistration(
   accountScope: CapturedAccountScope,
   ours: () => boolean,
+  canClearStorage: () => boolean = () => true,
 ): Promise<void> {
+  const canPersistClear = () =>
+    isAccountScopeCurrent(accountScope) && ours() && canClearStorage();
   try {
     await runInAccountScope(accountScope, async () => {
-      if (!ours()) return;
+      if (!isAccountScopeCurrent(accountScope) || !ours()) return;
       await wsClient.stop({
         reason: 'registration-cancelled',
-        clearOwnerBeforeIdle: true,
+        clearOwnerBeforeIdle: false,
         discardPendingTopicLeases: true,
         announceOffline: false,
       });
-      if (!ours()) return;
+      if (!canPersistClear()) return;
+      ownerGuard.clear();
       outbound.forgetBoundAccount();
       storage.clearAll();
+      wsClient.emitRendererStatus();
     });
   } catch (err) {
     getLog().warn(
@@ -495,10 +573,11 @@ export async function clearAndDisconnect(assertWritable?: () => void): Promise<v
   if (assertWritable) {
     return wsClient.stop({
       ...stopOptions,
-      beforeTeardown() { assertWritable(); cancelAppRegistration(); },
+      beforeTeardown() { assertWritable(); S().credentialAttempt += 1; cancelAppRegistration(); },
       afterTeardown: clearBinding,
     });
   }
+  S().credentialAttempt += 1;
   cancelAppRegistration();
   await wsClient.stop(stopOptions);
   clearBinding();

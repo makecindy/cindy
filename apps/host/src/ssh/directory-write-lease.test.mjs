@@ -14,6 +14,8 @@ import { renderCindyKnownHosts } from '../../../desktop/src/main/ssh-access/know
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { directoryChainsAreLocal, prepareWindowsVolumeCheck } from './directory-local-filesystem.ts';
 import { checkSshDirectoryLocation, sshDirectoryPaths, withSshDirectoryWriteLease } from './directory-write-lease.ts';
+import { handleLockedSshDeviceHostsRequest } from '../../../desktop/src/main/remote-ssh/sshDirectoryActionsCore.ts';
+import { sshDirectoryWriterLockPath } from '../../../desktop/src/main/remote-ssh/sshDirectoryWriterLockCore.ts';
 
 const logger = { warn() {} };
 
@@ -231,6 +233,20 @@ test('SSH directory: Darwin accepts HFS+ and APFS filesystem types', t => {
     type = signature;
     assert.equal(directoryChainsAreLocal([[root]], 'darwin'), expected);
   }
+});
+
+test('SSH directory: Darwin checks type 28 against the system volume once per verification', t => {
+  const chain = [{ path: '/dir' }, { path: '/' }];
+  let systemType = 28n;
+  let reads = 0;
+  t.mock.method(fs, 'statfsSync', file => {
+    if (file === '/') reads++;
+    return { type: file === '/' ? systemType : 28n };
+  });
+  assert.equal(directoryChainsAreLocal([chain, chain], 'darwin'), true);
+  assert.equal(reads, 3);
+  systemType = 26n;
+  assert.equal(directoryChainsAreLocal([chain], 'darwin'), false);
 });
 
 test('SSH directory: Linux mount evidence distinguishes filesystem names and subdirectory mounts', t => {
@@ -560,3 +576,65 @@ test('SSH directory: link retargeted during staging cannot publish to either pre
     assert.equal(fs.readFileSync(other, 'utf8'), bytes);
     assert.deepEqual(fs.readdirSync(local).sort(), ['first.json', 'second.json']);
   });
+
+test('Desktop device host reads and restores hold the same SSH directory lock as Host writes', async t => {
+  const f = fixture(t);
+  const lockPath = sshDirectoryWriterLockPath(f.homeDir);
+  assert.equal(lockPath, path.join(f.stateDir, 'ssh-directory-writer.lock'));
+  const views = [{ deviceId: 'device', alias: 'device', hostId: 'device', state: 'ready', reason: null, blocked: null }];
+  const calls = [];
+  const hostWrite = () => withSshDirectoryWriteLease(f.options, async () => 'written');
+  const hostRefused = async () => {
+    await assert.rejects(hostWrite(), error => error.name === 'SshDirectoryWriteUnavailableError' && error.reason === 'busy');
+  };
+  const controller = {
+    async readState() { calls.push('read'); await hostRefused(); return views; },
+    async restoreHost(deviceId, check) { check?.(); calls.push('restore:' + deviceId); await hostRefused(); return views; },
+  };
+  const request = (raw, waitMs) => handleLockedSshDeviceHostsRequest(controller, raw, undefined, { lockPath, waitMs });
+  const busy = error => error.code === 'SSH_CONFIG_CONCURRENT_MODIFICATION';
+
+  await withSshDirectoryWriteLease(f.options, async lease => {
+    lease.assertCurrent();
+    await assert.rejects(request({ operation: 'read' }, 20), busy);
+    await assert.rejects(request({ operation: 'restore', deviceId: 'device' }, 20), busy);
+  });
+  assert.deepEqual(calls, []);
+
+  assert.deepEqual(await request({ operation: 'read' }), views);
+  assert.deepEqual(await request({ operation: 'restore', deviceId: 'device' }), views);
+  assert.deepEqual(calls, ['read', 'restore:device']);
+  assert.equal(await hostWrite(), 'written');
+
+  const order = [];
+  const release = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const writing = withSshDirectoryWriteLease(f.options, async () => {
+    held.resolve();
+    await release.promise;
+    order.push('host released');
+  });
+  await held.promise;
+  const waiting = request({ operation: 'read' }, 5_000).then(result => { order.push('desktop read'); return result; });
+  // real-wait: the Desktop lock helper retries on a timer and exposes no event while it waits for the Host lease.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  release.resolve();
+  await writing;
+  assert.deepEqual(await waiting, views);
+  assert.deepEqual(order, ['host released', 'desktop read']);
+  assert.deepEqual(calls, ['read', 'restore:device', 'read']);
+
+  await assert.rejects(request({ operation: 'restore' }), error => error.code === 'INVALID_PARAMS');
+  assert.equal(await hostWrite(), 'written');
+});
+
+test('device host requests fail closed when the SSH directory lock cannot be created', async t => {
+  const f = fixture(t);
+  const blocked = path.join(f.homeDir, 'not-a-directory');
+  fs.writeFileSync(blocked, '');
+  const controller = { async readState() { assert.fail('controller ran without the lock'); }, async restoreHost() { assert.fail('controller ran without the lock'); } };
+  await assert.rejects(handleLockedSshDeviceHostsRequest(controller, { operation: 'read' }, undefined,
+    { lockPath: path.join(blocked, 'ssh-directory-writer.lock') }), error => error.code === 'SSH_CONFIG_IO_FAILED');
+  await assert.rejects(handleLockedSshDeviceHostsRequest(controller, { operation: 'read' }, undefined, { lockPath: null }),
+    error => error.code === 'SSH_CONFIG_IO_FAILED');
+});

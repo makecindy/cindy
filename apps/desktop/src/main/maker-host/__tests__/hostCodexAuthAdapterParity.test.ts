@@ -92,12 +92,15 @@ const roots: string[] = [];
 const homes: Array<{ home: string; system: string | null }> = [];
 afterEach(() => {
   vi.restoreAllMocks();
-  for (const { home, system } of homes.splice(0)) {
-    expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(system === null ? [] : ['.codex', path.join('.codex', 'auth.json')]);
-    if (system !== null) expect(fs.readFileSync(path.join(home, '.codex', 'auth.json'), 'utf8')).toBe(system);
+  try {
+    for (const { home, system } of homes.splice(0)) {
+      expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(system === null ? [] : ['.codex', path.join('.codex', 'auth.json')]);
+      if (system !== null) expect(fs.readFileSync(path.join(home, '.codex', 'auth.json'), 'utf8')).toBe(system);
+    }
+  } finally {
+    h.dataOwnerId = null;
+    for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
   }
-  h.dataOwnerId = null;
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
 type Facts = { gatewayKey: string | null; auth: 'oauth' | 'api-key' | 'none'; bound: boolean; marker: boolean; system: boolean };
