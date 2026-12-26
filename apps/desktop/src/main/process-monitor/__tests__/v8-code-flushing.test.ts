@@ -7,16 +7,16 @@ import { enableBaselineCodeFlushing } from '../v8-code-flushing';
 const localRequire = createRequire(__filename);
 
 function measure(arch: string) {
+  const { NODE_V8_COVERAGE: _coverage, NODE_OPTIONS: _options, ...env } = process.env;
   const child = spawnSync(process.execPath, [
     '--max-semi-space-size=1',
     '--require', localRequire.resolve('tsx/cjs'),
     path.join(__dirname, 'v8-code-flushing.fixture.cjs'),
     path.join(__dirname, '..', 'v8-code-flushing.ts'),
     arch,
-  ], { encoding: 'utf8' });
+  ], { encoding: 'utf8', env });
   if (child.error) throw child.error;
-  expect(child.stderr).toBe('');
-  expect(child.status).toBe(0);
+  expect(child.status, child.stderr).toBe(0);
   return JSON.parse(child.stdout) as {
     enabled: boolean;
     hotBytes: number;
@@ -24,6 +24,7 @@ function measure(arch: string) {
     correctBeforeIdle: number;
     correctAfterIdle: number;
     functionCount: number;
+    majorGcCount: number;
   };
 }
 
@@ -36,11 +37,16 @@ describe('baseline machine code flushing', () => {
     expect(setFlags.mock.calls).toEqual([['--flush-baseline-code']]);
   });
 
-  it('releases machine code of functions that stopped running and still runs them afterwards', () => {
-    const result = measure('arm64');
-    expect(result.enabled).toBe(true);
+  it.each([
+    { arch: 'arm64', flushed: true },
+    { arch: 'x64', flushed: false },
+  ])('releases idle machine code only when enabled ($arch)', ({ arch, flushed }) => {
+    const result = measure(arch);
+    expect(result.enabled).toBe(flushed);
+    expect(result.majorGcCount).toBeGreaterThan(8);
     expect(result.hotBytes).toBeGreaterThan(512 * 1024);
-    expect(result.idleBytes).toBeLessThan(result.hotBytes * 0.1);
+    if (flushed) expect(result.idleBytes).toBeLessThan(result.hotBytes * 0.1);
+    else expect(result.idleBytes).toBeGreaterThan(result.hotBytes * 0.8);
     expect(result.correctBeforeIdle).toBe(result.functionCount);
     expect(result.correctAfterIdle).toBe(result.functionCount);
   });
