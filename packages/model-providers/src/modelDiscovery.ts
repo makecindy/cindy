@@ -461,7 +461,6 @@ export function parseModelsListResponse(
         declaredEfforts = declaredStringEfforts(record.reasoning_levels);
         hasOnlyOffEffort = declaredEfforts?.length === 0 &&
           Array.isArray(record.reasoning_levels) && record.reasoning_levels.includes("none");
-        // An off option alone supplies no new effort list for a saved connection.
         if (hasOnlyOffEffort) declaredEfforts = undefined;
       }
     }
