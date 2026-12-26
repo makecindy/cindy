@@ -3486,7 +3486,6 @@ function waitForColdStartRetry(retry: ColdStartRetryState): Promise<void> {
 
 function stopColdStartRecovery(notify = true): void {
   const wasRecovering = isRecoveringSavedSession();
-  // Cancelling recovery leaves the persisted local session in place until its boundary commits.
   if (localSessionBlock && getActiveAppSession().mode !== 'local') localSessionBlock = undefined;
   coldStartRecoveryStopped = true;
   coldStartRecoveryActive = false;
