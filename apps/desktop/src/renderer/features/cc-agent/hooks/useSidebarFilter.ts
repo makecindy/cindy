@@ -735,8 +735,7 @@ export function useSidebarFilter(
           : undefined;
         const next =
           stored.length > 0 ? retainStoredSessionKeys(ordered, stored, groupKeyOf) : ordered;
-        if (stored.length === 0 && sameStringArray(next, activeSessionKeys)) return prev;
-        if (stored.length > 0 && sameStringArray(stored, next)) return prev;
+        if (sameStringArray(stored, next)) return prev;
         const updated: Record<string, string[]> = { ...prev };
         updated[entry.key] = next;
         const identity = projectKeyComparisonKey(entry.key, projectKeyScope) ?? entry.key;
