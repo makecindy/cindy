@@ -18,6 +18,8 @@
     "invalid": "This link is invalid or has expired. Ask for a new link.",
     "self": "This is your own provider. You already have access.",
     "approved": "Share joined. Choose the provider in the model list on {{device}}.",
+    "member": "You already have this share. Check whether it’s available in the model list on {{device}}.",
+    "paused": "They’ve paused this share. You can use it again once they resume it.",
     "pending": "Waiting for approval. Your pairing code is {{code}}.",
     "uncertain": "Couldn’t confirm acceptance. Check the model list on your computer first.",
     "note": "Share links expire 24 hours after they’re created and work only once.",

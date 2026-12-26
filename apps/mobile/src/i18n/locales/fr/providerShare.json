@@ -18,6 +18,8 @@
     "invalid": "Lien invalide ou expiré. Demandez un nouveau lien.",
     "self": "C’est votre propre fournisseur. Vous y avez déjà accès.",
     "approved": "Partage accepté. Choisissez le fournisseur dans la liste des modèles de {{device}}.",
+    "member": "Vous disposez déjà de ce partage. Vérifiez s’il est disponible dans la liste des modèles de {{device}}.",
+    "paused": "Ce partage a été mis en pause. Vous pourrez l’utiliser à nouveau dès sa reprise.",
     "pending": "En attente d’approbation. Votre code de jumelage est {{code}}.",
     "uncertain": "Acceptation non confirmée. Vérifiez d’abord la liste des modèles sur votre ordinateur.",
     "note": "Les liens expirent 24 heures après leur création et ne fonctionnent qu’une fois.",

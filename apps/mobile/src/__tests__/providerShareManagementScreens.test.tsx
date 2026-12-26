@@ -261,6 +261,22 @@ it('previews on the only reachable computer, accepts once on confirmation and re
   await waitFor(() => expect(mocks.invoke.mock.calls[2]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]));
 });
 
+it.each([
+  { memberStatus: 'paused', text: 'providerShare.link.paused' },
+  { memberStatus: 'active', text: 'providerShare.link.approved' },
+  { memberStatus: undefined, text: 'providerShare.link.member' },
+  { memberStatus: 'unrecognized', text: 'providerShare.link.member' },
+])('shows $text when an existing member opens a new invitation with status $memberStatus', async ({ memberStatus, text }) => {
+  mocks.invoke.mockResolvedValueOnce({ status: 'member', ...(memberStatus && { memberStatus }) })
+    .mockResolvedValueOnce({ ready: true, shares: [] });
+  openInvitation();
+  await screen.findByText(text);
+  for (const other of ['paused', 'approved', 'member'].map(key => `providerShare.link.${key}`)) {
+    if (other !== text) expect(screen.queryByText(other)).toBeNull();
+  }
+  expect(mocks.invoke.mock.calls[1]?.slice(0, 2)).toEqual(['studio', PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL]);
+});
+
 it('sends the invitation only to the selected computer and shows the legacy pairing code', async () => {
   mocks.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({
     status: 'pending', pairingCode: '4712', requestId: 'legacy-request', expiresAt: new Date(Date.now() + 60_000).toISOString(),

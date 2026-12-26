@@ -18,6 +18,8 @@
     "invalid": "Tautan tidak valid atau kedaluwarsa. Minta tautan baru.",
     "self": "Ini penyedia Anda sendiri. Anda sudah memiliki akses.",
     "approved": "Undangan diterima. Pilih penyedia di daftar model pada {{device}}.",
+    "member": "Anda sudah bergabung dengan berbagi ini. Periksa apakah tersedia di daftar model pada {{device}}.",
+    "paused": "Pemilik menjeda berbagi ini. Bisa dipakai lagi setelah dilanjutkan.",
     "pending": "Menunggu persetujuan. Kode pemasangan Anda adalah {{code}}.",
     "uncertain": "Penerimaan belum dikonfirmasi. Periksa daftar model di komputer Anda terlebih dahulu.",
     "note": "Tautan berbagi kedaluwarsa 24 jam setelah dibuat dan hanya berlaku sekali.",

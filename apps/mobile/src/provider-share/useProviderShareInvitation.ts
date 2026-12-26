@@ -23,7 +23,7 @@ type View =
   | { kind: 'choose'; computers: Computer[] }
   | { kind: 'preview' | 'accepting'; owner: string; provider: string; computer: Computer }
   | { kind: 'pending'; code: string; computer: Computer; requestId: string; deadline: number; allowed: (deviceId: string) => boolean }
-  | { kind: 'approved' | 'member'; computer: Computer };
+  | { kind: 'approved' | 'member' | 'paused'; computer: Computer };
 
 const SHARE_APPROVAL_CHECK_MS = 5_000;
 const SHARE_APPROVAL_GRACE_MS = 60_000;
@@ -76,7 +76,9 @@ export function useProviderShareInvitation(link: string, sequence: number, relay
       if (!valid()) return;
       preSend();
       if (reply.status === 'member' || (operation === 'accept' && reply.status === 'approved')) {
-        setView({ kind: reply.status, computer });
+        const kind = reply.status === 'approved' || reply.memberStatus === 'active' ? 'approved'
+          : reply.memberStatus === 'paused' ? 'paused' : 'member';
+        setView({ kind, computer });
         refreshCatalog(deviceId, preSend, () => valid() && allowed(deviceId));
       } else if (operation === 'preview' && reply.status === 'preview'
         && typeof reply.owner === 'string' && reply.owner.trim()

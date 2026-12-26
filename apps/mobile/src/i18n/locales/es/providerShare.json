@@ -18,6 +18,8 @@
     "invalid": "El enlace no es válido o ha caducado. Solicita uno nuevo.",
     "self": "Es tu propio proveedor. Ya tienes acceso.",
     "approved": "Invitación aceptada. Elige el proveedor en la lista de modelos de {{device}}.",
+    "member": "Ya tienes este recurso compartido. Comprueba si está disponible en la lista de modelos de {{device}}.",
+    "paused": "Han pausado este uso compartido. Podrás volver a usarlo cuando lo reanuden.",
     "pending": "Esperando aprobación. El código de vinculación es {{code}}.",
     "uncertain": "No se pudo confirmar la aceptación. Revisa primero la lista de modelos del equipo.",
     "note": "Los enlaces caducan 24 horas después de crearse y solo funcionan una vez.",

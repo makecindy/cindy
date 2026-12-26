@@ -396,7 +396,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
 
   function findReceivedShare(
     shareId: string,
-    options?: { existingLease?: true; retainUnavailable?: true },
+    options?: { existingLease?: true; retainUnavailable?: true; confirmedOnly?: true },
   ): ProviderShareReceived | null {
     if (!runtime || !current(runtime)) return null;
     if (!options?.retainUnavailable) {
@@ -404,7 +404,8 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!options?.existingLease && runtime?.listUnavailable && runtime.received.some(share => share.shareId === shareId)) return null;
       if (!options?.existingLease && cross.isShareListUnavailable(shareId)) return null;
     }
-    return allReceived(runtime).find((share) => share.shareId === shareId) ?? null;
+    if (options?.confirmedOnly && runtime.retained.has(shareId)) return null;
+    return (options?.confirmedOnly ? runtime.received : allReceived(runtime)).find((share) => share.shareId === shareId) ?? null;
   }
 
   function shareDirectoryUnavailable(message: string): Error {

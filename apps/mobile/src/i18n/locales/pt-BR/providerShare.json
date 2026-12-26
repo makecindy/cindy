@@ -18,6 +18,8 @@
     "invalid": "O link é inválido ou expirou. Solicite outro link.",
     "self": "Este provedor é seu. Você já tem acesso.",
     "approved": "Convite aceito. Escolha o provedor na lista de modelos em {{device}}.",
+    "member": "Você já tem este compartilhamento. Verifique se ele está disponível na lista de modelos em {{device}}.",
+    "paused": "Este compartilhamento foi pausado. Você poderá usá-lo novamente quando for retomado.",
     "pending": "Aguardando aprovação. O código de pareamento é {{code}}.",
     "uncertain": "Não foi possível confirmar a aceitação. Verifique a lista de modelos no computador primeiro.",
     "note": "Os links expiram 24 horas após a criação e funcionam apenas uma vez.",
