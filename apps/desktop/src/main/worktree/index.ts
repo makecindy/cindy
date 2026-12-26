@@ -8,8 +8,8 @@ import { readOriginDefaultBranch } from './branchSync';
 import { createBranchSyncHandlers } from './branchSyncHandlers';
 import originalFs from 'original-fs';
 import { readRegisteredWorkspaceClutter } from './workspaceClutter';
-import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from './worktreeProbeDemand.js';
-import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard, legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from './idleWorktreeCleanup';
+import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from './worktreeProbeDemand.js';
+import { configureWorktreeCleanupFs, configureWorktreeCleanupRuntimeGuard, legacyWorktreeCandidates, legacyWorktreeOverview, readCandidateWorktreeSize, readWorktreeDiskSnapshot } from './idleWorktreeCleanup';
 import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import './autoCleanupPolicyStore.desktop.js';
 import {
@@ -141,7 +141,7 @@ export function registerWorktreeIpc(
     const refs = await owner?.client.query<{ id: string; status: string; projectDir: string | null; worktreePath: string | null }>(
       'SELECT id, status, project_dir AS projectDir, worktree_path AS worktreePath FROM sessions WHERE remote_host_id IS NULL',
     ).catch(() => []);
-    const summary = readRegisteredWorkspaceClutter(
+    const summary = await readRegisteredWorkspaceClutter(
       baseRepo, worktreeStore.readWorktreesForRead(getUserDataDir())
         .filter(entry => !entry.ownerStamp || entry.ownerStamp.dataOwnerId === owner?.userId),
       owner === getCurrentDbClientSnapshot() ? refs ?? [] : [],
@@ -205,14 +205,30 @@ export function registerWorktreeIpc(
       return readWorktreeDiskSnapshot(baseRepo, !viewId);
     }
     const demand = viewId ? beginWorktreeProbeDemand(storageOwner(event), viewId) : boundedWorktreeProbeSignal();
-    return withWorktreeProbeEntry('candidates', () => listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, {
+    const listing = withWorktreeProbeEntry('candidates', () => listWorktreeCleanupCandidates(baseRepo, { readRunningSessionPaths }, {
       includeSizeTimestamp, demand, page: { ...storagePage(body), forceRefresh: body.forceRefresh === true || (!viewId && body.refreshSizes === true) },
-      sizeMode: 'background',
+      sizeMode: viewId ? 'deferred' : 'background',
     }));
+    return viewId ? listing.then(result => {
+      admitWorktreeViewPaths(storageOwner(event), viewId, result.items.map(item => item.path));
+      return result;
+    }) : listing;
   };
   ipcMain.handle('worktree:cleanup-candidates', async (event, input) => legacyWorktreeCandidates(await cleanupCandidates(event, input, false)));
   ipcMain.handle('worktree:cleanup-candidates:v2', async (event, input) => legacyWorktreeCandidates(await cleanupCandidates(event, input, true)));
   ipcMain.handle('worktree:cleanup-candidates:v3', (event, input) => cleanupCandidates(event, input, true));
+
+  ipcMain.handle('worktree:candidate-size:v1', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
+    assertTrustedAppRendererEvent(event);
+    const query = requireObject(input);
+    const viewId = storageViewId(query.viewId);
+    const directory = requireString(query.path, 'path');
+    if (!viewId || !path.isAbsolute(directory) || directory.length > 32768 || directory.includes('\0')) {
+      throwIpcError('INVALID_PARAMS', 'Invalid worktree size request');
+    }
+    return readCandidateWorktreeSize(storageOwner(event), { viewId, path: directory, refresh: query.refresh === true });
+  });
 
   ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
@@ -270,7 +286,7 @@ export function registerWorktreeIpc(
     }
     const demand = viewId ? beginWorktreeProbeDemand(storageOwner(event), viewId) : boundedWorktreeProbeSignal();
     const requestedRepo = typeof rawRepo === 'string' && rawRepo.length <= 32768 && path.isAbsolute(rawRepo) && !rawRepo.includes('\0') ? rawRepo : undefined;
-    if (scoped && !requestedRepo) return { repos: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
+    if (scoped && !requestedRepo) return { repos: [], unavailableCount: 1, totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: process.platform === 'darwin' };
     return listWorktreeStorageOverview(undefined, undefined, { includeSizeTimestamp, demand, requestedRepo,
       page: rawPage ? storagePage(rawPage) : { forceRefresh: !viewId && input === true },
       sizeMode: 'background',

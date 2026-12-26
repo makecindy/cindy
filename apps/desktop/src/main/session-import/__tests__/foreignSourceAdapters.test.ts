@@ -581,6 +581,44 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('Claude Code skips compact summaries and meta entries instead of importing them as user messages', async () => {
+    const claudeDir = path.join(home, '.claude-meta-test');
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = claudeDir;
+    const sessionId = '019dcd5a-6e54-7960-95e0-000000000777';
+    const common = { entrypoint: 'cli', cwd: project(), sessionId };
+    try {
+      await put(path.join('.claude-meta-test', 'projects', '-work-meta', `${sessionId}.jsonl`), [
+        { ...common, type: 'user', timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: 'fix the login bug' } },
+        { ...common, type: 'assistant', timestamp: '2026-11-26T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'on it' }] } },
+        {
+          ...common, type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2026-11-26T10:00:02Z',
+          message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.' },
+        },
+        {
+          ...common, type: 'user', isMeta: true, timestamp: '2026-11-26T10:00:03Z',
+          message: { role: 'user', content: 'Another Claude session sent a message:\n<agent-message from="subagent">\n[Subagent hand-back] internal report\n</agent-message>' },
+        },
+        { ...common, type: 'user', timestamp: '2026-11-26T10:00:04Z', message: { role: 'user', content: 'add a regression test' } },
+        { ...common, type: 'assistant', timestamp: '2026-11-26T10:00:05Z', message: { role: 'assistant', content: [{ type: 'text', text: 'added' }] } },
+      ]);
+      const listed = await claudeAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      const session = listed.sessions.find((s) => s.sourceSessionId === sessionId);
+      expect(session?.title).toBe('fix the login bug');
+      const read: NormalizedMessage[] = [];
+      for await (const m of claudeAdapter.read(session!, { cindySessionId: 'x' })) read.push(m);
+      expect(brief(read)).toEqual([
+        'user:fix the login bug',
+        'assistant:on it',
+        'user:add a regression test',
+        'assistant:added',
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+
   it('detects Cindy self-import signals across tool calls, Orca Worker prompts, Pi, and DB history', async () => {
     expect(isCindyToolName('mcp__cindy_orca__send_to_worker')).toBe(true);
     expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
@@ -1100,6 +1138,56 @@ describe('tasks another identity ran in this Cindy edition', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
       ownDb.close();
+    }
+  });
+
+  it('expands Pi settings.json backslash tilde sessionDir on win32 without altering ~name or POSIX behavior', async () => {
+    const makeSession = (id: string, prompt: string) => [
+      { type: 'session', id, version: 3, cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
+    ];
+    await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
+    await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
+    await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+      const winBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBackslash.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+      const winForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~' }));
+      const winBare = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBare.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-root');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~other' }));
+      const winNamed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winNamed.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-named');
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+        const posixBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixBackslash.sessions.map((s) => s.sourceSessionId)).not.toContain('pi-tilde-custom');
+
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+        const posixForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+      } finally {
+        posixSpy.mockRestore();
+      }
     }
   });
 });

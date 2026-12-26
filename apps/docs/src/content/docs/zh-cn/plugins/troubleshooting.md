@@ -14,5 +14,6 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 1. 记下原任务使用的引擎、执行设备和工作目录，在同一环境检查扩展是否安装并启用。
 2. 若刚修改了原生扩展或 Skill，在同一目录新建该引擎的任务，再试一次指令。
 3. 仍失败时，记录扩展名、安装来源、预期出现的命令、实际提示，以及新任务的结果。
+如果更新或停用 Cindy 插件后显示**插件已启用，但当前不可用**，请退出并重启 Cindy 后再试。
 
 [原生插件与 Skill 加载指南](https://github.com/makecindy/cindy/blob/main/docs/native-plugins-troubleshooting.md)

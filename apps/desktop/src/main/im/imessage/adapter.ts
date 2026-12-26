@@ -77,6 +77,19 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         return botId === groupOwner(chat.guid) && lane.kind !== 'owner-dm' && companionLaneRouteKey('imessage', im.botContextId, lane) === routeKey;
       })?.guid;
     },
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.imessageDirectReply;
+      if (!direct || !botId) return undefined;
+      const status = im.getStatus();
+      const contextId = im.botContextId;
+      if (status.kind !== 'connected' || !contextId || status.appId !== contextId) return undefined;
+      if (botId !== options.companionBotId || direct.companionId !== botId || direct.botContextId !== contextId) return undefined;
+      const ownerChat = im.getOwnerUserId();
+      if (!ownerChat || ownerChat !== direct.userId || im.isGroup?.(ownerChat) === true) return undefined;
+      const liveOrigin = im.connectedOrigin || undefined;
+      if (liveOrigin !== direct.origin) return undefined;
+      return ownerChat;
+    },
     channelToolScopeFor: event => {
       let requestedDocument: { text: string; replyId: string } | undefined;
       const origin = im.connectedOrigin;

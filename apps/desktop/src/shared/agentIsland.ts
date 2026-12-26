@@ -118,8 +118,11 @@ export type AgentIslandSoundChoice =
   | { type: 'builtin'; id: AgentIslandSoundId }
   | { type: 'custom'; path: string; name: string };
 
+export const DEFAULT_AGENT_ISLAND_SOUND_VOLUME = 0.58;
+
 export interface AgentIslandSoundSettings {
   enabled: boolean;
+  volume: number;
   sounds: Record<AgentIslandSoundEvent, AgentIslandSoundChoice>;
 }
 
@@ -189,6 +192,7 @@ function resolveAgentIslandSoundId(value: unknown): AgentIslandSoundId | null {
 
 export const DEFAULT_AGENT_ISLAND_SOUND_SETTINGS: AgentIslandSoundSettings = {
   enabled: true,
+  volume: DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
   sounds: {
     start: { type: 'builtin', id: 'startup-chime' },
     attention: { type: 'builtin', id: 'secret-chime' },
@@ -217,9 +221,16 @@ function parseDarwinMajor(osRelease: string | null | undefined): number | null {
   return Number.isFinite(major) ? major : null;
 }
 
+export function normalizeAgentIslandSoundVolume(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : DEFAULT_AGENT_ISLAND_SOUND_VOLUME;
+}
+
 export function cloneAgentIslandSoundSettings(settings: AgentIslandSoundSettings): AgentIslandSoundSettings {
   return {
     enabled: settings.enabled,
+    volume: normalizeAgentIslandSoundVolume(settings.volume),
     sounds: Object.fromEntries(
       AGENT_ISLAND_SOUND_EVENTS.map((event) => [
         event,
@@ -358,6 +369,7 @@ export function normalizeAgentIslandSoundSettings(raw: unknown): AgentIslandSoun
   }
   return {
     enabled: typeof record.enabled === 'boolean' ? record.enabled : fallback.enabled,
+    volume: normalizeAgentIslandSoundVolume(record.volume),
     sounds,
   };
 }
@@ -764,6 +776,7 @@ export function computeAgentIslandContentHeight(input: {
 }
 
 export const AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL = 'agent-island:session-snapshots';
+export const AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL = 'agent-island:restored-awaiting-questions';
 export const AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL = 'agent-island:set-visible-session';
 export const AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL = 'agent-island:consume-entry-alert';
 export const AGENT_ISLAND_SET_ENABLED_CHANNEL = 'agent-island:set-enabled';

@@ -5,13 +5,14 @@ import {
 } from '@cindy/maker-shared/teammate-status';
 import { useMobilePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { deviceDisplayName } from '@/device-link/deviceName';
-import { readWorkingPhase } from '@cindy/maker-shared';
+import { readWorkingPhase, type BotDmThreadSummary } from '@cindy/maker-shared';
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Pressable, View } from 'react-native';
 import { ChevronDown, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText } from '@cindy/device-link';
 import { resolveChatRowPreview } from '@/chat/chatServerClient';
+import { CLOUD_ROW_REVISION } from '@/chat/cloudCompanion';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useAuth } from '@/auth/AuthContext';
 import { isRemoteResourceUnread } from '@/device-link/remoteResourceCache';
@@ -19,16 +20,18 @@ import type { HostedRemoteCollectionItem, RemoteResourceHostTarget } from '@/dev
 import { iconSize, iconStroke, spacing, useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { BotGroupListRow, OFFLINE_AVATAR_OPACITY } from './BotGroupList';
+import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { orderedBotGroups } from './botGroupRemote';
-import { CompanionListRow, COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
+import { CompanionListRow, COMPANION_ROW_AVATAR_SIZE, COMPANION_TRAILING_ACTION_STYLE } from './CompanionListRow';
 import {
   isBotGroupRowActive,
   isTeammateRowActive,
   resolveSidebarActiveFill,
   teammateConversationSessionId,
-  useHomeActiveSelection,
+  useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
 import { HomeTeammateNestedTasks } from './HomeTeammateTasks';
+import { HomeCompanionThreads } from './HomeCompanionThreads';
 import { CompanionPinContextMenu } from './CompanionPinContextMenu';
 import { SwipeableCompanionRow } from './SwipeableCompanionRow';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
@@ -60,6 +63,11 @@ interface TeammateRowOptions {
   expandedTasksByKey?: Readonly<Record<string, boolean>>;
   onToggleTeammateTasks?(teammateKey: string, currentExpanded: boolean): void;
   onOpenTask?(session: RemoteSession): void;
+  threads?: {
+    active: boolean;
+    refreshKey: number;
+    onOpen(row: HostedRemoteCollectionItem, session: RemoteSession, thread: BotDmThreadSummary): void;
+  };
   swipeRegistry?: SwipeRowRegistry;
   isPinned?(entry: TeammateListEntry): boolean;
   canPin?(entry: TeammateListEntry): boolean;
@@ -108,14 +116,14 @@ export function useTeammateEntries(
 
 export function useTeammateRowRenderer({
   items, isOnline, connectionState, quietPresence, onSelect, groups, activities: provided,
-  taskSummaries, groupTaskSummaries, teammateKeyForRow, expandedTasksByKey, onToggleTeammateTasks, onOpenTask,
+  taskSummaries, groupTaskSummaries, teammateKeyForRow, expandedTasksByKey, onToggleTeammateTasks, onOpenTask, threads,
   swipeRegistry, isPinned, canPin, onTogglePin,
 }: TeammateRowOptions) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const { user } = useAuth();
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(user?.id ?? '');
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const subscribed = useRosterActivities(provided ? NO_ROWS : items);
   const activities = provided ?? subscribed;
   const selection = useRef({ items, onSelect, onTogglePin });
@@ -160,6 +168,8 @@ export function useTeammateRowRenderer({
     const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
     const hasNestedTasks = Boolean(summary && summary.sidebarTasks.length > 0 && onOpenTask);
+    const rootSessionId = threads && online && row.item.revision !== CLOUD_ROW_REVISION ? conversationSessionId(row) : null;
+    const expandable = Boolean(tmKey && onToggleTeammateTasks && (hasNestedTasks || rootSessionId));
     const tasksExpanded = tmKey ? (expandedTasksByKey?.[tmKey] ?? false) : false;
     const ackKey = tmKey ?? JSON.stringify([row.host.deviceId, row.item.ref.id]);
     const taskDoneAck = { partnerKey: ackKey, acknowledgements: taskDoneAckByKey };
@@ -186,25 +196,38 @@ export function useTeammateRowRenderer({
       startedAt={generating ? display.generation!.startedAt : null}
       status={status}
       connected={connected} quiet={!!quietPresence?.(row)} attention={attention} waiting={waiting}
-      unread={unread} timestamp={timestamp} last={last || (hasNestedTasks && tasksExpanded)}
+      unread={unread} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
       pinned={pinned} swipeRegistry={swipeRegistry}
-      nestedTasksKey={hasNestedTasks && tmKey && onToggleTeammateTasks ? tmKey : undefined}
+      nestedTasksKey={expandable ? tmKey : undefined}
       nestedTasksCount={nestedCount}
       nestedTasksExpanded={tasksExpanded}
-      onToggleNestedTasks={hasNestedTasks && tmKey && onToggleTeammateTasks ? onToggleTeammateTasks : undefined}
+      onToggleNestedTasks={expandable ? onToggleTeammateTasks : undefined}
       onSelect={select}
       onTogglePin={pinnable ? toggleBotPin : undefined} />;
     return (
       <Fragment key={`bot:${row.key}`}>
         {rowEl}
-        {hasNestedTasks && summary && tmKey && onOpenTask ? (
+        {expandable && tmKey ? (
           <HomeTeammateNestedTasks
             teammateKey={tmKey}
             summary={summary}
             expanded={tasksExpanded}
             lastPartner={last}
             onOpenTask={onOpenTask}
-          />
+          >
+            {threads && rootSessionId ? (
+              <HomeCompanionThreads
+                key={rootSessionId}
+                deviceId={row.host.deviceId}
+                botId={row.item.ref.id}
+                rootSessionId={rootSessionId}
+                hasTasks={hasNestedTasks}
+                active={threads.active}
+                refreshKey={threads.refreshKey}
+                onOpen={(session, thread) => threads.onOpen(row, session, thread)}
+              />
+            ) : null}
+          </HomeTeammateNestedTasks>
         ) : null}
       </Fragment>
     );
@@ -218,27 +241,11 @@ export function useTeammateRowRenderer({
     const groupTasksExpanded = expandedTasksByKey?.[groupTaskKey] ?? false;
     const groupTitle = resolveRemoteText(entry.row.item.display.title, i18n.language);
     const groupOnline = groups.isOnline(entry.row.host);
-    const groupMainUnread = isRemoteResourceUnread(
-      user?.id ?? '',
-      entry.row.host.deviceId,
-      groupId,
-      entry.row.item.display.lastReplyAt,
-      entry.row.lastReplySequence,
+    const groupStatus = mergeTeammateTaskStatus(
+      resolveMobileBotGroupOuterState(entry.row, user?.id ?? '', groupOnline).status,
+      groupSummary,
+      'group',
     );
-    const groupUnreadCount = entry.row.chatUnread
-      ? (groupMainUnread ? entry.row.chatUnread.count : entry.row.chatUnread.threadCount)
-      : undefined;
-    const groupUnread = groupUnreadCount !== undefined ? groupUnreadCount > 0 : groupMainUnread;
-    const groupActivity =
-      entry.row.item.display.teammateActivity?.phase === 'needs-interaction'
-        ? entry.row.item.display.teammateActivity
-        : undefined;
-    const groupBaseStatus = resolveTeammateStatus({
-      online: groupOnline,
-      unread: groupUnread,
-      activities: [groupActivity],
-    });
-    const groupStatus = mergeTeammateTaskStatus(groupBaseStatus, groupSummary, 'group');
     const groupActive = activeSelection.highlightSidebarSelection ? isBotGroupRowActive(activeSelection, {
       groupId,
       deviceId: entry.row.host.deviceId,
@@ -279,7 +286,7 @@ export function useTeammateRowRenderer({
                       accessibilityState={{ expanded: groupTasksExpanded }}
                       accessibilityLabel={`${groupTitle}, ${groupTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${groupSummary!.sidebarTasks.length})`}
                       onPress={() => onToggleTeammateTasks(groupTaskKey, groupTasksExpanded)}
-                      style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                      style={COMPANION_TRAILING_ACTION_STYLE}
                       testID={`botGroups.tasksToggle.${entry.row.host.deviceId}.${groupId}`}
                     >
                       {groupTasksExpanded
@@ -397,9 +404,9 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: nestedTasksExpanded }}
-              accessibilityLabel={`${title}, ${nestedTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${nestedTasksCount})`}
+              accessibilityLabel={`${title}, ${nestedTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')}${nestedTasksCount ? ` (${nestedTasksCount})` : ''}`}
               onPress={toggleNested}
-              style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+              style={COMPANION_TRAILING_ACTION_STYLE}
               testID={`teammates.tasksToggle.${deviceId}.${botId}`}
             >
               {nestedTasksExpanded

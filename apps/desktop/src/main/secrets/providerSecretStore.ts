@@ -563,6 +563,23 @@ export function removeCustomProviderHeaders(
   }
 }
 
+export function customMcpOAuthStorage(digest: string) {
+  const key = 'private_mcp_oauth_' + digest;
+  const physical = resolveOwnerScopedSecretStorageKey(key);
+  function check() {
+    if (!physical || physical !== resolveOwnerScopedSecretStorageKey(key) || isAppSessionBoundaryPending())
+      throw new Error('MCP_OAUTH_OWNER_CHANGED');
+  }
+  return {
+    read() { check(); return electronSecretIo.read(key) ?? ''; },
+    write(value: string) {
+      check();
+      if (!(value ? electronSecretIo.write(key, value) : electronSecretIo.remove(key).success))
+        throw new Error('MCP_OAUTH_STORAGE_FAILED');
+    },
+  };
+}
+
 export function readCustomMcpToken(mcpId: string): string | null {
   try {
     return electronSecretIo.read(customMcpSecretStorageKey(mcpId));
@@ -655,6 +672,42 @@ export function readGhostOauthManifestForUninstall(instanceKey: string, storageK
   }
 }
 
+function readOAuthBlobStrict(providerId: string, logicalKey: string): string | null {
+  const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
+  if (!scopedKey) throw new Error('provider secret owner is unavailable');
+  let encoded: string;
+  try {
+    encoded = fs.readFileSync(path.join(secretDir(), `${scopedKey}.enc`), 'utf-8');
+  } catch (err) {
+    if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    log.warn(
+      { providerId, err: err instanceof Error ? err.message : String(err) },
+      'read generic oauth blob snapshot failed',
+    );
+    throw new Error('existing OAuth credential is unreadable');
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('provider credential encryption is unavailable');
+  }
+  try {
+    return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
+  } catch (err) {
+    log.warn(
+      { providerId, err: err instanceof Error ? err.message : String(err) },
+      'decrypt generic oauth blob snapshot failed',
+    );
+    throw new Error('existing OAuth credential is unreadable');
+  }
+}
+
+export const readStoredGrokLogin = (providerId: string): string | null =>
+  readOAuthBlobStrict(
+    providerId,
+    providerId === 'xai' ? providerSecretStorageKey('xai') : providerOAuthStorageKey(providerId),
+  );
+
 export const genericOAuthSecretIo = {
   read(providerId: string): string | null {
     try {
@@ -667,36 +720,8 @@ export const genericOAuthSecretIo = {
       return null;
     }
   },
-  readStrict(providerId: string): string | null {
-    const logicalKey = providerOAuthStorageKey(providerId);
-    const scopedKey = resolveOwnerScopedSecretStorageKey(logicalKey);
-    if (!scopedKey) throw new Error('provider secret owner is unavailable');
-    let encoded: string;
-    try {
-      encoded = fs.readFileSync(path.join(secretDir(), `${scopedKey}.enc`), 'utf-8');
-    } catch (err) {
-      if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT') {
-        return null;
-      }
-      log.warn(
-        { providerId, err: err instanceof Error ? err.message : String(err) },
-        'read generic oauth blob snapshot failed',
-      );
-      throw new Error('existing OAuth credential is unreadable');
-    }
-    if (!safeStorage.isEncryptionAvailable()) {
-      throw new Error('provider credential encryption is unavailable');
-    }
-    try {
-      return safeStorage.decryptString(Buffer.from(encoded, 'base64'));
-    } catch (err) {
-      log.warn(
-        { providerId, err: err instanceof Error ? err.message : String(err) },
-        'decrypt generic oauth blob snapshot failed',
-      );
-      throw new Error('existing OAuth credential is unreadable');
-    }
-  },
+  readStrict: (providerId: string): string | null =>
+    readOAuthBlobStrict(providerId, providerOAuthStorageKey(providerId)),
   write(providerId: string, value: string): boolean {
     try {
       return electronSecretIo.write(providerOAuthStorageKey(providerId), value);

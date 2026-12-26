@@ -22,6 +22,7 @@ import {
   pluginEngineKeyFromProviderId,
   supportsPluginEngineHostModel,
   supportsPluginEngineHostProvider,
+  xaiSubscriptionModelAliases,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionModeId,
@@ -45,15 +46,8 @@ function assertHostRoutedModelEnabled(
   if (isProviderDisabled(hostModelAccess, hostProviderId)) {
     throw new SessionModelUnavailableError('所选模型供应商已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。');
   }
-  const modelIds = [modelId];
-  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
-    modelIds.push(modelId.slice('xai/'.length));
-  } else if (
-    !modelId.includes('/')
-    && (hostProviderId === 'xai' || hostProviderId.startsWith('xai-') || hostProviderId.startsWith('xai~'))
-  ) {
-    modelIds.push(`xai/${modelId}`);
-  }
+  const modelIds = isXaiSubscriptionProviderId(hostProviderId)
+    ? xaiSubscriptionModelAliases(modelId, hostProviderId) : [modelId];
   for (const mid of modelIds) {
     if (isModelDisabled(hostModelAccess, hostProviderId, mid)) {
       throw new SessionModelUnavailableError('所选模型已在「设置 → 模型供应商」中关闭。请重新选择模型。');

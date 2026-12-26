@@ -1,5 +1,7 @@
 import { closeIdleDesktopSessionForMove } from '../sessionWorkingDirMove.desktop.js';
 import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
+import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
+import { createSessionAutoTitleCore } from '../../../maker-ipc/sessionAutoTitleCore.js';
 import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
@@ -236,6 +238,9 @@ import { tryBeginSessionWrite } from '../../../maker-ipc/clearSessionBoundary.js
 
 import {
   applyAgentSwitchToSessionRow,
+  getOverwritableAutoTitle,
+  isUntitledSessionAwaitingAutoTitle,
+  persistSessionTitleIfStillDraft,
   broadcastSessionPatched,
   clearSessionContextInDb,
   deleteBotProfileAndDetachSessionsInDb,
@@ -1091,6 +1096,161 @@ describe('local-db:sessions:update handler wiring', () => {
     await rename('Renamed');
     await vi.dynamicImportSettled();
     expect(notifyGhostSessionEvent).toHaveBeenCalledWith('updated', { sessionId: 'codex-local', changes: { title: 'Renamed' } });
+  });
+
+  describe('automatic titles copied from the first message', () => {
+    const long = '0123456789ABCDEFGHIJ0123456789KLMNOPQRST tail';
+    const longWord = 'a'.repeat(48);
+    const opening = 'Celadon lighthouse seven and more words beyond forty';
+    const pluginTitles = () => vi.mocked(notifyGhostSessionEvent).mock.calls
+      .filter(([kind]) => kind === 'updated').map(([, data]) => data.changes?.title);
+    const windowTitles = () => h.tapWindowBroadcast.mock.calls
+      .filter(([channel]) => channel === 'local-db:sessions:patched')
+      .map(([, payload]) => (payload as { patch: { title?: string } }).patch.title);
+    const storedTitle = () => (h.sqlite!.prepare("SELECT title FROM sessions WHERE id = 'codex-local'").get() as { title: string }).title;
+    const autoTitle = (generated: string | null) => createSessionAutoTitleCore({
+      getDefaultDeps: () => ({
+        resolveOverwritableTitle: getOverwritableAutoTitle,
+        generateTitle: async () => generated,
+        persistTitle: persistSessionTitleIfStillDraft,
+      }),
+      isUntitledSessionAwaitingAutoTitle,
+    });
+    beforeEach(() => {
+      h.sqlite!.prepare("UPDATE sessions SET title = 'New Maker' WHERE id = 'codex-local'").run();
+      vi.mocked(notifyGhostSessionEvent).mockClear();
+      h.tapWindowBroadcast.mockClear();
+    });
+
+    it.each([
+      { name: 'short text', text: 'Celadon lighthouse seven', isUserText: true },
+      { name: 'long text', text: long, isUserText: true },
+      { name: 'an attachment name', text: 'private-plan.pdf', isUserText: false },
+    ])('shows $name in the app without sending it to plugins', async ({ text, isUserText }) => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex', isUserText });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(text.slice(0, 40));
+      expect(windowTitles()).toEqual([text.slice(0, 40)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it('sends only the generated title to plugins', async () => {
+      await autoTitle('Release notes').runSessionAutoTitle({ sessionId: 'codex-local', text: long, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([long.slice(0, 40), 'Release notes']);
+      expect(pluginTitles()).toEqual(['Release notes']);
+    });
+
+    it.each([
+      { text: long, generated: '0123456789abcdefghij' },
+      { text: 'Hello there', generated: 'Reply: Hello there' },
+      { text: 'hi', generated: 'Shipping reply: Hi' },
+      { text: 'fix', generated: 'Prefix (fix) cleanup' },
+      { text: 'fix', generated: '登录fix记录' },
+      { text: 'Login page fail', generated: 'Login page failure' },
+      { text: '修复', generated: '登录修复记录' },
+      { text: '1', generated: 'Option 1 selected' },
+    ])('withholds the generated title $generated when it repeats the message', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text.slice(0, 40), generated]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: 'hi', generated: 'Shipping checklist' },
+      { text: 'fix', generated: 'Prefix cleanup' },
+      { text: 'a', generated: 'Greeting and planning' },
+    ])('sends $generated when $text only matches letters inside its words', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(windowTitles()).toEqual([text, generated]);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it('withholds the formatted placeholder of a created task', async () => {
+      await autoTitle('Release notes').refineCreatedTaskTitle('codex-local', long, {
+        initialTitle: 'New Maker', format: topic => `Chat · ${topic}`,
+      });
+      await vi.dynamicImportSettled();
+      expect(windowTitles()).toEqual([`Chat · ${long}`.slice(0, 40), 'Chat · Release notes']);
+      expect(pluginTitles()).toEqual(['Chat · Release notes']);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Celadon lighthouse seven' },
+      { text: opening, generated: 'Reply:celadon lighthouse seven' },
+      { text: opening, generated: '[Topic] Celadon lighthouse sev' },
+      { text: opening, generated: 'Chat - Reply: “Celadon lighthouse…”' },
+      { text: opening, generated: 'A longer label: Celadon lighthouse seven and more words' },
+      { text: longWord, generated: normalizeAutoTitle(`Reply: ${longWord}`) },
+      { text: longWord, generated: normalizeAutoTitle(`📌 Re: ${longWord.toUpperCase()}`) },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复：登录失败' },
+      { text: '登录失败，请排查原因并整理后续步骤', generated: '回复「登录失败，请排查」' },
+    ])('withholds $generated as a labeled excerpt of the message opening', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(normalizeAutoTitle(generated));
+      expect(windowTitles()).toEqual([normalizeAutoTitle(text), normalizeAutoTitle(generated)]);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, generated: 'Reply: Coastal beacon plan' },
+      { text: 'Login page fails after update', generated: 'Bug: Login failure triage' },
+      { text: 'Fix login redirect loop', generated: 'How to fix login redirect' },
+      { text: 'About the launch plan', generated: 'Grade: A' },
+      { text: longWord, generated: 'Review of the launch checklist: Grade: A' },
+      { text: longWord, generated: `Reply: ${'a'.repeat(32)}b` },
+      { text: 'CustomerNotificationPreferenceTests', generated: '📌 Notes: CustomerNotificationPreference' },
+      { text: 'up next we plan the launch', generated: 'Launch follow-up' },
+      { text: '登录失败，请排查原因', generated: '排查：账号登录异常' },
+    ])('sends $generated when it is not a labeled excerpt of $text', async ({ text, generated }) => {
+      await autoTitle(generated).runSessionAutoTitle({ sessionId: 'codex-local', text, agentKind: 'codex' });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(generated);
+      expect(pluginTitles()).toEqual([generated]);
+    });
+
+    it.each([
+      { topic: 'Celadon lighthouse seven', naming: { format: (topic: string) => `Chat · ${topic} · Team` }, title: 'Chat · Celadon lighthouse seven · Team' },
+      { topic: 'Re: Celadon lighthouse', naming: { compose: async (topic: string) => `${topic} (Team)` }, title: 'Re: Celadon lighthouse (Team)' },
+      { topic: 'Celadon lighthouse seven overview', naming: { compose: async (topic: string) => `Chat · ${topic}`.slice(0, 31) }, title: 'Chat · Celadon lighthouse seven' },
+    ])('withholds the wrapped excerpt $title of a created task', async ({ topic, naming, title }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', opening, { initialTitle: 'New Maker', ...naming });
+      await vi.dynamicImportSettled();
+      expect(storedTitle()).toBe(title);
+      expect(windowTitles().at(-1)).toBe(title);
+      expect(pluginTitles()).toEqual([]);
+    });
+
+    it.each([
+      { text: opening, topic: 'Release notes' },
+      { text: 'hi', topic: 'Shipping checklist' },
+      { text: 'fix', topic: 'Prefix cleanup' },
+    ])('sends the composed title of $topic for $text', async ({ text, topic }) => {
+      await autoTitle(topic).refineCreatedTaskTitle('codex-local', text, {
+        initialTitle: 'New Maker', compose: async value => `Chat · ${value} · Team`,
+      });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual([`Chat · ${topic} · Team`]);
+    });
+
+    it('still reports a manual rename to a labeled excerpt', async () => {
+      await autoTitle('Reply: Celadon lighthouse seven').runSessionAutoTitle({ sessionId: 'codex-local', text: opening, agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Reply: Celadon lighthouse' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Reply: Celadon lighthouse']);
+    });
+
+    it('still reports a manual rename to the same words', async () => {
+      await autoTitle(null).runSessionAutoTitle({ sessionId: 'codex-local', text: 'Hello there', agentKind: 'codex' });
+      await patchSessionMetaInDb('codex-local', { title: 'Hello there' });
+      await vi.dynamicImportSettled();
+      expect(pluginTitles()).toEqual(['Hello there']);
+    });
   });
 
   it('does not notify plugins of a title change after its owner is retired', async () => {
@@ -3611,7 +3771,27 @@ describe('a budget-only change through updateSessionInDb and through persistSess
   });
 });
 
+it('reads the next automatic run of a task unless its last turn explicitly notified', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
+  const bind = h.sqlite!.prepare('INSERT INTO schedules VALUES (?, ?, ?, ?, ?)');
+  bind.run('soon', 'active', 0, 'codex-local', 5_000);
+  bind.run('in-flight', 'active', 0, 'codex-local', null);
+  bind.run('manual', 'active', 1, 'codex-local', 1_000);
+  bind.run('paused', 'paused', 0, 'codex-local', 1_000);
+  bind.run('elsewhere', 'active', 0, 'pi-local', 1_000);
+  expect((await readSessionInboxFacts('codex-local'))?.autoRuns).toEqual([{ nextFireAt: 5_000 }, { nextFireAt: null }]);
+  expect(await readSessionInboxFacts('cc-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("INSERT INTO schedule_runs (id, schedule_id, session_id, fired_at, status, read_at) VALUES ('bad', 'soon', 'codex-local', 1, 'failed', 2)").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+  h.sqlite!.prepare("DELETE FROM schedule_runs").run();
+  h.sqlite!.prepare("UPDATE sessions SET last_turn_inbox_policy = 'notify' WHERE id = 'codex-local'").run();
+  expect(await readSessionInboxFacts('codex-local')).not.toHaveProperty('autoRuns');
+});
+
 it('counts an unread teammate main conversation without counting its channel result', async () => {
+  h.sqlite!.exec('CREATE TABLE schedules (id TEXT, status TEXT, manual INTEGER, target_session_id TEXT, next_fire_at INTEGER)');
+  h.sqlite!.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, session_id TEXT, fired_at INTEGER, status TEXT, read_at INTEGER, pre_run_hook_result TEXT, error_msg TEXT, result_text TEXT, cost_attribution TEXT)');
   const dir = '/cindy-test/owners/owner/bots/teammate/workspace';
   const insert = h.sqlite!.prepare(
     "INSERT INTO sessions (id, source, working_dir, created_at, updated_at) VALUES (?, 'bot', ?, 1, 1)",

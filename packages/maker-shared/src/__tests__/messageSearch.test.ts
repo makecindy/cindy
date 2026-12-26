@@ -7,9 +7,11 @@ import {
 import {
   answeredQuestionPreview,
   findMessageSearchHits,
+  findTextSearchHit,
   NAV_RAIL_PROMPT_MAX_CHARS,
   nextMessageSearchIndex,
   normalizeMessageSearchIndex,
+  promptPreviewLine,
   type MessageSearchMessageLike,
 } from '../messageSearch';
 import { classifyAskUserCard, queuedAsyncQuestionReplyRequestId, asyncQuestionNeedsSupplement } from '../interaction';
@@ -25,6 +27,27 @@ describe('answered question previews', () => {
       answeredBy: { kind: 'shared_member', displayName: 'Lin' } });
     expect(answeredQuestionPreview(partial, 1)).toEqual({ preview: 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS), isOwn: false,
       attachmentsOnly: undefined, responderName: 'Lin' });
+  });
+
+  it('clips a long answer without splitting an emoji at the preview limit', () => {
+    const prefix = 'a'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1);
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ id: 'color', question: 'Which color?' }],
+      answers: { color: `${prefix}😀 tail` },
+    });
+    expect(answeredQuestionPreview(classification, 0)).toEqual({
+      preview: prefix, isOwn: true, attachmentsOnly: undefined, responderName: undefined,
+    });
+  });
+
+  it('clips a long own prompt preview without splitting an emoji at the preview limit', () => {
+    const prefix = 'a'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1);
+    expect(promptPreviewLine(`${prefix}😀 and more`, true)).toBe(prefix);
+    const beforeWord = 'b'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2);
+    expect(promptPreviewLine(`${beforeWord} 😀 tail`, true)).toBe(`${beforeWord} `);
+    expect(promptPreviewLine(`${'c'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2)}😀 tail`, true))
+      .toBe(`${'c'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 2)}😀`);
   });
 
   it('requires an answer or images, ignores withdrawal, and treats the owner as self', () => {
@@ -89,6 +112,62 @@ function at(seconds: number): string {
 }
 
 describe('messageSearch', () => {
+  it('keeps matches visible when lowercasing expands a source character', () => {
+    const hit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'İ'.repeat(40)}needle`,
+    }, 'needle');
+
+    expect(hit?.preview).toContain('needle');
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'x'.repeat(40)}İtail`,
+    }, 'i')).toMatchObject({ preview: expect.stringContaining('İtail') });
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'x'.repeat(40)}İtail`,
+    }, '\u0307')).toMatchObject({ preview: expect.stringContaining('İtail') });
+  });
+
+  it('keeps preview windows on UTF-16 character boundaries', () => {
+    const startBoundaryHit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `😀${'a'.repeat(31)}needle`,
+    }, 'needle');
+    const endBoundaryHit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `needle${'a'.repeat(47)}😀tail`,
+    }, 'needle');
+
+    expect(startBoundaryHit?.preview).toBe(`😀${'a'.repeat(31)}needle`);
+    expect(endBoundaryHit?.preview).toBe(`needle${'a'.repeat(47)}😀...`);
+  });
+
+  it('preserves the existing ASCII preview window and normalization behavior', () => {
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'a'.repeat(40)}Needle${'b'.repeat(60)}`,
+    }, 'needle')?.preview).toBe(`...${'a'.repeat(32)}Needle${'b'.repeat(48)}...`);
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: 'ΟΣ',
+    }, 'οσ')?.preview).toBe('ΟΣ');
+  });
+
   it('finds message body and attachment path matches in rendered items', () => {
     const items = buildMessageRenderItems([
       message({
@@ -151,6 +230,25 @@ describe('messageSearch', () => {
       },
     ]);
     expect(hits[0]?.preview).toContain('pnpm test:mobile');
+  });
+
+  it('points matches within different folded phases at the visible timeline row', () => {
+    const items = buildMessageRenderItems([
+      message({ kind: 'user', source: source('user', 'question', 1), body: 'question' }),
+      message({ kind: 'tool', source: source('first', {}, 2), secondaryBody: 'first receipt' }),
+      message({ kind: 'assistant', source: source('middle', 'interim answer', 3), body: 'interim answer' }),
+      message({ kind: 'tool', source: source('second', {}, 4), secondaryBody: 'second receipt' }),
+      message({ kind: 'assistant', source: source('final', 'final answer', 5), body: 'final answer' }),
+    ]);
+    const parent = items.find(item => item.type === 'work_group');
+    expect(parent?.children.filter(child => child.type === 'work_group')).toHaveLength(2);
+
+    for (const [query, sourceKey] of [
+      ['first receipt', 'first'], ['second receipt', 'second'], ['interim answer', 'middle'],
+    ]) {
+      expect(findMessageSearchHits(items, query)).toMatchObject([{ itemKey: parent?.key, sourceKey }]);
+    }
+    expect(findMessageSearchHits(items, 'final answer')).toMatchObject([{ itemKey: 'message-final', sourceKey: 'final' }]);
   });
 
   it('searches todo and diff payload text without expanding UI components first', () => {

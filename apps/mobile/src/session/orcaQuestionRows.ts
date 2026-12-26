@@ -1,10 +1,7 @@
-import { useMemo, useRef } from 'react';
-import { useStableValue } from '@/utils/useStableValue';
-import { mapContentEqual } from '@/utils/valueEquality';
-import { remoteSessionStore, useRemoteDeviceDirectory } from './remoteSessionStore';
+import type { remoteSessionStore } from './remoteSessionStore';
 import type { RemoteSession } from './types';
 
-type SessionSignals = Pick<typeof remoteSessionStore,
+export type OrcaQuestionSignals = Pick<typeof remoteSessionStore,
   'getPendingInteractions' | 'getSessionLiveActivity'>
   & Partial<Pick<typeof remoteSessionStore, 'hasKnownPendingInteractions'>>;
 
@@ -14,7 +11,7 @@ function isUnhandledInteraction(kind: string | undefined): boolean {
 
 export function projectOrcaQuestionRows(
   sessions: readonly RemoteSession[],
-  signals: SessionSignals,
+  signals: OrcaQuestionSignals,
   canReadSignals?: (session: RemoteSession) => boolean,
   showOrphanRemoteWorkers = false,
   isLeadAvailable?: (session: RemoteSession) => boolean,
@@ -99,22 +96,4 @@ export function projectOrcaQuestionRows(
   }
   for (const id of ownQuestions) workerTargets.delete(id);
   return { pendingCounts, workerTargets, visibleWorkers };
-}
-
-export function useOrcaQuestionRows(
-  sessions: readonly RemoteSession[],
-  homeStatusVersion: number,
-  isLeadVisible: (session: RemoteSession) => boolean,
-) {
-  const devices = useRemoteDeviceDirectory();
-  const rows = useMemo(() => {
-    const offline = new Set(devices?.devices.filter(device => device.online === false).map(device => device.deviceId));
-    return projectOrcaQuestionRows(sessions, remoteSessionStore, undefined, true, row =>
-      isLeadVisible(row) && !offline.has(row.deviceLinkDeviceId ?? '') && !offline.has(row.canonicalDeviceId ?? ''));
-  }, [sessions, homeStatusVersion, devices, isLeadVisible]);
-  const pendingInteractionIndex = useStableValue(rows.pendingCounts, mapContentEqual);
-  const visibleWorkerIds = useStableValue(rows.visibleWorkers, (a, b) => a.size === b.size && [...a].every(id => b.has(id)));
-  const workerTargets = useRef(rows.workerTargets);
-  workerTargets.current = rows.workerTargets;
-  return { pendingInteractionIndex, visibleWorkerIds, workerTargets };
 }

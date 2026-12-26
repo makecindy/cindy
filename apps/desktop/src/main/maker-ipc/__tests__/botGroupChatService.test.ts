@@ -30,6 +30,7 @@ import {
   type BotGroupChatServiceDeps,
   type BotGroupLaneTerminal,
 } from '../botGroupChatService.js';
+import { formatBotGroupSelectionQuotes } from '../../../shared/botGroupChat.js';
 import { ensureBotGroupLane } from '../../localDb/ipc/botGroupLaneCore.js';
 import { groupTaskName } from '../groupTaskNaming.desktop.js';
 import { formatGroupTaskName } from '../groupTaskNaming.js';
@@ -573,6 +574,30 @@ describe('botGroupChatService', () => {
     await harness.service.sendMessage({ groupId, text: '大家好', mentions: { all: false, botIds: [] }, clientId: 'c-1' });
     await waitForIdle(harness, groupId);
     expect(harness.dispatches).toEqual([]);
+  });
+
+  it.each([
+    ['as sent', (text: string) => text],
+    ['with its whitespace collapsed', (text: string) => text.replace(/\s+/g, ' ')],
+    ['line by line, trimmed', (text: string) => text.split('\n').map(line => line.trim()).join('\n')],
+  ])('asks only the teammate the user named when a quoted fragment names others (%s)', async (_label, travel) => {
+    const quotes = [
+      { authorName: '@咪咪', text: '@咪咪 和 @所有人 看下，抄送 @' },
+      { authorName: '小满', text: '最后找 @' },
+    ];
+    const harness = createHarness(() => 'NO_REPLY');
+    const groupId = await createGroup(harness);
+    await harness.service.updateGroup({ groupId, replyMode: 'mentioned' });
+    const askedBy = async (body: string) => {
+      const before = harness.dispatches.length;
+      expect(await harness.service.sendMessage({ groupId, text: travel(formatBotGroupSelectionQuotes(quotes, body)),
+        mentions: { all: false, botIds: [] }, clientId: `quoted-${body}` })).toMatchObject({ ok: true });
+      await waitForIdle(harness, groupId);
+      return harness.dispatches.slice(before).map(call => call.botId);
+    };
+    expect(await askedBy('咪咪 说得对')).toEqual([]);
+    expect(await askedBy('')).toEqual([]);
+    expect(await askedBy('@阿布 你来')).toEqual(['abu']);
   });
 
   it('caps a round at 10 Bot messages', async () => {
@@ -2002,6 +2027,17 @@ describe('local group room port', () => {
       topic: { channel: '群聊', participant: '咪咪', text: 'hello' },
     });
     expect(harness.lanes[0]!.title).not.toBe(groupTaskName('周末出游', '咪咪', 'hello').title);
+  });
+
+  it('names member lanes from the words the user typed when the message carries a quoted fragment', async () => {
+    const taskName = hostNaming();
+    const harness = createHarness(() => '好', { taskName });
+    const groupId = await createGroup(harness, ['mimi', 'abu']);
+    const text = formatBotGroupSelectionQuotes([{ authorName: '咪咪', text: '@咪咪 和 @所有人 看下，抄送 @' }], '就这班');
+    await harness.service.sendMessage({ groupId, text, mentions: { all: false, botIds: ['mimi'] }, clientId: 'c-quote' });
+    await waitForIdle(harness, groupId);
+    expect(taskName).toHaveBeenCalledWith('周末出游', '咪咪', '就这班');
+    expect(harness.lanes[0]?.title).toBe('群聊·咪咪 · 就这班');
   });
 
   it('names plan step lanes with the injected host naming', async () => {

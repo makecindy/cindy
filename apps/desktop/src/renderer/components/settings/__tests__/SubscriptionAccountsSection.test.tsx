@@ -23,7 +23,8 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
-import { MergeProviderButton } from '../SubscriptionPlacement';
+import { MergeProviderButton, placementErrorKey } from '../SubscriptionPlacement';
+import { createIpcError } from '../../../../shared/ipc-errors';
 import { computeSettingsAccountsPool, PoolQuotaSummaryBanner, settingsAccountQuotaModel } from '../SubscriptionCapacityStrip';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 
@@ -985,6 +986,46 @@ describe('provider-managed Codex account row', () => {
       expect(copy.providerManagedAuthRow, locale).toEqual(expect.stringContaining(first));
       expect(copy.providerManagedAuthRow.length, locale).toBeGreaterThan(first.length);
       expect(copy.providerManagedAuthRow, locale).not.toContain('$t(');
+    }
+  });
+});
+
+describe('subscription placement error messages', () => {
+  it.each([
+    ['coded parameter rejection', createIpcError('INVALID_PARAMS', 'Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['serialized parameter rejection', new Error('[INVALID_PARAMS] Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['coded unsupported capability', createIpcError('UNSUPPORTED_CAPABILITY', 'Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['serialized unsupported capability', new Error('[UNSUPPORTED_CAPABILITY] Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['coded channel rejection', createIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', "channel 'subscriptionAccounts:command' not allowed remotely"), 'subscriptionAccounts.placement.needsUpdate'],
+    ['serialized channel rejection', new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed remotely'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['unknown failure', new Error('boom'), 'subscriptionAccounts.placement.failed'],
+    ['missing error', undefined, 'subscriptionAccounts.placement.failed'],
+  ])('maps %s to the matching message', (_name, error, expectedKey) => {
+    expect(placementErrorKey(error)).toBe(expectedKey);
+  });
+
+  it.each([
+    ['a parameter rejection', createIpcError('INVALID_PARAMS', 'Invalid target'), 'subscriptionAccounts.placement.failed'],
+    ['an unsupported capability', createIpcError('UNSUPPORTED_CAPABILITY', 'Capability is not supported by this Host'), 'subscriptionAccounts.placement.needsUpdate'],
+    ['unknown failure', new Error('boom'), 'subscriptionAccounts.placement.failed'],
+  ])('shows the matching toast when moving an account fails with %s', async (_name, failure, expectedKey) => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    try {
+      vi.mocked(window.electronAPI.subscriptionAccounts.command).mockImplementation(async request => {
+        if (request.action === 'place') throw failure;
+        return { ...view, providerId: 'openai', configured: false, accounts: [view.accounts[0]] };
+      });
+      render(<SubscriptionAccountsSection providerId="openai" kind="openai" />);
+      fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+      const row = await screen.findByTestId('subscription-account');
+      fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+        { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.pointerMove(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.moveTo' }),
+        { pointerType: 'mouse' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.placement.separate' }));
+      await waitFor(() => expect(error).toHaveBeenCalledWith(expectedKey));
+    } finally {
+      error.mockRestore();
     }
   });
 });

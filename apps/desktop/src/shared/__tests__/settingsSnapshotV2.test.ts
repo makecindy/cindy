@@ -76,7 +76,7 @@ it(`maximum report: ${SETTINGS_SNAPSHOT_V2_FIELD_IDS.length} fixed leaves / ${ma
 });
 
 describe('settings snapshot v2 strict wire', () => {
-  it.each(['gitSafety.mode', 'gitSafety.autoInitProjectGit', 'voice.composerLongPressEnabled'] as const)('keeps native-only addition %s outside the negotiated v2 wire', id => {
+  it.each(['gitSafety.mode', 'gitSafety.autoInitProjectGit', 'voice.composerLongPressEnabled', 'deviceLink.keepAwakeOnBattery'] as const)('keeps native-only addition %s outside the negotiated v2 wire', id => {
     expect(SETTINGS_READ_CATALOG[id]).toBeDefined();
     expect(Object.keys(sample().fields)).toHaveLength(453);
     expect(Object.hasOwn(sample().fields, id)).toBe(false);

@@ -53,6 +53,7 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import {
   clearQrAddAccountSession,
@@ -133,7 +134,7 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
-import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
@@ -249,7 +250,9 @@ function NavigationGate() {
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
-      prefetchCachedHomeListState(auth.user.id);
+      const owner = getMobileAuthOwner();
+      const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
+      prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);

@@ -807,3 +807,54 @@ it('uses indexed status with legacy Worker identity and respects includeArchived
     expect((await search(false, reachable)).results.map(item => item.session.id)).toEqual(['ordinary']);
   }
 });
+
+it('folds Greek final sigma consistently in cached device search and project alias matching', () => {
+  const cached = [
+    session({ id: 'greek-title', title: 'ΟΣΑ planning' }),
+    session({ id: 'greek-preview', title: 'Other', preview: 'follow οδος route' }),
+    session({ id: 'greek-alias', title: 'Plain', workspaceKind: 'project', workingDir: '/greek' }),
+  ];
+  const aliases = new Map([['device:dev-a:/greek', 'ΟΔΟΣ']]);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'ΟΣ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview', 'greek-title']);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'ΟΔΟΣ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview']);
+  expect(
+    searchCachedDeviceSessions(studio, { query: 'οδοσ' }, cached, aliases).results.map((item) => item.session.id).sort(),
+  ).toEqual(['greek-alias', 'greek-preview']);
+});
+
+it('matches canonical Unicode equivalents in ordinary cached text and aliases only', async () => {
+  const nfd = 'Cafe\u0301';
+  const nfc = 'Café';
+  const cached = [
+    session({ id: 'nfd-title', title: `${nfd} planning` }),
+    session({ id: 'nfc-title', title: `${nfc} planning` }),
+    session({ id: 'nfd-preview', title: 'Preview', preview: `Discuss ${nfd} today` }),
+    session({ id: 'plain-project', title: 'Project', workingDir: '/plain' }),
+    session({ id: 'accented-project', title: 'Project', workingDir: '/accented' }),
+  ];
+  const aliases = new Map([
+    ['device:dev-a:/plain', nfd],
+    ['device:dev-a:/accented', nfc],
+  ]);
+  const search = (query: string) =>
+    searchCachedDeviceSessions(studio, { query }, cached, aliases).results.map((item) => item.session.id).sort();
+
+  expect(search(nfc)).toEqual(['accented-project', 'nfc-title', 'nfd-preview', 'nfd-title', 'plain-project']);
+  expect(search(nfd)).toEqual(['accented-project', 'nfc-title', 'nfd-preview', 'nfd-title', 'plain-project']);
+  expect(search('Cafe')).toContain('nfd-title');
+  expect(search('\u0301')).toContain('nfd-title');
+  expect(search('Cafe')).not.toContain('nfc-title');
+  expect(search('"Café"')).not.toContain('nfd-title');
+  expect(search('Café + planning')).not.toContain('nfd-title');
+
+  const aliasResult = await searchConversationsAcrossDevices([studio], { query: nfc }, {
+    invoke: vi.fn(async () => indexedPage([])) as ConversationSearchInvoke,
+    getCachedSessions: () => [cached[3]],
+    projectAliases: new Map([['device:dev-a:/plain', nfd]]),
+  });
+  expect(aliasResult.results.map((item) => item.session.id)).toEqual(['plain-project']);
+});

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-link:cloud-computer-restored-model",
+  "row": "| `device-link:cloud-computer-restored-model` | invoke | contract | — | 0 | `device-link/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

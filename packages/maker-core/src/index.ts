@@ -39,7 +39,7 @@ export {
   type ReviewReadGrant,
 } from './agents/shared/review-read-scope.js';
 export { isReviewSensitiveCredentialPath, isSensitiveCredentialPath } from './agents/shared/sensitive-credential-paths.js';
-export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs } from './agents/shared/project-query.js';
+export { GITHUB_READ_ONLY_QUERIES, isReadOnlyGithubQueryArgs, permitsProjectQuery, resolveProjectQueryToolInput } from './agents/shared/project-query.js';
 export {
   buildStartupContextFootprint,
   deriveContextSessionMode,
@@ -49,6 +49,9 @@ export {
   type ContextBlockFootprint,
   type ContextFootprintEngine,
   type ContextFootprintSessionMode,
+  type ContextSnapshotFallbackReason,
+  type ContextSnapshotFootprint,
+  type ContextSnapshotFootprintInput,
   type McpToolSchemaFootprint,
   type StartupContextFootprint,
 } from './agents/shared/context-footprint.js';
@@ -113,13 +116,16 @@ export {
   USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
+  localMemoryPathIdentity,
   buildFilename,
   parseFilename,
+  findCoreHeading,
   isSafeMemoryMarkdownFilename,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,
 } from './memory/storage.js';
+export { activeMemoryScopeDirNames } from './memory/scope-directory.js';
 export {
   findListedMemoryProject,
   resolveMemoryScopeKey,
@@ -151,7 +157,7 @@ export {
 } from './memory/manager.js';
 export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
 export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
-export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
+export { canonicalSkillPath, canonicalSkillPathAsync, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
 export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
 

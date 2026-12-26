@@ -113,4 +113,23 @@ describe('composerSuggestion', () => {
     expect(nextEnabledSuggestionIndex(entries, 1, 1)).toBe(1);
     expect(nextEnabledSuggestionIndex(entries, 1, -1)).toBe(1);
   });
+
+  it('拆写的插件补全项可用合写查询搜到', () => {
+    const decomposed = 're\u0301sume\u0301';
+    const composed = decomposed.normalize('NFC');
+    const entries = buildComposerSuggestionEntries({
+      query: composed,
+      actions: [{
+        id: 'plugin-completion:instance:provider:item',
+        label: `${decomposed} · plugin`,
+        searchText: 'plugin',
+        run: vi.fn(),
+      }],
+      resources: [],
+      plugins: [],
+    });
+    expect(entries.some((entry) =>
+      entry.kind === 'action' && entry.action.id === 'plugin-completion:instance:provider:item',
+    )).toBe(true);
+  });
 });

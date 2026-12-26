@@ -135,6 +135,18 @@ describe('reconcileSavepointRefsForDeletedSessions', () => {
     expect(deleteRefMock).not.toHaveBeenCalled();
   });
 
+  it('avoids the macOS Apple Git install prompt for every startup probe', async () => {
+    selectQueue.push([{ id: 's1', status: 'deleted', workingDir: '/work/dir' }]);
+    repoByCwd.set('/work/dir', { repoRoot: '/repo/root' });
+
+    await reconcileSavepointRefsForDeletedSessions({ isDirectory: async () => true });
+
+    expect(gitExecMock).toHaveBeenCalled();
+    for (const call of gitExecMock.mock.calls) {
+      expect(call[2]).toEqual(expect.objectContaining({ avoidMacGitInstallPrompt: true }));
+    }
+  });
+
   it('skips non-git workdirs and dedupes repeated repo roots', async () => {
     selectQueue.push([
       { id: 's1', status: 'deleted', workingDir: '/repo/sub-a' },

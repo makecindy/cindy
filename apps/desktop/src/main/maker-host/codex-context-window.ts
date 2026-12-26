@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseCodexConfigToml as parseToml } from './codex-config-toml.js';
 import type { CodexContextWindowInfo } from '@cindy/maker-core';
+import { codexAutoCompactCeiling } from '../../shared/modelContextLimit.js';
 import {
   extractBundledCodexModelCatalog,
   findCodexCatalogModel,
@@ -71,7 +72,7 @@ export function resolveCodexContextWindowInfo(
     usableContextWindow: positive(reportedUsableWindow)
       ? reportedUsableWindow
       : Math.floor((contextWindow * percentage) / 100),
-    autoCompactTokenLimit: Math.min(configuredCompact ?? Infinity, Math.floor(contextWindow * 0.9)),
+    autoCompactTokenLimit: Math.min(configuredCompact ?? Infinity, codexAutoCompactCeiling(contextWindow)),
     modelMaxContextWindow: maximum,
     source: positive(reportedUsableWindow) ? 'runtime' : 'config',
     fallbackModel: model === undefined,

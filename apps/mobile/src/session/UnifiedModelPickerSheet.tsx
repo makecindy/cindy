@@ -1,7 +1,7 @@
 import { ModelSwitchFailure } from "./ModelSwitchFailure";
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { knownMobileDeviceName } from "@/device-link/deviceName";
+import { deviceDisplayName, knownMobileDeviceName } from "@/device-link/deviceName";
 import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
@@ -44,6 +44,7 @@ import {
   subscribeAgentCapabilities,
 } from "./agentCapabilitiesCache";
 import { isRetryableAgentCapabilitiesError } from "./loadMobileAgentCapabilities";
+import { ModelComputerUnresponsiveError } from "./modelSelectionCapabilities";
 import type { MobileAgentCapabilities } from "./agentCapabilities";
 import type { ModelPickerSheetProps } from "./ModelPickerSheet";
 import {
@@ -2283,6 +2284,11 @@ function UnifiedModelPickerSheetBody(
       setPluginFavoriteEdit(null);
     }
   }, [pluginTarget, activePluginRow]);
+  const computerNameOf = (deviceId: string) => deviceDisplayName(
+    deviceId,
+    remoteCatalogs.find((catalog) => catalog.deviceId === deviceId)?.name
+      ?? (deviceId === capabilityDeviceId ? p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName : undefined),
+  );
   const transact = async (
     action: (isCurrent: () => boolean) => Promise<void>,
     options?: { requirePrefsReady?: boolean; modelKey?: string },
@@ -2298,9 +2304,11 @@ function UnifiedModelPickerSheetBody(
     try {
       await action(isCurrent);
     } catch (cause) {
-      if (cause instanceof ModelSwitchFailure) {
-        if (isCurrent()) setError(cause);
-      } else if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
+      if (!isCurrent()) return;
+      if (cause instanceof ModelSwitchFailure) setError(cause);
+      else if (cause instanceof ModelComputerUnresponsiveError) {
+        setError(t("models.unified.computerUnresponsive", { device: computerNameOf(cause.deviceId) }));
+      } else setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
       setPendingAction(null);

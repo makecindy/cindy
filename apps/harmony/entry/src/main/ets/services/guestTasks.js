@@ -12,7 +12,7 @@ import {
   deviceLinkApiBaseUrl,
   filterCindyMakeSharedTasks,
   isCindyMakeSource,
-  dbToMakerEngineKind,
+  dbToMakerAgentKind, dbToMakerEngineKind,
 } from './protocol.generated';
 import { request } from './platform';
 import { feedbackError } from './interfaceFeedback';
@@ -425,7 +425,7 @@ export class GuestTasks {
           clientId,
           text: followUp?.modelText || text,
           uiLanguage: this.app.locale || 'zh-CN',
-          createOpts: { agentKind: a.agentKind },
+          createOpts: { agentKind: dbToMakerAgentKind(a.agentKind) },
           persistedContent: JSON.stringify(selected.length ? { text, images, files } : { text }),
           chatMessage: {
             clientId,

@@ -65,6 +65,25 @@ describe("model and channel cost details", () => {
     ]);
     expect(usageCostTotals(rows)[0].amount).toBe(4);
   });
+  it("lists enterprise media value estimates on the user message next to Gateway media fees", () => {
+    const value = money(0.26, "value-estimate", "CNY");
+    const rows = messageUsageCostRows({
+      mediaCosts: [money(1)],
+      mediaCostDetails: [row({ category: "additional", money: money(1) })],
+      mediaValueEstimates: [money(0.4, "value-estimate", "CNY"), money(9)],
+      mediaValueDetails: [
+        { model: "Google 生图 v4", category: "additional", billingSource: "provider", providerId: "byok-acme",
+          providerName: "腾讯云 TokenHub", money: value, valueKey: "invocation-1" },
+        row({ category: "additional", money: money(5) }),
+      ],
+    }, "user");
+    expect(rows.map((item) => [item.model, item.billingSource, item.money.kind, item.money.currency, item.money.amount])).toEqual([
+      ["model-a", "cindy-ai", "actual-cost", "USD", 1],
+      ["Google 生图 v4", "provider", "value-estimate", "CNY", 0.26],
+      ["", "provider", "value-estimate", "CNY", expect.closeTo(0.14, 9)],
+    ]);
+    expect(usageCostTotals(rows)).toEqual([money(1), { ...money(0.4, "value-estimate", "CNY"), amount: expect.closeTo(0.4, 9) }]);
+  });
   it("retains mixed billing facts and never derives old channel identity from the model name", () => {
     const rows = messageUsageCostRows(
       {

@@ -514,6 +514,88 @@ describe('bounded reconciliation read', () => {
   });
 });
 
+describe('account device task pages', () => {
+  async function page(options: Record<string, unknown>, controllerDeviceId = 'phone', limit = 200) {
+    const { runDeviceLinkInvokeContext } = await import('../../../device-link/invoke-context.js');
+    const channel = 'local-db:sessions:list';
+    return runDeviceLinkInvokeContext({ controllerDeviceId, channel }, () =>
+      h.handlers.get(channel)!({}, limit, 'active', { fresh: true, taskPage: true, ...options })) as Promise<{
+        sessions: Array<{ id: string; updatedAt: string }>;
+        nextCursor: { id: string; updatedAt: number } | null;
+      }>;
+  }
+
+  it('continues across tied timestamps without skipping rows or using an appended pin as the cursor', async () => {
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at,list_preview,list_message_count,pinned_at) VALUES (?,'active','desktop',1,?,'cached',0,?)");
+    const ids = Array.from({ length: 1001 }, (_, n) => `task-${String(n).padStart(4, '0')}`);
+    for (const [index, id] of ids.entries()) insert.run(id, Math.floor(index / 11), null);
+    insert.run('pin-old', 0, 50);
+    insert.run('pin-new', 1000, 51);
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('hidden','active','bot',1,2000)").run();
+    let result = await page({ includePinned: true });
+    expect(result.sessions.map(row => row.id)).toEqual([...ids.slice(-200).reverse(), 'pin-new', 'pin-old']);
+    expect(result.nextCursor).toEqual({ id: 'task-0801', updatedAt: Math.floor(801 / 11) });
+    const rest: string[] = [];
+    for (let index = 0; index < 5; index++) {
+      expect(result.nextCursor).not.toBeNull();
+      result = await page({ before: result.nextCursor });
+      rest.push(...result.sessions.map(row => row.id));
+    }
+    expect(rest).toEqual(ids.slice(0, -200).reverse());
+    expect(result.nextCursor).toBeNull();
+    const legacy = await page({ taskPage: false, includePinned: true });
+    expect(Array.isArray(legacy)).toBe(true);
+    expect(legacy).toHaveLength(201);
+  });
+
+  it('uses visible rows to decide whether a full page is the last one', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES (?,'active','desktop',1,?)");
+    for (let n = 0; n < 7; n++) insert.run('row-' + n, n);
+    setRemoteBotSessionLookup(async id => ['row-4', 'row-5', 'row-6'].includes(id) ? 'hidden' : 'ordinary');
+    try {
+      const first = await page({ includePinned: true }, 'phone', 2);
+      expect(first.sessions.map(row => row.id)).toEqual(['row-3', 'row-2']);
+      expect(first.nextCursor).toEqual({ id: 'row-2', updatedAt: 2 });
+      const last = await page({ before: first.nextCursor }, 'phone', 2);
+      expect(last.sessions.map(row => row.id)).toEqual(['row-1', 'row-0']);
+      expect(last.nextCursor).toBeNull();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not return a page after a change of account while checking visibility', async () => {
+    const { setRemoteBotSessionLookup } = await import('../../../device-link/remoteBotSessionBoundary.js');
+    h.captureOwner = true;
+    h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at) VALUES ('visible','active','desktop',1,2)").run();
+    setRemoteBotSessionLookup(async () => {
+      h.ownerCurrent = false;
+      return 'ordinary';
+    });
+    try {
+      await expect(page({ includePinned: true })).rejects.toThrow('PRECONDITION_FAILED');
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('does not enable scoped peers, untrusted callers, ID lookups, or malformed cursors', async ({ onTestFinished }) => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', '');
+    vi.stubGlobal('MAIN_WINDOW_VITE_NAME', 'main_window');
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const before = { updatedAt: 1, id: 'target' };
+    await expect(page({ before }, providerShareGuestPeer('share', 'member', 'desktop'))).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ before, taskPage: false })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ ids: ['target'] })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(page({ usageHistory: true })).rejects.toThrow('PERMISSION_DENIED');
+    await expect(h.handlers.get('local-db:sessions:list')!({}, 200, 'active', { taskPage: true, before })).rejects.toThrow('PERMISSION_DENIED');
+    for (const options of [{ before, includePinned: true }, { before: {} }, { before: { id: '', updatedAt: 1 } }, { before: { id: 'target', updatedAt: -1 } }]) {
+      await expect(page(options)).rejects.toThrow('INVALID_PARAMS');
+    }
+  });
+});
+
 describe('exact-subset task pagination', () => {
   it('selects newest responsible rows before limiting and preserves stable tied-time continuation', async () => {
     const trust = vi.spyOn(trustedRenderer, 'assertTrustedAppRendererEvent').mockImplementation(() => {});

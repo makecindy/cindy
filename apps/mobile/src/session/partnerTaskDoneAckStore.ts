@@ -5,6 +5,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 const STORAGE_PREFIX = 'cindy.partnerTaskDoneAck.v2.';
 const ANON_USER = '__anon__';
 const MAX_ACK_ENTRIES = 500;
+const CONVERSATION_SEEN_PREFIX = '["conversation-seen",';
 const EMPTY_ACK_MAP: Readonly<Record<string, number>> = Object.freeze(Object.create(null));
 
 const memoryByUser = new Map<string, Readonly<Record<string, number>>>();
@@ -25,12 +26,23 @@ function storageKey(userId: string): string {
   return `${STORAGE_PREFIX}${userId}`;
 }
 
+function hasLegacyConversationSeen(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return Object.keys(value).some((key) => key.startsWith(CONVERSATION_SEEN_PREFIX));
+}
+
 function normalizeAckMap(value: unknown): Record<string, number> {
   const normalized: Record<string, number> = Object.create(null);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return normalized;
   const entries: Array<[string, number]> = [];
   for (const [key, timestamp] of Object.entries(value)) {
-    if (key && typeof timestamp === 'number' && Number.isFinite(timestamp) && timestamp > 0) {
+    if (
+      key
+      && !key.startsWith(CONVERSATION_SEEN_PREFIX)
+      && typeof timestamp === 'number'
+      && Number.isFinite(timestamp)
+      && timestamp > 0
+    ) {
       entries.push([key, Math.floor(timestamp)]);
     }
   }
@@ -81,6 +93,7 @@ function hydrateUserAckMap(userId: string): void {
           parsed = null;
         }
       }
+      const hadLegacySeen = hasLegacyConversationSeen(parsed);
       const persisted = normalizeAckMap(parsed);
       const current = memoryByUser.get(bucket) ?? EMPTY_ACK_MAP;
       const merged = mergeAckMaps(current, persisted);
@@ -88,7 +101,7 @@ function hydrateUserAckMap(userId: string): void {
         memoryByUser.set(bucket, Object.keys(merged).length > 0 ? merged : EMPTY_ACK_MAP);
         emit();
       }
-      if (!sameAckMaps(persisted, merged) && Object.keys(merged).length > 0) {
+      if (hadLegacySeen || (!sameAckMaps(persisted, merged) && Object.keys(merged).length > 0)) {
         void AsyncStorage.setItem(storageKey(userId), JSON.stringify(merged)).catch(() => undefined);
       }
     })
@@ -117,18 +130,19 @@ export function acknowledgeMobilePartnerTaskDone(
     if (completion && !current[key]) additions[key] = acknowledgedAt;
   }
   if (Object.keys(additions).length === 0) return false;
-  const nextMap = normalizeAckMap({ ...current, ...additions });
+  commitUserAckMap(userId, bucket, normalizeAckMap({ ...current, ...additions }));
+  return true;
+}
+
+function commitUserAckMap(userId: string, bucket: string, nextMap: Readonly<Record<string, number>>): void {
   memoryByUser.set(bucket, nextMap);
   emit();
-
-  if (userId) {
-    if (loadedUsers.has(bucket)) {
-      void AsyncStorage.setItem(storageKey(userId), JSON.stringify(nextMap)).catch(() => undefined);
-    } else {
-      hydrateUserAckMap(userId);
-    }
+  if (!userId) return;
+  if (loadedUsers.has(bucket)) {
+    void AsyncStorage.setItem(storageKey(userId), JSON.stringify(nextMap)).catch(() => undefined);
+  } else {
+    hydrateUserAckMap(userId);
   }
-  return true;
 }
 
 export function subscribeMobilePartnerTaskDoneAck(listener: () => void): () => void {

@@ -1,6 +1,7 @@
 export {
   createOrcaMcpServer,
   type OrcaMcpDeps,
+  type OrcaMcpServerOptions,
   type OrcaMcpSessionCtx,
 } from './server.js';
 

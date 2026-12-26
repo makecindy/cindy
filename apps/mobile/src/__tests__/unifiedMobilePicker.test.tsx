@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
 import { UnifiedModelPickerSheet } from '@/session/UnifiedModelPickerSheet';
+import { ModelComputerUnresponsiveError } from '@/session/modelSelectionCapabilities';
 import { mobileWeeklyQuota } from '@/session/mobileModelRowPresentation';
 import {
   commitAgentCapabilities,
@@ -62,7 +63,8 @@ vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(inp
 vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
 vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[],agents?:any,overrides?:any)=>test.entriesFor?test.entriesFor(providers,agents,overrides):test.entries}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
-  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable` : key})}));
+  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
+    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key})}));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:ReturnType<typeof createRoot>;
 beforeEach(async ()=>{
@@ -941,7 +943,7 @@ const studioCatalog = {
   providers:[{id:'account',name:'Studio Provider',models:{},connected:true,logoKind:'anthropic',subscriptionAccountKeys:['studio-login']}],
 };
 const remoteId = 'remote:["device-studio-mac","account"]';
-async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>true),catalog:any=studioCatalog,visible=true) {
+async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>true),catalog:any=studioCatalog,visible=true,extra:Record<string,unknown>={}) {
   const onClose=vi.fn();
   const modelMemory={getEffort:()=>undefined,getFast:()=>undefined,setEffort:vi.fn(),setFast:vi.fn(),clearEffort:vi.fn(),clearFast:vi.fn()};
   await act(async()=>root.render(createElement(UnifiedModelPickerSheet,{
@@ -950,6 +952,7 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
     existingSessionRoute:true,modelMemory,
     unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect,
       remote:{catalogs:[catalog],selectedDeviceId}},
+    ...extra,
   } as any)));
   if (visible && selectedDeviceId === null && test.view?.filter && test.view.filter !== 'all') {
     await act(async()=>test.view.onFilter('all'));
@@ -973,6 +976,18 @@ it('lists another computer\'s providers after the controlled computer\'s own',as
   expect(test.view.groups.map((g:any)=>g.key)).toEqual(['account']);
   await act(async()=>test.view.onFilter(remoteId));
   expect(test.view.groups.map((g:any)=>g.key)).toEqual([remoteId]);
+});
+it.each(['pick', 'effort'])('names the computer that did not respond after a failed %s', async action => {
+  const onSelect = vi.fn(async (): Promise<boolean> => { throw new ModelComputerUnresponsiveError('device-studio-mac'); });
+  const picked = action === 'effort' ? 'device-studio-mac' : null;
+  const { onClose } = await mountRemote(picked, onSelect, studioCatalog, true, {
+    ...(picked ? { selectedProviderId: studioCatalog.providers[0].id } : {}),
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  await act(async () => action === 'pick' ? test.view.onSelect(row) : test.view.rowQuick.onChange(row, { ...row.config, effort: 'high' }));
+  expect(onSelect).toHaveBeenCalledOnce();
+  expect(test.view.error).toBe('Studio Mac did not respond');
+  expect(onClose).not.toHaveBeenCalled();
 });
 it('passes the computer of the picked row with the selection',async()=>{
   const {onSelect}=await mountRemote(null);

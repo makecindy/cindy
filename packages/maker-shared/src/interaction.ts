@@ -1,6 +1,7 @@
 import { formatCommandArguments } from './commandDisplay.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
 export interface InteractionRequestLike {
@@ -1188,6 +1189,38 @@ export function describePermissionAction(toolName: string, input: Record<string,
   if (name.includes('browser') || innerName === 'browser') {
     return { kind: 'browser', preview: browserStep(innerName === 'browser' ? innerArgs : input) };
   }
+  const cindyEnvelope = (name === 'mcp:cindy' || name === 'cindy')
+    && input.serverName === 'cindy'
+    && (input.toolName === 'call_tool' || input.toolName === undefined)
+    ? unwrapCindyCallToolEnvelope(input.toolParams)
+    : name === 'mcp:cindy:call_tool' || name === 'mcp__cindy__call_tool'
+      ? unwrapCindyCallTool('cindy', 'call_tool', input)
+      : null;
+  if (cindyEnvelope) {
+    if (cindyEnvelope.name === 'ghost_call' && readString(cindyEnvelope.args.ghost_id)) {
+      const ghostInnerArgs = argsObject(cindyEnvelope.args.args);
+      const tool = readString(cindyEnvelope.args.tool);
+      const dispatched = tool === 'call_tool' && readString(ghostInnerArgs.name);
+      const call = dispatched || tool;
+      const args = dispatched ? argsObject(ghostInnerArgs.args) : ghostInnerArgs;
+      const rawDevice = readString(cindyEnvelope.args.device);
+      const remoteDevice = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
+      return { kind: 'plugin', subject: cindyEnvelope.args.ghost_id as string,
+        ...(remoteDevice ? { device: remoteDevice } : {}),
+        preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(cindyEnvelope.args) };
+    }
+    return { kind: 'mcp', subject: 'cindy', preview: [cindyEnvelope.name, argsPreview(cindyEnvelope.args)].filter(Boolean).join(' ') };
+  }
+  const orcaEnvelope = (name === 'mcp:cindy_orca' || name === 'cindy_orca')
+    && input.serverName === 'cindy_orca'
+    && (input.toolName === 'call_tool' || input.toolName === undefined)
+    ? unwrapOrcaCallToolEnvelope(input.toolParams)
+    : name === 'mcp:cindy_orca:call_tool' || name === 'mcp__cindy_orca__call_tool'
+      ? unwrapOrcaCallTool('cindy_orca', 'call_tool', input)
+      : null;
+  if (orcaEnvelope) {
+    return { kind: 'mcp', subject: 'cindy_orca', preview: [orcaEnvelope.name, argsPreview(orcaEnvelope.args)].filter(Boolean).join(' ') };
+  }
   const isTrustedCindyGhostCallWrapper =
     (name === 'mcp:cindy' || name === 'cindy')
     && readString(input.serverName) === 'cindy'
@@ -1232,7 +1265,12 @@ export function describePermissionAction(toolName: string, input: Record<string,
   }
   const mcp = parseMcpToolName(toolName);
   if (mcp) {
-    const dispatched = mcp.tool === 'call_tool' && innerName;
+    const dispatched = mcp.tool === 'call_tool'
+      && innerName
+      && !(mcp.server === 'cindy' && (name === 'mcp:cindy:call_tool' || name === 'mcp__cindy__call_tool'))
+      && !(mcp.server === 'cindy_orca' && (name === 'mcp:cindy_orca:call_tool' || name === 'mcp__cindy_orca__call_tool'))
+      ? innerName
+      : null;
     const args = dispatched ? innerArgs : input;
     return { kind: 'mcp', subject: mcp.server, preview: [dispatched || mcp.tool, argsPreview(args)].filter(Boolean).join(' ') };
   }

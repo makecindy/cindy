@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
+import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -19,10 +20,15 @@ import {
 import { ownerDatabasePath, prepareModelDefaultsProfile } from './modelDefaultsProfile';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
 import { installHistorySessionWriteCounters } from './historySessionWrites.js';
+import { installScheduleIndexWriteCounters } from './scheduleIndexWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec, resetSqliteVecState } from './sqliteVecLoader';
+import { startupOpenFailure, startupOpenTarget } from './startupOpenRetry.js';
 import * as schema from './schema';
+import { createLogger } from '../logger';
+
+const log = createLogger('localDb/startupCore');
 
 export type OwnerDatabaseErrorCode = 'DB_SCHEMA_LOCKED' | 'MIGRATE_FAILED' | 'DB_INIT_FAILED';
 
@@ -66,6 +72,57 @@ function applyPragmas(db: Database.Database): void {
   db.pragma('cache_size = -65536');
   db.pragma('busy_timeout = 5000');
   db.pragma('analysis_limit = 1000');
+}
+
+function openWithPragmas(dbPath: string): Database.Database {
+  const db = createBetterSqliteDatabase(dbPath);
+  try {
+    applyPragmas(db);
+    ensureCjkFtsTempTriggersInstalled(db);
+    return db;
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+    }
+    throw error;
+  }
+}
+
+async function openWithStartupRetry(
+  dbPath: string,
+  assertAdmission: (() => void) | undefined,
+): Promise<Database.Database> {
+  const target = startupOpenTarget(dbPath);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const db = openWithPragmas(dbPath);
+      if (attempt > 1) log.info(JSON.stringify({ event: 'localDb.open.recovered', attempt }));
+      return db;
+    } catch (error) {
+      const { sqliteCode, retryDelayMs } = startupOpenFailure(error, attempt);
+      if (retryDelayMs === undefined) {
+        log.error(JSON.stringify({ event: 'localDb.open.failed', attempt, sqliteCode }));
+        throw error;
+      }
+      if (target === null) {
+        log.error(JSON.stringify({ event: 'localDb.open.unverifiedTarget', attempt, sqliteCode }));
+        throw error;
+      }
+      log.warn(JSON.stringify({ event: 'localDb.open.retry', attempt, sqliteCode, retryDelayMs }));
+      await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
+      try {
+        assertAdmission?.();
+      } catch (admissionError) {
+        log.info(JSON.stringify({ event: 'localDb.open.cancelled', attempt }));
+        throw admissionError;
+      }
+      if (startupOpenTarget(dbPath) !== target) {
+        log.error(JSON.stringify({ event: 'localDb.open.targetChanged', attempt, sqliteCode }));
+        throw error;
+      }
+    }
+  }
 }
 
 export async function openOwnerDatabase(
@@ -117,9 +174,7 @@ export async function openOwnerDatabase(
     }
     assertAdmission?.();
     if (writerLease) prepareModelDefaultsProfile(dbPath);
-    db = createBetterSqliteDatabase(dbPath);
-    applyPragmas(db);
-    ensureCjkFtsTempTriggersInstalled(db);
+    db = await openWithStartupRetry(dbPath, assertAdmission);
     const vec = loadSqliteVec(db);
 
     await runSchemaStartupPolicy({
@@ -137,6 +192,11 @@ export async function openOwnerDatabase(
     if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
+    installScheduleIndexWriteCounters(db);
+    if (writerLease) {
+      assertAdmission?.();
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+    }
     writerLease?.release();
     writerLease = null;
     repairImportedSessionTitlesAtStartup(db);

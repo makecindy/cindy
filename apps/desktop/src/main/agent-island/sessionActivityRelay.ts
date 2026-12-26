@@ -95,10 +95,13 @@ export class SessionActivityRelay {
     }
   }
 
-  ensureSessionTerminalClear(sessionId: string): void {
-    if (this.entries.has(sessionId)) return;
+  ensureSessionTerminalClear(sessionId: string, options: { sessionRemoved?: boolean } = {}): void {
+    if (this.entries.has(sessionId)) {
+      if (options.sessionRemoved) this.clear(sessionId);
+      return;
+    }
     const payload = this.terminalPayload(sessionId);
-    if (isOrcaWorkerActivityPayload(payload)) return;
+    if (!options.sessionRemoved && isOrcaWorkerActivityPayload(payload)) return;
     this.rememberTerminalReplayPayload(payload);
     this.emit(payload);
   }

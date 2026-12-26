@@ -1,9 +1,10 @@
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { projectHistoryView, type HistoryViewPage } from '@cindy/maker-shared/message-window';
-import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView,
-  mountRemoteHistoryView } from '../session/remoteHistoryViews';
+import { projectHistoryView, type HistoryViewPage, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { setStructuredDiagnosticSink } from '../debug/structuredDiagnosticEvents';
+import { clearRemoteHistoryViews, countHeldHistoryMessages, countRemoteHistoryHolders, findRemoteHistoryView,
+  getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import { clearComposerDraft, saveComposerDraft } from '../session/composerDraftStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '../session/companionReplyQuote';
@@ -25,7 +26,10 @@ function mount(entry: ReturnType<typeof getRemoteHistoryView>, source = reader()
   releases.push(release);
   return () => { releases.splice(releases.indexOf(release), 1); release(); };
 }
-afterEach(() => { releases.splice(0).forEach(release => release()); clearRemoteHistoryViews(); });
+afterEach(() => {
+  setStructuredDiagnosticSink(null);
+  releases.splice(0).forEach(release => release()); clearRemoteHistoryViews();
+});
 
 describe('history reentry', () => {
   it('clears a pending companion quote only when its message is explicitly deleted', () => {
@@ -89,6 +93,111 @@ describe('history reentry', () => {
     await entry.view.refresh();
     expect(entry.view.getSnapshot()).toMatchObject({ ready: true, error: null });
     expect(JSON.stringify(entry.view.getSnapshot().items)).toContain('unchanged answer');
+  });
+
+  it.each([
+    ['[UNSUPPORTED_CAPABILITY] private words', 'unsupported_capability'],
+    ['[CHANNEL_NOT_ALLOWED] private words', 'channel_not_allowed'],
+    ['No handler registered for private words', 'not_registered'],
+  ])('reports a loaded window discarded on screen once: %s', async (message, action) => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 'private-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValue(new Error(message));
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: false, items: [] });
+    await entry.view.refresh();
+    expect(sink).toHaveBeenCalledOnce();
+    expect(sink.mock.calls[0]?.[0]).toMatchObject({
+      code: 'MOBILE_HISTORY_FALLBACK', meta: { action, previousItemCount: 1 },
+    });
+    expect(JSON.stringify(sink.mock.calls)).not.toMatch(/private words|private-task/);
+  });
+
+  it('stays silent when nothing was loaded, a read fails for now, or the user empties the task', async () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const unsupported = reader();
+    unsupported.readHistoryView.mockRejectedValue(new Error('[CHANNEL_NOT_ALLOWED] unavailable'));
+    const older = getRemoteHistoryView('d', 'older-host', unsupported);
+    mount(older, unsupported);
+    await older.view.refresh();
+
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    const release = mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValueOnce(new Error('temporary timeout'));
+    await entry.view.refresh();
+    remoteSessionStore.invalidateSessionMessageWindow('s', 'd');
+    await entry.view.refresh();
+    remoteSessionStore.removeMessages('s', ['a'], 'd');
+    await entry.view.refresh();
+    release();
+    remoteSessionStore.removeDevice('d');
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it('stays silent when the discarded window is not on any screen', async () => {
+    const sink = vi.fn();
+    setStructuredDiagnosticSink(sink);
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    entry.view.setActive(true);
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot().items).toHaveLength(1);
+    source.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] budget'));
+    await entry.view.refresh();
+    expect(entry.view.getSnapshot()).toMatchObject({ ready: false, items: [] });
+    entry.view.setActive(false);
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it('counts user resets separately from a discarded window', async () => {
+    const source = reader();
+    const entry = getRemoteHistoryView('d', 's', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    source.readHistoryView.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] budget'));
+    await entry.view.refresh();
+    expect(entry.resets).toBe(0);
+    remoteSessionStore.invalidateSessionMessageWindow('s', 'd');
+    expect(entry.resets).toBe(1);
+  });
+
+  it('counts the screens using history, the windows nobody uses and every message they hold', async () => {
+    const [message] = projectHistoryView(page().items.flatMap(item => item.type === 'messages' ? item.messages : []), false)
+      .flatMap(item => item.type === 'messages' ? item.messages : []);
+    const work = (key: string): HistoryWorkSummary => ({
+      key, firstMessageId: key, lastMessageId: key, startedAtMs: 1, endedAtMs: 2, isStreaming: false,
+      messageCount: 3, toolCount: 1, revision: 'r1',
+    });
+    const source = { ...reader(), readHistoryView: vi.fn(async (): Promise<HistoryViewPage<RemoteMessage>> => ({
+      version: 1, hasMore: false, nextCursor: null, items: [
+        { type: 'messages', key: 'a', messages: [message!, message!] },
+        { type: 'work', key: 'open', summary: work('open'), children: [{ type: 'messages', key: 'b', messages: [message!] }] },
+        { type: 'work', key: 'folded', summary: work('folded') },
+      ],
+    })), readWorkDetails: vi.fn(async () => ({
+      version: 1 as const, messages: [message!, message!, message!], hasMore: false, nextCursor: null,
+    })) };
+    const shown = getRemoteHistoryView('d', 'shown', source);
+    mount(shown, source);
+    mount(shown, source);
+    await shown.view.refresh();
+    expect(countHeldHistoryMessages()).toBe(3);
+    await shown.view.loadDetails(work('folded'), { allowCollapsed: true });
+    expect(countHeldHistoryMessages()).toBe(6);
+    const left = getRemoteHistoryView('d', 'left', reader());
+    const release = mount(left);
+    await left.view.refresh();
+    expect(countRemoteHistoryHolders()).toEqual({ historyConsumerCount: 3, detachedCount: 0 });
+    release();
+    expect(countRemoteHistoryHolders()).toEqual({ historyConsumerCount: 2, detachedCount: 1 });
+    expect(countHeldHistoryMessages()).toBe(7);
   });
 
   it.each([

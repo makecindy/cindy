@@ -75,6 +75,7 @@ vi.mock('../providerShareCrossRegion.js', () => ({
   startProviderShareCrossRegion: () => {}, stopProviderShareCrossRegion: () => {},
 }));
 vi.mock('../providerShareGuestPrefs.js', () => ({ forgetProviderShareGuestPrefs: async () => {},
+  withProviderShareGuestLeave: (_shareId: string, leave: () => Promise<void>) => leave(),
   isProviderShareCredentialConsentSkipped: () => false, retryProviderShareGuestPrefsRemovals: () => {} }));
 vi.mock('../providerMetadataContinuity.js', () => ({ invalidateProviderMetadataContinuity: (target: string, options?: { keepDenialNotifications?: true }) => {
   state.events.push('invalidate ' + target + (options?.keepDenialNotifications ? ' keep' : ''));

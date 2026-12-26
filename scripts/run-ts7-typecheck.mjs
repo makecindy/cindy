@@ -27,6 +27,77 @@ export function resolveLocalConcurrency(env = process.env, totalMemBytes = os.to
   return totalMemBytes >= HIGH_MEM_THRESHOLD_BYTES ? 2 : 1;
 }
 
+const CGROUP_MEMORY_LIMIT_PATHS = [
+  '/sys/fs/cgroup/memory.max',
+  '/sys/fs/cgroup/memory/memory.limit_in_bytes',
+];
+const CGROUP_RESERVE_DEFAULT_MB = 4096;
+const CGROUP_BUDGET_MIN_MB = 2048;
+
+function readSelfCgroupRelativePaths(readFile = fs.readFileSync) {
+  const paths = [];
+  try {
+    for (const line of readFile('/proc/self/cgroup', 'utf8').split('\n')) {
+      const v2 = /^0::(.+)$/.exec(line);
+      if (v2) {
+        paths.push(v2[1]);
+        continue;
+      }
+      const v1 = /^\d+:([^:]*):(.+)$/.exec(line);
+      if (v1 && v1[1].split(',').includes('memory')) paths.push(v1[2]);
+    }
+  } catch {
+  }
+  return [...new Set(paths)];
+}
+
+export function readCgroupMemoryLimitBytes(readFile = fs.readFileSync) {
+  const relatives = readSelfCgroupRelativePaths(readFile);
+  const candidates = [];
+  for (const relative of relatives) {
+    let current = relative;
+    while (true) {
+      const base = current.replace(/\/+$/, '');
+      candidates.push(`/sys/fs/cgroup${base}/memory.max`);
+      candidates.push(`/sys/fs/cgroup/memory${base}/memory.limit_in_bytes`);
+      const parent = current.replace(/[^/]+\/?$/, '');
+      if (parent === current || parent === '/') break;
+      current = parent;
+    }
+  }
+  candidates.push(...CGROUP_MEMORY_LIMIT_PATHS);
+  let minLimitBytes = null;
+  for (const filePath of candidates) {
+    try {
+      const bytes = Number(readFile(filePath, 'utf8').trim());
+      if (Number.isFinite(bytes) && bytes > 0 && bytes < 2 ** 59) {
+        minLimitBytes = minLimitBytes === null ? bytes : Math.min(minLimitBytes, bytes);
+      }
+    } catch {
+    }
+  }
+  return minLimitBytes;
+}
+
+export function resolveEffectiveMemBytes(
+  totalMemBytes = os.totalmem(),
+  cgroupBytes = readCgroupMemoryLimitBytes(),
+) {
+  if (cgroupBytes === null) return totalMemBytes;
+  return Math.max(0, Math.min(totalMemBytes, cgroupBytes));
+}
+
+export function capGoMemLimitMb(limitMb, env = process.env, hostMemBytes = null) {
+  if (!limitMb || limitMb <= 0) return limitMb;
+  if (env.CINDY_TYPECHECK_IGNORE_CGROUP === '1') return limitMb;
+  if (!Number.isFinite(hostMemBytes) || hostMemBytes === null || hostMemBytes <= 0) return limitMb;
+  const reserveRaw = parseNonNegativeInt(env.CINDY_TYPECHECK_RESERVE_MB);
+  const reserveMb = reserveRaw !== null && reserveRaw > 0 ? reserveRaw : CGROUP_RESERVE_DEFAULT_MB;
+  const budgetMb = Math.floor(hostMemBytes / (1024 * 1024)) - reserveMb;
+  if (!Number.isFinite(budgetMb)) return limitMb;
+  return Math.min(limitMb, Math.max(CGROUP_BUDGET_MIN_MB, budgetMb));
+}
+
 export function resolveGoMaxProcs(env = process.env, cores = os.availableParallelism()) {
   if (isCiEnv(env)) return undefined;
   if (env.GOMAXPROCS) return undefined;
@@ -35,20 +106,21 @@ export function resolveGoMaxProcs(env = process.env, cores = os.availableParalle
   return String(Math.max(2, Math.floor(cores / 2)));
 }
 
-export function resolveGoMemLimit(env = process.env, limitMb) {
+export function resolveGoMemLimit(env = process.env, limitMb, hostMemBytes = null) {
   if (env.GOMEMLIMIT) return undefined;
   const explicit = parseNonNegativeInt(env.CINDY_TYPECHECK_MEM_LIMIT_MB);
-  const effectiveMb = explicit !== null && explicit > 0 ? explicit : limitMb;
+  const requestedMb = explicit !== null && explicit > 0 ? explicit : limitMb;
+  const effectiveMb = capGoMemLimitMb(requestedMb, env, hostMemBytes);
   if (!effectiveMb || effectiveMb <= 0) return undefined;
   return `${effectiveMb}MiB`;
 }
 
 export function buildTs7Env(
   baseEnv = process.env,
-  { limitMb, cores = os.availableParallelism() } = {},
+  { limitMb, cores = os.availableParallelism(), hostMemBytes = null } = {},
 ) {
   const env = { ...baseEnv, NODE_OPTIONS: '' };
-  const memLimit = resolveGoMemLimit(baseEnv, limitMb);
+  const memLimit = resolveGoMemLimit(baseEnv, limitMb, hostMemBytes);
   if (memLimit) env.GOMEMLIMIT = memLimit;
   const maxProcs = resolveGoMaxProcs(baseEnv, cores);
   if (maxProcs) env.GOMAXPROCS = maxProcs;
@@ -172,8 +244,9 @@ export async function runTs7Typecheck({
   lockOptions = {},
 } = {}) {
   const tsc = resolveTs7Bin();
-  const childEnv = buildTs7Env(env, { limitMb });
-  const maxSlots = lockOptions.maxSlots ?? resolveLocalConcurrency(env);
+  const hostMemBytes = isCiEnv(env) ? null : resolveEffectiveMemBytes();
+  const childEnv = buildTs7Env(env, { limitMb, hostMemBytes });
+  const maxSlots = lockOptions.maxSlots ?? resolveLocalConcurrency(env, hostMemBytes ?? undefined);
   const slot = acquireConcurrencySlot({ ...lockOptions, maxSlots, label });
 
   const cleanup = () => slot.release();

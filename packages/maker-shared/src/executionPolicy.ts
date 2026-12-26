@@ -115,11 +115,110 @@ const RUNTIME_PERMISSION_MODES: ReadonlySet<string> = new Set([
   'acceptEdits',
 ]);
 
-const PERMISSION_MODE_RANK: Readonly<Record<MaxPermissionModeCap, number>> = {
-  ask: 0,
-  auto: 1,
-  bypassPermissions: 2,
-};
+export function createBotLanePermissionEvaluator() {
+  const permissionModeRank: Readonly<Record<MaxPermissionModeCap, number>> = {
+    ask: 0,
+    auto: 1,
+    bypassPermissions: 2,
+  };
+
+  function parsePluginImRouteKey(routeKey: string | null | undefined): {
+    role: 'guest' | 'owner';
+    mode?: MaxPermissionModeCap;
+  } | null {
+    if (typeof routeKey !== 'string') return null;
+    const match = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(
+      routeKey,
+    );
+    if (!match) return null;
+    return {
+      role: match[1] as 'guest' | 'owner',
+      mode: match[2] as MaxPermissionModeCap | undefined,
+    };
+  }
+
+  function parseCloudGroupRouteAccess(routeKey: string | null | undefined): {
+    mode: 'owner' | 'chat' | 'tools';
+    guestPolicy: 'ro' | 'auto' | 'full' | null;
+  } | null {
+    if (typeof routeKey !== 'string') return null;
+    const match =
+      /^group:[^:]+:access:(owner|chat|tools):[1-9][0-9]*(?::mask:[^:]+)?(?::policy:(ro|auto|full))?(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(
+        routeKey,
+      );
+    if (!match) return null;
+    return {
+      mode: match[1] as 'owner' | 'chat' | 'tools',
+      guestPolicy: (match[2] as 'ro' | 'auto' | 'full' | undefined) ?? null,
+    };
+  }
+
+  function cloudGroupToolsMaxPermissionMode(guestPolicy: 'ro' | 'auto' | 'full'): MaxPermissionModeCap {
+    return guestPolicy === 'full' ? 'bypassPermissions' : guestPolicy === 'auto' ? 'auto' : 'ask';
+  }
+
+  function capPermissionMode(
+    baseMode: string | null | undefined,
+    cap: MaxPermissionModeCap,
+  ): string | null | undefined {
+    if (!baseMode || baseMode === 'plan') return baseMode;
+    const normalizedBase: MaxPermissionModeCap | null =
+      baseMode === 'bypassPermissions'
+        ? 'bypassPermissions'
+        : baseMode === 'auto' || baseMode === 'acceptEdits'
+          ? 'auto'
+          : baseMode === 'ask' || baseMode === 'default'
+            ? 'ask'
+            : null;
+    if (!normalizedBase) return baseMode;
+    return permissionModeRank[normalizedBase] > permissionModeRank[cap] ? cap : baseMode;
+  }
+
+  function effectiveBotLanePermissionModeFromPolicy<T extends string | undefined>(
+    baseMode: T,
+    role: string,
+    routeKey: string | null | undefined,
+  ): T | 'ask' | 'auto' {
+    if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
+      const parsed = parsePluginImRouteKey(routeKey);
+      if (!parsed) return baseMode;
+      if (parsed.role === 'guest' || parsed.mode === 'ask') return 'ask';
+      if (parsed.mode === 'auto' && baseMode === 'bypassPermissions') return 'auto';
+      return baseMode;
+    }
+    if (role === 'group') {
+      const parsed = parseCloudGroupRouteAccess(routeKey);
+      if (parsed?.mode === 'tools' && parsed.guestPolicy) {
+        if (parsed.guestPolicy === 'ro' && baseMode !== 'plan') return 'ask';
+        return capPermissionMode(
+          baseMode,
+          cloudGroupToolsMaxPermissionMode(parsed.guestPolicy),
+        ) as T | 'ask' | 'auto';
+      }
+    }
+    return baseMode;
+  }
+
+  return {
+    permissionModeRank,
+    parsePluginImRouteKey,
+    parseCloudGroupRouteAccess,
+    cloudGroupToolsMaxPermissionMode,
+    capPermissionMode,
+    effectiveBotLanePermissionModeFromPolicy,
+  };
+}
+
+const {
+  permissionModeRank: PERMISSION_MODE_RANK,
+  parsePluginImRouteKey,
+  parseCloudGroupRouteAccess,
+  cloudGroupToolsMaxPermissionMode,
+  capPermissionMode,
+  effectiveBotLanePermissionModeFromPolicy: sharedEffectiveBotLanePermissionModeFromPolicy,
+} = createBotLanePermissionEvaluator();
+
+export const effectiveBotLanePermissionModeFromPolicy = sharedEffectiveBotLanePermissionModeFromPolicy;
 
 const DENY_ALL_CAPABILITIES: ExternalCapabilities = Object.freeze({
   workspaceWrite: 'deny',
@@ -237,6 +336,7 @@ export interface HostSubjectAttestation {
   readonly botLinkRole?: string | null;
   readonly botRouteKey?: string | null;
   readonly sharedTaskGuest?: boolean;
+  readonly sharedTaskGuestDelegation?: boolean;
   readonly channelGuest?: boolean;
   readonly channelNonOwner?: boolean;
   readonly peerInboxGuest?: boolean;
@@ -246,11 +346,7 @@ export interface HostSubjectAttestation {
   readonly fallbackExternalSurface?: ExternalIngressSurface;
 }
 
-export function resolveHostExecutionSubject(attestation: HostSubjectAttestation): ExecutionSubject {
-  const meta = { sessionId: attestation.sessionId };
-  if (attestation.sharedTaskGuest) {
-    return adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true, sessionId: attestation.sessionId });
-  }
+function resolveExternalChannel(attestation: HostSubjectAttestation): ExecutionSubject | undefined {
   if (attestation.peerInboxGuest) {
     return adaptPeerInboxToExecutionSubject({ sessionId: attestation.sessionId });
   }
@@ -296,6 +392,20 @@ export function resolveHostExecutionSubject(attestation: HostSubjectAttestation)
       });
     }
   }
+  return undefined;
+}
+
+export function resolveHostExecutionSubject(attestation: HostSubjectAttestation): ExecutionSubject {
+  const meta = { sessionId: attestation.sessionId };
+  if (attestation.sharedTaskGuest) {
+    return adaptSharedTaskToExecutionSubject({
+      ...meta,
+      isSharedGuestTurn: true,
+      guestDelegation: attestation.sharedTaskGuestDelegation === true && !resolveExternalChannel(attestation),
+    });
+  }
+  const channel = resolveExternalChannel(attestation);
+  if (channel) return channel;
   if (!attestation.accountScopeActive) {
     return sealExternalSubject(
       {
@@ -442,22 +552,6 @@ function isLocalOnlyBotGroupRouteKey(routeKey: string | null | undefined): boole
   return typeof routeKey === 'string' && LOCAL_GROUP_ROUTE_RE.test(routeKey);
 }
 
-function parseCloudGroupRouteAccess(routeKey: string | null | undefined): {
-  mode: 'owner' | 'chat' | 'tools';
-  guestPolicy: 'ro' | 'auto' | 'full' | null;
-} | null {
-  if (typeof routeKey !== 'string') return null;
-  const match =
-    /^group:[^:]+:access:(owner|chat|tools):[1-9][0-9]*(?::mask:[^:]+)?(?::policy:(ro|auto|full))?(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(
-      routeKey,
-    );
-  if (!match) return null;
-  return {
-    mode: match[1] as 'owner' | 'chat' | 'tools',
-    guestPolicy: (match[2] as 'ro' | 'auto' | 'full' | undefined) ?? null,
-  };
-}
-
 export function adaptCloudGroupToExecutionSubject(input: CloudGroupAdapterInput): ExecutionSubject {
   const parsed = parseCloudGroupRouteAccess(input.routeKey);
   const mode = input.mode ?? parsed?.mode ?? 'chat';
@@ -483,8 +577,7 @@ export function adaptCloudGroupToExecutionSubject(input: CloudGroupAdapterInput)
     );
   }
   const guestPolicy = input.guestPolicy ?? parsed?.guestPolicy ?? 'ro';
-  const maxPermissionMode: MaxPermissionModeCap =
-    guestPolicy === 'full' ? 'bypassPermissions' : guestPolicy === 'auto' ? 'auto' : 'ask';
+  const maxPermissionMode: MaxPermissionModeCap = cloudGroupToolsMaxPermissionMode(guestPolicy);
   const tier: ExternalCapabilityTier =
     guestPolicy === 'full' ? 'trusted' : guestPolicy === 'auto' ? 'ask-owner' : 'read-only';
   return sealExternalSubject(
@@ -561,21 +654,6 @@ export interface PluginImAdapterInput {
   readonly botId?: string | null;
 }
 
-function parsePluginImRouteKey(routeKey: string | null | undefined): {
-  role: 'guest' | 'owner';
-  mode?: MaxPermissionModeCap;
-} | null {
-  if (typeof routeKey !== 'string') return null;
-  const match = /^im:plugin:[0-9a-f]{12}:(guest|owner):[0-9a-f]{64}(?::(ask|auto|bypassPermissions))?$/.exec(
-    routeKey,
-  );
-  if (!match) return null;
-  return {
-    role: match[1] as 'guest' | 'owner',
-    mode: match[2] as MaxPermissionModeCap | undefined,
-  };
-}
-
 export function adaptPluginImToExecutionSubject(input: PluginImAdapterInput): ExecutionSubject {
   const parsed = parsePluginImRouteKey(input.routeKey);
   const isOwnerLane =
@@ -623,6 +701,7 @@ export function adaptPluginImToExecutionSubject(input: PluginImAdapterInput): Ex
 
 export interface SharedTaskAdapterInput {
   readonly isSharedGuestTurn: boolean;
+  readonly guestDelegation?: boolean;
   readonly sessionId?: string;
 }
 
@@ -646,7 +725,7 @@ export function adaptSharedTaskToExecutionSubject(input: SharedTaskAdapterInput)
         workspaceWrite: 'ask',
         memory: 'ask',
         taskActions: 'deny',
-        crossSession: 'deny',
+        crossSession: input.guestDelegation === true ? 'allow' : 'deny',
         outboundIm: 'deny',
         discordPersonal: 'deny',
         imessageDirect: 'deny',
@@ -714,23 +793,6 @@ export interface TurnPolicyEvaluation {
   };
 }
 
-function capPermissionMode(
-  baseMode: string | null | undefined,
-  cap: MaxPermissionModeCap,
-): string | null | undefined {
-  if (!baseMode || baseMode === 'plan') return baseMode;
-  const normalizedBase: MaxPermissionModeCap | null =
-    baseMode === 'bypassPermissions'
-      ? 'bypassPermissions'
-      : baseMode === 'auto' || baseMode === 'acceptEdits'
-        ? 'auto'
-        : baseMode === 'ask' || baseMode === 'default'
-          ? 'ask'
-          : null;
-  if (!normalizedBase) return baseMode;
-  return PERMISSION_MODE_RANK[normalizedBase] > PERMISSION_MODE_RANK[cap] ? cap : baseMode;
-}
-
 export function evaluateTurnExecutionPolicy(
   subject: ExecutionSubject,
   input: TurnPolicyEvaluationInput = {},
@@ -778,6 +840,7 @@ export function evaluateTurnExecutionPolicy(
 }
 
 export interface TaskActionEvaluationInput {
+  readonly action?: { readonly server: string; readonly tool: string };
   readonly ownerDirectInput?: boolean;
   readonly permission?: {
     readonly permissionMode: string;
@@ -796,19 +859,25 @@ export type TaskActionVerdict =
   | { readonly verdict: 'review-scheduled' }
   | { readonly verdict: 'deny'; readonly reason: string };
 
+export function isSessionDispatchAction(action: TaskActionEvaluationInput['action']): boolean {
+  return action?.server === 'cindy_helper' && action.tool === 'send_to_session';
+}
+
 export function evaluateTaskActionPolicy(
   subject: ExecutionSubject,
   input: TaskActionEvaluationInput,
 ): TaskActionVerdict {
   assertSealedExecutionSubject(subject);
   if (subject.zone === 'external') {
-    const cap = subject.policy.capabilities.taskActions;
+    const cap = subject.surface === 'shared-task' && isSessionDispatchAction(input.action)
+      ? subject.policy.capabilities.crossSession
+      : subject.policy.capabilities.taskActions;
     if (cap !== 'allow') {
       return {
         verdict: 'deny',
         reason:
           subject.surface === 'shared-task'
-            ? 'This is a shared task, and its automatic turns cannot use the task permission for task actions.'
+            ? 'This is a shared task, and task actions cannot use the task permission in the current shared-task context. Ask the owner to perform this specific action in their own authorized personal task.'
             : `External surface "${subject.surface}" is not allowed to perform task actions.`,
       };
     }
@@ -819,16 +888,17 @@ export function evaluateTaskActionPolicy(
     && RUNTIME_PERMISSION_MODES.has(permission.permissionMode)
     && permission.planModeEnabled === false
     && permission.isCurrent?.() === true;
-  if (input.isReceiptReply) {
+  const self = subject.zone === 'self';
+  if (self && input.isReceiptReply) {
     return { verdict: 'allow-receipt-route' };
   }
-  if (input.ownerDirectInput || runtimePermissionApplies) {
+  if ((self && input.ownerDirectInput) || runtimePermissionApplies) {
     return { verdict: 'allow-runtime-permissions' };
   }
-  if (input.isActiveOrcaTeam) {
+  if (self && input.isActiveOrcaTeam) {
     return { verdict: 'allow-delegated' };
   }
-  if (input.isScheduledOrigin) {
+  if (self && input.isScheduledOrigin) {
     return { verdict: 'review-scheduled' };
   }
   if (!permission) {
@@ -969,31 +1039,4 @@ export function evaluateCredentialBoundary(
     return { confirmCredentials: false, reason: 'trusted-share' };
   }
   return { confirmCredentials: true, reason: 'untrusted-third-party-provider' };
-}
-
-export function effectiveBotLanePermissionModeFromPolicy<T extends string | undefined>(
-  baseMode: T,
-  role: string,
-  routeKey: string | null | undefined,
-): T | 'ask' | 'auto' {
-  if (role === 'channel' && routeKey?.startsWith('im:plugin:')) {
-    const parsed = parsePluginImRouteKey(routeKey);
-    if (!parsed) return baseMode;
-    if (parsed.role === 'guest' || parsed.mode === 'ask') return 'ask';
-    if (parsed.mode === 'auto' && baseMode === 'bypassPermissions') return 'auto';
-    return baseMode;
-  }
-  if (role === 'group') {
-    const parsed = parseCloudGroupRouteAccess(routeKey);
-    if (parsed?.mode === 'tools' && parsed.guestPolicy) {
-      if (parsed.guestPolicy === 'ro' && baseMode !== 'plan') return 'ask';
-      const subject = adaptCloudGroupToExecutionSubject({
-        mode: 'tools',
-        guestPolicy: parsed.guestPolicy,
-      });
-      const evaluated = evaluateTurnExecutionPolicy(subject, { taskPermissionMode: baseMode });
-      return evaluated.effectivePermissionMode as T | 'ask' | 'auto';
-    }
-  }
-  return baseMode;
 }

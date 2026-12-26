@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "desktop:mcp:disconnect",
+  "row": "| `desktop:mcp:disconnect` | invoke | W（受信任桌面窗口断开本机 MCP 的 OAuth 授权，只清除本机凭据） | 两次快照都未注册（按需注册或未走到） | 0 | `maker-ipc/mcpHandlers.ts` |",
+  "retiredDebt": false
+}

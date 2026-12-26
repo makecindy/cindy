@@ -685,6 +685,7 @@ it.each([
   expect(prepare).toHaveBeenCalledExactlyOnceWith(modelGroup, {
     keptModelName: withoutFallback ? 'gpt-5.5' : 'claude-sonnet-4-6',
     ...(context ? { context } : {}),
+    onResolveError: expect.any(Function),
   });
   expect(result).toMatchObject({ ok: true, resolved: { effort: resultEffort } });
   expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ effort: resultEffort, modelGroupStart: 'group-receipt' }));
@@ -3861,6 +3862,54 @@ describe('SSH remote worker model/provider compatibility gate (R23 P2)', () => {
       errorCode: 'INVALID_PARAMS',
       message: expect.stringContaining('not available for SSH remote workers'),
     });
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'execution device', params: { executionDeviceId: 'other-pc' }, message: 'a Lead on an SSH host cannot place Workers on other devices' },
+    { name: 'worktree', params: { worktree: { sourceBranch: 'release' } }, message: 'Worker worktree requires a local project' },
+    { name: 'dialogue', params: { workerDialogue: true }, message: 'Worker dialogue requires local execution without project or worktree options' },
+    { name: 'plugin engine', params: { agent: 'acp', providerId: 'acp-plugin:dsh-acp:dsh', model: 'dsh-pro' }, message: 'plugin engines are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with $name before creating a session', async ({ params, message }) => {
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      openRemoteWorker: vi.fn(), recordRemoteWorker: vi.fn(), discardRemoteWorker: vi.fn(),
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer', model: 'gpt-5.5', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createSessionId).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'companion', params: { agent: 'codex', model: 'gpt-5.5', botId: 'buddy', useCreationPrefs: false },
+      message: 'Companion Workers are not supported for SSH Lead Workers' },
+    { name: 'model group', params: { modelGroup: 'coding', useCreationPrefs: false },
+      message: 'Model groups are not supported for SSH Lead Workers' },
+  ] as const)('rejects an SSH saved-team member with a valid $name before resolving or creating a session', async ({ params, message }) => {
+    const resolveBotWorkerSpec = vi.fn(async (botId: string) => ({
+      ok: true as const, botId, displayName: 'Buddy', agent: 'codex' as const,
+    }));
+    const linkBotToCollabSession = vi.fn(async () => true);
+    const prepare = vi.fn(async () => ({
+      token: 'ssh-group',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'xd', agentDeviceId: null },
+    }));
+    const { service, deps } = createDeps({
+      getLeadSessionRow: vi.fn(async () => remoteLeadRow),
+      resolveBotWorkerSpec, linkBotToCollabSession, modelGroupStart: { prepare },
+    });
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', ...params,
+    })).resolves.toMatchObject({
+      ok: false, errorCode: 'INVALID_PARAMS', message: expect.stringContaining(message),
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(linkBotToCollabSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
     expect(deps.createSessionId).not.toHaveBeenCalled();
   });
 

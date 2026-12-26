@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMessagesForHistory, listSessionsForHistory } from '../chatHistoryReader';
 import { XdtHelperToolRegistry, registerGetChatHistoryTool, registerSearchChatHistoryTool, historyPayload } from '@cindy/mcps';
 import { searchChatHistoryHybrid } from '../chatHistorySearch';
+import { HistoryPageBudget } from '../historyPageBudget';
 import { readRemoteBotSessionAccessBatch } from '../ipc/botRemoteSessionAccess';
 import { setChatEmbeddingEnabled } from '../../embedders/chat-history-embedder';
 import { registerHistoryQueryIpc } from '../ipc/historyQuery';
@@ -33,6 +34,42 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
+
+function trackSqliteReads(source: Database.Database, onSelect?: (selectIndex: number) => void) {
+  const reads = {
+    selects: 0, stringBytes: 0, largeValues: 0, queries: [] as Array<{ query: string; params: unknown[] }>,
+  };
+  const prepare = (query: string) => {
+    const statement = source.prepare(query);
+    if (!/^\s*select/i.test(query)) return statement;
+    const all = statement.all.bind(statement);
+    Object.defineProperty(statement, 'all', {
+      value: (...params: unknown[]) => {
+        const rows = all(...params) as unknown[];
+        reads.selects++;
+        reads.queries.push({ query, params });
+        onSelect?.(reads.selects);
+        for (const row of rows) {
+          for (const value of Object.values(row as object)) {
+            if (typeof value !== 'string') continue;
+            reads.stringBytes += Buffer.byteLength(value, 'utf8');
+            if (value.length >= 256 * 1024) reads.largeValues++;
+          }
+        }
+        return rows;
+      },
+    });
+    return statement;
+  };
+  const client = new Proxy(source, {
+    get: (target, key) => {
+      if (key === 'prepare') return prepare;
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { reads, drizzle: drizzle(client) };
+}
 
 const modes = [
   'sql-fixture',
@@ -194,6 +231,231 @@ describe.each(modes)('%s remote history visibility', (mode) => {
     const expected = ids.map((id, i) => ({ id, content: texts[i] }));
     if (order === 'desc') expected.reverse();
     expect(collected.map(({ id, content }) => ({ id, content }))).toEqual(expected);
+  });
+
+  const readTrackedMessagePages = async (
+    args: { limit: number; order: 'asc' | 'desc'; roles: Array<'user' | 'assistant'> | null },
+  ) => {
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const pages: Array<{
+      page: Awaited<ReturnType<typeof getMessagesForHistory>>; selects: number; bytesRead: number; largeValues: number;
+    }> = [];
+    let cursor: Awaited<ReturnType<typeof getMessagesForHistory>>['nextCursor'] = null;
+    for (let i = 0; i < 100 && (i === 0 || cursor); i++) {
+      const before = { ...tracked.reads };
+      const page = await getMessagesForHistory({
+        sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null,
+        includeRewound: false, ...args, cursor,
+      });
+      pages.push({
+        page,
+        selects: tracked.reads.selects - before.selects,
+        bytesRead: tracked.reads.stringBytes - before.stringBytes,
+        largeValues: tracked.reads.largeValues - before.largeValues,
+      });
+      expect(page.hasMore).toBe(page.nextCursor !== null);
+      cursor = page.nextCursor;
+    }
+    expect(cursor).toBeNull();
+    return pages;
+  };
+
+  it.each(['asc', 'desc'] as const)('reads message bodies only up to the page byte budget (%s)', async (order) => {
+    const body = JSON.stringify('x'.repeat(8 * 1024));
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?)",
+    );
+    const bulkIds = Array.from({ length: 40 }, (_, i) => `bulk-${i}`);
+    bulkIds.forEach((id, i) => insert.run(id, id, body, 2000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order, roles: null });
+    const expected = ['ordinary', ...bulkIds];
+    expect(pages.flatMap(({ page }) => page.items.map((item) => item.id)))
+      .toEqual(order === 'asc' ? expected : expected.reverse());
+    expect(pages.length).toBeGreaterThan(4);
+    for (const { page, selects, bytesRead } of pages) {
+      const returnedBytes = Buffer.byteLength(JSON.stringify(page.items), 'utf8');
+      expect(bytesRead).toBeLessThanOrEqual(returnedBytes + 2 * Buffer.byteLength(body, 'utf8'));
+      expect(selects).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it.each([
+    { order: 'asc' as const, limit: 100 },
+    { order: 'desc' as const, limit: 100 },
+    { order: 'asc' as const, limit: 5 },
+    { order: 'desc' as const, limit: 5 },
+  ])('keeps greedy budget pages, filters and tie order when stored sizes mislead ($order, limit=$limit)', async ({ order, limit }) => {
+    const insert = db.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, \'ordinary\', ?, ?, ?, ?, ?)',
+    );
+    const escapedCjk = `"${'\\u4e2d'.repeat(3000)}"`;
+    for (const id of ['tie-z', 'tie-a', 'tie-m', 'tie-b', 'tie-y', 'tie-c', 'tie-x', 'tie-d']) {
+      insert.run(id, id, 'user', escapedCjk, null, 3000, null);
+    }
+    for (let i = 0; i < 6; i++) {
+      insert.run(`meta-${i}`, `meta-${i}`, 'assistant', JSON.stringify('y'.repeat(5000)),
+        JSON.stringify({ note: 'm'.repeat(4000) }), 3001 + i, null);
+    }
+    insert.run('oversize', 'oversize', 'user', JSON.stringify('z'.repeat(70 * 1024)), null, 3010, null);
+    for (let i = 0; i < 3; i++) insert.run(`tool-${i}`, `tool-${i}`, 'tool_use', JSON.stringify('t'.repeat(9000)), null, 3011 + i, null);
+    for (let i = 0; i < 2; i++) insert.run(`rewound-${i}`, `rewound-${i}`, 'user', JSON.stringify('r'.repeat(9000)), null, 3014 + i, 1);
+    for (let i = 0; i < 20; i++) insert.run(`small-${i}`, `small-${i}`, 'assistant', JSON.stringify('ok'), null, 3020 + i, null);
+    const expected = (db.prepare(
+      "SELECT id FROM messages WHERE session_id = 'ordinary' AND rewind_at IS NULL AND role IN ('user', 'assistant') ORDER BY created_at, rowid",
+    ).all() as Array<{ id: string }>).map((row) => row.id);
+    const pages = await readTrackedMessagePages({ limit, order, roles: ['user', 'assistant'] });
+    expect(pages.flatMap(({ page }) => page.items.map((item) => item.id)))
+      .toEqual(order === 'asc' ? expected : expected.reverse());
+    expect(pages.flatMap(({ page }) => page.items).find((item) => item.id === 'tie-z')?.content).toBe('中'.repeat(3000));
+    expect(pages.flatMap(({ page }) => page.items).find((item) => item.id === 'meta-0')?.agentMeta)
+      .toEqual({ note: 'm'.repeat(4000) });
+    expect(pages.some(({ page }) => page.items.length === 1 && page.items[0].id === 'oversize')).toBe(true);
+    pages.forEach(({ page, selects }, index) => {
+      const budget = new HistoryPageBudget();
+      expect(page.items.every((item) => budget.tryAdd(item))).toBe(true);
+      const next = pages[index + 1]?.page.items[0];
+      if (next && page.items.length < limit) expect(budget.tryAdd(next)).toBe(false);
+      expect(page.items.length).toBeLessThanOrEqual(limit);
+      expect(selects).toBeLessThanOrEqual(6);
+    });
+  });
+
+  it('grows hydration batches when stored message sizes overstate the page', async () => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?, ?)",
+    );
+    const paddedMeta = `{"k":1${' '.repeat(65 * 1024)}}`;
+    const ids = Array.from({ length: 30 }, (_, i) => `padded-${i}`);
+    ids.forEach((id, i) => insert.run(id, id, JSON.stringify('p'), paddedMeta, 4000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order: 'asc', roles: null });
+    expect(pages).toHaveLength(1);
+    expect(pages[0].page.items.map((item) => item.id)).toEqual(['ordinary', ...ids]);
+    expect(pages[0].page.items[1].agentMeta).toEqual({ k: 1 });
+    expect(pages[0].selects).toBeLessThanOrEqual(7);
+  });
+
+  it('caps body reads when large rows follow rows whose stored size overstates them', async () => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?, ?)",
+    );
+    const paddedMeta = `{"k":1${' '.repeat(65 * 1024)}}`;
+    const paddedIds = Array.from({ length: 30 }, (_, i) => `padded-${i}`);
+    paddedIds.forEach((id, i) => insert.run(id, id, JSON.stringify('p'), paddedMeta, 4000 + i));
+    const largeBody = JSON.stringify('L'.repeat(1024 * 1024));
+    const largeIds = Array.from({ length: 12 }, (_, i) => `large-${i}`);
+    largeIds.forEach((id, i) => insert.run(id, id, largeBody, null, 5000 + i));
+    const pages = await readTrackedMessagePages({ limit: 100, order: 'asc', roles: null });
+    expect(pages.map(({ page }) => page.items.map((item) => item.id)))
+      .toEqual([['ordinary', ...paddedIds], ...largeIds.map((id) => [id])]);
+    expect(pages[0].selects).toBeLessThanOrEqual(8);
+    for (const { largeValues } of pages) expect(largeValues).toBeLessThanOrEqual(1);
+  });
+
+  it('sizes page candidates from stored lengths without loading message bodies', async () => {
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 10, cursor: null, order: 'asc',
+    });
+    const keys = tracked.reads.queries[0];
+    const program = db.prepare(`EXPLAIN ${keys.query}`).all(...keys.params) as Array<{
+      opcode: string; p1: number; p2: number; p5: number;
+    }>;
+    const { rootpage } = db.prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'messages'").get() as { rootpage: number };
+    const messageCursors = new Set(program.filter((op) => op.opcode === 'OpenRead' && op.p2 === rootpage).map((op) => op.p1));
+    const bodyColumns = new Set((db.prepare('PRAGMA table_info(messages)').all() as Array<{ cid: number; name: string }>)
+      .filter((column) => column.name === 'content' || column.name === 'agent_meta').map((column) => column.cid));
+    const bodyReads = program.filter((op) => op.opcode === 'Column' && messageCursors.has(op.p1) && bodyColumns.has(op.p2));
+    const sqliteByteLengthOnlyColumnRead = 0xc0;
+    expect(bodyReads).toHaveLength(2);
+    expect(bodyReads.map((op) => op.p5)).toEqual([sqliteByteLengthOnlyColumnRead, sqliteByteLengthOnlyColumnRead]);
+  });
+
+  it.each([false, true])('hydrates page bodies by message primary key even when filter indexes exist (analyzed=%s)', async (analyzed) => {
+    db.exec(`
+      CREATE INDEX test_messages_rewind_at_all ON messages (rewind_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages (session_id, created_at);
+    `);
+    if (analyzed) db.exec('ANALYZE');
+    const tracked = trackSqliteReads(db);
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const hiddenIds = Array.from({ length: 150 }, (_, i) => `hidden-${i}`);
+    const page = await getMessagesForHistory({
+      sessionIds: [...hiddenIds, 'ordinary', 'visible'], workdir: null, fromMs: 1, toMs: null, agentKind: null,
+      roles: ['user'], includeRewound: false, limit: 30, cursor: { createdAt: 1000, id: 'cursor', rowid: 1_000_000 },
+      order: 'desc',
+    });
+    expect(page.items.map((item) => item.id))
+      .toEqual(['visible', 'ordinary', ...hiddenIds.slice(122).reverse()]);
+    expect(page.hasMore).toBe(true);
+    expect(tracked.reads.queries).toHaveLength(2);
+    const body = tracked.reads.queries[1];
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${body.query}`).all(...body.params) as Array<{ detail: string }>)
+      .map((row) => row.detail);
+    expect(plan.find((detail) => detail.includes(' messages '))).toMatch(/USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/);
+  });
+
+  it.each([
+    { change: 'deleted', sql: "DELETE FROM messages WHERE id = 'race-1'" },
+    { change: 'rewound', sql: "UPDATE messages SET rewind_at = 1 WHERE id = 'race-1'" },
+  ])('skips a candidate $change between the key and body reads without losing neighbours', async ({ sql }) => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, 'ordinary', 'user', ?, ?)",
+    );
+    for (let i = 0; i < 3; i++) insert.run(`race-${i}`, `race-${i}`, JSON.stringify(`race ${i}`), 5000 + i);
+    const tracked = trackSqliteReads(db, (selectIndex) => { if (selectIndex === 1) db.exec(sql); });
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const page = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 3, cursor: null, order: 'asc',
+    });
+    expect(page.items.map((item) => item.id)).toEqual(['ordinary', 'race-0']);
+    expect(page).toMatchObject({ hasMore: true, nextCursor: { createdAt: 5001, id: 'race-1' } });
+    const next = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 3, cursor: page.nextCursor, order: 'asc',
+    });
+    expect(next).toMatchObject({ items: [{ id: 'race-2' }], hasMore: false, nextCursor: null });
+  });
+
+  it.each([
+    {
+      change: 'marked as a failed sampling attempt',
+      sql: "UPDATE messages SET agent_meta = json_set(agent_meta, '$.failedSamplingAttempt', json('true')) WHERE id = 'race-1'",
+      args: { pluginProgressInputId: 'input-1', roles: null, includeRewound: false },
+    },
+    {
+      change: 'reassigned to another progress input',
+      sql: "UPDATE messages SET agent_meta = json_set(agent_meta, '$.pluginProgressInputId', 'input-2') WHERE id = 'race-1'",
+      args: { pluginProgressInputId: 'input-1', roles: null, includeRewound: false },
+    },
+    {
+      change: 'tombstoned while rewound rows are included',
+      sql: "UPDATE messages SET role = 'message_tombstone', content = 'null', agent_meta = NULL, rewind_at = 1 WHERE id = 'race-1'",
+      args: { roles: ['assistant' as const], includeRewound: true },
+    },
+    {
+      change: 'rewritten past the time window',
+      sql: "UPDATE messages SET created_at = 9000 WHERE id = 'race-1'",
+      args: { toMs: 6000, roles: null, includeRewound: false },
+    },
+  ])('re-applies page filters to a candidate $change between the key and body reads', async ({ sql, args }) => {
+    const insert = db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, 'ordinary', 'assistant', ?, ?, ?)",
+    );
+    for (let i = 0; i < 3; i++) {
+      insert.run(`race-${i}`, `race-${i}`, JSON.stringify(`race ${i}`), JSON.stringify({ pluginProgressInputId: 'input-1' }), 5000 + i);
+    }
+    const tracked = trackSqliteReads(db, (selectIndex) => { if (selectIndex === 1) db.exec(sql); });
+    state.client = { ...state.client, drizzle: tracked.drizzle };
+    const page = await getMessagesForHistory({
+      sessionIds: ['ordinary'], workdir: null, fromMs: 4000, toMs: null, agentKind: null,
+      limit: 3, cursor: null, order: 'asc', ...args,
+    });
+    expect(page).toMatchObject({ items: [{ id: 'race-0' }, { id: 'race-2' }], hasMore: false, nextCursor: null });
+    expect(page.items).toHaveLength(2);
   });
 
   it('advances the activity cursor at the last byte-bounded session through the remote tool entry', async () => {

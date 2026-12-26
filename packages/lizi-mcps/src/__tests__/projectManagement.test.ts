@@ -286,3 +286,49 @@ describe("project management MCP", () => {
     },
   );
 });
+
+it.each([
+  [undefined, /another computer|other-computer|selected (Cindy )?computer|owning computer|another connected computer/, /does not support/],
+  [false, /this host does not support/, /list_machines|selected Cindy computer|its owning computer|another connected computer/],
+] as const)("describes project scope for crossDeviceAvailable=%s", async (crossDeviceAvailable, expected, absent) => {
+  const unused = vi.fn();
+  const server = createXdtHelperMcpServer(
+    {
+      createProject: unused,
+      projectManagement: {
+        ...(crossDeviceAvailable === undefined ? {} : { crossDeviceAvailable }),
+        list: unused, rename: unused, remove: unused, readInfo: unused, inspectIcon: unused, updateInfo: unused,
+      },
+      hostDiagnostics: {
+        ...(crossDeviceAvailable === undefined ? {} : { crossDeviceAvailable }),
+        getPluginRuntimeStatus: unused, readHostLogs: unused,
+      },
+    },
+    { agentKind: "codex", workingDir: "", sessionId: "caller" },
+  );
+  const client = new Client({ name: "test", version: "1" });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+  const describeTool = async (name: string) =>
+    parse(await client.callTool({ name: "list_tools", arguments: { name } })).tool;
+  try {
+    for (const name of ["list_projects", "create_project", "get_project_info", "get_project_icon", "update_project_info"]) {
+      const { description, inputSchema } = await describeTool(name);
+      expect(description, name).toMatch(expected);
+      expect(`${description} ${inputSchema.properties.device.description ?? ""}`, name).not.toMatch(absent);
+    }
+    for (const name of ["get_plugin_runtime_status", "read_host_logs"]) {
+      const { description } = await describeTool(name);
+      expect(description.includes("当前宿主尚不支持"), name).toBe(crossDeviceAvailable === false);
+      expect(description.includes("device=<deviceId>"), name).toBe(crossDeviceAvailable !== false);
+    }
+    const overview = parse(await client.callTool({ name: "list_tools", arguments: {} }));
+    for (const category of ["cindy", "control"]) {
+      const { description } = overview.categories.find((row: { name: string }) => row.name === category);
+      expect(description.startsWith("【仅本机】"), category).toBe(crossDeviceAvailable === false);
+    }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

@@ -1,5 +1,6 @@
 import type { ByokCache } from './byokCache.js';
-import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
+import { setByokMediaRefresh } from './byokMedia.js';
+import { BYOK_MEDIA_PASSTHROUGH_CAPABILITY, BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
   hasEligibleByokPluginBinding,
   normalizeByokInferenceBase,
@@ -144,6 +145,9 @@ export function createByokRuntime(
         && connection.provider.models.some(model => model.pluginEngine?.wireProtocol === 'anthropic-messages')
         ? connection.credential.apiKey : null;
     }
+    if (agent === 'media') {
+      return !connection.provider.upstreamAccess && connection.provider.mediaModels?.length ? connection.credential.apiKey : null;
+    }
     if (agent === 'image') {
       return connection.provider.models.some((model) => isByokImageMode(model.mode))
         ? connection.credential.apiKey
@@ -209,7 +213,8 @@ export function createByokRuntime(
         },
       ];
     });
-  return createByokSync({
+  const sync = createByokSync({
+    capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_MEDIA_PASSTHROUGH_CAPABILITY],
     cache,
     onDirectoryAccepted,
     fetch: async (path, options) => {
@@ -327,4 +332,6 @@ export function createByokRuntime(
       }
     },
   });
+  setByokMediaRefresh(() => sync.sync());
+  return sync;
 }

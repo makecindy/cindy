@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "差事畢之告"
+      "value": "任務與交談之告"
     },
     {
       "name": "last_input",
@@ -2350,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "任務通知已啟"
+      "value": "任務與交談之告皆啟"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "惟任務之告已啟，交談之告暫不可用"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "惟交談之告已啟，任務之告暫不可用"
     },
     {
       "name": "feedback_push_signature",

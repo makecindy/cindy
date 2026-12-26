@@ -3,6 +3,7 @@ import {
   isTeammateOwnInboxTask,
   taskInboxSection,
   taskSnoozeUntil,
+  type AutoRunTiming,
   type TaskInboxSection,
   type TaskInboxState,
 } from './liveTaskPriority';
@@ -38,6 +39,7 @@ export interface PartnerTaskSignals {
   projectMuted?: boolean;
   groupAssistant?: boolean;
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRuns?: readonly AutoRunTiming[];
 }
 
 export interface PartnerTaskInput<T extends PartnerTaskSessionLike> {
@@ -131,6 +133,7 @@ export function classifyPartnerTaskItem<T extends PartnerTaskSessionLike>(
       quietRun: signals.quietRun,
       projectMuted: signals.projectMuted,
       turnInboxPolicy: signals.turnInboxPolicy,
+      autoRuns: signals.autoRuns,
     },
     nowMs,
   );

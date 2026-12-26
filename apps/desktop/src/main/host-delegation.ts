@@ -807,6 +807,7 @@ export interface HostEventBridgeInput {
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
+  readonly onTaskTagsChanged?: (payload: unknown, ownerStamp?: unknown) => void;
   readonly onInputProjection?: (projection: unknown) => void;
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
@@ -927,7 +928,12 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });
       } else if (payload?.type === 'interaction_dismissed') {
-        input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
+        input.onInteractionDismissed?.({
+          sessionId: payload.sessionId,
+          requestId: payload.requestId,
+          reason: payload.reason,
+          ...(typeof payload.withdrawalReason === 'string' ? { withdrawalReason: payload.withdrawalReason } : {}),
+        });
       } else if (payload?.type === 'auth_changed') {
         if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
           || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
@@ -964,6 +970,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         input.onSubagentRunsChanged?.(payload);
       } else if (payload?.type === 'project_aliases_changed') {
         input.onProjectAliasesChanged?.(payload);
+      } else if (payload?.type === 'task_tags_changed') {
+        input.onTaskTagsChanged?.(payload.payload, payload.ownerStamp);
       } else {
         input.broadcast(payload);
       }

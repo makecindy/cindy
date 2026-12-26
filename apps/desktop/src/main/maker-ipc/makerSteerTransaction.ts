@@ -1,7 +1,7 @@
 import { FORWARDED_REQUEST_RECEIPT, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, defusePluginEngineWireEnvelope } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, delegatedReceiptRejected, restoreAutoReviewSteerIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isUndispatchedRemoteInput } from '../remote-agent/controller/runClient.js';
@@ -13,6 +13,7 @@ import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
+import { blockSharedGuestMemoryForTurn, isSharedGuestMemoryConfirmedForTurn } from '../maker-host/sharedGuestMemoryGuard.js';
 import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
 import { buildClientEnvironmentNote, isDeviceInputSource, DEVICE_INPUT_ORIGIN, type DeviceInputOrigin, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
@@ -161,11 +162,20 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     sess = readCurrentSteerSession();
     const authorizationSession = sess;
     const authorizationTurn = sess.getTurnGeneration();
+    let continuationHistory: AutoReviewHistory | undefined;
     const restoredSteerIntent = await restoreAutoReviewSteerIntent(
       typeof normalized === 'string' ? normalized : normalized.content,
       so,
-      () => readAutoReviewHistory(sessionId),
+      async () => {
+        const history = await readAutoReviewHistory(sessionId);
+        continuationHistory = history;
+        return history;
+      },
+      sessionId,
     );
+    const rejectTaskReceiptContinuation = so[AUTO_REVIEW_DELEGATED_CONTINUATION] === true
+      && continuationHistory !== undefined
+      && delegatedReceiptRejected(continuationHistory, so[FORWARDED_REQUEST_RECEIPT], sessionId);
     sess = readCurrentSteerSession();
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
@@ -281,6 +291,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       );
     }
     let releaseGuestSteer: (() => void) | undefined;
+    let releaseGuestMemory: (() => void) | undefined;
     let awaitingSteerAck = false;
     try {
       assertInputCurrent(sessionId, sendOpts);
@@ -290,7 +301,12 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
         throw new Error(`[STALE_TURN] Session ${sessionId} changed before steer delivery`);
       }
-      if (so.sharedTaskAuthor) releaseGuestSteer = markSharedGuestSteer(sess);
+      if (so.sharedTaskAuthor) {
+        releaseGuestSteer = markSharedGuestSteer(sess);
+        if (!isSharedGuestMemoryConfirmedForTurn(sess)) {
+          releaseGuestMemory = blockSharedGuestMemoryForTurn(sess);
+        }
+      }
       publishUiSessionIntervention(sessionId);
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
@@ -312,11 +328,14 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
         [SUPERSEDE_ASYNC_QUESTIONS]: so[SUPERSEDE_ASYNC_QUESTIONS],
         [AUTO_REVIEW_SOURCE_CONTENT]: so[AUTO_REVIEW_SOURCE_CONTENT],
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
+        ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !rejectTaskReceiptContinuation && restoredSteerIntent !== ''
+          ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION] }
+          : {}),
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
       awaitingSteerAck = false;
       releaseGuestSteer = undefined;
+      releaseGuestMemory = undefined;
       steerNotePlan?.commit();
       appContext?.consume();
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
@@ -326,7 +345,10 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (awaitingSteerAck && !(err instanceof TurnDispatchRejectedError) && !isUndispatchedRemoteInput(err)) {
         steerNotePlan?.markDeviceUncertain();
       }
-      if (!uncertain) releaseGuestSteer?.();
+      if (!uncertain) {
+        releaseGuestSteer?.();
+        releaseGuestMemory?.();
+      }
       const messageText = err instanceof Error ? err.message : String(err);
       const isClosedDeliveryFailure =
         /session (?:is )?closed|closed session|input queue is closed/i.test(messageText);

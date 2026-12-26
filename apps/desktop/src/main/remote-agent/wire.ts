@@ -8,6 +8,7 @@ import {
   AUTO_REVIEW_USER_INTENT,
   INHERITED_CAPABILITY_SELECTION,
   MAIN_OWNED_SEND_CONTEXT,
+  type ModelCompactionPolicy,
   type SendOptions,
   type StartSessionOptions,
   type TurnPermissionOrigin,
@@ -117,6 +118,7 @@ export interface RemoteAgentWireStartOptions {
   vendorOptions?: Record<string, unknown>;
   invalidResumeCallback?: boolean;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
 }
 
@@ -210,6 +212,7 @@ export interface RemoteAgentOpenPayload {
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
+  acceptsWorkspaceNames?: boolean;
   groupAssigned?: boolean;
   relay?: string;
   relayModelAccess?: boolean;
@@ -293,7 +296,24 @@ export function encodeStartOptions(opts: StartSessionOptions, kind?: RemoteAgent
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(opts.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(opts.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
+}
+
+export function normalizeWireCompactionPolicy(value: unknown): ModelCompactionPolicy | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.mode === 'native') return { mode: 'native' };
+  if (
+    value.mode === 'pct'
+    && typeof value.pct === 'number'
+    && Number.isInteger(value.pct)
+    && value.pct >= 50
+    && value.pct <= 95
+  ) {
+    return { mode: 'pct', pct: value.pct };
+  }
+  return undefined;
 }
 
 export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions {
@@ -331,6 +351,8 @@ export function decodeStartOptions(value: unknown): RemoteAgentWireStartOptions 
   if (reservePercent !== undefined) wire.subscriptionReservePercent = reservePercent;
   const contextWindowBudget = normalizeContextWindowBudget(value.contextWindowBudget);
   if (contextWindowBudget !== null) wire.contextWindowBudget = contextWindowBudget;
+  const compactionPolicy = normalizeWireCompactionPolicy(value.compactionPolicy);
+  if (compactionPolicy !== undefined) wire.compactionPolicy = compactionPolicy;
   return wire;
 }
 
@@ -388,6 +410,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),
+    ...(value.acceptsWorkspaceNames === true ? { acceptsWorkspaceNames: true } : {}),
     ...(value.groupAssigned === true ? { groupAssigned: true } : {}),
     ...(typeof value.relay === 'string' && REMOTE_AGENT_RELAY_KEY_PATTERN.test(value.relay) ? { relay: value.relay } : {}),
     ...(value.relayModelAccess === true ? { relayModelAccess: true } : {}),

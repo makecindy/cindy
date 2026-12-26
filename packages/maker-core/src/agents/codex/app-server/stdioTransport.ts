@@ -71,29 +71,31 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   }
 
   child.stdout.setEncoding('utf8');
+  if (opts.exclusiveReader) child.stdout.pause();
   let stdoutBuffer = '';
-  let stdoutDropped = 0;
+  let stdoutBytes = 0;
   let lineLimit: Parameters<BoundedLineReader['readBoundedLines']>[1] | undefined;
   const resetStdoutLine = (): void => {
     stdoutBuffer = '';
-    stdoutDropped = 0;
+    stdoutBytes = 0;
   };
   const appendStdout = (part: string): void => {
     stdoutBuffer += part;
     if (!lineLimit) return;
-    const { maxLength, peekChars } = lineLimit;
-    if (stdoutBuffer.length <= Math.max(maxLength, 2 * peekChars) + 1) return;
+    stdoutBytes += Buffer.byteLength(part);
+    const { maxBytes, peekChars } = lineLimit;
+    if (stdoutBytes <= maxBytes + 1 || stdoutBuffer.length <= 2 * peekChars + 1) return;
     const kept = detachedText(stdoutBuffer.slice(0, peekChars) + stdoutBuffer.slice(-peekChars - 1));
-    stdoutDropped += stdoutBuffer.length - kept.length;
     stdoutBuffer = kept;
   };
   const emitStdoutLine = (stripCr: boolean): void => {
-    const line = stripCr && stdoutBuffer.endsWith('\r') ? stdoutBuffer.slice(0, -1) : stdoutBuffer;
-    const dropped = stdoutDropped;
+    const hasCr = stripCr && stdoutBuffer.endsWith('\r');
+    const line = hasCr ? stdoutBuffer.slice(0, -1) : stdoutBuffer;
+    const bytes = stdoutBytes - (hasCr ? 1 : 0);
     resetStdoutLine();
     if (closed) return;
-    if (dropped > 0) {
-      for (const cb of lineHandlers) cb(line, dropped + line.length);
+    if (lineLimit && bytes > lineLimit.maxBytes) {
+      for (const cb of lineHandlers) cb(line, bytes);
       return;
     }
     if (!lineHandlerArmed) {
@@ -145,6 +147,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
     closed = true;
     lineBuffer.length = 0;
     resetStdoutLine();
+    if (!outputFinalized && child.stdout.isPaused()) child.stdout.resume();
     for (const cb of closeHandlers) {
       try { cb({ reason }); } catch { }
     }
@@ -230,6 +233,8 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
         if (lineLimit) throw new Error('StdioTransport: exclusive reader already attached');
         lineLimit = limit;
         subscribeLines(handler);
+        child.stdout.resume();
+        if (child.stdout.readableLength) child.stdout.read(child.stdout.readableLength);
       },
     } satisfies BoundedLineReader : {}),
     async sampleResumeStack() {

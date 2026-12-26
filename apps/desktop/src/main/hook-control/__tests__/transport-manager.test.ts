@@ -56,6 +56,7 @@ import {
   makeWelcome,
   parseHookMessage,
   serializeHookMessage,
+  type BindUpdatePayload,
   type HookMessage,
   type GroupMessagePayload,
   type ProviderBindStatusPayload,
@@ -5153,7 +5154,10 @@ describe('内置 chat 伪目录的清单注入', () => {
 });
 
 describe('Slack 本机通讯与 Bot 设备分离', () => {
-  function communicationsHarness(features = ['slack-tools', 'multi-team', 'slack-communications']) {
+  function communicationsHarness(
+    features = ['slack-tools', 'multi-team', 'slack-communications'],
+    overrides: Partial<HookControlManagerDeps> = {},
+  ) {
     const frames: HookMessage[] = [];
     const transports: HookTransportOpts[] = [];
     const store = memoryStore({ url: 'wss://hook.example.test' });
@@ -5163,6 +5167,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
         transports.push(opts);
         return { send: (msg) => { frames.push(msg); return true; }, dispose };
       },
+      ...overrides,
     });
     cleanups.push(() => manager.dispose());
     manager.sync();
@@ -5299,6 +5304,33 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(frames.some((f) => f.type === 'bind.start' || f.type === 'bind.revoke')).toBe(false);
     receive(makeBindState({ bindings: [], communications: [] }));
     expect(manager.getSlackToolAvailability().bound).toBe(false);
+  });
+
+  it('授权链接续期后重新计时，到期时撤回并通知授权方', () => {
+    vi.useFakeTimers();
+    try {
+      const updates: BindUpdatePayload[] = [];
+      const { manager, frames, receive } = communicationsHarness(undefined, {
+        bindPendingTimeoutMs: 1_000,
+        onSlackBindUpdate: (payload) => updates.push(payload),
+      });
+      receive(makeBindState({ bindings: [row], communications: [{ ...row, enabled: true }] }));
+      const authorizeUrl = 'https://example.test/oauth';
+      receive(makeBindUpdate({ state: 'pending', purpose: 'communications', teamId: 'T1', authorizeUrl, slackUserId: null, slackUserName: null, message: null }));
+      vi.advanceTimersByTime(900);
+      expect(manager.renewPendingBind('https://example.test/other')).toBe(false);
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(true);
+      vi.advanceTimersByTime(900);
+      expect(manager.snapshot().pendingBind?.authorizeUrl).toBe(authorizeUrl);
+      expect(updates).toHaveLength(1);
+      vi.advanceTimersByTime(100);
+      expect(manager.snapshot().pendingBind).toBeNull();
+      expect(frames.at(-1)).toMatchObject({ type: 'bind.revoke', payload: { pendingOnly: true } });
+      expect(updates.at(-1)).toMatchObject({ state: 'expired', purpose: 'communications', teamId: 'T1' });
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('存量被顶设备需重新 OAuth 时显式只授权通讯，confirmed 不恢复 Bot 绑定', async () => {
@@ -6635,6 +6667,38 @@ describe('official Feishu group settings negotiation', () => {
       ok: true, workingDevice: { name: 'This computer', isCurrent: true },
     }), () => true);
     await checkSync();
+  });
+
+  it('keeps local Feishu group settings on a non-working computer until it becomes the working computer', async () => {
+    const appId = FEISHU_CONFIRMED.scopeId!;
+    const { manager, transports, sent } = feishuLaneHarness({}, {
+      feishuEnabled: true,
+      feishuGroupSettings: { [appId]: { requireMention: true, alwaysUseThread: false, overrides: {} } },
+    });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'feishu', features: [...FEISHU_FEATURES, HOOK_FEATURE_FEISHU_GROUP_SETTINGS, HOOK_FEATURE_IM_OUTBOUND] });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState({
+      ...FEISHU_CONFIRMED,
+      workingDevice: { name: 'Office PC', isCurrent: false },
+    }), () => true);
+    const syncFrames = () => sent.filter(frame => frame.type === 'tool.request' && frame.payload.tool === FEISHU_GROUP_SETTINGS_SYNC);
+    await Promise.resolve();
+    expect(syncFrames()).toHaveLength(0);
+    await expect(manager.syncFeishuGroupSettings!(appId)).resolves.toMatchObject({ ok: true });
+    expect(syncFrames()).toHaveLength(0);
+
+    opts.onMessage(makeProviderBindSelection({
+      requestId: 'working-computer-changed', provider: 'feishu', bindingId: FEISHU_CONFIRMED.bindingId!,
+      ok: true, workingDevice: { name: 'This computer', isCurrent: true },
+    }), () => true);
+    await vi.waitFor(() => expect(syncFrames()).toHaveLength(1));
+    const frame = syncFrames()[0]!;
+    if (frame.type !== 'tool.request') throw new Error('Missing group settings sync');
+    expect(frame.payload).toMatchObject({ tool: FEISHU_GROUP_SETTINGS_SYNC,
+      args: { scopeId: appId, requireMention: true, allGroups: false, groupIds: [] } });
+    opts.onMessage(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: {} }), () => true);
   });
 
   it('answers group decisions only for a confirmed binding and applies explicit settings per app and group', () => {

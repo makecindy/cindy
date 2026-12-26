@@ -7,6 +7,7 @@ import type { SpreadsheetPreviewData } from '../../../../shared/spreadsheetPrevi
 
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { joinPath } from './lib/fileMeta';
+import { OpenInSystemActions } from './OpenInSystemActions';
 import { SpreadsheetTable } from './SpreadsheetTable';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 
@@ -25,7 +26,7 @@ export interface XlsxPreviewProps {
 
 type LoadState =
   | { kind: 'loading' }
-  | { kind: 'ready'; data: SpreadsheetPreviewData; switchingSheet: boolean }
+  | { kind: 'ready'; data: SpreadsheetPreviewData; switchingSheet: boolean; failed?: boolean }
   | { kind: 'error' };
 
 export function XlsxPreview({
@@ -42,7 +43,12 @@ export function XlsxPreview({
   const fileKey = `${absPath}\0${size}\0${mtimeMs}`;
 
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
-  const sheetCacheRef = useRef<{ key: string; selectedSheet: number; sheets: Map<number, SpreadsheetPreviewData> }>({
+  const sheetCacheRef = useRef<{
+    key: string;
+    selectedSheet: number;
+    failed?: boolean;
+    sheets: Map<number, SpreadsheetPreviewData>;
+  }>({
     key: fileKey,
     selectedSheet: 0,
     sheets: new Map(),
@@ -74,6 +80,7 @@ export function XlsxPreview({
         sheetCacheRef.current = { key: fileKey, selectedSheet: 0, sheets: new Map() };
       }
       sheetCacheRef.current.selectedSheet = sheetIndex;
+      sheetCacheRef.current.failed = false;
 
       const reqId = ++requestIdRef.current;
       pendingReadRef.current = null;
@@ -110,12 +117,32 @@ export function XlsxPreview({
           setState({ kind: 'ready', data, switchingSheet: false });
         } catch (err: unknown) {
           if (requestIdRef.current !== reqId) return;
-          log.warn('readSpreadsheetPreview failed, falling back to placeholder', {
+          log.warn('readSpreadsheetPreview failed', {
             relPath,
             sheetIndex,
             error: err instanceof Error ? err.message : String(err),
           });
-          setState({ kind: 'error' });
+          const hasLoadedSheet = sheetCacheRef.current.sheets.size > 0;
+          sheetCacheRef.current.failed = hasLoadedSheet;
+          setState((prev) => {
+            if (!hasLoadedSheet || prev.kind !== 'ready') return { kind: 'error' };
+            const { sheetNames } = prev.data;
+            return {
+              kind: 'ready',
+              data: {
+                sheetNames,
+                sheetIndex,
+                sheetName: sheetNames[sheetIndex] ?? '',
+                rows: [],
+                totalRows: 0,
+                totalColumns: 0,
+                truncatedRows: false,
+                truncatedColumns: false,
+              },
+              switchingSheet: false,
+              failed: true,
+            };
+          });
         }
       };
       void drainReads();
@@ -126,7 +153,9 @@ export function XlsxPreview({
   useLayoutEffect(() => {
     if (!visible) return;
     const sameFile = sheetCacheRef.current.key === fileKey;
-    loadSheet(sameFile ? sheetCacheRef.current.selectedSheet : 0, !sameFile);
+    if (!sameFile || !sheetCacheRef.current.failed) {
+      loadSheet(sameFile ? sheetCacheRef.current.selectedSheet : 0, !sameFile);
+    }
     return () => {
       requestIdRef.current += 1;
       pendingReadRef.current = null;
@@ -166,6 +195,12 @@ export function XlsxPreview({
     );
   }
 
+  const failedActions = !state.failed || state.switchingSheet ? null : localCopyPath ? (
+    <OpenInSystemActions absPath={localCopyPath} fileName={relPath} systemPreview={false} />
+  ) : !remote ? (
+    <OpenInSystemActions absPath={absPath} fileName={relPath} />
+  ) : null;
+
   return (
     <SpreadsheetTable
       rows={state.data.rows}
@@ -175,10 +210,12 @@ export function XlsxPreview({
       truncatedColumns={state.data.truncatedColumns}
       headerMode="letters"
       visible={visible}
+      toolbarLeft={failedActions}
       sheetNames={state.data.sheetNames}
       activeSheetIndex={state.data.sheetIndex}
       onSelectSheet={handleSelectSheet}
       sheetLoading={state.switchingSheet}
+      emptyMessage={state.failed ? t('rightSidebar.review.richPreview.loadFailed') : undefined}
     />
   );
 }

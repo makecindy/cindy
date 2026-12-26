@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { getStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { Session } from '@/lib/ccAgent.types';
 import {
@@ -10,12 +10,38 @@ import { useLocalRunningActivityAtMap } from '@/state/agentIslandActivity';
 import { liveTaskPriorityRank } from '@cindy/maker-shared/live-task-priority';
 import { sessionRowKey } from '../sidebar/sessionRowKey';
 import type { MainListPriorityContext } from './mainListModel';
-import { getSessionDeviceId, useRemoteFailedScheduleRows } from '@/features/device-link/remoteProjectsStore';
+import {
+  getSessionDeviceId,
+  remoteProjectsStore,
+  useRemoteFailedScheduleRows,
+} from '@/features/device-link/remoteProjectsStore';
 import { useRemoteOrcaQuestionLeadRows } from './orcaLeadWorkerAttention';
+import { remoteLeadHasRunningWorker } from './sessionLampAggregation';
 
-export function useRemoteSidebarWaitingRows(): ReadonlySet<string> {
-  const failedRuns = useRemoteFailedScheduleRows();
-  const pendingQuestions = useRemoteOrcaQuestionLeadRows();
+export function useRemoteActiveWorkerLinks() {
+  return useSyncExternalStore(
+    remoteProjectsStore.subscribe,
+    remoteProjectsStore.getActiveWorkerLinks,
+    remoteProjectsStore.getActiveWorkerLinks,
+  );
+}
+
+export function remoteLeadDeviceId(session: Session): string | undefined {
+  const { deviceLinkDeviceId, deviceLinkConnectionStatus, status, orcaRole } = session;
+  if (!deviceLinkDeviceId || status === 'archived' || status === 'deleted' || orcaRole === 'worker') return undefined;
+  if (deviceLinkConnectionStatus && deviceLinkConnectionStatus !== 'connected') return undefined;
+  return deviceLinkDeviceId;
+}
+
+function remoteRowRunning(session: Session, phase: RemoteSessionActivityPhase | undefined, starting: ReadonlySet<string>): boolean {
+  if (isRemoteTaskRunning(phase, starting.has(session.id))) return true;
+  const deviceId = remoteLeadDeviceId(session);
+  return Boolean(deviceId && remoteLeadHasRunningWorker(session.id, deviceId));
+}
+
+export function useRemoteSidebarWaitingRows(enabled = true): ReadonlySet<string> {
+  const failedRuns = useRemoteFailedScheduleRows(enabled);
+  const pendingQuestions = useRemoteOrcaQuestionLeadRows(enabled);
   return useMemo(() => new Set([...failedRuns, ...pendingQuestions]), [failedRuns, pendingQuestions]);
 }
 
@@ -64,9 +90,17 @@ export function remoteSidebarPriorityRank(
   ctx: MainListPriorityContext,
   starting: ReadonlySet<string>,
 ) {
-  const rowKey = sessionRowKey(session);
+  return remoteRowRank(sessionRowKey(session), phase, ctx, remoteRowRunning(session, phase, starting));
+}
+
+function remoteRowRank(
+  rowKey: string,
+  phase: RemoteSessionActivityPhase | undefined,
+  ctx: MainListPriorityContext,
+  running: boolean,
+) {
   return liveTaskPriorityRank({
-    running: isRemoteTaskRunning(phase, starting.has(session.id)),
+    running,
     waiting: phase === 'needs-interaction' || phase === 'error' || ctx.remoteWaitingRows?.has(rowKey) === true,
     unread: phase === 'completed' || ctx.remoteUnreadScheduleRows?.has(rowKey) === true,
   });
@@ -88,8 +122,9 @@ export function sidebarPriorityContext(
     const phase = remotePhaseOf(session);
     if (session.deviceLinkDeviceId) {
       const rowKey = sessionRowKey(session);
-      remotePriorityByRow.set(rowKey, remoteSidebarPriorityRank(session, phase, ctx, starting));
-      if (isRemoteTaskRunning(phase, starting.has(session.id))) {
+      const isRunning = remoteRowRunning(session, phase, starting);
+      remotePriorityByRow.set(rowKey, remoteRowRank(rowKey, phase, ctx, isRunning));
+      if (isRunning) {
         remoteRunningRows.add(rowKey);
       } else {
         remoteRunningRows.delete(rowKey);

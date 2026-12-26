@@ -35,6 +35,7 @@ export interface TaskInboxState {
   lastActivityAt?: string | null;
   inboxHandledAt?: string | null;
   imInboxBound?: boolean;
+  worktreePath?: string | null;
   lastTurnInboxPolicy?: TurnInboxPolicy | null;
 }
 
@@ -56,6 +57,58 @@ export function isHandledImTask(task: TaskInboxState): boolean {
   return task.status === 'active' && task.imInboxBound === true && !!task.inboxHandledAt && taskInboxHandled(task);
 }
 
+export function isHandledWorktreeTask(task: TaskInboxState): boolean {
+  return (
+    task.status === 'active' &&
+    Boolean(task.worktreePath?.trim()) &&
+    parseTurnInboxPolicy(task.lastTurnInboxPolicy) === 'silent' &&
+    !!task.inboxHandledAt &&
+    taskInboxHandled(task)
+  );
+}
+
+export function isHandledCompletedTask(task: TaskInboxState): boolean {
+  return isHandledImTask(task) || isHandledWorktreeTask(task);
+}
+
+export interface AutoRunTiming {
+  nextFireAt?: number | null;
+}
+
+export const AUTO_RUN_HOLD_WINDOW_MS = 10 * 60_000;
+export const AUTO_RUN_START_GRACE_MS = 60_000;
+export const AUTO_RUN_TIMING_SYNC_MS = 30_000;
+
+export function isTimedAutoRun(schedule: { status?: unknown; manual?: unknown }): boolean {
+  return schedule.status === 'active' && schedule.manual !== true;
+}
+
+export function autoRunHoldUntil(
+  task: Pick<TaskInboxState, 'lastActivityAt' | 'userSendAt'>,
+  autoRuns: readonly AutoRunTiming[] | undefined,
+): number {
+  if (!autoRuns?.length) return 0;
+  const deliveredAt = Date.parse(task.lastActivityAt ?? task.userSendAt ?? '');
+  if (!Number.isFinite(deliveredAt)) return 0;
+  let until = 0;
+  for (const { nextFireAt } of autoRuns) {
+    const next = nextFireAt ?? 0;
+    if (next > deliveredAt + AUTO_RUN_HOLD_WINDOW_MS) continue;
+    until = Math.max(until, next > deliveredAt
+      ? next + AUTO_RUN_START_GRACE_MS
+      : deliveredAt + AUTO_RUN_TIMING_SYNC_MS);
+  }
+  return until;
+}
+
+export function taskInboxWakeAt(
+  task: TaskInboxState,
+  autoRuns: readonly AutoRunTiming[] | undefined,
+  nowMs: number,
+): number {
+  return Math.min(...[taskSnoozeUntil(task), autoRunHoldUntil(task, autoRuns)].filter((at) => at > nowMs));
+}
+
 export function isTeammateOwnInboxTask(session: {
   source?: unknown;
   companion?: { role?: unknown } | null;
@@ -67,28 +120,39 @@ export function isTeammateOwnInboxTask(session: {
     || (session.source === 'scheduler' && isTeammateProjectPath(sessionProjectDirectory(session)));
 }
 
+export interface TaskInboxSignals extends Pick<LiveTaskPrioritySignals, 'waiting' | 'running'> {
+  unread?: boolean;
+  following?: boolean;
+  quietRun?: boolean;
+  teammate?: boolean;
+  projectMuted?: boolean;
+  turnInboxPolicy?: TurnInboxPolicy;
+  autoRuns?: readonly AutoRunTiming[];
+}
+
 export function taskInboxSection(
   task: TaskInboxState,
-  signals: Pick<LiveTaskPrioritySignals, 'waiting' | 'running'> & {
-    unread?: boolean;
-    following?: boolean;
-    quietRun?: boolean;
-    teammate?: boolean;
-    projectMuted?: boolean;
-    turnInboxPolicy?: TurnInboxPolicy;
-  },
+  signals: TaskInboxSignals,
   nowMs: number,
 ): TaskInboxSection | null {
   if (task.status === 'archived') return 'archived';
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
+  if (signals.teammate) return null;
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
-  if (signals.teammate || turnInboxPolicy === 'silent' ||
-      (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
-  if (signals.unread) return 'inbox';
+  if (turnInboxPolicy === 'silent' && !signals.following && isHandledWorktreeTask(task)) return 'archived';
+  const held = turnInboxPolicy !== 'notify' && autoRunHoldUntil(task, signals.autoRuns) > nowMs;
+  if (turnInboxPolicy === 'silent') {
+    const activityAt = Date.parse(task.lastActivityAt ?? '');
+    if (!Number.isFinite(activityAt) || (task.userSendAt && activityAt <= Date.parse(task.userSendAt))) return null;
+    if (taskInboxHandled(task)) return null;
+    return held ? 'working' : 'inbox';
+  }
+  if (signals.projectMuted && turnInboxPolicy !== 'notify') return null;
+  if (signals.unread) return held ? 'working' : 'inbox';
   if (isHandledImTask(task)) return 'archived';
-  if (signals.quietRun) return 'working';
+  if (signals.quietRun || held) return 'working';
   if (signals.following) return taskInboxHandled(task) ? 'working' : 'inbox';
   if (task.pinnedAt) return taskInboxHandled(task) ? null : 'inbox';
   return 'inbox';

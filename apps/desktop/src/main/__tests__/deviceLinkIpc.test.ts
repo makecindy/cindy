@@ -53,6 +53,7 @@ vi.mock('./index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -80,6 +81,7 @@ vi.mock('./index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   captureControllerDisplayNameRequestEpoch: () => 0,
@@ -102,6 +104,7 @@ vi.mock('../device-link/index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearPeerUntrustedTransport: vi.fn(),
   setKeepAwakeEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -128,6 +131,7 @@ vi.mock('../device-link/index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   broadcast: vi.fn(),
   applyControllerPresenceListSnapshot: vi.fn(),
   applyControllerDisplayNameListSnapshot: vi.fn(),
@@ -181,6 +185,7 @@ import {
   handleInvoke,
   handleSubscribe,
   handleUnsubscribe,
+  handleDisconnectOne,
   handleRevoke,
   handleRestore,
   retryUnsubscribeAfterWindowGone,
@@ -235,6 +240,7 @@ function makeDeps(overrides?: Partial<DeviceLinkIpcDeps>): DeviceLinkIpcDeps {
     subscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     unsubscribe: vi.fn().mockResolvedValue({ ok: true, result: { ok: true } }),
     disconnectAll: vi.fn(),
+    disconnectOne: vi.fn(),
     revoke: vi.fn(),
     restore: vi.fn(),
     setDeviceControlEnabled: vi.fn(async () => []),
@@ -305,12 +311,34 @@ describe('device-link IPC handlers', () => {
     expect(handleGetState(deps).standby).toBe(true);
   });
 
-  it('getState: local/signed-out sessions only expose keepAwake', () => {
+  it('getState 透传 revokedByRemoteDeviceIds 并在登出时清零', () => {
+    const deps = makeDeps({
+      getState: () => ({
+        remoteControlEnabled: true,
+        keepAwake: false,
+        linkStatus: 'online',
+        connectionIssue: null,
+        standby: false,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        revokedByRemoteDeviceIds: ['peer-revoked'],
+        unresponsiveDeviceIds: [],
+      }),
+    });
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual(['peer-revoked']);
+    capabilities.canUseDeviceLink = false;
+    expect(handleGetState(deps).revokedByRemoteDeviceIds).toEqual([]);
+  });
+
+  it('getState: local/signed-out sessions expose sleep settings without device-link account state', () => {
     capabilities.canUseDeviceLink = false;
     const deps = makeDeps({
       getState: () => ({
         remoteControlEnabled: true,
         keepAwake: true,
+        keepAwakeOnBattery: false,
+        hasBattery: true,
         linkStatus: 'online',
         connectionIssue: {
           kind: 'auth-failed',
@@ -331,12 +359,15 @@ describe('device-link IPC handlers', () => {
       remoteControlEnabled: false,
       remoteTerminalEnabled: false,
       keepAwake: true,
+      keepAwakeOnBattery: false,
+      hasBattery: true,
       linkStatus: 'stopped',
       connectionIssue: null,
       standby: false,
       controlledBy: [],
       revokedControllers: [],
       disabledControlDeviceIds: [],
+      revokedByRemoteDeviceIds: [],
       unresponsiveDeviceIds: [],
       untrustedTransportDeviceIds: [],
     });
@@ -358,9 +389,15 @@ describe('device-link IPC handlers', () => {
 
     await expect(handleSetKeepAwake(deps, false)).resolves.toEqual({ keepAwake: false });
     expect(deps.setKeepAwake).toHaveBeenCalledWith(false);
+    await expect(handleSetKeepAwake(deps, true, 'battery')).resolves.toEqual({ keepAwakeOnBattery: true });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(true, 'battery');
+    await expect(handleSetKeepAwake(deps, false, 'ac')).resolves.toEqual({ keepAwake: false });
+    expect(deps.setKeepAwake).toHaveBeenCalledWith(false, 'ac');
 
     await expect(handleSetKeepAwake(deps, 'yes')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     await expect(handleSetKeepAwake(deps, undefined)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    await expect(handleSetKeepAwake(deps, true, 'both')).rejects.toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.setKeepAwake).toHaveBeenCalledTimes(4);
   });
 
   it.each([
@@ -2150,6 +2187,14 @@ describe('device-link revoke / restore handlers', () => {
     await expect(handleRestore(deps, 42)).rejects.toThrowError(/\[INVALID_PARAMS\]/);
     expect(deps.revoke).not.toHaveBeenCalled();
     expect(deps.restore).not.toHaveBeenCalled();
+  });
+
+  it('disconnectOne 只把指定设备交给断开端口，空 id 直接拒绝', () => {
+    const deps = makeDeps();
+    expect(handleDisconnectOne(deps, ' dev-x ')).toEqual({ ok: true });
+    expect(deps.disconnectOne).toHaveBeenCalledExactlyOnceWith('dev-x');
+    expect(() => handleDisconnectOne(deps, '')).toThrowError(/\[INVALID_PARAMS\]/);
+    expect(deps.disconnectAll).not.toHaveBeenCalled();
   });
 });
 

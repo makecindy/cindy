@@ -1332,7 +1332,8 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
       });
     }).catch((error: unknown) => {
       const status = error instanceof AgentNetError ? error.status : 503;
-      socket.end('HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'Upgrade Rejected') + '\r\nConnection: close\r\n\r\n');
+      socket.end('HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? 'Upgrade Rejected')
+        + '\r\nDate: ' + new Date(now()).toUTCString() + '\r\nConnection: close\r\n\r\n');
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, options.host ?? '127.0.0.1', () => { server.off('error', reject); resolve(); }); });

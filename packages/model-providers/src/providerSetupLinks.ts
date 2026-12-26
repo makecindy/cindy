@@ -49,6 +49,7 @@ const links: Record<string, ProviderSetupLink> = {
   'siliconflow-cn': key('https://cloud.siliconflow.cn/account/ak'),
   'siliconflow-global': key('https://cloud.siliconflow.com/account/ak'),
   'volcengine-coding-plan': account('https://console.volcengine.com/ark/'),
+  'tencent-tokenhub': account('https://console.cloud.tencent.com/'),
   'tencentcloud-coding-plan': account('https://console.cloud.tencent.com/'),
   opencode: account('https://opencode.ai/auth'),
   'opencode-go': account('https://opencode.ai/auth'),

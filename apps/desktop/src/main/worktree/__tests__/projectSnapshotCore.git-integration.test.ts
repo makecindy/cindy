@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readProjectSnapshot } from '../projectSnapshotCore';
 
@@ -34,10 +35,69 @@ describe('fixed project snapshot', () => {
     }
     git('add', '-f', '.');
     git('commit', '-qm', 'snapshot');
+    git('branch', 'previous');
+    await fs.appendFile(path.join(repo, 'src', 'test.ts'), 'second\n');
+    git('commit', '-qam', 'second');
     commit = git('rev-parse', 'HEAD');
     await fs.writeFile(path.join(repo, 'src', 'one [a].ts'), 'uncommitted\n');
   });
   afterAll(async () => { if (repo) await fs.rm(repo, { recursive: true, force: true }); });
+
+  it('pages local history and safe changes without checking out or touching dirty files', async () => {
+    const state = () => [git('worktree', 'list', '--porcelain'), git('status', '--porcelain'), git('diff')];
+    const before = state();
+    const previous = git('rev-parse', 'HEAD^');
+    const log = await read('log', { limit: 1 });
+    expect(log.items).toEqual([expect.objectContaining({ sha: commit, subject: 'second' })]);
+    expect(log.nextOffset).toBe(1);
+    expect((await read('log', { offset: log.nextOffset })).items[0]).toMatchObject({ sha: previous, subject: 'snapshot' });
+    const changes = await read('show', { sha: previous });
+    expect(changes.items.map((item: { path: string }) => item.path)).toEqual(['binary', 'src/one [a].ts', 'src/test.ts', 'wide']);
+    expect(JSON.stringify(changes)).not.toMatch(/restricted|\.env/);
+    expect((await read('show', {})).items).toEqual([{ path: 'src/test.ts', status: 'M' }]);
+    expect((await read('branches', { sha: previous })).items).toContainEqual({ branch: 'previous' });
+    expect((await read('branches', {})).items).not.toContainEqual({ branch: 'previous' });
+    expect(state()).toEqual(before);
+  });
+
+  it('limits history to exact ancestor commits and keeps file reads pinned', async () => {
+    const previous = git('rev-parse', 'HEAD^');
+    for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+      for (const sha of [commit, 'HEAD', previous.slice(0, 8), previous + '^', [previous], git('rev-parse', 'HEAD^{tree}')]) {
+        await expect(readProjectSnapshot(repo, previous, operation, { sha })).rejects.toThrow();
+      }
+      await expect(readProjectSnapshot(repo, previous, operation, { args: '--all' })).rejects.toThrow();
+    }
+    await expect(read('read', { path: 'src/test.ts', sha: previous })).rejects.toThrow();
+  });
+
+  it('lists changed files at a shallow clone boundary commit', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-snapshot-shallow-'));
+    const source = path.join(base, 'source');
+    const shallow = path.join(base, 'shallow');
+    try {
+      const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+      await fs.mkdir(source);
+      g(source, 'init', '-q');
+      g(source, 'config', 'user.name', 'Test');
+      g(source, 'config', 'user.email', 'test@example.invalid');
+      g(source, 'config', 'commit.gpgsign', 'false');
+      await fs.writeFile(path.join(source, 'a.txt'), 'one\n');
+      g(source, 'add', '.');
+      g(source, 'commit', '-qm', 'first');
+      await fs.writeFile(path.join(source, 'a.txt'), 'two\n');
+      await fs.writeFile(path.join(source, 'b.txt'), 'new\n');
+      g(source, 'add', '.');
+      g(source, 'commit', '-qm', 'second');
+      execFileSync('git', ['clone', '-q', '--depth=1', pathToFileURL(source).href, shallow], { encoding: 'utf8' });
+      const head = g(shallow, 'rev-parse', 'HEAD');
+      expect(g(shallow, 'rev-parse', '--is-shallow-repository')).toBe('true');
+      expect(JSON.parse(await readProjectSnapshot(shallow, head, 'snapshot_show', {})).items)
+        .toEqual([{ path: 'a.txt', status: 'A' }, { path: 'b.txt', status: 'A' }]);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
 
   it('lists only readable entries and reads committed lines with a literal path', async () => {
     const root = await read('list', {});

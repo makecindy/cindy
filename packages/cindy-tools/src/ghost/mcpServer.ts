@@ -14,6 +14,7 @@ import type {
   CindyGhostsMcpDeps,
   CindyHostConnectionId,
   CindyMediaCapability,
+  GhostRosterFormatResult,
   GhostRosterItem,
   GhostRosterOptions,
   GhostRosterRank,
@@ -128,13 +129,13 @@ const D_MEDIA = [
   "已有截图或本地图片用 import_image，path 传实际路径，无需插件或生图。Host 按任务权限入库并登记引用，成功返回 xdt_image_urls。PDF 等文件用 deliver_files。",
   "自己看图不等于交付。用户要看时在回复中展示图片，不只给路径。打不开时检查结果或重新导入已知原件，找不到再问用户。禁止拼 hash、冒用沙盒地址或把入库说成手机下载完成。",
   "生成新媒体时先调插件获取场景 JSON，再由 Agent 调本工具。Host 不会自动转交插件结果，不存在 mediaIntent 等保留格式。插件需消费结果时再用 ghost_call.attachments 显式交接。",
-  "list_models 使用 Cindy AI 与用户自带连接共用的媒体目录，自带模型按媒体声明及可见性呈现，不预读 Guide。清单为空时，先用 cindy_helper.list_model_providers 核对目标连接是否停用、实际 runtime 是否声明媒体 mode/modalities，需要时通过 configure_model_connection 补齐；不要直接判断上游不支持，也不要为了出现候选而开启 Cindy AI。",
+  "list_models 使用 Cindy AI、企业与自带连接共用的媒体目录，自带模型按媒体声明及可见性呈现，不预读 Guide。清单为空时，先用 cindy_helper.list_model_providers 核对目标连接是否停用、实际 runtime 是否声明媒体 mode/modalities，需要时通过 configure_model_connection 补齐；不要直接判断上游不支持，也不要为了出现候选而开启 Cindy AI。",
   "媒体生成必须由当前 Agent 通过本工具发起；插件面板和插件沙箱代码不得直接提交生成请求。",
-  "插件已返回用户配置的 model_id/provider_id 时原样传给 prepare；指定了 source_agent 时也须原样保留。同名多连接返回 CONNECTION_AMBIGUOUS 时请用户选择实际连接。每次 prepare 按需获取 Guide，自定义优先、官方后备，随后固定快照。缺失时用 cindy_helper.manage_media_guide 根据用户提供的文档、cURL 或提示 validate/save，不要求用户写 JSON，也没有加载/重载。",
+  "插件已返回用户配置的 model_id/provider_id 时原样传给 prepare；指定了 source_agent 时也须原样保留。同名多连接返回 CONNECTION_AMBIGUOUS 时请用户选择实际连接。每次 prepare 按需获取 Guide，自定义优先、官方后备（企业只用官方），随后固定快照。缺失时用 cindy_helper.manage_media_guide 根据用户提供的文档、cURL 或提示 validate/save，不要求用户写 JSON，也没有加载/重载。",
   "配置、验证调用和附件交接都走当前任务的 Ask/Auto/完全访问权限；不得用 shell/raw HTTP 或切换权限绕过。自定义契约被上游明确拒绝时，先核对参数，可用同一 provider/model/source_agent、guide_source=official 新 prepare 尝试官方；不暗换 host、凭证或计费账号，不循环后备。只有实际媒体交付才可报告接入验证成功。",
   "根据返回的 HTTP 状态、脱敏错误和任务状态自行判断原因及下一步。鉴权、额度或限流问题按连接/账号的既有流程处理；接口契约不适配才考虑官方 Guide 或请用户补资料。Core 不替你做业务错误分类或自动重试。",
   "原调用已经提交但 Guide 提错任务编号、状态或媒体字段时，补好 Guide 后为原 provider/model/source_agent 重新 prepare，并传 source_invocation_id=原付费调用。prepare 固定新 Guide 并复用原回执，随后直接按 next_action 调 request（body={}，只交付已有结果）或 poll，不再提交生成。旧 Guide 快照不变；原回执缺失时说明无法恢复，不自动重新生成。所有调用和交接仍走当前任务权限。",
-  "异步任务的 request 返回 pending 时，再按 recommended_poll_after_ms 调 poll；同步任务会直接返回 xdt_image_urls / xdt_video_urls。",
+  "异步任务的 request 返回 pending 时，再按 recommended_poll_after_ms 调 poll；同步任务会直接返回 xdt_image_urls / xdt_video_urls / xdt_audio_tracks。",
   "Core 图片完成结果由当前 Agent 控制呈现：在最终回复中用返回的受管地址只嵌入展示一次，不要同时重复口播或再次附同一图片。",
   "生成结果返回受管媒体地址和元数据，不会自动把图片送给模型。是否查看图片或视频由 Agent 按任务需要决定；需要查看时先用 resolve_local_path 取得路径，再使用已有的文件查看或分析工具。",
   "为完成当前任务而查看、抽帧或分析已有媒体时，可主动调用 resolve_local_path 并原样传入 url，取得文件路径后自行选择工具或脚本；不要求用户先询问存储位置或另行口头同意查看。用户询问存储位置时也使用此动作。它把受管媒体的本机绝对路径返回给 Agent 并写入任务记录，Host 仍按当前权限处理：Ask 需点击确认，Auto 由当前审批负责人审核，本地 Full Access 自动允许。路径属于 Cindy Host 所在电脑，不应当作 SSH 工作区路径；不要猜路径或扫描磁盘。只看视频帧不能声称已检查声音、对白或音画同步。",
@@ -399,8 +400,8 @@ function fitColdRosterRows(rows: readonly { line: string }[], budget: number) {
   return { included, length, notice };
 }
 
-export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
-  if (!items.length) return "";
+export function formatGhostRosterWithMeta(items: readonly GhostRosterItem[], options?: GhostRosterOptions): GhostRosterFormatResult {
+  if (!items.length) return { text: "", fullCount: 0, shortCount: 0, omittedCount: 0 };
   const ordered = orderedRosterItems(items, options);
   const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
   const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
@@ -449,7 +450,16 @@ export function formatGhostRoster(items: readonly GhostRosterItem[], options?: G
     short.push({ item, line });
   }
   const lines = (rows: typeof full) => rows.sort((a, b) => compareRosterIds(a.item, b.item)).map(row => row.line);
-  return [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n");
+  return {
+    text: [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n"),
+    fullCount: full.length,
+    shortCount: short.length,
+    omittedCount: cold.length - included,
+  };
+}
+
+export function formatGhostRoster(items: readonly GhostRosterItem[], options?: GhostRosterOptions): string {
+  return formatGhostRosterWithMeta(items, options).text;
 }
 
 export function buildGhostRosterPrompt(
@@ -701,6 +711,7 @@ const MEDIA_CAPABILITIES = new Set<CindyMediaCapability>([
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "audio.generate",
 ]);
 
 export async function handleMedia(
@@ -1591,6 +1602,7 @@ const MEDIA_INPUT_SCHEMA = z.object({
       "image.edit",
       "video.generate",
       "video.image_to_video",
+      "audio.generate",
     ])
     .optional()
     .describe("list_models 的可选筛选项；prepare 时必填"),
@@ -1966,7 +1978,7 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "deliver_files",
     {
-      description: "交付文件到当前 Cindy 对话，手机可预览或保存。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
+      description: "交付文件到当前 Cindy 对话，手机可预览或保存。只是给用户看的图片用 media 的 import_image 放进正文。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
       inputSchema: { files: z.array(z.object({
         path: z.string().min(1).max(32768),
         title: z.string().max(160).optional(),

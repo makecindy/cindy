@@ -332,7 +332,9 @@ describe('terminalErrorText', () => {
       message: '[AUTO_REVIEW_UNAVAILABLE] Auto-review could not reach a decision',
       isTerminal: false,
     }, { channel: 'wechat' });
-    expect(notice).toContain('个人微信不能使用「完全访问」');
+    expect(notice).toContain('个人微信任务不一定支持「完全访问」');
+    expect(notice).toContain('如有待处理的请求');
+    expect(notice).toContain('是否允许');
     expect(notice).toContain('直接确认');
     expect(notice).not.toContain('想少被打断');
     expect(notice).not.toContain('默认权限');
@@ -693,6 +695,27 @@ describe('远端电脑与设备互联终态错误本地化', () => {
     expect(terminalErrorText(unknown)).toBe(unknown);
     expect(terminalErrorText(unknown)).not.toContain('chat.remoteError.');
   });
+
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: '])(
+    'routes the provider owner 30-day token limit to its remote-sharing guidance (%s)',
+    prefix => {
+      const raw = `${prefix}[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.`;
+      const expected = '此供应商因近 30 天用量上限而暂停远程调用。请在「远程与分享」中查看用量，调高或关闭上限后重新发送。';
+      expect(extractRemoteAgentErrorCode(raw)).toBe('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+      expect(isRemoteAgentFailure(raw)).toBe(true);
+      expect(terminalErrorText({ message: raw }, {
+        surface: 'personal',
+        supportsModelCommand: true,
+        providerLabel: 'OpenAI',
+        botLabel: 'Telegram 个人 bot',
+        modelLabel: 'GPT-6 Astra',
+        taskLabel: '我的任务（12345678）',
+      })).toBe(expected);
+      expect(terminalErrorText({ message: raw })).toBe(expected);
+      expect(terminalErrorText({ message: 'insufficient_quota' }, { surface: 'personal', supportsModelCommand: true }))
+        .toContain('账号余额或配额不足');
+    },
+  );
 
   it('localizes Antigravity executor missing-tool-step failures for IM channels', () => {
     const raw =

@@ -63,6 +63,7 @@ export interface ProviderGroupInputOwner {
   live(): boolean;
   readonly stamp: HostIpcOwnerStamp;
   readonly link: ProviderGroupInputLink | null;
+  moves?(): boolean;
 }
 
 export interface ProviderGroupOwnerInputs {
@@ -88,7 +89,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
       const owner = sources.owner();
       return [owner.usage, owner.providerConfig, owner.codexRuntime, owner.confirmations, owner.agentGraph];
     },
-    open({ live, stamp, link }) {
+    open({ live, stamp, link, moves }) {
       const owner = sources.owner();
       const check = () => { if (!live()) retired(); };
       const need = <T>(value: T | null, what: string): T => {
@@ -152,7 +153,7 @@ export function createProviderGroupHostInputs(sources: ProviderGroupHostInputSou
           isTurnRunning: sessionId => owner.agentGraph?.maker.getSession(sessionId)?.isTurnRunning() === true
             || sources.isQueuedTurnRunning(sessionId),
           isEligible: createProviderGroupRebalanceEligibility({ ...sources.eligibility, ownerKey: sources.ownerKey }, live),
-          movesSessions: () => false,
+          movesSessions: () => live() && moves?.() === true,
           captureSessionPatch() {
             const current = sources.captureBroadcastScope();
             return (sessionId, patch) => {

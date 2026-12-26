@@ -3,6 +3,7 @@ import { StrictMode, act, createElement, useImperativeHandle, useLayoutEffect, u
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
 import { noteLocalSend } from '@/session/localSendMotion';
 import { pendingSendItemKey } from '@/session/pendingSendItems';
 import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
@@ -26,6 +27,7 @@ const platformState = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios' }))
 
 const listHarness = vi.hoisted(() => {
   const sizes = new Map<string, number>();
+  const textRuns = new Set<(event: unknown) => void>();
   const commits: CommitRecord[] = [];
   const scrollToOffsetCalls: number[] = [];
   const executedScrollOffsets: number[] = [];
@@ -136,6 +138,7 @@ const listHarness = vi.hoisted(() => {
 
   return {
     reset() {
+      textRuns.clear();
       sizes.clear();
       commits.length = 0;
       scrollToOffsetCalls.length = 0;
@@ -185,6 +188,10 @@ const listHarness = vi.hoisted(() => {
     emitMetrics() {
       latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: 0 });
     },
+    textRuns,
+    measureRun(index: number, y: number, height: number, width: number, currentTarget?: unknown) {
+      [...textRuns][index]({ nativeEvent: { layout: { x: 0, y, height, width } }, currentTarget });
+    },
     createHandle() {
       return {
         getState,
@@ -208,10 +215,10 @@ const listHarness = vi.hoisted(() => {
         },
       };
     },
-    emitLayout(height = 800) {
+    emitLayout(height = 800, width = 402) {
       viewportHeight = height;
-      latestProps?.onLayout?.({ nativeEvent: { layout: { width: 402, height } } });
-      latestProps?.onContentSizeChange?.(402, contentHeight());
+      latestProps?.onLayout?.({ nativeEvent: { layout: { width, height } } });
+      latestProps?.onContentSizeChange?.(width, contentHeight());
     },
     scrollTo(offset: number, withDrag = true) {
       if (withDrag) {
@@ -339,7 +346,14 @@ vi.mock('react-native', async () => {
     }
     return React.createElement('div', { 'data-testid': testID }, children);
   };
-  const Simple = ({ children, testID }: any) => React.createElement('div', { 'data-testid': testID }, children);
+  const Simple = ({ children, testID, onLayout }: any) => {
+    React.useLayoutEffect(() => {
+      if (testID !== 'message.markdownTextRun' || !onLayout) return;
+      listHarness.textRuns.add(onLayout);
+      return () => { listHarness.textRuns.delete(onLayout); };
+    }, [testID, onLayout]);
+    return React.createElement('div', { 'data-testid': testID }, children);
+  };
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
     View, Text: Simple, Pressable: Simple, ScrollView: Simple, Modal: () => null,
@@ -424,7 +438,7 @@ vi.mock('@/session/messageActions', async (original) => ({ ...await original<obj
 
 import { MessageRenderer } from '@/session/MessageRenderer';
 
-function makeItems(startIndex: number, count: number): MobileMessageRenderItem[] {
+function makeItems(startIndex: number, count: number, reply?: string): MobileMessageRenderItem[] {
   const messages: RemoteMessage[] = [];
   for (let i = 0; i < count; i += 1) {
     const id = `m${startIndex + i}`;
@@ -433,7 +447,7 @@ function makeItems(startIndex: number, count: number): MobileMessageRenderItem[]
       clientId: id,
       sessionId: 's1',
       role: i % 2 === 0 ? 'user' : 'assistant',
-      content: `Message ${startIndex + i}`,
+      content: i === 1 && reply ? reply : `Message ${startIndex + i}`,
       toolUseId: null,
       agentMeta: null,
       createdAt: new Date(1_700_000_000_000 + (startIndex + i) * 1000).toISOString(),
@@ -453,7 +467,10 @@ async function mountRenderer(
   const render = (nextProps?: Record<string, unknown>) => {
     if (nextProps) currentProps = { ...currentProps, ...nextProps };
     act(() => {
-      root.render(createElement(Component as any, currentProps));
+      const renderer = createElement(Component as any, currentProps);
+      root.render(currentProps.sidebarCollapsed === undefined ? renderer : createElement(PaneViewportProvider, {
+        value: { width: currentProps.sidebarCollapsed ? 800 : 402, height: 800 },
+      }, renderer));
     });
   };
   render();
@@ -483,6 +500,107 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it.each(['layout-first', 'row-first'])('keeps the middle of a long reply visible across repeated sidebar toggles (%s)', async (order) => {
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
+    const key = items[1].key;
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
+    });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, 4100);
+        vi.advanceTimersByTime(300);
+        listHarness.scrollTo(1800);
+        vi.advanceTimersByTime(300);
+      });
+      for (const collapsed of [true, false, true, false]) {
+        const calls = listHarness.scrollToOffsetCalls.length;
+        view.render({ sidebarCollapsed: collapsed });
+        act(() => {
+          const layout = () => listHarness.emitLayout(800, collapsed ? 800 : 402);
+          if (order === 'layout-first') layout();
+          vi.advanceTimersByTime(900);
+          listHarness.resizeItemAboveViewport(key, collapsed ? -1500 : 1500);
+          if (order === 'row-first') layout();
+          vi.advanceTimersByTime(350);
+        });
+        expect(listHarness.rowScreenY(key) + (collapsed ? 1350 : 2100)).toBeCloseTo(400);
+        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + 1);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each(['text-first', 'row-first', 'synchronous', 'late-mvcp'])('anchors the visible text run when paragraphs reflow unevenly (%s)', async order => {
+    const synchronous = order === 'synchronous' || order === 'late-mvcp';
+    const items = makeItems(0, 6, Array.from({ length: 30 }, (_, i) => `Section ${i} ${'正文'.repeat(45)}`).join('\n\n'));
+    const key = items[1].key;
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
+    });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, 4100);
+        vi.advanceTimersByTime(300);
+        listHarness.scrollTo(1800);
+        vi.advanceTimersByTime(300);
+        const node = synchronous ? { offsetTop: 900, offsetHeight: 900, offsetWidth: 700 } : undefined;
+        listHarness.measureRun(1, 1800, 1200, 360, node);
+      });
+      const calls = listHarness.scrollToOffsetCalls.length;
+      view.render({ sidebarCollapsed: true });
+      if (synchronous) expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
+      act(() => {
+        const text = () => listHarness.measureRun(1, 900, 900, 700);
+        const row = () => listHarness.resizeItemAboveViewport(key, -1500);
+        if (order === 'text-first') text();
+        else row();
+        vi.advanceTimersByTime(64);
+        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + (synchronous ? 1 : 0));
+        if (order === 'synchronous') listHarness.emitNativeScroll(825);
+        if (order === 'text-first') row();
+        else text();
+        vi.advanceTimersByTime(350);
+      });
+      expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
+      expect(listHarness.scrollToOffsetCalls.slice(calls)).toEqual(order === 'late-mvcp' ? [825, 825] : [825]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each(['gesture', 'session', 'tail', 'expired', 'already-adjusted', 'short', 'ios'])('does not override %s during sidebar reflow', async mode => {
+    if (mode === 'ios') platformState.os = 'ios';
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
+    const key = items[1].key;
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
+    });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, mode === 'short' ? 600 : 4100);
+        vi.advanceTimersByTime(300);
+        if (mode !== 'tail') listHarness.scrollTo(mode === 'short' ? 180 : 1800);
+        vi.advanceTimersByTime(300);
+      });
+      view.render({ sidebarCollapsed: true });
+      if (mode === 'session') view.render({ scrollResetKey: 'session-2' });
+      const calls = listHarness.scrollToOffsetCalls.length;
+      act(() => {
+        if (mode === 'gesture') listHarness.scrollTo(1900);
+        if (mode === 'expired') vi.advanceTimersByTime(3000);
+        listHarness.resizeItemAboveViewport(key, mode === 'short' ? -100 : -1500);
+        if (mode === 'already-adjusted') listHarness.emitNativeScroll(1050);
+        vi.advanceTimersByTime(350);
+      });
+      if (mode === 'tail') expect(listHarness.offsetY).toBe(2400);
+      else expect(listHarness.scrollToOffsetCalls).toHaveLength(calls);
+    } finally {
+      view.unmount();
+    }
   });
 
   it('keeps MVCP size compensation active during Android page wait and re-enables MVCP immediately after anchor settle', async () => {

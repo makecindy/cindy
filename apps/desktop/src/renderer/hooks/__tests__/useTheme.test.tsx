@@ -264,6 +264,34 @@ describe('useTheme 跨窗口主题同步(D2-3)', () => {
     },
   );
 
+  it.each(['dark', 'light'] as const)('seeds the attached %s preference before the first paint and backing write', mode => {
+    systemPrefersDark = mode === 'light';
+    Object.assign(window.electronAPI.theme, { attachedMode: mode });
+
+    expect(getInitialThemeVariant().theme.type).toBe(mode);
+    const { result, unmount } = renderHook(() => useTheme(), { wrapper });
+    expect(result.current.theme).toBe(mode);
+    expect(localStorage.getItem('theme')).toBe(mode);
+    expect(applyVibrancyMock).toHaveBeenNthCalledWith(1, 'cindy', mode === 'dark', mode, true, false, null);
+    unmount();
+
+    __resetLoginFirstLaunchLightGateForTest();
+    delete window.electronAPI.theme.attachedMode;
+    expect(getInitialThemeVariant().theme.type).toBe(mode);
+    const reopened = renderHook(() => useTheme(), { wrapper });
+    expect(reopened.result.current.theme).toBe(mode);
+  });
+
+  it.each(['system', 'light', 'dark'] as const)('keeps the local %s choice when an attached window reloads', mode => {
+    localStorage.setItem('theme', mode);
+    Object.assign(window.electronAPI.theme, { attachedMode: mode === 'dark' ? 'light' : 'dark' });
+
+    getInitialThemeVariant();
+    const { result } = renderHook(() => useTheme(), { wrapper });
+    expect(result.current.theme).toBe(mode);
+    expect(localStorage.getItem('theme')).toBe(mode);
+  });
+
   it('把应用主题模式同步给 main 作为下次 Windows 创建期 backing 镜像', () => {
     localStorage.setItem('theme', 'dark');
     renderHook(() => useTheme(), { wrapper });

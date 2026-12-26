@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -8,6 +8,7 @@ import {
   SUPPORTED_TEXT_EXTS,
   KNOWN_TEXT_FILENAMES,
 } from '../textFileExts.js';
+import { createRipgrepStderrTracker } from '../ripgrepStderr.js';
 import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 
 const BRACE_UNSAFE_GLOB_CHARS = /[{},\\/*?[\]!]/u;
@@ -121,9 +122,41 @@ export interface SearcherLogger {
   error(msg: string, meta?: Record<string, unknown>): void;
 }
 
+export function readLfLines(input: Readable, onLine: (line: string) => void): { close(): void } {
+  let parts: string[] = [];
+  let closed = false;
+  const onData = (chunk: string) => {
+    let start = 0;
+    for (let end = chunk.indexOf('\n'); end >= 0 && !closed; end = chunk.indexOf('\n', start)) {
+      parts.push(chunk.slice(start, end));
+      const line = parts.join('');
+      parts = [];
+      start = end + 1;
+      onLine(line);
+    }
+    if (!closed && start < chunk.length) parts.push(chunk.slice(start));
+  };
+  const onEnd = () => {
+    if (closed || parts.length === 0) return;
+    const line = parts.join('');
+    parts = [];
+    onLine(line);
+  };
+  input.setEncoding('utf8');
+  input.on('data', onData);
+  input.on('end', onEnd);
+  return {
+    close() {
+      closed = true;
+      input.off('data', onData);
+      input.off('end', onEnd);
+    },
+  };
+}
+
 interface ActiveSearch {
   child: ChildProcessWithoutNullStreams;
-  reader: ReadlineInterface;
+  reader: { close(): void };
   query: SearchQuery;
   matchCount: number;
   fileCount: number;
@@ -163,7 +196,8 @@ export class RipgrepSearcher extends EventEmitter {
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');
-    args.push('--', query.query, this.projectRootOnly ? '.' : query.workdir);
+    const target = this.projectRootOnly ? '.' : query.workdir;
+    args.push('--', query.query, target);
 
     this.log.debug('rg spawn', { searchId, ...(!this.projectRootOnly && { query: query.query }), caseSensitive: query.caseSensitive });
 
@@ -185,12 +219,11 @@ export class RipgrepSearcher extends EventEmitter {
       return searchId;
     }
 
-    const reader = createInterface({ input: child.stdout });
     const seenFiles = new Set<string>();
 
     const state: ActiveSearch = {
       child,
-      reader,
+      reader: { close: () => {} },
       query,
       matchCount: 0,
       fileCount: 0,
@@ -198,7 +231,7 @@ export class RipgrepSearcher extends EventEmitter {
     };
     this.active.set(searchId, state);
 
-    reader.on('line', (line) => {
+    state.reader = readLfLines(child.stdout, (line) => {
       if (state.ended) return;
       if (!line) return;
       let parsed: RgJsonLine;
@@ -228,20 +261,18 @@ export class RipgrepSearcher extends EventEmitter {
       }
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8').trim();
+    const stderr = createRipgrepStderrTracker(target);
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr.push(chunk);
+      const text = chunk.trim();
       if (text) this.log.warn('rg stderr', { searchId, text });
     });
 
     child.on('error', (err) => {
       if (state.ended) return;
       this.log.error('rg child error', { searchId, error: String(err) });
-      this.emit('event', {
-        type: 'error',
-        searchId,
-        message: String(err),
-      } satisfies SearchEvent);
-      this.finalize(searchId, false);
+      this.emitError(searchId, String(err));
     });
 
     child.on('close', (code, signal) => {
@@ -249,6 +280,11 @@ export class RipgrepSearcher extends EventEmitter {
       if (signal !== null) {
         this.log.warn('rg killed by signal', { searchId, signal });
         this.emitError(searchId, `ripgrep killed by signal ${signal}`);
+        return;
+      }
+      if (code === 2 && stderr.onlySkippedPaths()) {
+        this.log.warn('rg skipped unreadable paths', { searchId });
+        this.finalize(searchId, false);
         return;
       }
       if (code === 2) {

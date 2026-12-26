@@ -416,7 +416,7 @@ it('answers a companion on another computer through that computer\'s own resolve
   expect(await host.interaction('far', ref, () => {})).toMatchObject({ kind: 'question', questions: [{ question: 'Ship it?' }] });
   expect(remote.invoke).toHaveBeenCalledWith('laptop', 'maker:get-pending-interactions', ['far-task']);
   expect(await host.answer('far', ref, { kind: 'question', answers: [{ choices: ['Yes'] }] }, answering)).toEqual({ answered: true });
-  expect(remote.write).toHaveBeenCalledWith('laptop', 'maker:resolve-interaction', ['req-far', { kind: 'ask_user_question', answers: { 'Ship it?': 'Yes' } }]);
+  expect(remote.write).toHaveBeenCalledWith('laptop', 'maker:resolve-interaction', ['req-far', { kind: 'ask_user_question', answers: { 'Ship it?': 'Yes' } }], answering.guard);
   expect(d.resolve).not.toHaveBeenCalled();
   remote.write.mockResolvedValueOnce({ accepted: false });
   await expect(host.answer('far', ref, { kind: 'question', answers: [{ choices: ['No'] }] }, answering)).rejects.toMatchObject({ code: 'TARGET_UNAVAILABLE' });

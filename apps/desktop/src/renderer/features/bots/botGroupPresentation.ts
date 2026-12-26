@@ -33,6 +33,7 @@ export {
   openBotGroupPlan,
   botGroupActivityAt,
   type BotGroupComposerPlanState,
+  type BotGroupMentionContextInput,
   type BotGroupPlanFollowUp,
   type BotGroupSidebarPlanPreview,
   type BotGroupUnreadBoundary,

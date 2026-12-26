@@ -47,6 +47,22 @@ export function createModelImageInputUnsupportedError(): Error & { code: typeof 
   );
 }
 
+export const ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE = 'The ACP engine cannot enforce a tool-free turn.';
+
+export function isAcpToolFreeTurnUnsupportedError(value: unknown): boolean {
+  const record = value && typeof value === 'object' ? value as { message?: unknown; sdkError?: unknown } : null;
+  const message = value instanceof Error ? value.message : String(value ?? '');
+  return message.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE)
+    || (typeof record?.message === 'string' && record.message.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE))
+    || (typeof record?.sdkError === 'string' && record.sdkError.includes(ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE));
+}
+
+export function isAcpInlineMediaLimit(message: unknown, reason?: unknown): boolean {
+  if (reason && reason !== 'acp-request-failed') return false;
+  return typeof message === 'string'
+    && /^ACP session\/prompt failed \(-32603\):.*\brequest inline media budget exceeded\b/is.test(message);
+}
+
 export function isPiPromptRpcTimeoutError(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const rec = data as { message?: unknown; sdkError?: unknown };

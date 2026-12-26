@@ -509,7 +509,49 @@ describe('model selector display identity during switches', () => {
     view.rerender(preview([true]));
     expectPreview('GPT-5.4');
     view.rerender(preview([false], 'chat'));
+    expectPreview('Writing');
+  });
+
+  it('falls back to the parent route name for a pending ACP member without an enabled source', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+      modelId: 'plugin-model', onSelectModel: vi.fn(),
+    };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={undefined} pluginEngineSession={pluginEngineSession}
+        modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Test Plugin Engine');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
     expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([], 'chat'));
+    expectPreview('Writing');
   });
 
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
@@ -1138,6 +1180,25 @@ describe('ModelSelector provider groups', () => {
     fireEvent.click(fallbackRow);
     expect(onProviderChange).toHaveBeenCalledWith('xd', modelId, 'high');
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
+  });
+
+  it('emits a reselect of the highlighted model only when reselectEmitsChange is enabled', async () => {
+    const onProviderChange = vi.fn();
+    const first = renderSelector({ onProviderChange, reselectEmitsChange: true });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(onProviderChange).toHaveBeenCalledWith('anthropic', 'claude-opus-4-8', 'high');
+    first.unmount();
+
+    const ignored = vi.fn();
+    renderSelector({ onProviderChange: ignored });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(ignored).not.toHaveBeenCalled();
   });
 
   it('returns the target provider effort for the same model id', async () => {
