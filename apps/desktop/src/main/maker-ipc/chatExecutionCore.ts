@@ -24,7 +24,11 @@ import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, t
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import type { BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupStepSettledEvent } from './botGroupChatService.js';
 import { buildPlanStepBrief } from './botGroupDivision.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
 import { contextPrefix } from './contextTextCore.js';
@@ -1688,9 +1692,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
-      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError) {
-        await postCapabilityNotice(run, error instanceof ReadOnlyEngineUnsupportedError
-          ? 'READ_ONLY_ENGINE_UNSUPPORTED' : 'CHAT_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
+      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError || isReadOnlyEngineUnsupportedError(error)) {
+        const noticeCode: BotGroupCapabilityNoticeCode = error instanceof ChatOnlyEngineUnsupportedError
+          ? 'CHAT_ONLY_ENGINE_UNSUPPORTED'
+          : 'READ_ONLY_ENGINE_UNSUPPORTED';
+        const threadRootId = error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError
+          ? error.threadRootId
+          : run.noticeThreadRootId;
+        await postCapabilityNotice(run, noticeCode, threadRootId);
         if (!run.plan && !run.execution.mask_owner_id) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
@@ -1972,8 +1981,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
     if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
-    if (terminal.outcome === 'error' && terminal.capabilityNotice) {
-      const notice = postCapabilityNotice(run, terminal.capabilityNotice, run.noticeThreadRootId);
+    const capabilityNotice = terminal.capabilityNotice
+      ?? (terminal.readOnlyEngineUnsupported ? 'READ_ONLY_ENGINE_UNSUPPORTED' : undefined);
+    if (!run.settlement && terminal.outcome === 'error' && capabilityNotice) {
+      const notice = postCapabilityNotice(run, capabilityNotice, run.noticeThreadRootId);
       if (!run.plan && !run.execution.mask_owner_id) {
         const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
         await Promise.all([notice, settlement]);

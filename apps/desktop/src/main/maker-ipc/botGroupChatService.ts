@@ -100,6 +100,7 @@ export interface BotGroupLaneTerminal {
   undispatched?: boolean;
   workdirUnavailable?: boolean;
   imageBudgetRejected?: boolean;
+  readOnlyEngineUnsupported?: boolean;
 }
 
 export async function settleBotGroupLaneTerminal(
