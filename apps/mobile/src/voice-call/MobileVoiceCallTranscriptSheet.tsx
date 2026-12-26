@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -6,6 +6,8 @@ import {
   ScrollView,
   StyleSheet,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type ScrollViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -28,6 +30,15 @@ import {
   mobileVoiceCallStore,
   useMobileVoiceCallState,
 } from './mobileVoiceCallStore';
+
+const TRANSCRIPT_LIVE_EDGE_DISTANCE = 32;
+const TRANSCRIPT_RELEASE_QUIET_MS = 120;
+
+function clearTranscriptReleaseTimer(follow: { releaseTimer: ReturnType<typeof setTimeout> | null }) {
+  if (follow.releaseTimer === null) return;
+  clearTimeout(follow.releaseTimer);
+  follow.releaseTimer = null;
+}
 
 export function MobileVoiceCallTranscriptSheet() {
   const { target, transcriptOpen } = useMobileVoiceCallState();
@@ -61,6 +72,28 @@ function MobileVoiceCallTranscriptSheetContent({
   const { target, snapshot, transcriptOpen, startedAtMs } = useMobileVoiceCallState();
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const android = Platform.OS === 'android';
+  const followDevice = android ? target?.deviceId : undefined;
+  const followSession = android ? target?.sessionId : undefined;
+  const liveCall = android ? snapshot.callId : null;
+  const [confirmedCall, setConfirmedCall] = useState(liveCall);
+  if (liveCall !== null && liveCall !== confirmedCall) setConfirmedCall(liveCall);
+  const follow = useMemo(() => ({
+    active: transcriptOpen,
+    atLatest: true,
+    drag: false,
+    momentum: false,
+    released: false,
+    releaseTimer: null as ReturnType<typeof setTimeout> | null,
+    pending: false,
+  }), [transcriptOpen, followDevice, followSession, confirmedCall]);
+  useLayoutEffect(() => {
+    follow.active = transcriptOpen;
+    return () => {
+      follow.active = false;
+      clearTranscriptReleaseTimer(follow);
+    };
+  }, [follow, transcriptOpen]);
 
   const isLive =
     snapshot.phase === 'listening' ||
@@ -98,12 +131,82 @@ function MobileVoiceCallTranscriptSheetContent({
   }, [turns, handoffsList]);
 
   useEffect(() => {
-    if (!transcriptOpen) return;
+    if (android || !transcriptOpen) return;
     const timer = setTimeout(() => {
       scrollRef.current?.scrollToEnd({ animated: true });
     }, 40);
     return () => clearTimeout(timer);
-  }, [transcriptOpen, turns.length, handoffsList.length, liveDraft]);
+  }, [android, transcriptOpen, turns.length, handoffsList.length, liveDraft]);
+
+  useLayoutEffect(() => {
+    if (!android || !transcriptOpen) return;
+    follow.pending = false;
+    const timer = setTimeout(() => {
+      if (!follow.active) return;
+      if (follow.drag || follow.momentum || follow.released) {
+        follow.pending = true;
+      } else if (follow.atLatest) {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }
+    }, 40);
+    return () => clearTimeout(timer);
+  }, [android, follow, transcriptOpen, turns.length, handoffsList.length, liveDraft]);
+
+  const readLiveEdge = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+    const remaining = contentSize.height - layoutMeasurement.height - Math.max(0, contentOffset.y);
+    if (layoutMeasurement.height <= 0 || !Number.isFinite(remaining)) return false;
+    follow.atLatest = remaining <= TRANSCRIPT_LIVE_EDGE_DISTANCE;
+    return true;
+  };
+  const interruptTranscriptMomentum = () => {
+    clearTranscriptReleaseTimer(follow);
+    follow.momentum = false;
+    follow.released = false;
+    follow.pending = false;
+  };
+  const cancelTranscriptDrag = () => {
+    follow.drag = false;
+    interruptTranscriptMomentum();
+  };
+  const beginTranscriptDrag = () => {
+    if (!follow.active) return;
+    follow.drag = true;
+    interruptTranscriptMomentum();
+  };
+  const settleTranscriptRelease = (atLiveEdge: boolean) => {
+    const shouldCatchUp = follow.pending && atLiveEdge;
+    interruptTranscriptMomentum();
+    if (shouldCatchUp) scrollRef.current?.scrollToEnd({ animated: true });
+  };
+  const awaitNativeTranscriptMomentum = (edgeMeasured: boolean) => {
+    clearTranscriptReleaseTimer(follow);
+    follow.releaseTimer = setTimeout(() => {
+      if (follow.active && follow.released) settleTranscriptRelease(edgeMeasured && follow.atLatest);
+    }, TRANSCRIPT_RELEASE_QUIET_MS);
+  };
+  const observeTranscriptScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!follow.active || (!follow.drag && !follow.momentum && !follow.released)) return;
+    if (readLiveEdge(event) && follow.released) awaitNativeTranscriptMomentum(true);
+  };
+  const endTranscriptDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!follow.active || !follow.drag) return;
+    const edgeMeasured = readLiveEdge(event);
+    follow.drag = false;
+    follow.released = true;
+    awaitNativeTranscriptMomentum(edgeMeasured);
+  };
+  const beginTranscriptMomentum = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!follow.active || !follow.released) return;
+    clearTranscriptReleaseTimer(follow);
+    follow.released = false;
+    follow.momentum = true;
+    readLiveEdge(event);
+  };
+  const endTranscriptMomentum = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!follow.active || (!follow.momentum && !follow.released)) return;
+    settleTranscriptRelease(readLiveEdge(event) && follow.atLatest);
+  };
 
   if (!target) return null;
 
@@ -211,6 +314,14 @@ function MobileVoiceCallTranscriptSheetContent({
           style={styles.scroll}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
+          onTouchStart={android ? interruptTranscriptMomentum : undefined}
+          onTouchCancel={android ? cancelTranscriptDrag : undefined}
+          onScroll={android ? observeTranscriptScroll : undefined}
+          scrollEventThrottle={android ? 32 : undefined}
+          onScrollBeginDrag={android ? beginTranscriptDrag : undefined}
+          onScrollEndDrag={android ? endTranscriptDrag : undefined}
+          onMomentumScrollBegin={android ? beginTranscriptMomentum : undefined}
+          onMomentumScrollEnd={android ? endTranscriptMomentum : undefined}
         >
           {turns.length === 0 && handoffsList.length === 0 && !liveDraft ? (
             <View style={styles.emptyState}>
