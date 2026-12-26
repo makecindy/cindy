@@ -167,6 +167,8 @@
     "jumpToBottom": "最下部へ移動",
     "openForkOrigin": "分岐元メッセージを開く",
     "viewForkOrigin": "分岐元を表示",
+    "historyGapLoading": "間のメッセージを読み込み中",
+    "historyGapLoad": "間のメッセージを読み込む",
     "emptyMessages": "メッセージはありません",
     "historyNotCached": "この端末に履歴がありません。コンピューターに接続すると同期します。",
     "syncing": "同期中",

@@ -61,6 +61,12 @@ export interface MobileForkOriginItem {
   forkedAtMessageId: string;
 }
 
+export interface MobileHistoryGapItem {
+  type: 'history_gap';
+  key: string;
+  loading: boolean;
+}
+
 export interface MobileBotStartedTasksItem {
   type: 'bot_started_tasks';
   key: string;
@@ -78,6 +84,7 @@ export type MobileMessageRenderItem =
   | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
+  | MobileHistoryGapItem
   | MobileBotStartedTasksItem
   | MobilePendingSendItem;
 

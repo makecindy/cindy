@@ -4,11 +4,13 @@ import {
   historyWorkSummaries,
   isHistoryViewUnavailable,
   retainHistoryViewPrefix,
+  stitchHistoryWindows,
+  HISTORY_EARLIER_WINDOW_LIMIT,
   type HistoryMessageSource,
   type HistoryViewLimit,
   type HistoryViewPage,
 } from './historyView.js';
-import { historyViewErrorCode, type HistoryViewSnapshot, type HistoryWorkDetailState } from './historyViewController.js';
+import { historyLoadedItems, historyViewErrorCode, type HistoryViewSnapshot, type HistoryWorkDetailState } from './historyViewController.js';
 import { historyViewEndMs } from './historyViewHandoff.js';
 
 export const HISTORY_PREFETCH_SESSION_LIMIT = 5;
@@ -343,11 +345,17 @@ export function historySnapshotCovers<T extends HistoryMessageSource>(
 export function historySnapshotFromPage<T extends HistoryMessageSource>(
   page: HistoryViewPage<T>,
   previous: HistoryViewSnapshot<T> | null | undefined,
+  options?: { keepEarlier?: boolean },
 ): HistoryViewSnapshot<T> {
-  const retained = retainHistoryViewPrefix(page, previous);
+  const { page: retained, windows } = previous && options?.keepEarlier
+    ? stitchHistoryWindows(page, [...(previous.earlier?.windows ?? []),
+      { items: previous.items, hasMore: previous.hasMore, nextCursor: previous.nextCursor }])
+    : { page: retainHistoryViewPrefix(page, previous), windows: [] };
+  const earlier = windows.length
+    ? { windows: windows.slice(-HISTORY_EARLIER_WINDOW_LIMIT), loading: false } : undefined;
   const details = new Map<string, HistoryWorkDetailState<T>>();
   const expanded = new Set<string>();
-  for (const summary of historyWorkSummaries(retained.items)) {
+  for (const summary of historyWorkSummaries(historyLoadedItems({ items: retained.items, earlier }))) {
     const detail = previous?.details.get(summary.key);
     if (!detail?.complete || detail.loading || detail.error
       || detail.revision !== historyDetailRevision(summary)) continue;
@@ -357,6 +365,7 @@ export function historySnapshotFromPage<T extends HistoryMessageSource>(
   return {
     items: retained.items, details, expanded, nextCursor: retained.nextCursor, hasMore: retained.hasMore,
     loading: false, ready: true, error: null,
+    ...(earlier ? { earlier } : {}),
   };
 }
 

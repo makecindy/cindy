@@ -579,6 +579,25 @@ describe('persistent history integration', () => {
     setMobileAuthOwner('a');
     expect(await readHistoryDisk(historyDiskAuthority('d', 's'))).not.toBeNull();
   });
+  it('restores already read history above pages that were still missing when the task was left', async () => {
+    setMobileAuthOwner('a');
+    const auth = historyDiskAuthority('d', 's');
+    const earlier = { windows: [{ items: snapshot('read before').items, hasMore: true, nextCursor: 'oldest' }], loading: true };
+    const value = { ...snapshot('newest'), earlier };
+    await writeHistoryDisk(auth, value);
+    expect((await readHistoryDisk(auth))?.earlier).toEqual({ ...earlier, loading: false });
+    const writes = gate.writeCount;
+    await writeHistoryDisk(auth, { ...value });
+    expect(gate.writeCount).toBe(writes);
+    await writeHistoryDisk(auth, { ...value, earlier: undefined });
+    expect((await readHistoryDisk(auth))?.earlier).toBeUndefined();
+
+    const heavy = snapshot('x'.repeat(5 * 1024 * 1024)).items;
+    const fitted = fitHistorySnapshotForDisk({ ...value, items: heavy,
+      earlier: { windows: [{ items: heavy, hasMore: true, nextCursor: 'oldest' }], loading: true } });
+    expect(fitted?.items).toBe(heavy);
+    expect(fitted?.earlier).toBeUndefined();
+  });
   it('invalidates old writes on deletion without disabling another task cache', async () => {
     setMobileAuthOwner('a');
     const old = historyDiskAuthority('d', 's');
@@ -878,11 +897,12 @@ describe('persistent history integration', () => {
       expect(diskMidGap?.items).toHaveLength(40);
       expect(diskMidGap?.items[0]?.key).toBe('m-1');
       release1();
-      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')).toBeNull();
+      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')?.earlier?.windows.map(window => window.items.length)).toEqual([40]);
       await flushParkedHistoryDiskWrites();
       const diskAfterLeave = await readHistoryDisk(auth);
       expect(diskAfterLeave?.items).toHaveLength(20);
       expect(diskAfterLeave?.items.at(-1)?.key).toBe('m-65');
+      expect(diskAfterLeave?.earlier?.windows.map(window => window.items.length)).toEqual([40]);
       releaseFirstGap({ version: 1, items: projectHistoryView(bridgeRows, false), hasMore: true, nextCursor: 'm-40' });
 
       const release2 = mountRemoteHistoryView(entry, reader, true);
@@ -939,6 +959,7 @@ describe('persistent history integration', () => {
     expect(reopened?.items.at(-1)?.key).toBe('row-99');
     expect(reopened?.nextCursor).toBe('row-90');
     expect(reopened?.hasMore).toBe(true);
+    expect(reopened?.earlier?.windows.map(window => window.items.map(item => item.key))).toEqual([['row-1', 'row-2', 'row-3', 'row-4']]);
   });
   it('commits the fresh latest page to disk once bounded gap-bridge retries exhaust on a quiet task', async () => {
     vi.useFakeTimers();

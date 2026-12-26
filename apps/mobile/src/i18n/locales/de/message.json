@@ -167,6 +167,8 @@
     "jumpToBottom": "Nach unten springen",
     "openForkOrigin": "Ursprungsnachricht der Abzweigung öffnen",
     "viewForkOrigin": "Ursprung der Abzweigung anzeigen",
+    "historyGapLoading": "Nachrichten dazwischen werden geladen",
+    "historyGapLoad": "Nachrichten dazwischen laden",
     "emptyMessages": "Noch keine Nachrichten",
     "historyNotCached": "Auf diesem Smartphone ist kein Verlauf zwischengespeichert. Verbinde dich zum Synchronisieren mit dem Computer.",
     "syncing": "Synchronisierung läuft",

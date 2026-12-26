@@ -66,6 +66,51 @@ it('keeps a hidden wake-up as a timing boundary in live and reloaded companion h
   }
 });
 
+it('shows already read history above a gap row and replaces it once the pages in between arrive', async () => {
+  const rows = [row(0, 'user', 'First question'), row(1, 'assistant', 'First answer'),
+    row(10, 'user', 'Second question'), row(11, 'assistant', 'Second answer'),
+    row(20, 'user', 'Third question'), row(21, 'assistant', 'Third answer')];
+  let latest = 2;
+  let release: (() => void) | undefined;
+  const slice = (start: number, end: number) => ({ version: 1 as const,
+    items: projectHistoryView(rows.slice(start, end), false), hasMore: start > 0, nextCursor: rows[start]!.id });
+  const view = new HistoryViewController<RemoteMessage>({
+    refreshOnResume: false, publishLatestBeforeGap: true, maxGapPages: 4, fallbackOnGapError: true,
+    page: async (before) => {
+      if (!before) return slice(latest - 2, latest);
+      await new Promise<void>((resolve) => { release = resolve; });
+      return slice(1, rows.findIndex((item) => item.id === before));
+    },
+    details: vi.fn(), expanded: vi.fn(async () => undefined),
+  });
+  const live = { ...rows[1]!, content: 'First answer, finished' };
+  const render = () => buildMobileSessionRenderWindow({
+    history: { view, snapshot: view.getSnapshot(), messages: [live], streaming: true, sessionId: 'session',
+      staleTail: new Set([live.clientId]) },
+    raw: { cacheKey: 'test', messages: [live], options: { sessionId: 'session' } },
+  });
+  try {
+    await view.refresh();
+    const before = render();
+    latest = 6;
+    await view.refresh();
+    const during = render();
+    expect(during.items.map((item) => item.type === 'message' ? item.message.source.clientId : item.type)).toEqual([
+      'client-0', 'client-1', 'history_gap', 'client-20', 'client-21']);
+    expect(during.items[2]).toMatchObject({ loading: true });
+    expect(during.items[1]).toMatchObject({ message: { body: 'First answer, finished' } });
+    expect(shouldRestoreMobileReadingPosition(
+      { atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 }, readingTail: before.readingTail },
+      during.readingTail)).toBe(false);
+    release!();
+    await vi.waitFor(() => expect(view.getSnapshot().earlier).toBeUndefined());
+    expect(render().items.map((item) => item.type === 'message' ? item.message.source.clientId : item.type)).toEqual([
+      'client-0', 'client-1', 'client-10', 'client-11', 'client-20', 'client-21']);
+  } finally {
+    view.setActive(false);
+  }
+});
+
 describe('remote history preserves original folding', () => {
   it.each(['live work start', 'nonadjacent reply', 'prior folded work'] as const)(
     'proves cold history advancement from a %s', async (start) => {

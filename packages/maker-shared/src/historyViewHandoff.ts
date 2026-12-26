@@ -1,5 +1,5 @@
 import { historyViewLeaves, historyWorkSummaries, historyCacheReceiptFollows, isHistoryCacheReceipt, type HistoryMessageSource } from './historyView.js';
-import type { HistoryViewSnapshot } from './historyViewController.js';
+import { historyLoadedItems, type HistoryViewSnapshot } from './historyViewController.js';
 
 export function liveContentWithHistoryOrder<T extends HistoryMessageSource>(live: T, history: T): T {
   if (live.createdAt === history.createdAt && live.rowid === history.rowid) return live;
@@ -44,7 +44,7 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
   reconcile(snapshot: HistoryViewSnapshot<T>, raw: readonly T[]) {
     if (this.ready && !snapshot.ready) { this.pending.clear(); this.tail.clear(); }
     this.ready = snapshot.ready;
-    const available = historyViewLeaves(snapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []);
+    const available = historyViewLeaves(historyLoadedItems(snapshot)).flatMap((item) => item.type === 'messages' ? item.messages : []);
     for (const detail of snapshot.details.values()) available.push(...detail.messages);
     const history = new Map(available.map(row => [row.clientId, row]));
     const receivedAfterRead = (row: T) => historyCacheReceiptFollows(row.cacheReceipt, snapshot.readReceipt, snapshot.stale);

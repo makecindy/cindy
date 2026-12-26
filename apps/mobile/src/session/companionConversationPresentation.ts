@@ -15,7 +15,7 @@ function companionRowKind(item: MobileMessageRenderItem) {
     if (item.message.kind === 'assistant' && !item.message.systemCardType) return 'reply';
     return 'boundary';
   }
-  return item.type === 'pending_send' || item.type === 'fork_origin' ? 'boundary' : 'artifact';
+  return item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap' ? 'boundary' : 'artifact';
 }
 
 export function companionTurnContinuations(items: readonly MobileMessageRenderItem[]): ReadonlySet<string> {
@@ -273,7 +273,7 @@ function isVisibleCompanionReply(
 }
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
-  if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
+  if (item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap') return true;
   return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
     && !isSteerUserRow(item.message.source);
 }

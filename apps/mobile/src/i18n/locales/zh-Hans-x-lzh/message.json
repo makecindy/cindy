@@ -167,6 +167,8 @@
     "jumpToBottom": "跃至末",
     "openForkOrigin": "启分歧所出之讯",
     "viewForkOrigin": "观分歧之源",
+    "historyGapLoading": "方载其间之文",
+    "historyGapLoad": "载其间之文",
     "emptyMessages": "尚无一讯，静待君言。",
     "historyNotCached": "旧讯未存于此，连机之后同步",
     "syncing": "方同步",
