@@ -213,7 +213,6 @@ export function useEffortScrubGesture({
 
   useEffect(() => {
     if (disabled || orderedEfforts.length < 2) {
-      // A speed-only row keeps its button but drops the scrub callbacks.
       const finish = gestureRef.current?.onScrubEnd;
       if (endGesture()) {
         armClickSuppression();
