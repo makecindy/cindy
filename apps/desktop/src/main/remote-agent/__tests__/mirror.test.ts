@@ -1289,6 +1289,7 @@ describe('shadow on the other computer', () => {
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     write(path.join(outer, 'd0', 'CLAUDE.md'), 'mapped ancestor\n');
     write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+    write(path.join(outer, 'AGENTS.md'), 'other rules\n');
     write(path.join(outer, 'd0', 'mapped-import.md'), 'mapped import\n');
     write(path.join(outer, 'imported.md'), 'container import\n');
     const controllerKey = createHash('sha256').update('controller-1').digest('hex').slice(0, 16);
@@ -1372,7 +1373,13 @@ describe('shadow on the other computer', () => {
     expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.md'), 'utf8')).toBe('mapped ancestor\n');
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
-    expect(fs.existsSync(path.join(containerDir, 'CLAUDE.md'))).toBe(false);
+    const boundaryRules = path.join(up(input.shadowDir, levels), 'CLAUDE.md');
+    if (active === 'legacy') {
+      expect(fs.readFileSync(boundaryRules, 'utf8')).toBe('container ancestor\n');
+    } else {
+      expect(fs.existsSync(boundaryRules)).toBe(false);
+    }
+    expect(fs.existsSync(path.join(containerDir, 'AGENTS.md'))).toBe(false);
     expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
     const twinDir = path.resolve(twinWorkspaceDir(input.shadowDir, input.mirrorRoot)!);
     const sibling = path.join(containerDir, 'another-task', 'other.txt');
@@ -1384,6 +1391,7 @@ describe('shadow on the other computer', () => {
       { id: 5, method: 'fs/getMetadata', target: containerDir, local: true },
       { id: 6, method: 'fs/readFile', target: path.join(containerDir, '.git'), local: true },
       { id: 7, method: 'fs/getMetadataBatch', targets: [sibling, path.join(containerDir, 'nope.txt')], local: true },
+      { id: 8, method: 'fs/readFile', target: boundaryRules, local: true },
     ];
     const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
     const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();
