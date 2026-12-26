@@ -1175,6 +1175,52 @@ it('merges cloud companion hits into searchConversations and searchCompanionHist
   }
 });
 
+it.each(['paused', 'error'] as const)('merges cloud companion hits for %s companions whose sessions remain searchable', async (status) => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({
+    hits: [],
+    vectorUsed: false,
+    vectorSkipReason: 'disabled',
+    nextOffset: null,
+    hasMore: false,
+    poolSize: 0,
+    poolCapped: false,
+  });
+  try {
+    insertSearchSession(db, 'bot-main', 5_000, null);
+    db.exec(`
+      UPDATE sessions SET title = 'Mia' WHERE id = 'bot-main';
+      INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-mia', 'Mia', '${status}');
+      INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-main', 'bot-mia', 'canonical');
+    `);
+    const cloudHits = [
+      { teammateId: 'bot-mia', messageId: 'c-old', role: 'assistant' as const, text: 'espresso from cloud archive', createdAt: 1000 },
+    ];
+    const globalResult = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword' },
+      { readClient: () => client, searchCloudCompanions: async () => cloudHits },
+    );
+    expect(globalResult.results.map(item => [item.session.id, item.contentHits.map(hit => hit.messageId)])).toEqual([
+      ['bot-main', ['cloud:c-old']],
+    ]);
+    const botHistoryResult = await searchCompanionHistory(
+      { client, assertCurrent: () => undefined },
+      'bot-mia',
+      'espresso',
+      10,
+      { searchCloudCompanions: async () => cloudHits },
+    );
+    expect(botHistoryResult.results.map(item => [item.session.id, item.contentHits.map(hit => hit.messageId)])).toEqual([
+      ['bot-main', ['cloud:c-old']],
+    ]);
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
 it('removes a bound remote Worker before applying the search result limit', async () => {
   const db = createSearchDb();
   setCurrentDbClient(makeSearchDbClient(db), 'test-user');

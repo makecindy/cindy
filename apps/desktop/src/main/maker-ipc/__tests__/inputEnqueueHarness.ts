@@ -48,6 +48,20 @@ const compiledDirectSend = transpileModule(
 const compiled = transpileModule(imageGate + source.slice(enqueueStart, enqueueEnd + '\n  );'.length), {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;
+const steerChannel = source.indexOf('    MAKER_INVOKE.INPUT_STEER,');
+const steerStart = source.lastIndexOf('  ipcMain.handle(', steerChannel);
+const steerEnd = source.indexOf('\n  );', steerChannel);
+if (steerChannel < 0 || steerStart < 0 || steerEnd < steerChannel) throw new Error('INPUT_STEER registration not found');
+const compiledSteer = transpileModule(imageGate + source.slice(steerStart, steerEnd + '\n  );'.length), {
+  compilerOptions: { target: ScriptTarget.ES2022 },
+}).outputText;
+const directSteerChannel = source.indexOf('    MAKER_INVOKE.STEER,');
+const directSteerStart = source.lastIndexOf('  ipcMain.handle(', directSteerChannel);
+const directSteerEnd = source.indexOf('\n  );', directSteerChannel);
+if (directSteerChannel < 0 || directSteerStart < 0 || directSteerEnd < directSteerChannel) throw new Error('STEER registration not found');
+const compiledDirectSteer = transpileModule(imageGate + source.slice(directSteerStart, directSteerEnd + '\n  );'.length), {
+  compilerOptions: { target: ScriptTarget.ES2022 },
+}).outputText;
 
 const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
@@ -350,6 +364,102 @@ export function createDirectSendHarness(route: CodexImageRoute, options: {
     (sessionId: string, message: unknown, createOpts?: unknown) => Promise<unknown>;
 }
 
+export function createDirectSteerHarness(route: CodexImageRoute, options: {
+  remote?: boolean;
+  steer: (sessionId: string, message: unknown) => Promise<unknown>;
+  getCurrentDbClientSnapshot?: () => object | null;
+}) {
+  const defaultOwner = {};
+  const bindings = {
+    ...createImageGateBindings(route),
+    handoffProvisioningHolder: null,
+    getCurrentDbClientSnapshot: options.getCurrentDbClientSnapshot ?? (() => defaultOwner),
+    isDeviceLinkInvoke: () => options.remote ?? false,
+    assertTrustedAppRendererEvent: () => undefined,
+    assertRemoteInputControlBoundary: async () => undefined,
+    stripMainOnlySendOpts: (opts: unknown) => opts,
+    attachMainOwnedInputBoundary: (opts: unknown) => opts,
+    stampDirectDeviceInput: (message: unknown) => message,
+    attachTrustedDesktopSendContext: () => undefined,
+    steerToAgentWithTopicGuard: options.steer,
+    throwIpcError: throwCodedError,
+  };
+  let handler!: (event: object, sessionId: string, message: unknown, sendOpts?: unknown) => Promise<unknown>;
+  const ipcMain = { handle: (_channel: string, fn: typeof handler) => { handler = fn; } };
+  new Function('ipcMain', 'MAKER_INVOKE', ...Object.keys(bindings), compiledDirectSteer)(
+    ipcMain, MAKER_INVOKE, ...Object.values(bindings),
+  );
+  return (sessionId: string, message: unknown, sendOpts?: unknown) =>
+    handler({}, sessionId, message, sendOpts);
+}
+
+export function createInputSteerHarness(coordinator: AgentInputCoordinator, options: {
+  remote?: boolean;
+  mobile?: boolean;
+  codexImageRoute?: CodexImageRoute;
+  holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+} = {}) {
+  const { remote = true, mobile = false } = options;
+  const noop = () => undefined;
+  const sameItem = (item: AgentInputQueuedMessage) => item;
+  const owner = {};
+  const bindings = {
+    inputCoordinator: coordinator,
+    handoffProvisioningHolder: null,
+    requireSessionId: (id: string) => id,
+    requireQueuedMessage: sameItem,
+    prepareSharedTaskInput: (_sid: string, item: AgentInputQueuedMessage) => item,
+    getCurrentDbClientSnapshot: () => owner,
+    assertBotDmThreadInputAllowed: async () => {},
+    isDeviceLinkInvoke: () => remote,
+    getDeviceLinkInvokeContext: () => remote ? { controllerDeviceId: 'lead-computer' } : null,
+    parseOrcaRemoteLead,
+    isMobileControllerInvoke: () => mobile,
+    readDeviceLinkInvokeSourceDevice: () => mobile
+      ? { deviceId: 'phone', name: 'Phone', platform: 'android' }
+      : { deviceId: 'lead-computer', name: 'Lead Computer', platform: 'windows' },
+    readClaimedUiLanguage: noop,
+    readClaimedClassicalStyle: noop,
+    getResolvedMainLocale: () => 'zh-CN',
+    getMainClassicalStyle: () => 'prose',
+    getInputSessionRow: async () => ({ clearedAt: null }),
+    getMakerIfReady: () => null,
+    remoteInputClientIdWasPersisted: () => false,
+    materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
+    hydrateQueuedAgentReferences: sameItem,
+    stampTurnUiLanguage: sameItem,
+    stampTrustedDesktopQueuedOrigin,
+    stampTrustedDeviceLinkQueuedOrigin,
+    stampMobileClientOrigin,
+    isAutomaticInputOriginKind,
+    holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
+    noteStartupUserInput: options.noteStartupUserInput ?? noop,
+    getAgentInputAttachmentBlockType,
+    ...createImageGateBindings(options.codexImageRoute),
+    prepareDeviceLinkAutoTitle: async () => noop,
+    queuedAttachmentOwnership: { activateCurrentOwner: noop, restoreCurrentOwner: noop },
+    trustedDesktopSteerText: { run: (_text: string, run: () => Promise<unknown>) => run() },
+    throwIpcError: throwCodedError,
+    ...Object.fromEntries([
+      'assertReviewExternalInputAllowed', 'assertTrustedAppRendererEvent',
+      'assertRemoteInputClearNotInFlight',
+      'readRemoteInputClearBoundaryPrecondition', 'observeLocalInputClearBoundary',
+      'assertExpectedRemoteInputClearBoundary', 'registerQueuedAttachmentOwnership',
+      'discardSpecificQueuedAttachmentOwnership', 'markQueuedAttachmentDurableAfterSnapshot',
+    ].map(name => [name, noop])),
+  };
+  type SteerHandler = (event: object, sid: string, item: AgentInputQueuedMessage, opts?: unknown) => Promise<boolean>;
+  const handlers = new Map<string, SteerHandler>();
+  const ipcMain = { handle: (channel: string, fn: SteerHandler) => handlers.set(channel, fn) };
+  new Function('ipcMain', 'MAKER_INVOKE', ...Object.keys(bindings), compiledSteer)(
+    ipcMain, MAKER_INVOKE, ...Object.values(bindings),
+  );
+  const steer = handlers.get(MAKER_INVOKE.INPUT_STEER);
+  if (!steer) throw new Error('INPUT_STEER handler was not registered');
+  return { steer };
+}
+
 export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, options: {
   remote?: boolean;
   mobile?: boolean;
@@ -357,6 +467,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  holdStartupImageCheck?: (sid: string) => (() => void) | undefined;
   noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
   wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
@@ -430,6 +541,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    holdStartupImageCheck: options.holdStartupImageCheck ?? noop,
     noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),

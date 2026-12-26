@@ -1958,14 +1958,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let virtualParent = shadowDir;
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
+    const workspaceRoot = path.join(mirrorRoot, 'workspace');
+    const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
     const mappedLevels = payload.virtualWorkspace ? workspaceSegments.length : MAX_ANCESTOR_LEVELS;
     for (let up = 1; up <= mappedLevels; up += 1) {
       const nextReal = foreignPath.dirname(realParent);
       if (nextReal === realParent) break;
       realParent = nextReal;
-      virtualParent = path.dirname(virtualParent);
-      mappedAncestors[up] = virtualParent;
       taskAncestors[up] = realParent;
+      const nextVirtual = path.dirname(virtualParent);
+      if (payload.virtualWorkspace && path.resolve(nextVirtual) === resolvedWorkspaceRoot) continue;
+      virtualParent = nextVirtual;
+      mappedAncestors[up] = virtualParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
     const twinDir = payload.virtualWorkspace ? twinWorkspaceDir(shadowDir, mirrorRoot) : null;
@@ -1977,13 +1981,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       for (;;) {
         const nextTwin = path.dirname(twinParent);
         const nextReal = foreignPath.dirname(twinReal);
-        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
+        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextTwin === resolvedWorkspaceRoot
+          || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
         twinParent = nextTwin;
         twinReal = nextReal;
       }
       twinMappedRoot = twinParent;
     }
-    const workspaceRoot = path.join(mirrorRoot, 'workspace');
     const twinTopSegment = twinDir ? path.relative(workspaceRoot, path.resolve(twinDir)).split(path.sep)[0] : '';
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
@@ -2034,6 +2038,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
       if (!inside(dir, mirrorRoot)) continue;
       await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
     }
@@ -2071,7 +2076,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const base = file.base === 'workspace' ? shadowDir : sessionRoot;
       const target = path.resolve(base, ...file.path.split('/'));
       const allowed = file.base === 'workspace'
-        ? inside(target, mirrorRoot)
+        ? payload.virtualWorkspace ? inside(target, virtualParent) : inside(target, mirrorRoot)
         : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));

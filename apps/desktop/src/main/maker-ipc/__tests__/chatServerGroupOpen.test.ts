@@ -77,7 +77,7 @@ vi.mock('ws', async () => {
     close() { this.emit('close'); }
   } };
 });
-import { withChatServer } from '../chatServer.js';
+import { withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import type { ChatHistoryState, ChatHistoryStore } from '@cindy/maker-shared/chat-history';
 
@@ -1521,6 +1521,28 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     service.dispose();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(cancelledPrune).not.toHaveBeenCalled();
+  });
+
+  it('runs the scheduled chat cache prune when the request that scheduled it is no longer current', async () => {
+    service.dispose();
+    const prune = vi.fn(async () => ({ evictedRooms: 0, deletedMessages: 0, batches: 1, completed: true }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      ensureLane: vi.fn(),
+      taskName: vi.fn(),
+      dispatch: vi.fn(),
+      abortLane: vi.fn(),
+      pruneChatHistoryCache: prune,
+    });
+    let current = true;
+    const assertCurrent = () => { if (!current) throw new Error('PERMISSION_DENIED'); };
+    const authority = { assertReadable: assertCurrent, assertWritable: assertCurrent };
+    await withChatRoomAuthority(authority, rooms[0], async () => {
+      await timed(() => service.getGroup(rooms[0]));
+      current = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      current = true;
+    });
+    expect(prune).toHaveBeenCalledTimes(1);
   });
 });
 

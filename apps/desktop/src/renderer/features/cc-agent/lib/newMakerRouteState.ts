@@ -7,6 +7,7 @@ export interface NewMakerDialogueTargetRequest {
   deviceId: string | null;
   deviceName: string | null;
   preserveWorkspaceIfSameDevice?: boolean;
+  keepSelectedModel?: boolean;
   workingDir?: string | null;
   explicitNoProject?: boolean;
 }
@@ -160,6 +161,7 @@ export function readNewMakerDialogueTargetRequest(
     ...(record.preserveWorkspaceIfSameDevice === true
       ? { preserveWorkspaceIfSameDevice: true }
       : {}),
+    ...(record.keepSelectedModel === true ? { keepSelectedModel: true } : {}),
     ...(workingDir ? { workingDir } : {}),
     ...(record.explicitNoProject === true ? { explicitNoProject: true } : {}),
   };

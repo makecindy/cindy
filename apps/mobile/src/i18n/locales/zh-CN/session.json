@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
     "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
     "requestBudgetExceeded": "本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。",
+    "providerRateLimited": "供应商已限制请求频率。请稍后再试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
     "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限"
