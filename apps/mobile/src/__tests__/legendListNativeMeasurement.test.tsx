@@ -381,3 +381,54 @@ it('restores the budget of a row once it measures', async () => {
   expect(native.reads.get('b')).toBe(3);
   expect(sizeOfB()).toBe(100);
 });
+
+const otherRows = scrollingRows.map(row => row === 'b' ? row : `next-${row}`);
+
+it.each([false, true])('gives a scrolled-away row a fresh budget when dataKey switches to another data set (recycled: %s)', async recycleItems => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, dataKey: 'first', recycleItems, drawDistance: 0 });
+  await advance(500);
+  await scrollTo(900);
+  await advance(500);
+  expect(isMounted('b')).toBe(false);
+  native.reads.clear(); native.invalidReads = 1;
+  await renderList({ data: otherRows, dataKey: 'second', recycleItems, drawDistance: 0 });
+  await scrollTo(0);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(2);
+  expect(sizeOfB()).toBe(100);
+  expect(failures).toEqual([]);
+});
+
+it.each([
+  { recycleItems: false, invalidReads: 0, reads: 1, size: 100 },
+  { recycleItems: true, invalidReads: 0, reads: 1, size: 100 },
+  { recycleItems: false, invalidReads: Infinity, reads: 3, size: 60 },
+  { recycleItems: true, invalidReads: Infinity, reads: 3, size: 60 },
+])('re-measures a row that stays mounted across a dataKey switch and keeps the list visible: %o', async ({ recycleItems, invalidReads, reads, size }) => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ data: scrollingRows, dataKey: 'first', recycleItems, drawDistance: 0 });
+  await advance(500);
+  native.reads.clear(); native.invalidReads = invalidReads;
+  await renderList({ data: otherRows, dataKey: 'second', recycleItems, drawDistance: 0 });
+  await advance(60_000);
+  expect(opacity()).toBe('1');
+  expect(native.reads.get('b')).toBe(reads);
+  expect(sizeOfB()).toBe(size);
+  expect(failures).toEqual([]);
+});
+
+it.each([undefined, 'thread'])('keeps one budget while the same data set keeps updating (dataKey: %s)', async dataKey => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  const rows = ['a', 'b', 'c'];
+  await renderList({ data: rows, dataKey });
+  for (let update = 0; update < 20; update++) {
+    rows.push(`streamed-${update}`);
+    await renderList({ data: [...rows], dataKey });
+    await advance(20);
+  }
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(4);
+  expect(opacity()).toBe('1');
+  expect(failures).toEqual([]);
+});

@@ -1,5 +1,5 @@
 diff --git a/react-native.js b/react-native.js
-index 229f09a8230ab24079d471f65d28d36908f0f2ea..dc86d8659dc02f3ac6287fd4fd994f3c3c7db0bf 100644
+index 229f09a8230ab24079d471f65d28d36908f0f2ea..2e1be0826e0293b8f8dc3b441f664c0036d278c9 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -2398,6 +2398,12 @@ function advanceCurrentInitialScrollSession(ctx, options) {
@@ -47,7 +47,7 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..dc86d8659dc02f3ac6287fd4fd994f3c
      }
      const scrollTargetPinnedRange = state.scrollTargetPinnedRange;
      let scrollTargetPinnedStart = 0;
-@@ -4753,6 +4766,45 @@ function updateItemSizes(ctx, measurement) {
+@@ -4753,6 +4766,55 @@ function updateItemSizes(ctx, measurement) {
      updateItemSizesBatch(ctx, [measurement]);
    }
  }
@@ -90,10 +90,20 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..dc86d8659dc02f3ac6287fd4fd994f3c
 +  }
 +  return { didMeasureUserScrollAnchorResetItem, needsRecalculate: isFirst && !state.sizesKnown.has(itemKey) };
 +}
++function resetInvalidItemSizes(ctx) {
++  var _a3;
++  const state = ctx.state;
++  for (const [itemKey, { containerId }] of Array.from((_a3 = state.invalidSizes) != null ? _a3 : [])) {
++    clearInvalidItemSize(state, itemKey);
++    if (state.containerItemKeys.get(itemKey) === containerId) {
++      handleInvalidItemSize(ctx, { containerId, itemKey });
++    }
++  }
++}
  function updateItemSizesBatch(ctx, measurements) {
    var _a3;
    const state = ctx.state;
-@@ -4760,6 +4812,12 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4760,6 +4822,12 @@ function updateItemSizesBatch(ctx, measurements) {
    for (const measurement of measurements) {
      const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
      if (ownsMeasuredItem) {
@@ -106,8 +116,19 @@ index 229f09a8230ab24079d471f65d28d36908f0f2ea..dc86d8659dc02f3ac6287fd4fd994f3c
        const index = state.indexByKey.get(measurement.itemKey);
        const itemData = index === void 0 ? void 0 : (_a3 = state.props.data) == null ? void 0 : _a3[index];
        const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+@@ -7431,6 +7499,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       isFirst,
+       props: { data }
+     } = state;
++    if (state.committedDataKey !== dataKey) {
++      resetInvalidItemSizes(ctx);
++      state.committedDataKey = dataKey;
++    }
+     const didAllocateContainers = data.length > 0 && doInitialAllocateContainers(ctx);
+     if (!didAllocateContainers && !isFirst && (didDataChange || didColumnsChange)) {
+       checkResetContainers(ctx, data, { didColumnsChange });
 diff --git a/react-native.mjs b/react-native.mjs
-index c2e0f3823f524e31e2105a5fbda76be78c926226..0313bb608c5b29f17f775afa1f5e57008d826cd5 100644
+index c2e0f3823f524e31e2105a5fbda76be78c926226..e813c2b70a6844cf79126078056e4345519be9da 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -2377,6 +2377,12 @@ function advanceCurrentInitialScrollSession(ctx, options) {
@@ -155,7 +176,7 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..0313bb608c5b29f17f775afa1f5e5700
      }
      const scrollTargetPinnedRange = state.scrollTargetPinnedRange;
      let scrollTargetPinnedStart = 0;
-@@ -4732,6 +4745,45 @@ function updateItemSizes(ctx, measurement) {
+@@ -4732,6 +4745,55 @@ function updateItemSizes(ctx, measurement) {
      updateItemSizesBatch(ctx, [measurement]);
    }
  }
@@ -198,10 +219,20 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..0313bb608c5b29f17f775afa1f5e5700
 +  }
 +  return { didMeasureUserScrollAnchorResetItem, needsRecalculate: isFirst && !state.sizesKnown.has(itemKey) };
 +}
++function resetInvalidItemSizes(ctx) {
++  var _a3;
++  const state = ctx.state;
++  for (const [itemKey, { containerId }] of Array.from((_a3 = state.invalidSizes) != null ? _a3 : [])) {
++    clearInvalidItemSize(state, itemKey);
++    if (state.containerItemKeys.get(itemKey) === containerId) {
++      handleInvalidItemSize(ctx, { containerId, itemKey });
++    }
++  }
++}
  function updateItemSizesBatch(ctx, measurements) {
    var _a3;
    const state = ctx.state;
-@@ -4739,6 +4791,12 @@ function updateItemSizesBatch(ctx, measurements) {
+@@ -4739,6 +4801,12 @@ function updateItemSizesBatch(ctx, measurements) {
    for (const measurement of measurements) {
      const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
      if (ownsMeasuredItem) {
@@ -214,3 +245,14 @@ index c2e0f3823f524e31e2105a5fbda76be78c926226..0313bb608c5b29f17f775afa1f5e5700
        const index = state.indexByKey.get(measurement.itemKey);
        const itemData = index === void 0 ? void 0 : (_a3 = state.props.data) == null ? void 0 : _a3[index];
        const metadata = measurement.containerId !== void 0 && index !== void 0 && itemData !== void 0 ? resolveContainerItemMetadata(state, measurement.containerId, index, itemData) : void 0;
+@@ -7410,6 +7478,10 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+       isFirst,
+       props: { data }
+     } = state;
++    if (state.committedDataKey !== dataKey) {
++      resetInvalidItemSizes(ctx);
++      state.committedDataKey = dataKey;
++    }
+     const didAllocateContainers = data.length > 0 && doInitialAllocateContainers(ctx);
+     if (!didAllocateContainers && !isFirst && (didDataChange || didColumnsChange)) {
+       checkResetContainers(ctx, data, { didColumnsChange });
