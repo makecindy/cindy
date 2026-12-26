@@ -10,6 +10,14 @@ export function relativeOutputParentPath(rootDir: string, parentDir: string): st
   return relative;
 }
 
+export function relativePathSegments(
+  relative: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  return pathApi.normalize(relative).split(pathApi.sep).filter(Boolean);
+}
+
 export interface DocsOutputParentIdentity {
   realPath: string;
   dev: bigint;

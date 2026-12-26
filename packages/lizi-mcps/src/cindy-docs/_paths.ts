@@ -146,6 +146,94 @@ async function resolveDocsPath(
   }
 }
 
+function sameResolvedPath(left: string, right: string): boolean {
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function sameCaseVariantPath(left: string, right: string): boolean {
+  return path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
+}
+
+async function hasNoSymlinkFromDivergence(candidate: string, baseline: string): Promise<boolean> {
+  const candAbs = path.resolve(candidate);
+  const baseAbs = path.resolve(baseline);
+  const candRoot = path.parse(candAbs).root;
+  const baseRoot = path.parse(baseAbs).root;
+  if (candRoot.toLowerCase() !== baseRoot.toLowerCase()) return false;
+  const candParts = candAbs.slice(candRoot.length).split(path.sep).filter(Boolean);
+  const baseParts = baseAbs.slice(baseRoot.length).split(path.sep).filter(Boolean);
+  if (candParts.length !== baseParts.length) return false;
+  let divergeIndex = candParts.length;
+  for (let i = 0; i < candParts.length; i += 1) {
+    if (candParts[i] !== baseParts[i]) {
+      divergeIndex = i;
+      break;
+    }
+  }
+  let prefix = candRoot;
+  for (let i = 0; i < candParts.length; i += 1) {
+    prefix = path.join(prefix, candParts[i]!);
+    if (i >= divergeIndex) {
+      try {
+        const st = await fs.lstat(prefix, { bigint: true });
+        if (!st.isDirectory() || st.isSymbolicLink()) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function rebaseAbsoluteOutputPathInsideRealRoot(
+  root: string,
+  outPath: string,
+): Promise<string> {
+  if (!path.isAbsolute(outPath)) return outPath;
+  const rootAbs = path.resolve(root);
+  const targetAbs = path.resolve(outPath);
+  if (isInsideRealRoot(rootAbs, targetAbs)) return outPath;
+  let rootReal: string;
+  let rootStat: BigIntStats;
+  try {
+    rootReal = await fs.realpath(rootAbs);
+    rootStat = await fs.lstat(rootReal, { bigint: true });
+  } catch {
+    return outPath;
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return outPath;
+
+  const tailSegments: string[] = [path.basename(targetAbs)];
+  let current = path.dirname(targetAbs);
+  for (;;) {
+    const matchesRootAbs = sameCaseVariantPath(current, rootAbs);
+    const matchesRootReal = sameCaseVariantPath(current, rootReal);
+    if (matchesRootAbs || matchesRootReal) {
+      const noAddedSymlink =
+        (matchesRootAbs && (await hasNoSymlinkFromDivergence(current, rootAbs))) ||
+        (matchesRootReal && (await hasNoSymlinkFromDivergence(current, rootReal)));
+      if (noAddedSymlink) {
+        try {
+          const stat = await fs.lstat(current, { bigint: true });
+          if (stat.isDirectory() && !stat.isSymbolicLink() && sameFileIdentity(stat, rootStat)) {
+            const realCurrent = await fs.realpath(current);
+            if (sameResolvedPath(realCurrent, rootReal)) {
+              return path.join(...tailSegments.reverse());
+            }
+          }
+        } catch {
+        }
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return outPath;
+    tailSegments.push(path.basename(current));
+    current = parent;
+  }
+}
+
 export async function prepareOutputPath(
   root: string,
   outPath: string,
@@ -153,7 +241,8 @@ export async function prepareOutputPath(
   sessionCtx?: DocsMcpSessionCtx,
   toolName = 'cindy-docs',
 ): Promise<PreparedDocsPath> {
-  const prepared = await resolveDocsPath(root, outPath, 'write', sessionCtx, toolName);
+  const normalizedOutPath = await rebaseAbsoluteOutputPathInsideRealRoot(root, outPath);
+  const prepared = await resolveDocsPath(root, normalizedOutPath, 'write', sessionCtx, toolName);
   const abs = prepared.abs;
 
   let exists = true;
