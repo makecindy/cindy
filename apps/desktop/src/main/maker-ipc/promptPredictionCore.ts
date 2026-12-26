@@ -300,13 +300,7 @@ export async function generatePromptPredictionCore(
   };
 
   let result = await ports.request(truncated, requestOptions);
-  if (materialChanged && !result.ok && result.attempts.length === 0
-    && ports.current() && !ports.stopped(params.sessionId) && !isCancelled()
-    && !isAppSessionBoundaryPending() && ports.ownerScope() === requestOwnerScopeKey
-    && JSON.stringify(ports.models()) === modelsSnapshot) {
-    throw new PredictionMaterialChangedError();
-  }
-  if (!result.ok && isTransientPredictionFailure(result)) {
+  if (!result.ok && !materialChanged && isTransientPredictionFailure(result)) {
     await new Promise<void>((resolve) => setTimeout(resolve, PREDICTION_RETRY_DELAY_MS));
     if (!isCancelled() && ports.current() && !ports.stopped(params.sessionId)) {
       result = await ports.request(truncated, requestOptions);
@@ -319,7 +313,12 @@ export async function generatePromptPredictionCore(
     isAppSessionBoundaryPending() ||
     ports.ownerScope() !== requestOwnerScopeKey
   ) return null;
-  if (!result.ok) return null;
+  if (!result.ok) {
+    if (materialChanged && JSON.stringify(ports.models()) === modelsSnapshot) {
+      throw new PredictionMaterialChangedError();
+    }
+    return null;
+  }
   const normalized = validateTitleOutput(result.text, 512);
   return normalized ? Array.from(normalized).slice(0, 140).join('') : null;
 }
