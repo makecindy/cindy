@@ -221,6 +221,7 @@ export interface MenubarPaygInput {
   logoSvg: string;
   name: string;
   billing: 'api' | 'subscription';
+  meteredBalance?: { balances: MenubarCurrencyBalance[]; fetchedAt: number } | null;
   consuming?: boolean;
 }
 
@@ -690,7 +691,7 @@ export function orderSources<T extends { id: string; kind: string }>(
   const hidden = new Set(settings.hidden);
   const shown = new Set(settings.shown);
   const isHidden = (source: T): boolean =>
-    hidden.has(source.id) || (source.kind === 'payg' && !shown.has(source.id));
+    hidden.has(source.id) || (source.kind === 'payg' && !('meteredBalance' in source) && !shown.has(source.id));
   return { ordered, isHidden };
 }
 
@@ -1617,19 +1618,22 @@ class Builder {
     if (source.kind === 'payg') {
       const label = this.t(source.billing === 'api' ? 'cell.payg' : 'cell.plan');
       const name = this.sourceTitle(source);
+      const primary = source.meteredBalance?.balances[0];
+      const amount = primary ? this.currencyMoney(primary.amount, primary.currency, true) : null;
+      const supported = source.meteredBalance !== undefined;
       return {
         ...base,
         emphasized: false,
         name,
-        value: null,
+        value: amount,
         valueUnit: null,
-        valueLabel: label,
-        level: 'normal',
+        valueLabel: amount ? null : label,
+        level: primary && primary.amount <= 0 ? 'error' : 'normal',
         fill: null,
         reserve: false,
-        when: this.t(source.billing === 'api' ? 'cell.noBalance' : 'cell.unknown'),
+        when: amount ? label : this.t(source.billing === 'api' && !supported ? 'cell.noBalance' : 'cell.unknown'),
         whenLevel: 'normal',
-        accessibilityLabel: this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name }),
+        accessibilityLabel: amount ? name + ' ' + amount : this.t(source.billing === 'api' ? 'a11y.payg' : 'a11y.plan', { name }),
       };
     }
     if (source.kind === 'balance') {
@@ -1864,23 +1868,30 @@ class Builder {
     const api = source.billing === 'api';
     const hidden = this.isHidden(source);
     const name = this.sourceTitle(source);
+    const reading = source.meteredBalance;
+    const supported = reading !== undefined;
+    const balanceFacts = reading?.balances.map(row => ({
+      label: this.t('fact.balance'),
+      value: this.currencyMoney(row.amount, row.currency, true),
+      sub: this.t('fact.updatedAgo', { ago: this.ago(reading.fetchedAt) }),
+    }));
     return {
       id: source.id,
       logoSvg: source.logoSvg,
       title: name,
       plan: api ? this.t('detail.apiKey') : this.t('detail.subscription'),
       rings: [{ fraction: 0, color: 'ink3' }],
-      bigValue: '—',
+      bigValue: balanceFacts?.[0]?.value ?? '—',
       bigUnit: null,
       bigColor: null,
-      bigCompact: false,
-      bigCaption: this.t(api ? 'detail.noBalance' : 'detail.unknownRemaining'),
+      bigCompact: !!reading,
+      bigCaption: this.t(reading ? 'detail.balanceCaption' : api ? 'detail.noBalance' : 'detail.unknownRemaining'),
       legend: [],
       sayPrimary: this.t(api ? 'say.payg' : 'say.plan', { name }),
-      saySecondary: this.t(api ? 'say.paygSub' : 'say.planSub'),
+      saySecondary: supported ? null : this.t(api ? 'say.paygSub' : 'say.planSub'),
       facts: [
         { label: this.t('fact.billing'), value: this.t(api ? 'fact.perUse' : 'fact.subscription'), sub: this.t('fact.connected') },
-        { label: this.t('fact.balance'), value: '—', sub: this.t(api ? 'fact.notProvided' : 'fact.notReadable') },
+        ...(balanceFacts ?? [{ label: this.t('fact.balance'), value: '—', sub: this.t(api && !supported ? 'fact.notProvided' : 'fact.notReadable') }]),
         { label: this.t('fact.inMenu'), value: this.t(hidden ? 'fact.hidden' : 'fact.shown'), sub: this.t('fact.editHint') },
         { label: this.t('fact.usage'), value: this.t('fact.counted'), sub: this.t('fact.countedSub') },
       ],
@@ -2709,7 +2720,10 @@ class Builder {
 
   private manageValue(source: MenubarSourceInput): string {
     if (source.kind === 'balance') return this.balanceMoney(source.available, source.currency);
-    if (source.kind === 'payg') return '—';
+    if (source.kind === 'payg') {
+      const primary = source.meteredBalance?.balances[0];
+      return primary ? this.currencyMoney(primary.amount, primary.currency, true) : '—';
+    }
     const remaining = this.remaining(source);
     if (remaining === null) {
       const balance = this.primaryBalance(source);

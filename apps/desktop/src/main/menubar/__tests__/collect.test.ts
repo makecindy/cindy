@@ -244,6 +244,39 @@ describe('collectMenubarInputs', () => {
     });
   }
 
+  it('shows DeepSeek totals in the menu and keeps different currencies separate', async () => {
+    const deepseek = provider({ id: 'deepseek', name: 'DeepSeek', auth: { method: 'apiKey' }, access: { kind: 'api' }, routing: { pi: { upstream: 'https://api.deepseek.com' } } } as never);
+    const view = await panel(deps({
+      listProviders: async () => [deepseek],
+      readMeteredBalance: async () => ({ status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', isAvailable: true, fetchedAt: NOW,
+        balances: [
+          { currency: 'CNY', totalBalance: '123.45', toppedUpBalance: '120.45', grantedBalance: '3' },
+          { currency: 'USD', totalBalance: '0', toppedUpBalance: '0', grantedBalance: '0' },
+        ],
+      } }),
+    }));
+    expect(view.sources[0]).toMatchObject({ id: 'deepseek', kind: 'payg', value: '¥123.45', fill: null, valueUnit: null });
+    expect(view.manage[0]).toMatchObject({ hidden: false, value: '¥123.45' });
+    expect(view.details.deepseek?.bigValue).toBe('¥123.45');
+    expect(view.details.deepseek?.facts.map(row => row.value)).toEqual(expect.arrayContaining(['¥123.45', '$0.00']));
+  });
+
+  it('distinguishes unavailable metered balances from a real zero', async () => {
+    const view = await panel(deps({
+      listProviders: async () => ['zero', 'offline', 'other'].map(id => provider({ id, auth: { method: 'apiKey' }, access: { kind: 'api' }, routing: {} } as never)),
+      readMeteredBalance: async id => id === 'offline' ? { status: 'unavailable', error: 'network' }
+        : id === 'other' ? { status: 'unsupported' }
+        : { status: 'ready', stale: false, snapshot: {
+          kind: 'deepseek-balance', isAvailable: false, fetchedAt: NOW,
+          balances: [{ currency: 'CNY', totalBalance: '0', toppedUpBalance: '0', grantedBalance: '0' }],
+        } },
+    }));
+    expect(view.sources.map(cell => [cell.id, cell.value])).toEqual([['zero', '¥0.00'], ['offline', null]]);
+    expect(view.details.offline?.bigValue).toBe('—');
+    expect(view.manage.find(row => row.id === 'other')?.hidden).toBe(true);
+  });
+
   it('leads the 30-day card with tokens and shows recorded spend only when actual spend exists', async () => {
     const input = usage([]);
     const money = input.modelDaily[0].money;
