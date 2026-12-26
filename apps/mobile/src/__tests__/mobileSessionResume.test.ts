@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as cache from '@/session/mobileColdStartCache';
 import { createSessionResume } from '@/session/mobileSessionResume';
@@ -30,6 +33,51 @@ beforeEach(async () => {
   await cache.activateColdStartScope('', '');
 });
 afterEach(async () => { await cache.activateColdStartScope('', ''); vi.useRealTimers(); });
+
+const home = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
+  ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function runHomeAction(name: string, resume: Resume) {
+  let handler: ts.Expression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(home) === name && node.initializer && ts.isCallExpression(node.initializer)) {
+      handler = node.initializer.arguments[0];
+    }
+    if (ts.isJsxAttribute(node) && node.name.getText(home) === name && node.initializer && ts.isJsxExpression(node.initializer)) {
+      handler = node.initializer.expression;
+    }
+    if (!handler) ts.forEachChild(node, visit);
+  }
+  visit(home);
+  if (!handler) throw new Error(`Missing Home action: ${name}`);
+  const bindings = {
+    finishColdStartNavigation: resume.finishColdStartNavigation,
+    pendingMenuActionRef: { current: null }, chromeMenuOpen: false, playHaptic: vi.fn(),
+    setChromeMenuOpen: vi.fn(), setDeviceMenuOpen: vi.fn(),
+    homeDisplayActionPatch: (id: string) => id === 'group.project' ? { groupByProject: true } : null,
+    displayMenuState: {}, applyDisplayView: vi.fn(),
+    scrollRestored: { current: false }, swipeRegistry: { closeOpenRow: vi.fn() }, searchQuery: '', setSearchOpen: vi.fn(),
+    homeScrollY: { value: 0 }, setHeaderFrosted: vi.fn(),
+    selectedDeviceId: route.deviceId, viewSession: { read: () => route.deviceId, write: vi.fn() },
+  };
+  const body = ts.transpileModule(`const action = ${handler.getText(home)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const action = new Function(...Object.keys(bindings), body + '\nreturn action;')(...Object.values(bindings));
+  action(name === 'onListScroll' ? { nativeEvent: { contentOffset: { y: 48 } } } : 'group.project');
+}
+
+it.each(['openChromeMenu', 'openDeviceMenu', 'handleDisplayAction', 'onScrollBeginDrag', 'onListScroll'])(
+  'honors %s while the last cold-start check is pending without erasing the saved task', async name => {
+    const { resume } = await boot();
+    resume.resolveResumeSource('push', false);
+    resume.resolveResumeSource('link', false);
+    expect(resume.claimLastSession(true)).toBeNull();
+    runHomeAction(name, resume);
+    resume.resolveResumeSource('share', false);
+    expect(resume.claimLastSession(true)).toEqual(name === 'onListScroll' ? route : null);
+    expect(iconLaunch((await boot()).resume)).toEqual(route);
+  },
+);
 
 it('waits for all cold inputs, restores once, and clears on an explicit return to the home list', async () => {
   const { cache, resume } = await boot();
