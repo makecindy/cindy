@@ -14,7 +14,7 @@ export interface TableMessageLink { id: string; inline: MobileMarkdownInline; te
 export interface TableMessageCopy { id: string; kind: 'code' | 'table'; text: string }
 export interface TableMessageLinkState { text: string; lit: boolean; code?: boolean; longPress?: boolean }
 export interface TableMessageDocument {
-  revision: string; css: string; html: string; selectable: boolean;
+  revision: string; css: string; html?: string; selectable: boolean;
   links: Record<string, TableMessageLinkState>;
 }
 export type TableMessageObservation =
@@ -163,7 +163,7 @@ if(state.lit){el.setAttribute('role','link');el.tabIndex=0;}else{el.removeAttrib
 window.__cindyTableMessageUpdate=next=>{if(next.revision!==revision){revision=next.revision;}
 document.getElementById('chat-style').textContent=next.css;
 document.getElementById('chat-selection').textContent='html,body,#xdt-content,#xdt-content *{-webkit-user-select:'+(next.selectable?'text':'none')+'!important;user-select:'+(next.selectable?'text':'none')+'!important}';
-if(markup!==next.html){getSelection()?.removeAllRanges();markup=next.html;root.innerHTML=markup;}
+if(next.html!==undefined&&markup!==next.html){getSelection()?.removeAllRanges();markup=next.html;root.innerHTML=markup;}
 links=next.links;updateLinks();queue();};
 new ResizeObserver(queue).observe(root);window.addEventListener('resize',queue);
 document.addEventListener('selectionchange',()=>{const s=getSelection();send({kind:'selection',active:!!s&&!s.isCollapsed&&!!String(s)});});
