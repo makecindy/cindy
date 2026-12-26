@@ -116,6 +116,8 @@ import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewP
 import { releaseBrowserTabHost, trackTabHandoff } from '@/features/right-sidebar/lib/tabHosting';
 import {
   findGlobalTab,
+  getActiveGlobalTabId,
+  removeGlobalTab,
   rememberPluginWindowPlacement,
   setActiveGlobalTabId,
   setActiveSidebarSessionId,
@@ -2108,6 +2110,11 @@ function MainLayoutContent() {
         ? Boolean(activeEl.closest(RSB_TERRITORY_SELECTOR))
         : lastInteractionInRsbRef.current;
     if (sessionId && !rsbDetached && !isRightSidebarCollapsed && userInRsb) {
+      const activeGlobalId = getActiveGlobalTabId();
+      if (activeGlobalId && findGlobalTab(activeGlobalId)) {
+        removeGlobalTab(activeGlobalId);
+        return true;
+      }
       const bucket = getBucket(sessionId);
       if (bucket.activeTabId) {
         if (isTabPinned(sessionId, bucket.activeTabId)) return true;

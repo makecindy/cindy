@@ -13,7 +13,7 @@ import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSideba
 import { closeTab, getBucket, getTabSnapshot, importTabSnapshot } from '@/features/right-sidebar/store';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import { markPtyDetached } from '@/features/right-sidebar/plugins/terminal/lib/xtermEntries';
-import { getGlobalTabs, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
+import { findGlobalTab, getActiveGlobalTabId, getGlobalTabs, removeGlobalTab, setActiveSidebarSessionId, type PluginViewTabState } from '@/features/right-sidebar/globalTabs';
 import { WindowControls } from '@/components/title-bar/WindowControls';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { readPluginUiEntries, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
@@ -218,6 +218,11 @@ export function SidebarWindowLayout() {
   useCloseShortcutShellOwner();
   useAppShortcut('close-tab-or-window', () => {
     if (interactiveSessionId) {
+      const activeGlobalId = getActiveGlobalTabId();
+      if (activeGlobalId && findGlobalTab(activeGlobalId)) {
+        removeGlobalTab(activeGlobalId);
+        return true;
+      }
       const bucket = getBucket(interactiveSessionId);
       if (bucket.activeTabId) {
         if (isTabPinned(interactiveSessionId, bucket.activeTabId)) return true;

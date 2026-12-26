@@ -13,7 +13,7 @@ import { isTabHostedHere } from './lib/tabHosting';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { clearTabGroup, getTabGroupAssignments, setTabGroup, tabGroupOf, type TabGroupId } from './tabGroups';
-import { getGlobalTabs, isGlobalTabId, setActiveGlobalTabId } from './globalTabs';
+import { getActiveGlobalTabId, getGlobalTabs, isGlobalTabId, setActiveGlobalTabId } from './globalTabs';
 import { tabStripOrder } from './tabPins';
 import type { TabKindId, TabState } from './types';
 import type { RsbWindowTabSnapshot } from '../../../shared/rightSidebarWindow';
@@ -902,10 +902,16 @@ export async function closeTab(
     const closingKind = prev.tabs[idx].kind;
     const nextTabs = prev.tabs.filter((t) => t.id !== tabId);
     let nextActiveId = prev.activeTabId;
+    let chosenGlobalSuccessor: string | null = null;
+    let previousGlobalTabId: string | null = null;
     if (tabId === prev.activeTabId) {
-      const neighborId = activeNeighborAfterClose(sessionId, prev.tabs, tabId, true);
-      if (neighborId && isGlobalTabId(neighborId)) {
+      const activeGlobalId = getActiveGlobalTabId();
+      const globalDisplayed = activeGlobalId !== null && isGlobalTabId(activeGlobalId);
+      const neighborId = activeNeighborAfterClose(sessionId, prev.tabs, tabId, !globalDisplayed);
+      if (!globalDisplayed && neighborId && isGlobalTabId(neighborId)) {
         nextActiveId = null;
+        chosenGlobalSuccessor = neighborId;
+        previousGlobalTabId = activeGlobalId;
         setActiveGlobalTabId(neighborId);
       } else {
         nextActiveId = neighborId;
@@ -972,6 +978,9 @@ export async function closeTab(
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
+      if (chosenGlobalSuccessor && getActiveGlobalTabId() === chosenGlobalSuccessor) {
+        setActiveGlobalTabId(previousGlobalTabId);
+      }
       const now = getBucket(sessionId);
       if (now.hydrated && !now.tabs.some((t) => t.id === tabId)) {
         const restored = [...now.tabs];

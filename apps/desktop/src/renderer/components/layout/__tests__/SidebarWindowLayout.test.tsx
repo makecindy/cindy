@@ -24,6 +24,7 @@ vi.mock('@/features/right-sidebar/globalTabs', () => ({
     { id: 'legacy-panel', kind: 'plugin-view', state: { instanceId: 'legacy', view: 'panel' } },
   ],
   findGlobalTab: () => undefined,
+  getActiveGlobalTabId: () => null,
   isGlobalTabId: () => false,
   removeGlobalTab: vi.fn(),
   requestRevealSessionTab: vi.fn(),
