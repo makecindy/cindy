@@ -339,6 +339,25 @@ function collectClientIds(items: readonly RenderItem[]): string[] {
   });
 }
 
+describe('shared task guest redaction', () => {
+  it('keeps privacy-redacted explicit deliveries visible across both densities', async () => {
+    const { projectDensityStandard, projectAnswersOnly } = await import('../components/chat/answersOnlyProjection');
+    const explicit = row('explicit', 'assistant', {
+      replyToClientId: 'internal',
+      explicitDelivery: true,
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    });
+    const silent = row('silent', 'assistant', {
+      replyToClientId: 'internal',
+      turnCompleted: true,
+    });
+    const items: RenderItem[] = [internal, receipt, explicit, silent];
+    expect(projectAnswersOnly(items, false)).toEqual([explicit]);
+    expect(projectDensityStandard(items, false)).toEqual([explicit]);
+  });
+});
+
 describe('latest codex review findings', () => {
   it('treats answered async question inputs as continuations of the personal turn', async () => {
     const { projectDensityStandard } = await import('../components/chat/answersOnlyProjection');

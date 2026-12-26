@@ -33,6 +33,7 @@ function isOwnerPluginRelay(message: ChatMessage): boolean {
 }
 
 function isPersonalInput(message: ChatMessage): boolean {
+  if (message.isGhostAgentUserAction === true) return true;
   if (message.automationOrigin || message.sourceGroup || message.isSyntheticTrigger) return false;
   if (message.sourcePlugin && !isOwnerPluginRelay(message)) return false;
   if (message.hookSource?.origin?.sender?.isOwner === false) return false;
@@ -182,7 +183,8 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
           receiptByInput.set(message.clientId, turnIsMachine);
         }
       }
-      if (personal || message.blockedByGhost || message.askUserStatus === 'pending'
+      if ((personal && !message.isSyntheticTrigger) || message.blockedByGhost
+        || message.askUserStatus === 'pending'
         || message.pendingQueueRetained === true) result.push(item);
       answerRunOpen = false;
       continue;
@@ -195,15 +197,17 @@ export function projectAnswersOnly(items: readonly RenderItem[], isSessionStream
       continue;
     }
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
+    const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
+    const personalDelivery = groupDelivery || explicitDelivery;
     const explicitLocalCard = isExplicitLocalResultCard(message);
-    const inputVisibility = explicitLocalCard || groupDelivery
+    const inputVisibility = explicitLocalCard || personalDelivery
       ? 'personal'
       : message.replyToClientId
         ? visibleByInput.get(message.replyToClientId) ?? (personalTurn ? 'personal' : 'hidden')
         : personalTurn ? 'personal' : 'hidden';
     const visible = inputVisibility !== 'hidden';
     const inherited = inputVisibility === 'inherited';
-    const receipt = explicitLocalCard || groupDelivery
+    const receipt = explicitLocalCard || personalDelivery
       ? false
       : message.replyToClientId
         ? receiptByInput.get(message.replyToClientId) ?? turnIsMachine
@@ -287,7 +291,8 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
         if (!steerLike) personalTurn = personal;
         else if (personal) personalTurn = true;
       }
-      if (personal || message.blockedByGhost || message.askUserStatus === 'pending'
+      if ((personal && !message.isSyntheticTrigger) || message.blockedByGhost
+        || message.askUserStatus === 'pending'
         || message.pendingQueueRetained === true) result.push(item);
       continue;
     }
@@ -298,7 +303,8 @@ export function projectDensityStandard(items: readonly RenderItem[], isSessionSt
       continue;
     }
     const groupDelivery = message.role === 'assistant' && Boolean(message.sourceGroup);
-    const personal = groupDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
+    const explicitDelivery = message.role === 'assistant' && message.explicitDelivery === true;
+    const personal = groupDelivery || explicitDelivery || isExplicitLocalResultCard(message) || (message.replyToClientId
       ? personalByInput.get(message.replyToClientId) ?? personalTurn
       : personalTurn);
     if (!personal) {

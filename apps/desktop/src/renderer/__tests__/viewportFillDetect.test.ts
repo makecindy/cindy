@@ -51,6 +51,56 @@ describe('runWhenViewportHasHeight', () => {
   });
 });
 
+describe('empty projected history backfill', () => {
+  it('loads older history past empty projected pages without height or window checks', () => {
+    expect(decideAutoFillAction({
+      visibleItemCount: 0,
+      scrollHeight: 982,
+      clientHeight: 754,
+      windowAtTop: true,
+      hasMoreMessages: true,
+      isLoadingMore: false,
+      attemptCount: 0,
+    })).toBe('load-from-db');
+    expect(decideAutoFillAction({
+      visibleItemCount: 0,
+      scrollHeight: 982,
+      clientHeight: 754,
+      windowAtTop: true,
+      hasMoreMessages: true,
+      isLoadingMore: true,
+      attemptCount: 0,
+    })).toBe('none');
+    expect(decideAutoFillAction({
+      visibleItemCount: 0,
+      scrollHeight: 982,
+      clientHeight: 754,
+      windowAtTop: true,
+      hasMoreMessages: true,
+      isLoadingMore: false,
+      attemptCount: MAX_AUTO_LOAD_ATTEMPTS,
+    })).toBe('none');
+    expect(decideAutoFillAction({
+      visibleItemCount: 0,
+      scrollHeight: 982,
+      clientHeight: 754,
+      windowAtTop: true,
+      hasMoreMessages: false,
+      isLoadingMore: false,
+      attemptCount: 0,
+    })).toBe('none');
+    expect(decideUserIntentFillAction({
+      visibleItemCount: 0,
+      scrollTop: 0,
+      scrollHeight: 982,
+      clientHeight: 754,
+      windowAtTop: true,
+      hasMoreMessages: true,
+      isLoadingMore: false,
+    })).toBe('load-from-db');
+  });
+});
+
 describe('shouldAutoLoadMoreHistory', () => {
   it('returns true when viewport not scrollable AND has more AND not loading AND under attempt limit', () => {
     expect(

@@ -5193,7 +5193,6 @@ export function MessageStream({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return;
     if (windowAtTop && !hasMoreMessages && (firstVisibleItemKey === null || windowCoversEnd)) return;
 
     let cancelObserver: (() => void) | undefined;
@@ -5206,6 +5205,7 @@ export function MessageStream({
           hasMoreMessages: hasMoreMessages ?? false,
           isLoadingMore: isLoadingMore ?? false,
           attemptCount: autoLoadAttemptCountRef.current,
+          visibleItemCount: visibleRenderItems.length,
         });
 
         switch (action) {
@@ -5241,6 +5241,7 @@ export function MessageStream({
     };
   }, [
     visibleRenderItems.length,
+    messages.length,
     bottomPadding,
     hasMoreMessages,
     isLoadingMore,
@@ -5498,7 +5499,6 @@ export function MessageStream({
   const triggerUserIntentFill = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return;
     if (chipJumpInProgressRef.current) return;
 
     const action = decideUserIntentFillAction({
@@ -5509,6 +5509,7 @@ export function MessageStream({
       windowAtTop,
       hasMoreMessages: hasMoreMessages ?? false,
       isLoadingMore: (isLoadingMore ?? false) || userIntentLoadInFlightRef.current,
+      visibleItemCount: visibleRenderItems.length,
     });
 
     if (action !== 'none') refreshViewportAnchor();

@@ -675,6 +675,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  isGhostAgentUserAction?: boolean;
   succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
@@ -19045,6 +19046,7 @@ import {
 import {
   isContinuationMessage,
   isGhostAgentContinuationContent,
+  isGhostAgentUserActionContent,
   isSyntheticTriggerContent,
   parseInputHandoffEndRecord,
 } from '@cindy/maker-shared/synthetic-trigger';
@@ -20560,6 +20562,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             isStreaming: false,
             isSyntheticTrigger: true,
             isContinuationTrigger: isContinuationMessage(m),
+            ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
             systemCardType: 'input-handoff' as const,
             systemCardData: { ...handoffRecord },
           };
@@ -20572,6 +20575,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
           ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
@@ -20652,6 +20656,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
         ...(isGhostAgentContinuationContent(m.content) ? { isContinuationTrigger: true } : {}),
+        ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
         ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),

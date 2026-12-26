@@ -52,14 +52,24 @@ function readUserText(content: unknown): string {
   return typeof content === 'string' ? content : '';
 }
 
-export function isGhostAgentContinuationContent(content: unknown): boolean {
+function readGhostAgentContent(content: unknown): Record<string, unknown> | null {
   const ghost = readContentObject(readContentObject(content)?.ghostAgent);
   return ghost !== null
     && ghost.schemaVersion === 1
     && typeof ghost.ghostId === 'string'
     && ghost.ghostId.trim().length > 0
-    && ghost.mode === 'continue'
-    && ghost.trigger === 'user-action';
+    ? ghost
+    : null;
+}
+
+export function isGhostAgentContinuationContent(content: unknown): boolean {
+  const ghost = readGhostAgentContent(content);
+  return ghost?.mode === 'continue' && ghost.trigger === 'user-action';
+}
+
+export function isGhostAgentUserActionContent(content: unknown): boolean {
+  const ghost = readGhostAgentContent(content);
+  return (ghost?.mode === 'new' || ghost?.mode === 'fork') && ghost.trigger === 'user-action';
 }
 
 const CONTINUE_COMMON =

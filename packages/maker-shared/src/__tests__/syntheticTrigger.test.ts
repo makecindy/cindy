@@ -9,6 +9,7 @@ import {
   isSyntheticTriggerText,
   isSyntheticTriggerContent,
   isContinuationMessage,
+  isGhostAgentUserActionContent,
   syntheticTriggerKind,
   canContinueFailedTurn,
 } from '../syntheticTrigger.js';
@@ -121,6 +122,42 @@ describe('synthetic trigger detection', () => {
       role: 'user',
       content: `{"text":"${UI_ACTION_TRIGGER_PREFIX}Sent","ghostAgent":`,
     })).toBe(false);
+  });
+
+  it('recognizes only validated user-action ghost agent new and fork tasks', () => {
+    const ghostTask = {
+      schemaVersion: 1,
+      ghostId: 'mail',
+      ghostVersion: '1.0.0',
+      mode: 'new',
+      trigger: 'user-action',
+      promptTemplate: '[UI_ACTION_TRIGGER]{{user_message}}\n{{event_json}}',
+      userMessage: 'Sent',
+      eventJson: '{}',
+    };
+    for (const mode of ['new', 'fork']) {
+      const candidate = {
+        text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+        ghostAgent: { ...ghostTask, mode },
+      };
+      expect(isGhostAgentUserActionContent(candidate)).toBe(true);
+      expect(isGhostAgentUserActionContent(JSON.stringify(candidate))).toBe(true);
+      expect(isGhostAgentUserActionContent(candidate.ghostAgent)).toBe(false);
+    }
+    for (const ghostAgent of [
+      { ...ghostTask, mode: 'continue' },
+      { ...ghostTask, trigger: 'background' },
+      { ...ghostTask, schemaVersion: 2 },
+      { ...ghostTask, ghostId: ' ' },
+      { ...ghostTask, ghostId: undefined },
+      { ...ghostTask, mode: 'other' },
+    ]) {
+      const candidate = { text: `${UI_ACTION_TRIGGER_PREFIX}Sent`, ghostAgent };
+      expect(isGhostAgentUserActionContent(candidate)).toBe(false);
+      expect(isGhostAgentUserActionContent(JSON.stringify(candidate))).toBe(false);
+    }
+    expect(isGhostAgentUserActionContent(null)).toBe(false);
+    expect(isGhostAgentUserActionContent('{"ghostAgent":')).toBe(false);
   });
 
   it('detects the magic prefix on raw text', () => {

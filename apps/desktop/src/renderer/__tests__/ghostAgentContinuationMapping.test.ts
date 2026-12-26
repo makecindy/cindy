@@ -80,6 +80,67 @@ describe('mapServerMessages — ghost agent continuation metadata', () => {
     });
   });
 
+  it.each(['new', 'fork'] as const)('keeps user-action %s ghost task answers across both densities', (mode) => {
+    const ghost = message(`ghost-${mode}`, 'user', {
+      text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+      ghostAgent: ghostEnvelope({ mode }),
+    }, '2026-01-01T00:00:01.000Z');
+    const answer = message(`ghost-${mode}-answer`, 'assistant', 'Task complete', '2026-01-01T00:00:02.000Z');
+    const answerWithMeta = {
+      ...answer,
+      agentMeta: { replyToClientId: `ghost-${mode}`, turnCompleted: true, assistantPhase: 'final_answer' },
+    } as Message;
+    const mapped = makerChatStore.__mapServerMessagesForTest([ghost]);
+    expect(mapped.find((m) => m.clientId === `ghost-${mode}`)).toMatchObject({
+      isSyntheticTrigger: true,
+      isContinuationTrigger: false,
+      isGhostAgentUserAction: true,
+    });
+    const items = renderItems([ghost, answerWithMeta]);
+    expect(projectAnswersOnly(items, false).map((item) => item.type === 'message' && item.message.clientId))
+      .toEqual([`ghost-${mode}-answer`]);
+    expect(projectDensityStandard(items, false).map((item) => item.type === 'message' && item.message.clientId))
+      .toEqual([`ghost-${mode}-answer`]);
+  });
+
+  it.each(['new', 'fork'] as const)('keeps plain-prompt user-action %s ghost task answers visible', (mode) => {
+    const ghost = message(`ghost-plain-${mode}`, 'user', 'Run the task', '2026-01-01T00:00:01.000Z');
+    const ghostWithMeta = {
+      ...ghost,
+      content: { text: 'Run the task', ghostAgent: ghostEnvelope({ mode }) },
+      agentMeta: { sourcePlugin: { pluginId: 'mail' } },
+    } as Message;
+    const answer = {
+      ...message(`ghost-plain-${mode}-answer`, 'assistant', 'Task complete', '2026-01-01T00:00:02.000Z'),
+      agentMeta: { replyToClientId: `ghost-plain-${mode}`, turnCompleted: true, assistantPhase: 'final_answer' },
+    } as Message;
+    const mapped = makerChatStore.__mapServerMessagesForTest([ghostWithMeta]);
+    expect(mapped.find((m) => m.clientId === `ghost-plain-${mode}`)).toMatchObject({
+      isGhostAgentUserAction: true,
+    });
+    const items = renderItems([ghostWithMeta, answer]);
+    expect(projectAnswersOnly(items, false).map((item) => item.type === 'message' && item.message.clientId))
+      .toEqual([`ghost-plain-${mode}`, `ghost-plain-${mode}-answer`]);
+    expect(projectDensityStandard(items, false).map((item) => item.type === 'message' && item.message.clientId))
+      .toEqual([`ghost-plain-${mode}`, `ghost-plain-${mode}-answer`]);
+  });
+
+  it.each(['new', 'fork'] as const)('keeps background %s ghost tasks machine-origin', (mode) => {
+    const ghost = message(`ghost-bg-${mode}`, 'user', {
+      text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+      ghostAgent: ghostEnvelope({ mode, trigger: 'background' }),
+    }, '2026-01-01T00:00:01.000Z');
+    const answer = {
+      ...message(`ghost-bg-${mode}-answer`, 'assistant', 'Background done', '2026-01-01T00:00:02.000Z'),
+      agentMeta: { replyToClientId: `ghost-bg-${mode}`, turnCompleted: true, assistantPhase: 'final_answer' },
+    } as Message;
+    const mapped = makerChatStore.__mapServerMessagesForTest([ghost]);
+    expect(mapped.find((m) => m.clientId === `ghost-bg-${mode}`)?.isGhostAgentUserAction).toBeUndefined();
+    const items = renderItems([ghost, answer]);
+    expect(projectAnswersOnly(items, false)).toEqual([]);
+    expect(projectDensityStandard(items, false)).toEqual([]);
+  });
+
   it('keeps the follow-up answer in a personal task across both densities', () => {
     const owner = message('owner-question', 'user', 'Send the draft', '2026-01-01T00:00:00.000Z');
     const ghost = message('ghost-continue', 'user', {
