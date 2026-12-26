@@ -1201,9 +1201,12 @@ function PermissionEvidence({
   const fullDetails = useMemo(() => {
     if (!Object.keys(fields).length) return presentation.code;
     const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
-    return action.files
-      ? permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer })
-      : JSON.stringify(fields, null, 2);
+    if (!action.files) return JSON.stringify(fields, null, 2);
+    const others = Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
+    return [
+      permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer }),
+      ...(others.length ? [JSON.stringify(Object.fromEntries(others), null, 2)] : []),
+    ].join('\n\n');
   }, [input, presentation.code, presentation.toolName]);
   if (companion) {
     const primaryKey = ['command', 'url', 'file_path', 'path'].find((key) => facts.some(([name]) => name === key));

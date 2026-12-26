@@ -1166,16 +1166,24 @@ function directFilePath(input: Record<string, unknown>, search: boolean): string
   return query ? (path ? `${query} \u2192 ${path}` : query) : path;
 }
 
+function fileChange(path: string, value: unknown): PermissionFileChange {
+  if (!isRecord(value)) return { path, ...(typeof value === 'string' && value ? { diff: value } : {}) };
+  const { path: _path, ...details } = value;
+  const kind = isRecord(value.kind) ? value.kind : { type: value.kind ?? value.type, move_path: value.move_path };
+  const change = readString(kind.type);
+  const movePath = readString(kind.move_path);
+  const diff = readString(value.diff) ?? readString(value.unified_diff) ?? readString(value.content)
+    ?? (!change && Object.keys(details).length ? stringifyCompact(details) : null);
+  return { path, ...(movePath ? { movePath } : {}), ...(change ? { change } : {}), ...(diff ? { diff } : {}) };
+}
+
 function fileChanges(input: Record<string, unknown>): PermissionFileChange[] {
-  const changes = Array.isArray(input.changes) ? input.changes : isRecord(input.changes) ? Object.keys(input.changes) : [];
-  return changes.flatMap((change): PermissionFileChange[] => {
-    if (typeof change === 'string') return change ? [{ path: change }] : [];
-    const path = isRecord(change) ? readString(change.path) : null;
-    if (!isRecord(change) || !path) return [];
-    const kind = isRecord(change.kind) ? readString(change.kind.type) : readString(change.kind);
-    const movePath = isRecord(change.kind) ? readString(change.kind.move_path) : null;
-    const diff = readString(change.diff);
-    return [{ path, ...(movePath ? { movePath } : {}), ...(kind ? { change: kind } : {}), ...(diff ? { diff } : {}) }];
+  if (isRecord(input.changes)) return Object.entries(input.changes).map(([path, value]) => fileChange(path, value));
+  if (!Array.isArray(input.changes)) return [];
+  return input.changes.flatMap((value): PermissionFileChange[] => {
+    if (typeof value === 'string') return value ? [{ path: value }] : [];
+    const path = isRecord(value) ? readString(value.path) : null;
+    return [path ? fileChange(path, value) : { path: JSON.stringify(value) }];
   });
 }
 

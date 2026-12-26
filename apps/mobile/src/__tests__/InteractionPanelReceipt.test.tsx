@@ -1383,6 +1383,17 @@ it.each([false, true])('lists every changed file before the whole change on the 
   expect(text).toContain('-unique-tail');
 });
 
+it('companion permission keeps every field of a change request keyed by path', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId: 'permission-map', toolName: 'file_change',
+    input: { grantRoot: '/unique-root', changes: { 'backup.sql': { kind: 'delete', diff: '-unique-tail' } } },
+  } }]);
+  await act(async () => root.render(<Harness companion />));
+  for (const shown of [`${i18n.t('interaction.presentation.permission.fileDelete')} backup.sql`, '-unique-tail', '/unique-root']) {
+    expect(host.textContent).toContain(shown);
+  }
+});
+
 it('companion permission shows the whole input when no single field leads, never the 500-character preview', async () => {
   const tail = 'unique-tail-' + 'y'.repeat(40);
   remoteSessionStore.setPendingInteractions('s1', [{ request: {

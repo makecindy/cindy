@@ -74,6 +74,26 @@ describe('permission preview', () => {
     expect(present('Bash', { command })).toBe(command);
   });
 
+  it('keeps the kind and contents of changes keyed by path', () => {
+    const text = permissionPreviewText(describePermissionAction('apply_patch', { changes: {
+      'backup.sql': { kind: 'delete', diff: '-select 1' },
+      'a.ts': { type: 'update', unified_diff: '+1', move_path: 'b.ts' },
+      'old.ts': { delete: { content: 'gone' } },
+      'plain.ts': null,
+    } }), { maxLength: 1000 });
+    expect(text.startsWith('共 4 个文件：\n删除 backup.sql\n修改 a.ts → b.ts\nold.ts\nplain.ts\n\n')).toBe(true);
+    expect(text).toContain('删除 backup.sql\n-select 1');
+    expect(text).toContain('修改 a.ts → b.ts\n+1');
+    expect(text).toContain('"content": "gone"');
+  });
+
+  it('never drops a change it cannot read', () => {
+    const text = permissionPreviewText(describePermissionAction('file_change', {
+      changes: [{ path: 'a.ts', kind: { type: 'update' } }, { target: 'b.ts', kind: { type: 'delete' } }],
+    }), { maxLength: 1000 });
+    expect(text).toBe('共 2 个文件：\n修改 a.ts\n{"target":"b.ts","kind":{"type":"delete"}}');
+  });
+
   it('leaves short alert text unchanged', () => {
     expect(permissionAlertOperation(describePermissionAction('file_change', {
       changes: [{ path: 'a.ts', kind: { type: 'update' }, diff: '+1' }, { path: 'b.ts', kind: { type: 'delete' } }],
