@@ -729,7 +729,7 @@ async function readPoolMemberUsageEntries(
       : null;
     const codexUsage = kind === 'openai' ? providerGroupCodexUsageSnapshot(stored) : null;
     const authenticated = account.id === 'default'
-      ? isNativeProviderAuthBound(kind)
+      ? isNativeProviderAuthBound(kind, { repair: false })
       : Boolean(account.linkedLogin || account.lastConfirmedIdentity || claudeUsage || codexUsage);
     return { account, authenticated, claudeUsage, codexUsage };
   }));

@@ -466,3 +466,46 @@ test('Host maintenance requires readSubscriptionPoolModelAvailability and evalua
   insertUsage('openai', secondId, healthyCodex);
   assert.equal(await readDefaultSubscriptionPoolModelAvailability('openai', 'gpt-5.4'), true);
 });
+
+test('readDefaultSubscriptionPoolModelAvailability reads .bak native auth without repair writes', async t => {
+  const f = fixture(t);
+  bindNativeProviderAuth('anthropic');
+  const secondId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000002`;
+  await updatePool('anthropic', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [
+      { id: 'default', paused: false, limit: 100, weight: 1 },
+      { id: secondId, paused: false, limit: 100, weight: 1, lastConfirmedIdentity: 'b@example.test' },
+    ],
+  }));
+  const now = Date.now();
+  const insertUsage = (accountId: string, payload: object) => {
+    f.sql.prepare(
+      'INSERT OR REPLACE INTO account_usage_snapshots(agent_kind, snapshot, updated_at) VALUES (?, ?, ?)',
+    ).run(accountUsageStorageKey('anthropic', accountId), JSON.stringify(payload), now);
+  };
+  insertUsage('default', {
+    updatedAt: now,
+    fiveHour: { utilization: 15, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+    sevenDay: { utilization: 20, resetsAt: Math.floor((now + 86_400_000) / 1000) },
+  });
+  insertUsage(secondId, {
+    updatedAt: now,
+    fiveHour: { utilization: 100, resetsAt: Math.floor((now + 3_600_000) / 1000) },
+    sevenDay: { utilization: 50, resetsAt: Math.floor((now + 86_400_000) / 1000) },
+  });
+
+  const authFile = path.join(path.dirname(f.policy), 'native-provider-auth.json');
+  const authBackup = `${authFile}.bak`;
+  const lockDb = `${authFile}.mutation-lock.db`;
+  fs.rmSync(lockDb, { force: true });
+  fs.rmSync(`${lockDb}-wal`, { force: true });
+  fs.rmSync(`${lockDb}-shm`, { force: true });
+  fs.renameSync(authFile, authBackup);
+
+  assert.equal(await readDefaultSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6'), true);
+  assert.equal(fs.existsSync(authFile), false);
+  assert.equal(fs.existsSync(authBackup), true);
+  assert.equal(fs.existsSync(lockDb), false);
+});
