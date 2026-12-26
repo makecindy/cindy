@@ -9,6 +9,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
+  - "apps/desktop/src/renderer/components/settings/BotRotationSettingsCard.tsx"
+  - "apps/desktop/src/main/localDb/ipc/botCanonicalRotationCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -246,3 +248,9 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在侧栏打开任一本机项目的设置，点击「批量移除本机空项目」。列表会标明「无任务」或「仅有归档任务」。筛选隐藏的活动任务仍算在内。
 
 勾选项目，点击「核对所选项目」，按目录核对后点击「移除项目」。这会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。若有项目未完成，请检查列出的项目是否新增了活动任务，核对设置后再试。
+
+## 调整伙伴主聊轮换
+
+打开「设置」→「通用」→「协同」→「伙伴主聊轮换」。要按当前上下文占用轮换，填入 Token 数并保存。留空关闭此条件。缺少当前底层会话的读数时，仍按消息数、字节数和年龄检查。轮换保留主聊、历史、定时任务和绑定。
+
+点「重置主聊轮换」可单独恢复默认值。默认每 60 分钟检查，空闲 30 分钟后，达到 800 条消息、8 MiB，或满 30 天且至少 40 条消息即可轮换。达到 2000 条或 16 MiB 无需等空闲。
