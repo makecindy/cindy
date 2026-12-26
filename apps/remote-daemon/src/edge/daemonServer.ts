@@ -298,25 +298,42 @@ export class RemoteDaemonServer {
     }
   }
 
-  private clearUpstreamUpgrading(options?: { reconcileIfDetached?: boolean; emitState?: boolean }): void {
+  private clearUpstreamUpgrading(options?: {
+    reconcileCapabilities?: boolean;
+    emitState?: boolean;
+    excludePeer?: string;
+  }): void {
     const wasUpgrading = this.upstreamUpgrading;
     this.upstreamUpgrading = false;
     this.upstreamUpgradingSince = null;
     this.clearUpstreamUpgradeTimer();
     if (!wasUpgrading) return;
-    if (options?.reconcileIfDetached && !this.upstream) {
-      this.edgeManager?.reconcileUpstreamCapabilities([]);
+    if (options?.reconcileCapabilities) {
+      const upstream = this.upstream;
+      const nextCapabilities =
+        upstream && upstream.ws.readyState === upstream.ws.OPEN ? [...upstream.capabilities] : [];
+      if (options.excludePeer) {
+        this.edgeManager?.reconcileUpstreamCapabilities(nextCapabilities, {
+          excludePeer: options.excludePeer,
+        });
+      } else {
+        this.edgeManager?.reconcileUpstreamCapabilities(nextCapabilities);
+      }
     }
     if (options?.emitState) {
       this.emitEdgeState();
     }
   }
 
-  private expireUpstreamUpgradingIfElapsed(): boolean {
+  private expireUpstreamUpgradingIfElapsed(excludePeer?: string): boolean {
     if (!this.upstreamUpgrading) return false;
     const anchor = this.upstreamDetachedAt ?? this.upstreamUpgradingSince;
     if (anchor === null || this.now() - anchor < this.upstreamUpgradeGraceMs) return false;
-    this.clearUpstreamUpgrading({ reconcileIfDetached: true, emitState: true });
+    this.clearUpstreamUpgrading({
+      reconcileCapabilities: true,
+      emitState: true,
+      ...(excludePeer ? { excludePeer } : {}),
+    });
     return true;
   }
 
@@ -335,8 +352,8 @@ export class RemoteDaemonServer {
     this.upstreamUpgradeTimer.unref?.();
   }
 
-  getUpstreamCapabilities(): string[] {
-    this.expireUpstreamUpgradingIfElapsed();
+  getUpstreamCapabilities(excludePeer?: string): string[] {
+    this.expireUpstreamUpgradingIfElapsed(excludePeer);
     if (!this.upstream || this.upstreamUpgrading || this.upstream.ws.readyState !== this.upstream.ws.OPEN) {
       return [];
     }
@@ -1196,7 +1213,7 @@ export class RemoteDaemonServer {
       this.rejectPendingOutboundPreSendChecks('Upstream disconnected during outbound pre-send verification', ws);
       if (this.upstream?.ws === ws) {
         const resume = this.upstream.desktopSession;
-        this.expireUpstreamUpgradingIfElapsed();
+        const expired = this.expireUpstreamUpgradingIfElapsed();
         this.upstream = null;
         if (resume) this.edgeManager?.setStandby(false);
         this.upstreamDetachedAt = this.now();
@@ -1207,7 +1224,7 @@ export class RemoteDaemonServer {
           ? 'CINDY_APP_UPGRADING'
           : 'CINDY_UPSTREAM_DISCONNECTED';
         this.rejectPendingUpstreamInvokes(reason);
-        if (!this.upstreamUpgrading) {
+        if (!this.upstreamUpgrading && !expired) {
           this.edgeManager?.reconcileUpstreamCapabilities([]);
         }
       }

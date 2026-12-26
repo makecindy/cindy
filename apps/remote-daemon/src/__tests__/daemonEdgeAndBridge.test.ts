@@ -847,6 +847,47 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await server.close();
     daemon = null;
     expect(server.getStatus().upstream.upgrading).toBe(false);
-    expect(reconciled).toEqual([[], ['cap-b']]);
+    expect(reconciled).toEqual([[], ['cap-b'], ['cap-b']]);
+  });
+
+  it('reconciles disconnected capabilities once when upstream closes after the upgrade grace has elapsed', async () => {
+    const rootDir = path.join(tmpRoot, 'upgrade-grace-close');
+    let clock = 5_000_000;
+    const reconciled: string[][] = [];
+    const server = new RemoteDaemonServer({
+      rootDir,
+      now: () => clock,
+      upstreamUpgradeGraceMs: 180_000,
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [],
+        canControl: async () => false,
+      },
+    });
+    server.attachEdgeManager({
+      setStandby: () => {},
+      dispose: () => {},
+      reconcileUpstreamCapabilities: (caps: string[]) => { reconciled.push([...caps]); },
+    } as never);
+    daemon = server;
+    await server.start();
+
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.0.0',
+      capabilities: ['cap-a'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV1.connect();
+    reconciled.length = 0;
+
+    desktopV1.prepareForAppUpgrade('1.1.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    clock += 180_000;
+    desktopV1.disconnect();
+    await vi.waitFor(() => expect(reconciled).toEqual([[]]));
+    expect(server.getStatus().upstream.attached).toBe(false);
+    expect(server.getStatus().upstream.upgrading).toBe(false);
   });
 });
