@@ -3308,6 +3308,25 @@ export class AgentInputCoordinator {
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
         return finishSteerRequest(false);
       }
+      if (this.isPendingSessionInputExpired(item)) {
+        this.clearSteeringMarker(current, item.clientId, {
+          generation: steerGeneration,
+          token: steerRequestToken,
+        });
+        this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
+        if (steerOwnerTurn && current.activeTurn === steerOwnerTurn
+          && steerOwnerTurn.latestSteeringClientId === item.clientId) {
+          if (priorSteeringClientId === undefined) delete steerOwnerTurn.latestSteeringClientId;
+          else steerOwnerTurn.latestSteeringClientId = priorSteeringClientId;
+        }
+        if (steersStoredQueueItem) {
+          this.removeQueuedInput(sessionId, item.clientId, false, true);
+        } else {
+          this.clearDirectSteeringItem(current, item.clientId);
+          this.emit(sessionId);
+        }
+        return finishSteerRequest(false);
+      }
       item.persistedContent = attachSessionReferenceMetadata(
         item.persistedContent,
         referenceContexts,
