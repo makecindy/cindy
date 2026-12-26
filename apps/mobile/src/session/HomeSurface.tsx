@@ -61,6 +61,7 @@ import { countHomeSuggestionSessions, remoteTaskSuggestionsMode, type RemoteTask
 import { cacheRemoteResourceHome, readRemoteResourceSnapshot } from '@/device-link/remoteResourceCache';
 import { canBrowseMobileHomeDevice } from '@/session/mobileHome';
 import { Stack, useFocusEffect, useIsFocused, useRouter } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS } from '@/platform/stackScreenOptions';
 import { useHandheldVoiceKey } from '@/handheld/handheldMode';
 import { createContext, useContext, Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import {
@@ -1066,7 +1067,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     archiveAction?: 'archive' | 'unarchive';
     onArchiveProject?: () => void;
   } | null>(null);
-  const projectArchiveAction = useProjectArchiveAction();
+  const { run: runProjectArchive } = useProjectArchiveAction();
   const pendingProjectOptionActionRef = useRef<(() => void) | null>(null);
   const [deviceOptionsTarget, setDeviceOptionsTarget] = useHomePopupState<{
     deviceId: string;
@@ -4192,14 +4193,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     statusFilter === 'archived' ? 'unarchive' : 'archive';
   const handleArchiveProject = useCallback((project: MobileHomeProjectGroup) => {
     if (!project.deviceId || !project.workingDir) return;
-    void projectArchiveAction.run({
+    void runProjectArchive({
       deviceId: project.deviceId,
       deviceName: project.deviceName,
       directory: project.workingDir,
       projectTitle: project.title,
       action: projectBulkArchiveMode,
     });
-  }, [projectArchiveAction, projectBulkArchiveMode]);
+  }, [runProjectArchive, projectBulkArchiveMode]);
   const openProjectOptions = useCallback((target: {
     title: string;
     onNewTask(): void;
@@ -5231,7 +5232,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     >
       {!embedded && <WallpaperBackdrop choice={listWallpaper} />}
       {paneReadingSurface && <View pointerEvents="none" style={[StyleSheet.absoluteFill, paneReadingSurface]} />}
-      {!embedded && active && homeGeometry.windowControls ? <Stack.Screen options={{ headerShown: false }} /> : null}
+      {!embedded && active && homeGeometry.windowControls ? <Stack.Screen options={HEADER_HIDDEN_OPTIONS} /> : null}
       {nativeHomeHeader && active ? (
         <HomeNativeStackHeader
           keepMenuTopLeft={keepMenuTopLeft}
