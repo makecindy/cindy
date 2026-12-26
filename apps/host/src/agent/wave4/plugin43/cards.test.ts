@@ -301,32 +301,32 @@ test('an in-place refresh still offering the labeled action cannot mask rejectio
   assert.deepEqual((await action).result, { ok: false });
 });
 
-for (const original of [true, false]) test('an unlabeled action waits for a result: ' + (original ? 'original' : 'refresh then derived'), async t => {
+for (const mode of ['original', 'refresh'] as const) test('an in-place update confirms an unlabeled action without an ACK: ' + mode, async t => {
   const f = await fixture(t), win = await f.window();
-  const html = '<button data-ghost-action="go">Go</button>';
-  await f.save(html);
-  const action = win.call(), { spawnCallId } = await f.wait(action);
-  assert.notEqual(spawnCallId, 'call');
-  if (!original) {
-    f.api.updated(id, f.state.run, 'call', html);
-    assert.equal(f.api.isPendingLocked('call'), false);
-  }
-  f.api.updated(id, f.state.run, original ? 'call' : spawnCallId, '<p>Result</p>');
-  assert.deepEqual((await action).result, { ok: true });
+  const button = '<button data-ghost-action="go">Refresh</button>';
+  await f.save(`<p>v1</p>${button}`);
+  const action = win.call();
+  await f.wait(action);
+  const nextHtml = mode === 'original' ? '<p>Result</p>' : `<p>v2 new data</p>${button}`;
+  f.api.updated(id, f.state.run, 'call', nextHtml);
   assert.deepEqual((await win.snapshot()).result, {});
-  assert.equal(f.state.used, 0);
   assert.equal(f.state.activities, 0);
   assert.equal(f.timers.size, 0);
+  assert.deepEqual((await action).result, { ok: true });
+  assert.equal(f.state.used, 0);
 });
 
-for (const scenario of ['timeout', 'stale', 'hold']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
+for (const scenario of ['timeout', 'stale', 'hold', 'in-place hold']) test('a card update cannot confirm an unmatched action: ' + scenario, async t => {
   const f = await fixture(t), win = await f.window();
-  await f.save('<button data-ghost-action="go">Go</button>');
+  const button = '<button data-ghost-action="go">Go</button>';
+  await f.save(button);
   const action = win.call(), { spawnCallId } = await f.wait(action);
   assert.notEqual(spawnCallId, 'call');
-  if (scenario === 'hold') f.hold();
+  if (scenario === 'hold' || scenario === 'in-place hold') f.hold();
   if (scenario !== 'timeout') {
-    f.api.updated(id, scenario === 'stale' ? {} : f.state.run, spawnCallId, '<p>Result</p>');
+    const target = scenario === 'in-place hold' ? 'call' : spawnCallId;
+    const html = scenario === 'in-place hold' ? `<p>v2</p>${button}` : '<p>Result</p>';
+    f.api.updated(id, scenario === 'stale' ? {} : f.state.run, target, html);
   }
   f.tick(8000);
   assert.deepEqual((await action).result, { ok: false });
