@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
+  - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -15,6 +17,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
@@ -73,8 +76,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-26
+verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -100,6 +103,8 @@ The permission selector shows **Read-only snapshot** while a task uses the snaps
 
 For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
 
+If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
+
 In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
 
 When you select a subfolder of a Git repository on desktop, Cindy uses the selected folder directly by default. If the folder contains several repositories, select the root of the one you want to edit and turn on **New separate copy** to isolate your changes. Turning this on for a subfolder creates a copy of the enclosing repository with only the contents of the selected commit.
@@ -108,7 +113,7 @@ The desktop and mobile apps each remember your choice for the project. For remot
 
 With automatic cleanup enabled, an idle worktree used by one session may hibernate after the selected period. Cindy keeps copies with uncommitted changes, active or queued work, pending replies, automations or other sessions using them. It also skips large file backups that would leave little space to reclaim. Send another message to restore the copy.
 
-**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry.
+**Done** still archives ordinary sessions under the existing rules. Open an archived session and send a message to resume it. Cindy attempts to restore the workspace first. If recovery fails, follow the recovery prompt and retry. If an archived session had handed work to another session on the same computer, Cindy restores it when the result comes back, handles the result quietly, and archives it again. It stays in the list if something needs your attention.
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
@@ -128,6 +133,12 @@ On the computer you assign work from, open **Settings → General → Collaborat
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
+## Request changes from Review
+
+In a writable desktop task, open **Review** in the right sidebar and expand a file. Click a line number to add a comment. To quote a selection, select code within one side of a diff hunk, then click a line number in the selection. Use the old file for deletions and the new file for additions.
+
+Add comments across files and edit or remove them below the diff. **Send comments** sends one message to the current task and leaves your chat draft intact. Uncheck **Clear after sending** to keep the comments. If sending fails, check the task and retry. Comments stay in this window until cleared or the window reloads.
+
 ## Continue a project task from chat
 
 Select **Done** in the inbox to move a task linked to a chat to **Processed**. Ask a follow-up in the same conversation to continue with the same task and workspace. You can also select **Restore session** in **Processed**. To end the conversation, choose **Archive**. Your next message will start a new task.
@@ -142,7 +153,7 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
-On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
+On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Cindy can’t confirm that the context fits the target model. The notice identifies the current and target models when their names are available. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 

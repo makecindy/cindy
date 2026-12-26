@@ -133,6 +133,47 @@ describe('workspace', () => {
     await executor.close();
   });
 
+  it('does not resolve every known directory synchronously when returning tool results', async () => {
+    vi.stubEnv('PATH', '');
+    const file = path.join(project, 'notes.txt');
+    fs.writeFileSync(file, `see ${file}\n`);
+    const measure = async (count: number) => {
+      const aliases = Array.from({ length: count }, (_, index) => {
+        const target = path.join(outside, `known-${count}-${index}`);
+        fs.mkdirSync(target);
+        return { from: `/Users/agent/known-${index}`, to: target };
+      });
+      const workspace = new ExecutorWorkspace({
+        workingDir: project,
+        aliases: [{ from: '/Users/agent/workspace', to: project }, ...aliases],
+      });
+      workspace.setVirtualRoot('/Users/agent');
+      const executor = new RemoteExecutor({
+        workspace,
+        gate: new ExecutorGate(workspace, 'normal'),
+        rgPath: RG,
+        tempDir: path.join(root, `shell-temp-${count}`),
+      });
+      await executor.callTool('BashOutput', { bash_id: 'missing' });
+      const native = vi.spyOn(fs.realpathSync, 'native');
+      try {
+        const result = await executor.callTool('Read', { file_path: '/Users/agent/workspace/notes.txt' });
+        const resolved = native.mock.calls.filter(([target]) => String(target).includes(`known-${count}-`)).length;
+        return { output: text(result), resolved };
+      } finally {
+        native.mockRestore();
+        await executor.close();
+      }
+    };
+
+    for (const count of [1, 40]) {
+      const { output, resolved } = await measure(count);
+      expect(output).toContain('/Users/agent/workspace');
+      expect(output).not.toContain(project);
+      expect(resolved).toBe(0);
+    }
+  });
+
   it('virtualizes PATH directories not already covered by an alias and expands ~ to the real home', () => {
     const covered = path.join(root, 'covered');
     const tools = path.join(covered, 'tools');

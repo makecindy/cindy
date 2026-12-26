@@ -233,7 +233,6 @@ function withStandardDriverProgress(
 }
 export interface ComputerRuntimePorts {
   downloadEdition: 'cn' | 'global' | 'dev';
-  separateWindowsMcpProbeTimeout?: boolean;
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
@@ -2581,9 +2580,7 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       return client.connect(transport);
     }
     const startupLabel = `cua-driver mcp session ${sessionId} startup`;
-    const connected = ports.separateWindowsMcpProbeTimeout && process.platform === 'win32'
-      ? connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel))
-      : probe.then(connect);
+    const connected = connect(await withTimeout(probe, MCP_STARTUP_TIMEOUT_MS, startupLabel));
     return withTimeout(
       connected.then(async () => {
         let cursor: string | undefined;

@@ -41,6 +41,11 @@ export const OWNERSHIP_RULES = [
     reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
   },
   {
+    owner: 'B', reason: '可信桌面窗口撤销本机失败的待切换意图，不改生效路由或输入队列',
+    kind: 'invoke', onlyModule: 'maker-ipc/register.ts',
+    channel: /^maker:withdraw-failed-agent-switch$/,
+  },
+  {
     owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
     kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
     channel: /^orca:suggest-worker-labels$/,
@@ -130,6 +135,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  { owner: 'W', kind: 'invoke', reason: '外观设置页移除一套已导入的本机主题包主题，更新安装索引并仅清理无引用的包目录；主题目录只由桌面加载，Host 不读', channel: /^local-themes:remove$/ },
   { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
   {
     owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',

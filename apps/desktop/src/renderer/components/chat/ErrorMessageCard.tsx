@@ -33,6 +33,7 @@ import {
   localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
@@ -173,7 +174,7 @@ export function ErrorMessageCard({
   let fallbackText: string;
   const code = extractIpcError(new Error(message))?.code;
   if (code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' || code === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
-    fallbackText = t(`ipcError.${code}`);
+    fallbackText = modelSwitchErrorText(new Error(message), t);
   } else if (isProviderSafetyRefusal) {
     fallbackText = localizeSafetyRefusal(t, decoded, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
