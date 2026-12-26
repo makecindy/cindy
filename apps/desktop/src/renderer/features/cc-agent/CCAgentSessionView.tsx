@@ -247,6 +247,8 @@ import {
   RENDER_WINDOW_INITIAL_ITEMS,
   type InlinePlanVisibility,
 } from '@/components/chat/MessageStream';
+import { useDisplayDensity } from '@/components/chat/useAnswersOnly';
+import { isPendingQueueEntryRetainedInDensity } from '@/components/chat/pendingQueueItems';
 import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
@@ -6559,7 +6561,7 @@ function CCAgentSessionContent({
           if (cancelled) return;
           learnCardsRestoredRef.current = learnRestoreKey;
           for (const run of runs) {
-            insertSystemCard('learn', { runId: run.runId });
+            insertSystemCard('learn', { runId: run.runId, status: run.status });
           }
           return;
         }
@@ -6576,7 +6578,7 @@ function CCAgentSessionContent({
     const off = subscribeLearnEvents(sessionId, (payload) => {
       if (payload.type !== 'state-changed') return;
       if (payload.run.sessionId !== sessionId && payload.run.originSessionId !== sessionId) return;
-      insertSystemCard('learn', { runId: payload.run.runId });
+      insertSystemCard('learn', { runId: payload.run.runId, status: payload.run.status });
       if (payload.run.status === 'awaiting-review') {
         makerChatStore.moveLearnCardToEnd(sessionId, payload.run.runId);
       }
@@ -6878,13 +6880,19 @@ function CCAgentSessionContent({
   const openVoiceTask = useCallback((clientId: string) => {
     if (sessionId) requestChatTaskFocus(sessionId, clientId);
   }, [sessionId]);
+  const displayDensity = useDisplayDensity();
   const pendingMessages = useMemo(() => [
     ...(unsentInputs ?? []).map(({ item, receivedAt }) => ({
       ...item.chatMessage,
       unsentInputReceivedAt: receivedAt ?? Date.parse(item.chatMessage.createdAt ?? ''),
+      pendingQueueRetained: true as const,
     })),
-    ...pendingQueue.map((entry) => entry.chatMessage),
-  ], [pendingQueue, unsentInputs]);
+    ...pendingQueue
+      .filter(entry => isPendingQueueEntryRetainedInDensity(entry, displayDensity))
+      .map(entry => entry.held || entry.remoteDelivery
+        ? { ...entry.chatMessage, pendingQueueRetained: true as const }
+        : entry.chatMessage),
+  ], [pendingQueue, unsentInputs, displayDensity]);
   const queueStopIndex = findStopIndex(visiblePendingQueue, queueHoldPerMessage);
   const missingWorkdirClientId = blockedQueueHeadClientId ?? (
     !remoteDeviceId && queueHeadRetry && worktreeRestoreRecheckKey

@@ -9,6 +9,7 @@ import {
   isSyntheticTriggerText,
   isSyntheticTriggerContent,
   isContinuationMessage,
+  isGhostAgentUserActionContent,
   syntheticTriggerKind,
   canContinueFailedTurn,
 } from '../syntheticTrigger.js';
@@ -43,6 +44,26 @@ describe('synthetic trigger detection', () => {
     expect(isContinuationMessage({ role: 'user', content: '', isContinuationTrigger: true })).toBe(true);
     expect(isContinuationMessage({ role: 'user', agentMeta: { autoResume: true } })).toBe(true);
     expect(isContinuationMessage({ role: 'user', systemCardType: 'auto-resume' })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'user',
+      clientId: 'task-move-continue:task-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}This task was just moved from "Laptop" to this computer ("Studio"), and continues here.`,
+    })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'assistant',
+      clientId: 'task-move-continue:task-1',
+      content: '',
+    })).toBe(false);
+    expect(isContinuationMessage({
+      role: 'user',
+      clientId: 'review-follow-up:run-1',
+      content: `${UI_ACTION_TRIGGER_PREFIX}[Review result] report fixes`,
+    })).toBe(true);
+    expect(isContinuationMessage({
+      role: 'assistant',
+      clientId: 'review-follow-up:run-1',
+      content: '',
+    })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: `${UI_ACTION_TRIGGER_PREFIX} regenerate` })).toBe(false);
     expect(isContinuationMessage({ role: 'user', content: null })).toBe(false);
   });
@@ -64,6 +85,79 @@ describe('synthetic trigger detection', () => {
     JSON.stringify([{ text: CONTINUE_AFTER_ERROR_PROMPT }]),
   ])('does not treat unrelated or malformed envelopes as recovery: %j', (content) => {
     expect(isContinuationMessage({ role: 'user', content })).toBe(false);
+  });
+
+  it('recognizes only validated user-action ghost agent continuations', () => {
+    const ghostContinuation = {
+      schemaVersion: 1,
+      ghostId: 'mail',
+      ghostVersion: '1.0.0',
+      mode: 'continue',
+      trigger: 'user-action',
+      promptTemplate: '[UI_ACTION_TRIGGER]{{user_message}}\n{{event_json}}',
+      userMessage: 'Sent',
+      eventJson: '{}',
+    };
+    const content = {
+      text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+      ghostAgent: ghostContinuation,
+    };
+    for (const value of [content, JSON.stringify(content)]) {
+      expect(isContinuationMessage({ role: 'user', content: value })).toBe(true);
+    }
+    expect(isContinuationMessage({ role: 'assistant', content })).toBe(false);
+    for (const ghostAgent of [
+      { ...ghostContinuation, mode: 'new' },
+      { ...ghostContinuation, mode: 'fork' },
+      { ...ghostContinuation, trigger: 'background' },
+      { ...ghostContinuation, schemaVersion: 2 },
+      { ...ghostContinuation, ghostId: ' ' },
+      { ...ghostContinuation, ghostId: undefined },
+    ]) {
+      const candidate = { text: `${UI_ACTION_TRIGGER_PREFIX}Sent`, ghostAgent };
+      expect(isContinuationMessage({ role: 'user', content: candidate })).toBe(false);
+      expect(isContinuationMessage({ role: 'user', content: JSON.stringify(candidate) })).toBe(false);
+    }
+    expect(isContinuationMessage({
+      role: 'user',
+      content: `{"text":"${UI_ACTION_TRIGGER_PREFIX}Sent","ghostAgent":`,
+    })).toBe(false);
+  });
+
+  it('recognizes only validated user-action ghost agent new and fork tasks', () => {
+    const ghostTask = {
+      schemaVersion: 1,
+      ghostId: 'mail',
+      ghostVersion: '1.0.0',
+      mode: 'new',
+      trigger: 'user-action',
+      promptTemplate: '[UI_ACTION_TRIGGER]{{user_message}}\n{{event_json}}',
+      userMessage: 'Sent',
+      eventJson: '{}',
+    };
+    for (const mode of ['new', 'fork']) {
+      const candidate = {
+        text: `${UI_ACTION_TRIGGER_PREFIX}Sent`,
+        ghostAgent: { ...ghostTask, mode },
+      };
+      expect(isGhostAgentUserActionContent(candidate)).toBe(true);
+      expect(isGhostAgentUserActionContent(JSON.stringify(candidate))).toBe(true);
+      expect(isGhostAgentUserActionContent(candidate.ghostAgent)).toBe(false);
+    }
+    for (const ghostAgent of [
+      { ...ghostTask, mode: 'continue' },
+      { ...ghostTask, trigger: 'background' },
+      { ...ghostTask, schemaVersion: 2 },
+      { ...ghostTask, ghostId: ' ' },
+      { ...ghostTask, ghostId: undefined },
+      { ...ghostTask, mode: 'other' },
+    ]) {
+      const candidate = { text: `${UI_ACTION_TRIGGER_PREFIX}Sent`, ghostAgent };
+      expect(isGhostAgentUserActionContent(candidate)).toBe(false);
+      expect(isGhostAgentUserActionContent(JSON.stringify(candidate))).toBe(false);
+    }
+    expect(isGhostAgentUserActionContent(null)).toBe(false);
+    expect(isGhostAgentUserActionContent('{"ghostAgent":')).toBe(false);
   });
 
   it('detects the magic prefix on raw text', () => {

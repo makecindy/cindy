@@ -100,6 +100,35 @@ describe('history prefetch', () => {
       await Promise.resolve();
     },
   );
+  it('loads older history when the projected page is empty and more history remains', async () => {
+    const onLoadMore = vi.fn(() => Promise.resolve(true));
+    const latch = { current: false };
+    const bindings = {
+      useCallback: (fn: unknown) => fn,
+      scrollRef: { current: { scrollTop: 0, scrollHeight: 982, clientHeight: 754 } },
+      visibleRenderItems: [],
+      chipJumpInProgressRef: { current: false },
+      windowAtTop: true,
+      hasMoreMessages: true,
+      isLoadingMore: false,
+      historyPrefetchThreshold,
+      decideUserIntentFillAction,
+      userIntentLoadInFlightRef: latch,
+      prevScrollHeightRef: { current: 0 },
+      prevScrollTopAtLoadRef: { current: 0 },
+      onLoadMore,
+      expandWindow: vi.fn(),
+      refreshViewportAnchor: vi.fn(),
+    };
+    const trigger = new Function(
+      ...Object.keys(bindings),
+      callback + ';return triggerUserIntentFill;',
+    )(...Object.values(bindings));
+    trigger();
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(latch.current).toBe(false);
+  });
 });
 
 describe('wheel history intent', () => {

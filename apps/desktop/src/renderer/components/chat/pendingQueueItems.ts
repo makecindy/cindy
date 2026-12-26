@@ -3,6 +3,26 @@ import { insertUnsentInputs } from '@cindy/maker-shared/agent-input-projection';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import type { RenderItem } from './messageWorkGroups';
 
+export function isPendingQueueEntryRetainedInDensity(
+  entry: {
+    origin?: unknown;
+    sourcePlugin?: ChatMessage['sourcePlugin'];
+    held?: boolean;
+    remoteDelivery?: unknown;
+    chatMessage: ChatMessage;
+  },
+  displayDensity: 'minimal' | 'standard' | 'detailed',
+): boolean {
+  if (displayDensity === 'detailed'
+    || Boolean(entry.held)
+    || Boolean(entry.remoteDelivery)
+    || Boolean(entry.chatMessage.blockedByGhost)
+    || entry.chatMessage.askUserStatus === 'pending') return true;
+  if (entry.origin) return false;
+  const sourcePlugin = entry.sourcePlugin ?? entry.chatMessage.sourcePlugin;
+  return !sourcePlugin || sourcePlugin.relay?.sender.isOwner === true;
+}
+
 export function appendPendingQueueItems(
   rendered: RenderItem[],
   pending: readonly ChatMessage[],

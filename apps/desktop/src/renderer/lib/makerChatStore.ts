@@ -550,6 +550,7 @@ export interface ChatMessage {
   persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
+  pendingQueueRetained?: true;
   cacheReceipt?: HistoryCacheReceipt;
   botPrivateReply?: boolean;
   replyToClientId?: string;
@@ -674,6 +675,7 @@ export interface ChatMessage {
   diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
+  isGhostAgentUserAction?: boolean;
   succeededBackgroundCommandIds?: string;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
   files?: Array<{ name: string; path: string }>;
@@ -13749,13 +13751,15 @@ function ensureInitialMessages(sessionId: string): void {
       let hasMore = serverMessagePageHasMore(existing);
       const MAX_NO_ANCHOR_BACKFILL_PAGES = 10;
       const MAX_PLAN_RESOLUTION_BACKFILL_PAGES = 10;
+      const MAX_REPLY_ORIGIN_BACKFILL_PAGES = 10;
 
       const initialHasVisibleAnchor = existing.some((row) => !isNonAnchorHistoryRow(row));
       const initialPlanState = historyRowsPlanBackfillState(existing, hasMore);
       const initialNeedsBackfill =
         hasMore &&
         (existing.every(isNonAnchorHistoryRow) ||
-          (initialPlanState.hasPlanEvent && !initialPlanState.isResolved));
+          (initialPlanState.hasPlanEvent && !initialPlanState.isResolved) ||
+          hasUnresolvedReplyOrigin(existing));
       if (initialHasVisibleAnchor) {
         const initialMapped = mapServerMessages(existing);
         const initialOldestId = oldestRow.id;
@@ -13794,6 +13798,7 @@ function ensureInitialMessages(sessionId: string): void {
       }
       let pagesFetched = 0;
       let planResolutionPagesFetched = 0;
+      let replyOriginPagesFetched = 0;
       while (hasMore) {
         if (!isCurrentHistoryLoad()) return;
         const needsAnchorBackfill =
@@ -13803,10 +13808,13 @@ function ensureInitialMessages(sessionId: string): void {
           planState.hasPlanEvent &&
           !planState.isResolved &&
           planResolutionPagesFetched < MAX_PLAN_RESOLUTION_BACKFILL_PAGES;
-        if (!needsAnchorBackfill && !needsPlanResolution) break;
+        const needsReplyOriginBackfill =
+          hasUnresolvedReplyOrigin(merged) && replyOriginPagesFetched < MAX_REPLY_ORIGIN_BACKFILL_PAGES;
+        if (!needsAnchorBackfill && !needsPlanResolution && !needsReplyOriginBackfill) break;
 
         pagesFetched += 1;
         if (needsPlanResolution) planResolutionPagesFetched += 1;
+        if (needsReplyOriginBackfill) replyOriginPagesFetched += 1;
         try {
           const older = visibleHistoryRows(sessionId, await listMessagesFor(sessionId, {
             limit: 50,
@@ -17655,10 +17663,17 @@ function insertSystemCard(
   const clientId = placement?.clientId ?? crypto.randomUUID();
   setState(sessionId, (s) => {
     if (cardType === 'learn' && data?.runId != null) {
-      const exists = s.messages.some(
+      const index = s.messages.findIndex(
         (m) => m.systemCardType === 'learn' && m.systemCardData?.runId === data.runId,
       );
-      if (exists) return s;
+      if (index >= 0) {
+        const existing = s.messages[index]!;
+        const merged = { ...(existing.systemCardData ?? {}), ...data };
+        if (Object.keys(merged).every((key) => existing.systemCardData?.[key] === merged[key])) return s;
+        const messages = s.messages.slice();
+        messages[index] = { ...existing, systemCardData: merged };
+        return { ...s, messages };
+      }
     }
     if (placement && s.messages.some((message) => message.clientId === clientId)) return s;
     const message: ChatMessage = {
@@ -19043,7 +19058,13 @@ import {
   syntheticTriggerKind,
   UI_ACTION_TRIGGER_PREFIX,
 } from '../../shared/interruptedTurn.js';
-import { isContinuationMessage, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  isContinuationMessage,
+  isGhostAgentContinuationContent,
+  isGhostAgentUserActionContent,
+  isSyntheticTriggerContent,
+  parseInputHandoffEndRecord,
+} from '@cindy/maker-shared/synthetic-trigger';
 export { UI_ACTION_TRIGGER_PREFIX };
 
 function sendUiTriggerCore(sessionId: string, prompt: string): Promise<void> {
@@ -20118,13 +20139,7 @@ function readInputHandoffEndRecord(m: Message) {
 function isSyntheticTriggerRow(m: Message): boolean {
   if (m.role !== 'user') return false;
   if (isAnsweredAsyncQuestionClientId(m.clientId)) return true;
-  const c = m.content;
-  if (typeof c === 'string') return c.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  if (c && typeof c === 'object') {
-    const text = (c as { text?: unknown }).text;
-    return typeof text === 'string' && text.startsWith(UI_ACTION_TRIGGER_PREFIX);
-  }
-  return false;
+  return isSyntheticTriggerContent(m.content);
 }
 
 function isHiddenThinkingRow(m: Message): boolean {
@@ -20144,6 +20159,17 @@ function isNonAnchorHistoryRow(m: Message): boolean {
     isAgentPlanHistoryToolUseRow(m) ||
     isSyntheticTriggerRow(m) ||
     isSubagentInternalHistoryRow(m)
+  );
+}
+
+function hasUnresolvedReplyOrigin(rows: readonly Message[]): boolean {
+  const clientIds = new Set(rows.map((row) => row.clientId));
+  return rows.some((row) =>
+    row.role === 'assistant'
+    && !row.agentMeta?.parentUuid
+    && typeof row.agentMeta?.replyToClientId === 'string'
+    && row.agentMeta.replyToClientId.length > 0
+    && !clientIds.has(row.agentMeta.replyToClientId),
   );
 }
 
@@ -20562,6 +20588,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
             isStreaming: false,
             isSyntheticTrigger: true,
             isContinuationTrigger: isContinuationMessage(m),
+            ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
             systemCardType: 'input-handoff' as const,
             systemCardData: { ...handoffRecord },
           };
@@ -20574,6 +20601,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           isStreaming: false,
           isSyntheticTrigger: true,
           isContinuationTrigger: isContinuationMessage(m),
+          ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
           ...(succeededBackgroundCommandIds ? { succeededBackgroundCommandIds } : {}),
           ...(m.agentMeta?.autoResume === true
             ? {
@@ -20653,6 +20681,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(isGhostAgentContinuationContent(m.content) ? { isContinuationTrigger: true } : {}),
+        ...(isGhostAgentUserActionContent(m.content) ? { isGhostAgentUserAction: true } : {}),
         ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),

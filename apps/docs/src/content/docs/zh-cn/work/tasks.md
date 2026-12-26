@@ -39,6 +39,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useAnswersOnly.ts"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
@@ -47,6 +49,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
   - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
   - "apps/desktop/src/main/bootstrap-electron.ts"
+
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -187,6 +190,10 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
+
+## 只看自己的提问和最终答复
+
+在桌面端打开 **设置 → 外观 → 侧边栏与面板**，在 **界面密度** 里选择：**极简** 隐藏任务、内部消息和执行过程，只留你的提问、最终答复和必要确认；**标准** 把任务折叠成可展开的状态行并隐藏机器回信；**详细** 显示完整时间线。选择仅保存在这台电脑上。
 
 ## 查看消息从哪里发出
 

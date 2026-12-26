@@ -39,6 +39,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useAnswersOnly.ts"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
@@ -47,6 +49,7 @@ sources:
   - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
   - "apps/desktop/src/main/cindy-brain/fileOpenerSlot.ts"
   - "apps/desktop/src/main/bootstrap-electron.ts"
+
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/main/maker-ipc/sessionRuntimeSelectionApply.ts"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -187,6 +190,10 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
+
+## Show only your questions and the final answers
+
+On desktop, open **Settings → Appearance → Sidebar & panels** and pick a **Display density**: **Minimal** hides tasks, internal messages and intermediate steps so only your questions, final answers and prompts remain; **Standard** folds tasks into expandable status rows and hides machine receipts; **Detailed** shows the full timeline. The choice is saved on this computer only.
 
 ## See where a message came from
 
