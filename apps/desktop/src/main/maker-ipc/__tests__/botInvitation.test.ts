@@ -614,6 +614,79 @@ describe('companion invitation with SQLite and real skill files', () => {
     expect(state().stage).toBe('avatar');
     expect(h.createMessage).not.toHaveBeenCalled();
   });
+
+  it('heals lagging current_version against existing bot_profile_versions rows during invitation progression', async () => {
+    seed({ stage: 'profile' });
+    sqlite.prepare(`INSERT INTO bot_profile_versions
+      (id, bot_id, version, identity_source, capabilities_json, created_at)
+      VALUES ('bot-1:v2', 'bot-1', 2, 'original', '{}', 2),
+             ('bot-1:v3', 'bot-1', 3, 'original', '{}', 3)`).run();
+    queueBotInvitation('bot-1');
+    await waitForIo(() => expect(state().stage).toBe('ready'));
+    const currentVersion = sqlite
+      .prepare("SELECT current_version FROM bot_profiles WHERE id = 'bot-1'")
+      .pluck()
+      .get() as number;
+    expect(currentVersion).toBeGreaterThan(3);
+    expect(h.createMessage).toHaveBeenCalledOnce();
+  });
+
+  it('skips failed-stage rewrite and caps automatic retries after non-precondition persistence errors', async () => {
+    vi.useFakeTimers();
+    let failWrites = true;
+    const txSpy = vi.fn(async (name: string, args: unknown) => {
+      if (failWrites && name === 'bots.updateProfile') {
+        throw new Error('UNIQUE constraint failed: bot_profile_versions.bot_id, bot_profile_versions.version');
+      }
+      return runWorkerTx(sqlite, { name, args });
+    });
+    try {
+      h.client = { drizzle: drizzle(sqlite), tx: txSpy };
+      seed({ stage: 'profile' });
+
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      expect(state().stage).toBe('profile');
+
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(150);
+        queueBotInvitation('bot-1');
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(txSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(500);
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(9999);
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      queueBotInvitation('bot-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(txSpy).toHaveBeenCalledTimes(3);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (let i = 0; i < 5; i++) {
+        queueBotInvitation('bot-1');
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      expect(txSpy).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    failWrites = false;
+    queueBotInvitation('bot-1', true);
+    await waitForIo(() => expect(state().stage).toBe('ready'));
+    expect(h.createMessage).toHaveBeenCalledOnce();
+  });
 });
 
 describe('generated character validation', () => {
