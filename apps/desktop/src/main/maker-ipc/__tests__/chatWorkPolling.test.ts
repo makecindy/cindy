@@ -30,6 +30,90 @@ function fixture(count = 2) {
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-29T00:00:00Z')); });
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); vi.useRealTimers(); });
 
+const mention = (mentions: string[], extra = {}) => ({
+  type: 'message.created',
+  data: { message: { origin: 'bot', authorId: 'peer', author: { kind: 'bot' }, mentions, ...extra } },
+});
+
+it('remembers the mentioned room for a busy local companion when no work event arrives', async () => {
+  const f = fixture(2);
+  f.actors[0]!.busy = true;
+  const noteBusyRoom = vi.fn();
+  f.poller.recheckTeammateMentions([mention(['actor-0', 'remote']), mention(['actor-0'])], null, noteBusyRoom);
+  expect(noteBusyRoom.mock.calls).toEqual([['actor-0']]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.scan.mock.calls).toEqual([['actor-0']]);
+  expect(f.claim).not.toHaveBeenCalled();
+  expect(f.accept).not.toHaveBeenCalled();
+});
+
+it('shortens long idle only for the mentioned companion and still requires server work', async () => {
+  const f = fixture(2);
+  await vi.advanceTimersByTimeAsync(90_000);
+  f.probe.mockClear();
+  const onBusy = vi.fn();
+  for (let i = 0; i < 50; i++) f.poller.recheckTeammateMentions([mention(['actor-1'])], null, onBusy);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.probe.mock.calls).toEqual([[['actor-1']]]);
+  expect(f.claim).not.toHaveBeenCalled();
+  expect(onBusy).not.toHaveBeenCalled();
+
+  f.probe.mockResolvedValueOnce([{ botId: 'actor-1', enabled: true, pending: true }]);
+  f.claim.mockResolvedValueOnce({ actor: 'actor-1' });
+  f.poller.recheckTeammateMentions([mention(['actor-1'])], null, onBusy);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.claim.mock.calls).toEqual([['actor-1']]);
+  expect(f.accept).toHaveBeenCalledWith({ actor: 'actor-1' });
+});
+
+it('preserves a mention arriving during a stale empty probe and respects the request gate', async () => {
+  const f = fixture(1);
+  await vi.advanceTimersByTimeAsync(90_000);
+  const pending = deferred<WorkAvailability[]>();
+  f.probe.mockClear().mockReturnValueOnce(pending.promise);
+  const check = () => f.poller.recheckTeammateMentions([mention(['actor-0'])], null, vi.fn());
+  check();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.probe).toHaveBeenCalledOnce();
+  check();
+  const release = f.gate.hold();
+  pending.resolve([{ botId: 'actor-0', enabled: true, pending: false }]);
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.probe).toHaveBeenCalledOnce();
+  release();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  expect(f.claim).not.toHaveBeenCalled();
+});
+
+it('does not turn a mention into a direct claim on a legacy server', async () => {
+  const f = fixture(1);
+  f.legacy();
+  await vi.advanceTimersByTimeAsync(90_000);
+  f.claim.mockClear();
+  f.poller.recheckTeammateMentions([mention(['actor-0'])], null, vi.fn());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(f.claim).not.toHaveBeenCalled();
+});
+
+it('ignores broadcasts, edits, other identities, and companions with an explicit queue event', () => {
+  const f = fixture(3);
+  for (const actor of f.actors) actor.busy = true;
+  const onBusy = vi.fn();
+  f.poller.recheckTeammateMentions([
+    mention(['actor-0'], { mentionAudience: 'bots' }),
+    mention(['actor-0'], { origin: 'user', author: { kind: 'human' } }),
+    mention(['actor-0'], { authorId: 'actor-0' }),
+    mention(['actor-0'], { deleted: true }),
+    mention(['actor-0'], { maskAttribution: {} }),
+    mention(['actor-0'], { actingFor: {} }),
+    { ...mention(['actor-0']), type: 'message.updated' },
+    mention(['actor-1', 'actor-2', 'remote']),
+    { type: 'execution.changed', data: { status: 'queued', botId: 'actor-1' } },
+  ], 'actor-2', onBusy);
+  expect(onBusy).not.toHaveBeenCalled();
+});
+
 it('indexes each probe response once without reusing the index across probes', async () => {
   const f = fixture(128);
   f.poller.tick();
