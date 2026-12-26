@@ -3,9 +3,11 @@ import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { createPluginMessageAttachmentsDeliverer } from '../../../desktop/src/main/cindy-media/pluginMessageDeliveryCore.js';
 import {
   PluginTargetSlot,
+  pluginTargetRejectionMessage,
   type PluginTargetStore,
   type PluginTargetTerminal,
 } from '../../../desktop/src/main/cindy-brain/pluginTargetSlot.js';
+import { AcceptedInputRejected } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
 import { isSameSessionExecution, type SessionExecutionIdentity } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.js';
 import { createPluginTargetReviewLoader } from '../../../desktop/src/main/cindy-brain/pluginTargetReview.js';
 import type { PluginReviewSnapshot } from '../../../desktop/src/main/maker-ipc/pluginTaskReviewContext.js';
@@ -241,9 +243,13 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         await scope.run({ guard, queue: ports.queue() }, () => slot.assertQueuedDelivery(sessionId, item.clientId));
         guard();
       } catch (error) {
-        if (generation !== epoch && boundary <= generation)
-          heldCuts.set(item.clientId, { taskId: sessionId, terminal: { ...execution, outcome: 'failed' } });
-        throw error;
+        const terminal = { ...execution, outcome: 'failed' as const };
+        if (generation !== epoch) {
+          if (boundary <= generation) heldCuts.set(item.clientId, { taskId: sessionId, terminal });
+          throw error;
+        }
+        saveTerminal(item.clientId, sessionId, terminal);
+        throw new AcceptedInputRejected(pluginTargetRejectionMessage(item.sourcePlugin, error));
       }
       track(item.clientId, sessionId, execution);
     },

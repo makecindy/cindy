@@ -13,6 +13,8 @@ export class AcceptedCallbackDispatchCancelled extends Error {
   }
 }
 
+export class AcceptedInputRejected extends AcceptedCallbackDispatchCancelled {}
+
 export async function runAcceptedCallback(
   callback: (() => void | Promise<void>) | undefined,
   sessionId: string,

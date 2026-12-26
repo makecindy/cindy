@@ -223,6 +223,7 @@ import { readProjectedSession } from '../localDb/sessionBatchReads.js';
 import { selectSessionWithCount } from '../localDb/sessionQueries.js';
 import { createPluginCompanionHost } from './pluginCompanionHost.js';
 import { createPluginTargetStore } from './pluginTargetStore.js';
+import { assertPluginTargetQueuedInput } from './pluginTargetQueuedDelivery.js';
 import { collectPluginAttachmentPayloadTexts, withPluginMessageAttachments } from '../cindy-media/pluginMessageAttachments.js';
 import { isPluginTaskPermissionMode, type PluginTaskRoute, type PluginTaskRequest, type PluginTaskView } from '../../shared/pluginTasks.js';
 import { buildPluginMessage } from '../../shared/pluginMessage.js';
@@ -26982,8 +26983,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSchedulerRunSignal: (sessionId, item) => schedulerQueueBridgeHolder?.runSignalFor(sessionId, item),
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
       if (item.clientId.startsWith('plugin-target:')) {
-        try { await assertPluginTargetQueuedDelivery(sessionId, item.clientId); }
-        catch { throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized'); }
+        await assertPluginTargetQueuedInput(sessionId, item, {
+          owner: getCurrentDbClientSnapshot,
+          store: () => {
+            const snapshot = getCurrentDbClientSnapshot();
+            if (!snapshot) throw new Error('PERMISSION_DENIED');
+            return createPluginTargetStore(snapshot.client, () => {
+              if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+            });
+          },
+          assertDelivery: assertPluginTargetQueuedDelivery,
+          execution: () => {
+            const session = maker.getSession(sessionId);
+            return { instanceId: session?.instanceId ?? '', generation: session?.getTurnGeneration() ?? 0 };
+          },
+        });
       }
       if (restoredFromSnapshot && item.clientId.startsWith('bot-dm:')) {
         throw new AcceptedCallbackDispatchCancelled('Buddy direct messages were retired');
