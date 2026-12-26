@@ -197,7 +197,6 @@ export function createProviderShareLinkedExecutorCore(live: () => LinkedExecutor
         check();
         const now = Date.now();
         const calibrated = Math.max(Math.min(client.proofNow(), now), previous.issuedAt);
-        // A stale negative offset can predate a new certificate before the relay can correct the clock.
         const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
           ? calibrated : Math.max(now, previous.issuedAt);
         const plain = { ...previous, issuedAt, executors };

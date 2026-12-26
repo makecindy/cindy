@@ -719,7 +719,6 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         s.guard();
         const now = Date.now();
         const calibrated = Math.max(Math.min(api.proofNow(), now), delegation.issuedAt);
-        // A stale negative offset can predate a new certificate before the relay can correct the clock.
         const issuedAt = executors.every(e => certificatePolicyValid(e.certificate, calibrated))
           ? calibrated : Math.max(now, delegation.issuedAt);
         const plain = { ...delegation, issuedAt, executors };
