@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 
 import { extractText } from '../sessionTaskSummary.logic.js';
 
@@ -258,10 +258,7 @@ async function recentMessagesWithClearedAt(
       TITLE_MESSAGE_MAX_RAW_SCAN - scannedRawRows,
     );
     const cursorCond = cursor
-      ? or(
-          lt(messages.createdAt, cursor.createdAt),
-          and(eq(messages.createdAt, cursor.createdAt), lt(messageRowid, cursor.rowid)),
-        )
+      ? sql`(${messages.createdAt}, ${messageRowid}) < (${cursor.createdAt}, ${cursor.rowid})`
       : undefined;
     const rows = (await db
       .select({
