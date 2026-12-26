@@ -68,6 +68,56 @@ it('keeps a hidden wake-up as a timing boundary in live and reloaded companion h
 });
 
 describe('remote history preserves original folding', () => {
+  it.each([false, true])('keeps the file summary after the whole dispatch (history=%s)', async (ready) => {
+    const queued = (index: number, head: number, kind: 'orca' | 'session') => ({
+      ...row(index, 'user', kind === 'orca' ? { orcaSource: 'worker', content: `Report ${index}` } : `Task ${index}`),
+      agentMeta: { origin: { kind, senderSessionId: kind === 'orca' ? `worker-${index}` : 'same-task' },
+        delivery: 'turn', queuedBatchHeadClientId: `client-${head}` },
+    });
+    const rows = [
+      queued(0, 0, 'orca'), queued(1, 0, 'orca'), row(2, 'assistant', 'Reports processed'),
+      queued(3, 3, 'session'), queued(4, 3, 'session'), row(5, 'assistant', 'Tasks processed'),
+      row(6, 'user', 'Next question'), row(7, 'assistant', 'Next answer'),
+    ];
+    const { view } = harness(rows);
+    try {
+      if (ready) await view.refresh();
+      const { items } = buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session' } },
+      });
+      const summaries = [0, 3].map(index => ({
+        id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
+        additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+      }));
+      expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
+        'message-client-0', 'message-client-1', 'message-client-2', 'turnchanges-0',
+        'message-client-3', 'message-client-4', 'message-client-5', 'turnchanges-3',
+        'message-client-6', 'message-client-7',
+      ]);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps separate turns, steering and a mid-answer question at their original boundaries', () => {
+    const turn = (index: number) => ({ ...row(index, 'user', 'Question'), agentMeta: { delivery: 'turn' } });
+    const items = buildMobileMessageRenderItems([
+      turn(0), row(1, 'assistant', 'First'),
+      turn(2), { ...row(3, 'user', 'Also'), agentMeta: { delivery: 'steer' } }, row(4, 'assistant', 'Second'),
+      turn(5), turn(6), row(7, 'assistant', 'Follow-up'),
+    ]);
+    const summaries = [0, 2, 5].map(index => ({
+      id: String(index), anchorClientId: `client-${index}`, fileCount: 1,
+      additions: 1, deletions: 0, fileNames: ['file.ts'], partial: false,
+    }));
+    expect(insertMobileTurnChanges(items, summaries).map(item => item.key)).toEqual([
+      'message-client-0', 'message-client-1', 'turnchanges-0',
+      'message-client-2', 'message-client-3', 'message-client-4', 'turnchanges-2',
+      'message-client-5', 'turnchanges-5', 'message-client-6', 'message-client-7',
+    ]);
+  });
+
   it.each([false, true])('places file summaries after their own recovery attempts (history=%s)', async (ready) => {
     const answer = (index: number) => ({
       ...row(index, 'assistant', `Answer ${index}`),

@@ -62,7 +62,9 @@ export function insertMobileTurnChanges(
     if (item.type === 'message' && item.message.kind === 'user') {
       const { source, isSyntheticTrigger } = item.message;
       const anchored = byAnchor.get(source.clientId);
-      if (source.agentMeta?.delivery !== 'steer' &&
+      const followsBatchHead = pending && !anchored && source.agentMeta?.delivery === 'turn' &&
+        source.agentMeta.queuedBatchHeadClientId === pending[0]?.anchorClientId;
+      if (!followsBatchHead && source.agentMeta?.delivery !== 'steer' &&
         (!isSyntheticTrigger || anchored || isContinuationMessage(source))) {
         finishTurn();
         pending = anchored;
