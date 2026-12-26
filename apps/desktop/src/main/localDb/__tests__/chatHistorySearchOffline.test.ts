@@ -122,15 +122,22 @@ function mockResultRows() {
 describe('远端检索受限时的聊天记录搜索', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    state.query.mockReset().mockResolvedValue([
-      {
-        messageId: 'm1',
-        sessionId: 's1',
-        role: 'user',
-        createdAt: 1_000,
-        content: JSON.stringify('billing'),
-      },
-    ]);
+    const ftsRow = {
+      messageId: 'm1',
+      sessionId: 's1',
+      role: 'user',
+      createdAt: 1_000,
+      content: JSON.stringify('billing'),
+    };
+    state.query.mockReset().mockImplementation(async (sql: string) => {
+      if (sql.includes('json_group_array(messages_fts.rowid')) {
+        return [{ rowids: '[1]' }];
+      }
+      if (sql.includes('json_each(?)')) {
+        return [{ ...ftsRow, hitIndex: 0 }];
+      }
+      return sql.includes('messages_fts MATCH') ? [ftsRow] : [];
+    });
     state.queryOne.mockReset().mockResolvedValue({ rowid: 1 });
     state.select.mockReset();
     setChatEmbeddingEnabled(true);
