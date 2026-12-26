@@ -39,6 +39,14 @@ describe('notification plain text', () => {
     const expected = `${line}_0 ${line}_1 ${line}_2 ${line}_3`.slice(0, 240);
     expect(notificationPreview(oversized)).toBe(expected);
   });
+  it('keeps the readable text of an oversized rich component reply', () => {
+    const code = Array.from({ length: 1_600 }, (_, index) => `const line_${index} = 'value_${index}';`).join('\n');
+    const source = '```cindy-ui\n' + JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'answer', kind: 'code', props: { language: 'ts', text: code },
+    }) + '\n```';
+    expect(source.length).toBeGreaterThan(32_768);
+    expect(notificationPreview(source)).toBe(code.replace(/\s+/g, ' ').trim().slice(0, 240));
+  });
 });
 
 const row = (clientId: string, text: string, agentMeta: Record<string, unknown> = {}, createdAt = 20): NotificationMessage => ({ clientId, text, role: 'assistant', topLevel: true, agentMeta, createdAt });

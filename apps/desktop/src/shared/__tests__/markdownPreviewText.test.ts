@@ -55,4 +55,14 @@ describe('markdownPreviewText', () => {
     expect(bounded.isWellFormed()).toBe(true);
     expect(bounded.startsWith('a'.repeat(280))).toBe(true);
   });
+
+  it('renders oversized rich components before bounding the preview', () => {
+    const code = Array.from({ length: 1_600 }, (_, index) => `const line_${index} = 'value_${index}';`).join('\n');
+    const source = '```cindy-ui\n' + JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'answer', kind: 'code', props: { language: 'ts', text: code },
+    }) + '\n```';
+    expect(source.length).toBeGreaterThan(32_768);
+    const expected = code.replace(/\s+/g, ' ').trim().slice(0, 140);
+    expect(markdownPreviewText(source, { maxChars: 140 }).slice(0, 140)).toBe(expected);
+  });
 });

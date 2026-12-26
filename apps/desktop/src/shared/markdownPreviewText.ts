@@ -71,7 +71,6 @@ function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
 function projectBoundedText(
   source: string,
   options: MarkdownPreviewTextOptions,
-  transform: (input: string) => string,
 ): string {
   const maxChars = options.maxChars;
   if (
@@ -85,32 +84,32 @@ function projectBoundedText(
       Math.max(BOUNDED_PREVIEW_INITIAL_SOURCE_CHARS, Math.ceil(maxChars * 8)),
     );
     const initial = projectMarkdownPreview(
-      transform(sliceSafeCodeUnitPrefix(source, initialBudget)),
+      sliceSafeCodeUnitPrefix(source, initialBudget),
       options,
     );
     if (countCodePoints(initial.text) >= maxChars || initialBudget >= BOUNDED_PREVIEW_MAX_SOURCE_CHARS) {
       return initial.text;
     }
     return projectMarkdownPreview(
-      transform(sliceSafeCodeUnitPrefix(source, BOUNDED_PREVIEW_MAX_SOURCE_CHARS)),
+      sliceSafeCodeUnitPrefix(source, BOUNDED_PREVIEW_MAX_SOURCE_CHARS),
       options,
     ).text;
   }
-  return projectMarkdownPreview(transform(source), options).text;
+  return projectMarkdownPreview(source, options).text;
 }
 
 export function markdownPreviewText(
   markdown: string,
   options: MarkdownPreviewTextOptions = {},
 ): string {
-  return projectBoundedText(markdown, options, richAnswerText);
+  return projectBoundedText(richAnswerText(markdown), options);
 }
 
 export function markdownTextPreview(
   markdown: string,
   options: MarkdownPreviewTextOptions = {},
 ): string {
-  return projectBoundedText(markdown, options, (input) => input);
+  return projectBoundedText(markdown, options);
 }
 
 export function streamingMarkdownPreviewText(markdown: string): { text: string; pendingLink: boolean } {
