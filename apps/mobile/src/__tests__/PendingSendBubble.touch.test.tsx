@@ -893,6 +893,21 @@ it('forwards a short body as non-long text through the real bubble plain path', 
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
 });
 
+it('forwards a long queued task letter body as long text when expanded', async () => {
+  const text = '排队长正文'.repeat(700);
+  const renderText = vi.fn((body: string, _index: number, longMessage: boolean) =>
+    <span data-long-message={String(longMessage)}>{body}</span>);
+  const actions: PendingSendBubbleActions = { selectedClientId: null, onSelect: select, onRemove: remove,
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox };
+  await act(async () => root.render(<PendingSendBubble item={{ ...item, text }} actions={actions} taskLetter={LETTER}
+    onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
+  expect(renderText).not.toHaveBeenCalled();
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  await act(async () => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(renderText).toHaveBeenCalledWith(text, 0, true);
+});
+
 it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {
   const seen: PendingSendBubbleActions[] = [];
   function Probe({ generation, selected }: { generation: number; selected: string | null }) {

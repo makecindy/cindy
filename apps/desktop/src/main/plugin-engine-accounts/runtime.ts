@@ -47,7 +47,6 @@ import {
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
   rememberPluginHarnessModels,
-  toCachedModels,
   type CachedPluginEngineModel,
 } from '../maker-host/pluginEngineModelCache.js';
 import { AccountServiceUnreachableError, PluginAccountLoginError } from '../subscription-accounts/accountServiceError.js';
@@ -162,7 +161,7 @@ const QUOTA_FOCUS_MAX_AGE_MS = 7 * 86_400_000;
 interface RuntimeState {
   owner: string;
   status: Map<string, StatusSnapshot>;
-  modelCatalogs: Map<string, { key?: string; pending?: CachedPluginEngineModel[] }>;
+  modelCatalogs: Map<string, { key?: string; pending?: unknown[] }>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean }>;
   usageFlights: Map<string, {
@@ -1496,7 +1495,7 @@ export async function acquirePluginEngineAccount(
       const snapshot = state.status.get(key);
       if (!modelCatalog || state.modelCatalogs.get(key) !== modelCatalog) return;
       if (!modelCatalog.key) {
-        modelCatalog.pending = toCachedModels(models);
+        modelCatalog.pending = Array.isArray(models) ? [...models] : [];
         if (effectivePluginEnginePool(engineKey).accounts.length === 1) rememberPluginHarnessModels(engineKey, models);
         return;
       }

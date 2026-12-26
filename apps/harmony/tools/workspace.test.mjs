@@ -3631,6 +3631,36 @@ test('open nested Agent history without exposing sibling logs or repeating the p
   assert.ok(!view.messages.some(r=>r.id===log.id));
 });
 
+test('finished work details stay ready when the Host tracks content revisions separately', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#content-revision');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const at = n => new Date(1700000000000+n*1000).toISOString();
+  const detail = { id:'step', clientId:'step', sessionId:'task', role:'thinking', content:{ text:'Read files', durationMs:100 }, createdAt:at(2) };
+  const summary = { key:'work-step', anchorClientId:'step', firstMessageId:'step', lastMessageId:'step',
+    startedAtMs:Date.parse(at(2)), endedAtMs:Date.parse(at(2)), isStreaming:false, messageCount:1, toolCount:0,
+    revision:'step:1:hash:reader-epoch', contentRevision:'stable-content-revision' };
+  let detailReads = 0;
+  ws.openWork.clear(); ws.session={id:'account'}; ws.cache={write:async()=>{}};
+  ws.invoke = async (channel, args) => {
+    if (channel === 'local-db:messages:view') return { version:1, items:[{ type:'work', key:'work-step', summary }], nextCursor:null, hasMore:false };
+    if (channel === 'local-db:messages:view-intent') return;
+    assert.equal(channel, 'local-db:messages:work-details');
+    detailReads += 1;
+    return { version:1, messages:[detail], nextCursor:null, hasMore:false };
+  };
+  ws.show({ device:'host', task:'task' });
+  ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+  await ws.history(ws.version);
+  const workRow = () => view.messages.find(row => row.role === 'work' && row.rangeKeys?.includes('work-step'));
+  ws.toggleWork(workRow().id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(detailReads, 1);
+  assert.equal(workRow().pendingDetails, false);
+  assert.equal(workRow().detailError, false);
+});
+
 test('scope goal limits, worker choices, title suggestions and PR changes to the open task',async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-menu-controls');
