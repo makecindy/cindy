@@ -227,7 +227,6 @@ export function CollaborationSection() {
           .then((next) => {
             if (!isDataOwnerGenerationCurrent(owner)) return;
             confirm(request, next as CollaborationSettings);
-            // Preserve fields edited while the reset was in flight.
             setRotationDraft(current => {
               const remaining = { ...current };
               for (const key of Object.keys(rotationDraft) as (keyof RotationDraft)[]) {
