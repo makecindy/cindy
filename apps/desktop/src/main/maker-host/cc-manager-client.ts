@@ -123,15 +123,26 @@ export async function openCcManagerSession(opts: {
 
     client.setRequestHandler(SERVER_METHODS.APPROVAL_REQUEST, async (params) => {
       const p = params as ApprovalRequestParams;
+      const dismissed = p.kind === 'plan_review' || p.kind === 'ask_user_question' ? { dismissed: true as const } : {};
       if (opts.onApprovalRequest) {
         try {
           return await opts.onApprovalRequest(p);
         } catch (err) {
           log.warn('approval request handler rejected', { kind: p.kind, error: (err as Error)?.message });
-          return { kind: p.kind, behavior: 'deny', reason: (err as Error)?.message ?? 'handler error' } satisfies ApprovalRequestResult;
+          return {
+            kind: p.kind,
+            behavior: 'deny',
+            ...dismissed,
+            reason: (err as Error)?.message ?? 'handler error',
+          } satisfies ApprovalRequestResult;
         }
       }
-      return { kind: p.kind, behavior: 'deny', reason: 'no approval handler registered' } satisfies ApprovalRequestResult;
+      return {
+        kind: p.kind,
+        behavior: 'deny',
+        ...dismissed,
+        reason: 'no approval handler registered',
+      } satisfies ApprovalRequestResult;
     });
 
     client.setRequestHandler(SERVER_METHODS.SUBAGENT_MODEL_ACCESS, async (params) => {
