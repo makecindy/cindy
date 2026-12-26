@@ -1173,8 +1173,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isRunningInstall: ghost => runtime.isRunningInstall(ghost)
       && identityLookup.isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)),
     availableGhosts: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
-    listGhostNotificationCandidates: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
-      () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() }))).then(items => items.map(withSuspension)),
+    listGhostNotificationCandidates: () => track(listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope,
+      () => ({ listAsync: () => options.manager.listNotificationCandidatesAsync() })))).then(items => items.map(withSuspension)),
     findGhostNotificationTarget: id => {
       if (!current()) return null;
       const ghost = options.manager.findInstalledInstance(id);

@@ -222,6 +222,29 @@ test('one plugin runtime listens once and stops listening when it closes', async
   late.attach(() => assert.fail('a closed runtime must not start listening'));
 });
 
+test('closing the plugin runtime waits for the plugin lookup an event started, so nothing is written afterwards', async t => {
+  const f = await fixture(t);
+  const scan = f.manager.listNotificationCandidatesAsync.bind(f.manager);
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let scanning = 0;
+  t.mock.method(f.manager, 'listNotificationCandidatesAsync', async () => {
+    scanning += 1;
+    await held;
+    try { return await scan(); } finally { scanning -= 1; }
+  });
+  f.hub.publish({ type: 'session_created', sessionId: 'task', workdir: '/work/task' });
+  await t.waitFor(() => assert.equal(scanning, 1));
+  let closed = false;
+  const closing = f.runtime.close().then(() => { closed = true; });
+  await f.settle();
+  assert.equal(closed, false);
+  release();
+  await closing;
+  assert.equal(scanning, 0);
+  assert.deepEqual(f.names(f.listener), []);
+});
+
 test('unfinished drafts and titles that repeat the typed text stay out of plugin events', async t => {
   const f = await fixture(t);
   await f.addTask('draft');
