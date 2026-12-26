@@ -84,29 +84,30 @@ export function usePendingOutboxActions({
         const canDiscardLocally = latestUncreated && canDiscardUncreatedSession(latest);
         if (latestUncreated && (isDurableOutboxCreationHeld(sessionId) || (!canDiscardLocally && latest.state !== 'failed'))) return;
         setQueueSelectedClientId(null);
-        const cancelRecord = async (entry: DurableOutboxRecord, write: (current: DurableOutboxRecord) => Promise<unknown>) => {
+        const readAfterConflict = (error: unknown, previous: DurableOutboxRecord) => {
+          if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
+          const current = findDurableOutboxRecord(previous.item.clientId);
+          if (!current || current.historyConfirmed || current.cancelRequested) return;
+          if (current === previous || current.accountId !== previous.accountId
+            || current.localSeq !== previous.localSeq || current.createdAt !== previous.createdAt
+            || hasUncreatedHostSession(current) !== hasUncreatedHostSession(previous)
+            || isDurableCreationDraft(current)) throw error;
+          return current;
+        };
+        const cancelCreationRecord = async (entry: DurableOutboxRecord, write: (current: DurableOutboxRecord) => Promise<unknown>) => {
           let current = entry;
           for (;;) {
             try {
               await write(current);
               return true;
             } catch (error) {
-              if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE' || !isCurrentScreen()) throw error;
-              const next = findDurableOutboxRecord(entry.item.clientId);
-              if (!next || next.historyConfirmed || next.cancelRequested) return false;
-              if (next === current || next.accountId !== entry.accountId || next.localSeq !== entry.localSeq
-                || next.createdAt !== entry.createdAt || isDurableCreationDraft(next)
-                || hasUncreatedHostSession(next) !== hasUncreatedHostSession(entry)) throw error;
-              if (latestUncreated) {
-                if (next.historyConfirmation !== entry.historyConfirmation) throw error;
-                if (entry === latest) {
-                  if (canDiscardUncreatedSession(next) !== canDiscardLocally) throw error;
-                  if (!canDiscardLocally && (next.state !== 'failed' || isDurableOutboxCreationHeld(sessionId))) throw error;
-                } else if (!isDurableOutboxUnsent(next)) throw error;
-              } else if (next.historyConfirmation) {
-                if (next.historyConfirmation === 'unconfirmed') showConfirm(next);
-                return false;
-              }
+              const next = readAfterConflict(error, current);
+              if (!next) return false;
+              if (next.historyConfirmation !== entry.historyConfirmation) throw error;
+              if (entry === latest) {
+                if (canDiscardUncreatedSession(next) !== canDiscardLocally) throw error;
+                if (!canDiscardLocally && (next.state !== 'failed' || isDurableOutboxCreationHeld(sessionId))) throw error;
+              } else if (!isDurableOutboxUnsent(next)) throw error;
               current = next;
             }
           }
@@ -115,7 +116,7 @@ export function usePendingOutboxActions({
           if (latestUncreated) {
             if (!canDiscardLocally) {
               endOutboxBackgroundSend(latest);
-              await cancelRecord(latest, current => mobileDurableOutbox.update(current, {
+              await cancelCreationRecord(latest, current => mobileDurableOutbox.update(current, {
                 state: 'confirming',
                 suspended: false,
                 cancelRequested: true,
@@ -134,7 +135,7 @@ export function usePendingOutboxActions({
             );
             for (const entry of [latest, ...followUps]) {
               endOutboxBackgroundSend(entry);
-              const cancelled = await cancelRecord(entry, current => mobileDurableOutbox.update(current, {
+              const cancelled = await cancelCreationRecord(entry, current => mobileDurableOutbox.update(current, {
                 state: 'host-owned',
                 suspended: true,
                 cleanupOutcome: 'cancelled',
@@ -158,8 +159,29 @@ export function usePendingOutboxActions({
             endOutboxBackgroundSend(latest);
             const localCancellation = { state: 'host-owned', cleanupOutcome: 'cancelled', cancelRequested: true, error: undefined } as const;
             const cancellation = { cancelRequested: true, state: 'confirming', suspended: false, error: undefined } as const;
-            await cancelRecord(latest, current => mobileDurableOutbox.update(current,
-              isDurableOutboxUnsent(current) ? localCancellation : cancellation));
+            try {
+              if (isDurableOutboxUnsent(latest)) await mobileDurableOutbox.update(latest, localCancellation);
+              else await mobileDurableOutbox.update(latest, cancellation);
+            } catch (initialError) {
+              let error = initialError;
+              let previous = latest;
+              for (;;) {
+                const current = readAfterConflict(error, previous);
+                if (!current) return;
+                if (current.historyConfirmation) {
+                  if (current.historyConfirmation === 'unconfirmed') showConfirm(current);
+                  return;
+                }
+                try {
+                  if (isDurableOutboxUnsent(current)) await mobileDurableOutbox.update(current, localCancellation);
+                  else await mobileDurableOutbox.update(current, cancellation);
+                  return;
+                } catch (retryError) {
+                  previous = current;
+                  error = retryError;
+                }
+              }
+            }
           }
         };
         const releaseCreation = canDiscardLocally ? holdDurableOutboxCreation(sessionId) : undefined;
