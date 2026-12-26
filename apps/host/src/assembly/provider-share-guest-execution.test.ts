@@ -698,6 +698,7 @@ test('guest execution assembly and core stay dormant with zero production import
   const scanRoots = [
     path.join(repoRoot, 'apps/host/src'),
     path.join(repoRoot, 'apps/desktop/src'),
+    path.join(repoRoot, 'apps/remote-daemon/src'),
     path.join(repoRoot, 'packages'),
   ];
   const offenders: string[] = [];
@@ -707,7 +708,7 @@ test('guest execution assembly and core stay dormant with zero production import
       if (entry.name === 'node_modules' || entry.name === 'dist') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+      else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
         const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
         if (rel === 'apps/host/src/assembly/provider-share-guest-execution.ts'
           || rel === 'apps/host/src/agent/wave4/providerShareGuestExecutionCore.ts') continue;
@@ -715,7 +716,7 @@ test('guest execution assembly and core stay dormant with zero production import
       }
     }
   };
-  for (const root of scanRoots) walk(root);
+  for (const root of scanRoots) if (fs.existsSync(root)) walk(root);
   assert.deepEqual(offenders, []);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
   assert.match(HOST_SHARE_GUEST_EXECUTION_NOTES.dormant, /休眠/);
