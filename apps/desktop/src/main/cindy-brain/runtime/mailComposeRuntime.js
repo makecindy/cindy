@@ -1125,6 +1125,8 @@ var cindyMail = (function () {
       if (!edit || edit.sent) return runMailDraft(key, true, sourceCallId, undefined, undefined, undefined, initialCopy);
       if (edit.pendingSend) return edit.pendingSend.promise.then(result =>
         result.ok && result.data?.sent ? { ...result, data: { ...result.data, alreadySent: true } } : result);
+      if (edit.attachmentPending)
+        return edit.attachmentPending.then(() => requestMailSend(key, sourceCallId, initialCopy));
       let resolve;
       const promise = new Promise(done => { resolve = done; });
       const pending = { promise, resolve, phase: "preparing", sourceCallId };
@@ -1401,41 +1403,48 @@ var cindyMail = (function () {
         if (edit.error) edit.error = undefined;
         clearTimeout(edit.timer);
         edit.timer = undefined;
-        var selected = await adapter.selectAccount(record.account);
-        if (!isLiveDraft(key, edit))
-          return { ok: false, execution: 'not_executed', message: copy.failed };
-        if (edit.error?.stale) {
-          const staleError = edit.error;
-          if (selected.ok)
-            await showMailDraft({ callId: record.callId }, selected, edit.readBack, staleError.message, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.error === staleError);
-          return { ok: false, execution: 'not_executed', message: staleError.message };
+        let settleAttachment;
+        edit.attachmentPending = new Promise(resolve => { settleAttachment = resolve; });
+        try {
+          var selected = await adapter.selectAccount(record.account);
+          if (!isLiveDraft(key, edit))
+            return { ok: false, execution: 'not_executed', message: copy.failed };
+          if (edit.error?.stale) {
+            const staleError = edit.error;
+            if (selected.ok)
+              await showMailDraft({ callId: record.callId }, selected, edit.readBack, staleError.message, key, edit.fields, true, false, undefined, () => isLiveDraft(key, edit) && edit.error === staleError);
+            return { ok: false, execution: 'not_executed', message: staleError.message };
+          }
+          if (!selected.ok) {
+            if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
+              scheduleMailSave(key, record.callId, copy.failed);
+            return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
+          }
+          edit.additions = [...(edit.additions || []), message.mailAttachment];
+          if (message.mailAttachment.contentId) {
+            const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+            edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
+          }
+          edit.revision++;
+          const attachmentRevision = edit.revision;
+          await showMailDraft(
+            { callId: record.callId },
+            selected,
+            edit.readBack,
+            copy.waiting,
+            key,
+            edit.fields,
+            true,
+            false,
+            undefined,
+            () => isLiveDraft(key, edit) && edit.revision === attachmentRevision,
+          );
+          scheduleMailSave(key, record.callId, copy.failed);
+          return { ok: true, accepted: true };
+        } finally {
+          edit.attachmentPending = undefined;
+          settleAttachment();
         }
-        if (!selected.ok) {
-          if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
-            scheduleMailSave(key, record.callId, copy.failed);
-          return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
-        }
-        edit.additions = [...(edit.additions || []), message.mailAttachment];
-        if (message.mailAttachment.contentId) {
-          const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-          edit.fields.bodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
-        }
-        edit.revision++;
-        const attachmentRevision = edit.revision;
-        await showMailDraft(
-          { callId: record.callId },
-          selected,
-          edit.readBack,
-          copy.waiting,
-          key,
-          edit.fields,
-          true,
-          false,
-          undefined,
-          () => isLiveDraft(key, edit) && edit.revision === attachmentRevision,
-        );
-        scheduleMailSave(key, record.callId, copy.failed);
-        return { ok: true, accepted: true };
       }
       if (["change", "attach", "image", "quote"].includes(match[1])) {
         if (match[1] === "change" && !formChanged && (edit.syncing || edit.savedRevision === edit.revision)) return;

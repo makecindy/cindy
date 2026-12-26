@@ -2316,6 +2316,46 @@ test('an attachment pick is rejected when the previous save result is unconfirme
   assert.equal(f.cards.at(-1).draft?.state, 'error');
 });
 
+test('a send waits for an in-flight attachment pick and includes the file', async () => {
+  const selectStarted = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectStarted.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  holdSelect = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-before-send',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'early.txt', bytes: 9 },
+  });
+  await selectStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseSelect.resolve();
+  await attach;
+  await sending;
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-before-send')?.status, 'accepted');
+  const sendWrites = f.writes.filter(write => write.send);
+  assert.equal(sendWrites.length, 1);
+  assert.ok(f.writes.some(write => write.attachments.some(file => file.filename === 'early.txt')));
+  assert.match(sendWrites[0]?.fields.attachmentItems ?? '', /early\.txt/);
+});
+
 test('an attachment render does not republish a stale card after a concurrent edit', async () => {
   const held = [];
   let holdAfter = -1;
