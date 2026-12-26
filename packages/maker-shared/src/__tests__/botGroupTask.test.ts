@@ -431,6 +431,57 @@ describe('live group task card (revision 2)', () => {
   });
 
   it.each([
+    ['见 [__文档__](guide)后续 https://a.test/x', '见 文档后续 https://a.test/x'],
+    ['请[__查看__](doc)说明 https://a.test/x__', '请查看说明 https://a.test/x__'],
+    ['A[__docs__](r)B https://a.test/x', 'AdocsB https://a.test/x'],
+    ['见[_文档_](guide)后续 https://a.test/x_', '见文档后续 https://a.test/x_'],
+    ['见[__一__](a)[__二__](b)后续 https://a.test/x', '见一二后续 https://a.test/x'],
+    ['见![__图__](pic)示例 https://a.test/x', '见图示例 https://a.test/x'],
+    ['前[__`a__b`__](r)后 https://a.test/x', '前a__b后 https://a.test/x'],
+    ['前[__$x__y$__](r)后 https://a.test/x', '前$x__y$后 https://a.test/x'],
+    ['见[__资料__](<a)b>)详情 https://a.test/x', '见资料详情 https://a.test/x'],
+    ['https://a.test/x[__文档__](r)后续 https://b.test/y', 'https://a.test/x文档后续 https://b.test/y'],
+    ['请[__https://a.test/abc___](r)说明 https://b.test/y__', '请https://a.test/abc_说明 https://b.test/y__'],
+    ['__Read [__file__](d)后续 at https://a.test/x__', 'Read file后续 at https://a.test/x'],
+    ['See *[docs](r)* at https://a.test/x*', 'See docs at https://a.test/x*'],
+    ['见[_文档_](guide)后续', '见文档后续'],
+    ['见[__文档__](guide)后续', '见文档后续'],
+    ['前[café__v2](r)后 https://a.test/x__', '前café__v2后 https://a.test/x__'],
+    ['前[__file__name__](d)后', '前file__name后'],
+    ['_See [_docs_](r)_ after', 'See docs after'],
+    ['[*.ts](guide) https://a.test/*', '*.ts https://a.test/*'],
+    ['[x__$x__y$](r) **end**', 'x__$x__y$ end'],
+    ['**Read [https://a.test/x**](d) then https://b.test/y**', 'Read https://a.test/x** then https://b.test/y'],
+    ['**[https://a.test/x**](r)**', 'https://a.test/x**'],
+    ['**See [foo**](r) next https://a.test/x**', 'See foo** next https://a.test/x'],
+    ['**See [**foo](r) next https://a.test/x**', 'See **foo next https://a.test/x'],
+  ])('keeps emphasis inside link labels separate from neighboring words (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
+    ['**Updated (**config**) at https://a.test/42**', 'Updated (config) at https://a.test/42'],
+    ['**外层（**配置**）见 https://a.test/x**', '外层（配置）见 https://a.test/x'],
+    ['**外层（**https://a.test/x**）见 https://b.test/y**', '外层（https://a.test/x）见 https://b.test/y'],
+    ['**Read “**file**” at https://a.test/x**', 'Read “file” at https://a.test/x'],
+    ['__Read 「__item__」 at https://a.test/x__', 'Read 「item」 at https://a.test/x'],
+    ['*Read (*item*) at https://a.test/x*', 'Read (item) at https://a.test/x'],
+    ['_Read (_item_) at https://a.test/x_', 'Read (item) at https://a.test/x'],
+    ['***Read (***item***) at https://a.test/x***', 'Read (item) at https://a.test/x'],
+    ['**Read 🔹**item**🔹 at https://a.test/x**', 'Read 🔹item🔹 at https://a.test/x'],
+    ['**See:**config** at https://a.test/x**', 'See:config at https://a.test/x'],
+    ['**Updated (**config**) at https://a.test/x***!', 'Updated (config) at https://a.test/x*!'],
+    ['**See (**one**) and (**two**) at https://a.test/x**', 'See (one) and (two) at https://a.test/x'],
+    ['__Read (__item__) at https://a.test/x__*!', 'Read (item) at https://a.test/x*!'],
+    ['**Read (**item**) at https://a.test/x**__!', 'Read (item) at https://a.test/x__!'],
+    ['**Done (ok)** at https://a.test/42**', 'Done (ok) at https://a.test/42**'],
+    ['**Done (ok)**! See https://a.test/42**', 'Done (ok)! See https://a.test/42**'],
+    ['**Use `x`**; see https://a.test/x**', 'Use x; see https://a.test/x**'],
+  ])('closes URL emphasis only at a right-flanking marker (case %#)', (reply, expected) => {
+    expect(botGroupLiveTaskReplyLine(reply)).toBe(expected);
+  });
+
+  it.each([
     'café*.log at https://a.test/*',
     'cafe\u0301**/logs at https://a.test/**',
     '文件*.ts 见 https://a.test/*后续',
