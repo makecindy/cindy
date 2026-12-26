@@ -133,6 +133,18 @@ function topicList() {
   return { row, onSelect, onOpen, toggle, show };
 }
 
+it('uses generic disclosure labels when only conversation topics can be shown', async () => {
+  const { show } = topicList();
+  h.query.mockReturnValue({ online: true, value: [] });
+  const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
+  await show(false);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showMore');
+  await show(true);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showLess');
+  await show(false, false);
+  expect(toggle()).toBeNull();
+});
+
 it('opens an existing topic under its companion without querying collapsed rows or changing the main conversation', async () => {
   const { row, onSelect, onOpen, toggle, show } = topicList();
   const first = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };

@@ -205,7 +205,9 @@ export function useTeammateRowRenderer({
       unread={unread} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
       pinned={pinned} swipeRegistry={swipeRegistry}
       nestedTasksKey={expandable ? tmKey : undefined}
-      nestedTasksAwaitingCount={nestedAwaitingCount}
+      nestedToggleLabel={hasNestedTasks
+        ? nestedToggleLabel(tasksExpanded, nestedAwaitingCount)
+        : t(tasksExpanded ? 'devices.glance.showLess' : 'devices.glance.showMore')}
       nestedTasksExpanded={tasksExpanded}
       onToggleNestedTasks={expandable ? onToggleTeammateTasks : undefined}
       onSelect={select}
@@ -334,7 +336,7 @@ interface TeammateRowProps {
   unread: boolean; timestamp?: number; last: boolean; pinned: boolean;
   swipeRegistry?: SwipeRowRegistry;
   nestedTasksKey?: string;
-  nestedTasksAwaitingCount?: number;
+  nestedToggleLabel: string;
   nestedTasksExpanded?: boolean;
   onToggleNestedTasks?(teammateKey: string, currentExpanded: boolean): void;
   onSelect(key: string): void;
@@ -345,7 +347,7 @@ const TeammateAvatar = memo(RemoteCompanionAvatar);
 const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, device, rawPreview, subtitle,
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
   connected, quiet, attention, waiting, unread, timestamp, last, pinned, swipeRegistry,
-  nestedTasksKey, nestedTasksAwaitingCount = 0, nestedTasksExpanded = true, onToggleNestedTasks,
+  nestedTasksKey, nestedToggleLabel, nestedTasksExpanded = true, onToggleNestedTasks,
   onSelect, onTogglePin, status, active }: TeammateRowProps) {
   const { t } = useTranslation();
   const { colors, mode } = useTheme();
@@ -373,11 +375,6 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
   const prefix = status === 'awaiting' ? t('devices.companions.awaiting') : attention;
   const running = status === 'running';
   const pinActionLabel = t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin');
-  const nestedToggleLabel = nestedTasksExpanded
-    ? t('devices.companions.collapseNested')
-    : nestedTasksAwaitingCount > 0
-      ? t('devices.companions.needsResponse', { count: nestedTasksAwaitingCount })
-      : t('devices.companions.expandNested');
   return <SwipeableCompanionRow
     rowKey={`bot:${rowKey}`}
     pinned={pinned}
