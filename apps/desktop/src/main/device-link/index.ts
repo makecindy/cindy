@@ -4339,6 +4339,7 @@ export function sendMobileSessionNotify(payload: {
   detail?: string;
   fallbackBody?: string;
   eventId?: string;
+  requestId?: string;
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
   linkToTeammate?: boolean;
@@ -4362,7 +4363,8 @@ export function sendMobileSessionNotify(payload: {
   if (!selfDeviceId) return false;
   const notificationId = mobileNotificationIdentity(payload.remoteDeviceId ?? selfDeviceId, payload.sessionId, payload.kind, payload.eventId);
   if (!payload.remoteDeviceId) trackMobileNotification({ id: notificationId, sessionId: payload.sessionId, kind: payload.kind,
-    requestIds: payload.kind === 'needs-reply' ? notificationRequestIds?.(payload.sessionId) ?? [] : [] });
+    requestIds: payload.kind !== 'needs-reply' ? []
+      : payload.requestId ? [payload.requestId] : notificationRequestIds?.(payload.sessionId) ?? [] });
   if (getControllersForTopic(`session:${payload.sessionId}`).length > 0) {
     log.debug(
       `mobile notify skipped: session ${payload.sessionId.slice(0, 8)} is being watched remotely`,
