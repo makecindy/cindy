@@ -350,7 +350,7 @@ export function startImOrchestrators(): void {
     regionalClientGate.run(channel, () => runWechatLocal(channel, ...args));
   const runWechatLocal = (channel: WechatChannel, ...args: unknown[]) => {
     const openUrl = (url: string) => openManagementAuthorization(url, target => shell.openExternal(target));
-    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion') {
+    if (channel !== 'wechatBot:get-state') {
       const requestedOwner = activeOwnerScopeKey();
       const requestedSignal = desktopWechatLifetime.signal;
       const requestedGeneration = captureImAccountGeneration();
@@ -372,7 +372,7 @@ export function startImOrchestrators(): void {
     }
     return runDomesticImOperation(
       ports,
-      captureDesktopWechatScope(channel === 'wechatBot:get-state'),
+      captureDesktopWechatScope(true),
       channel,
       args,
       openUrl,
