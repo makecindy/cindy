@@ -7,6 +7,7 @@ export interface DiscordFinalTextStorage {
   key: string;
   read(): string | null;
   write(contents: string): void;
+  preserveCorrupt?(): void;
   assertCurrent(): void;
   authorizationStamp(lane: string): string;
   credentialStamp?(): string;
@@ -25,6 +26,26 @@ interface Entry {
 interface Ledger { version: 1; entries: Entry[] }
 const TTL = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 4096;
+function isSegment(value: unknown): value is Segment {
+  const segment = value as Segment | null;
+  return typeof segment?.text === 'string' && ['pending', 'sending', 'sent', 'uncertain'].includes(segment.state);
+}
+function isEntry(value: unknown): value is Entry {
+  const entry = value as Entry | null;
+  return !!entry && [entry.key, entry.identity, entry.lane, entry.authorization].every(field => typeof field === 'string') &&
+    Number.isFinite(entry.createdAt) && ['pending', 'delivered', 'uncertain', 'cancelled', 'expired'].includes(entry.state) &&
+    Array.isArray(entry.segments) && entry.segments.every(isSegment) &&
+    (entry.receipts === undefined || Array.isArray(entry.receipts)) &&
+    (entry.progressMessageId === undefined || typeof entry.progressMessageId === 'string');
+}
+function parseEntries(raw: string): unknown[] | null {
+  try {
+    const parsed = JSON.parse(raw) as Ledger | null;
+    return parsed?.version === 1 && Array.isArray(parsed.entries) ? parsed.entries : null;
+  } catch {
+    return null;
+  }
+}
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
 export class DiscordFinalTextOutbox {
@@ -47,9 +68,13 @@ export class DiscordFinalTextOutbox {
   private read(store: DiscordFinalTextStorage): Ledger {
     store.assertCurrent();
     const raw = store.read();
-    const parsed: Ledger = raw ? JSON.parse(raw) : { version: 1, entries: [] };
-    if (parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error('DISCORD_OUTBOX_INVALID');
-    const entries = parsed.entries.filter(e => Number.isFinite(e.createdAt));
+    const saved = raw ? parseEntries(raw) : [];
+    const entries = saved?.filter(isEntry) ?? [];
+    const corrupt = saved?.length !== entries.length;
+    if (corrupt) {
+      if (!store.preserveCorrupt) throw new Error('DISCORD_OUTBOX_INVALID');
+      store.preserveCorrupt();
+    }
     for (const e of entries) {
       if (this.now() - e.createdAt >= TTL) {
         if (e.state === 'pending' || e.state === 'uncertain') e.state = 'expired';
@@ -62,6 +87,7 @@ export class DiscordFinalTextOutbox {
     }
     const ledger: Ledger = { version: 1, entries };
     if (raw && JSON.stringify(ledger) !== raw) { store.assertCurrent(); store.write(JSON.stringify(ledger)); }
+    if (corrupt) this.deps.warn('DISCORD_OUTBOX_CORRUPT_RECOVERED');
     return ledger;
   }
   private mutate<T>(store: DiscordFinalTextStorage, change: (ledger: Ledger) => T): T {

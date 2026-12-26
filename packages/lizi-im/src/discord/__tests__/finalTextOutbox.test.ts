@@ -10,12 +10,13 @@ function harness() {
   let now = 1000;
   const startedAt = Date.now();
   const send = vi.fn<(text: string, nonce: string) => Promise<string>>(async () => 'sent-1');
-  const store: DiscordFinalTextStorage = { key: 'test', read: () => contents, write: value => { contents = value; }, assertCurrent: () => {}, authorizationStamp: () => authorization };
+  const preserved: string[] = [];
+  const store: DiscordFinalTextStorage = { key: 'test', read: () => contents, write: value => { contents = value; }, preserveCorrupt: () => { preserved.push(contents!); }, assertCurrent: () => {}, authorizationStamp: () => authorization };
   const removeProgress = vi.fn<(messageId: string) => Promise<void>>(async () => {});
   const prepare = vi.fn<ConstructorParameters<typeof DiscordFinalTextOutbox>[0]['prepare']>(async () => ({ assertCurrent: () => {}, send, removeProgress }));
   const warn = vi.fn();
   const create = () => new DiscordFinalTextOutbox({ storage: () => store, identity: () => identity, ready: () => ready, prepare, warn, now: () => now + Date.now() - startedAt });
-  return { create, send, prepare, removeProgress, store, warn, get json() { return JSON.parse(contents!); }, set contents(v: string | null) { contents = v; }, get contents() { return contents; }, offline: () => { ready = false; }, online: () => { ready = true; }, revoke: () => { authorization = 'grant-2'; }, changeIdentity: () => { identity = 'other:owner'; }, advance: (ms: number) => { now += ms; } };
+  return { create, preserved, send, prepare, removeProgress, store, warn, get json() { return JSON.parse(contents!); }, set contents(v: string | null) { contents = v; }, get contents() { return contents; }, offline: () => { ready = false; }, online: () => { ready = true; }, revoke: () => { authorization = 'grant-2'; }, changeIdentity: () => { identity = 'other:owner'; }, advance: (ms: number) => { now += ms; } };
 }
 describe('Discord text-only outbox', () => {
   it('removes progress after offline recovery, without coupling cleanup to media', async () => {
@@ -176,6 +177,73 @@ describe('Discord text-only outbox', () => {
     h.prepare.mockImplementationOnce(async () => { outbox.stop(); return { assertCurrent() {}, send: h.send }; });
     expect(await outbox.complete('trigger', 'g/10/20', 'done')).toBe('pending'); expect(h.send).not.toHaveBeenCalled();
     const restarted = h.create(); await restarted.drain(); expect(h.send).toHaveBeenCalledTimes(1); restarted.stop();
+  });
+  it.each([
+    ['truncated JSON', '{"version":1,"entries":[{"key":'],
+    ['null document', 'null'],
+    ['unsupported version', '{"version":2,"entries":[]}'],
+    ['non-array entries', '{"version":1,"entries":{}}'],
+    ['null entry', '{"version":1,"entries":[null]}'],
+    ['entry without segments', '{"version":1,"entries":[{"key":"k","identity":"bot:owner","lane":"g/10/20","createdAt":1000,"authorization":"grant-1","state":"pending"}]}'],
+  ])('preserves a corrupt ledger (%s), then delivers and deduplicates across restart', async (_name, corrupt) => {
+    const h = harness(); h.contents = corrupt;
+    const first = h.create();
+    try {
+      expect(first.hasCompleted('trigger', 'g/10/20')).toBe(false);
+      expect(h.preserved).toEqual([corrupt]);
+      expect(h.json).toEqual({ version: 1, entries: [] });
+      expect(await first.complete('trigger', 'g/10/20', 'answer')).toBe('delivered');
+    } finally { first.stop(); }
+    const restarted = h.create();
+    try {
+      expect(restarted.hasCompleted('trigger', 'g/10/20')).toBe(true);
+      expect(await restarted.complete('next', 'g/10/20', 'next answer')).toBe('delivered');
+      expect(h.send.mock.calls.map(c => c[0])).toEqual(['answer', 'next answer']);
+      expect(h.preserved).toEqual([corrupt]);
+      expect(h.warn.mock.calls).toEqual([['DISCORD_OUTBOX_CORRUPT_RECOVERED']]);
+    } finally { restarted.stop(); }
+  });
+  it('keeps valid pending deliveries when another entry is corrupt', async () => {
+    const h = harness(); h.offline(); const first = h.create();
+    await first.complete('trigger', 'g/10/20', 'still pending'); first.stop();
+    const corrupt = JSON.stringify({ version: 1, entries: [null, ...h.json.entries] });
+    h.contents = corrupt; h.online();
+    const restarted = h.create();
+    try {
+      await restarted.drain();
+      expect(h.preserved).toEqual([corrupt]);
+      expect(h.send.mock.calls.map(c => c[0])).toEqual(['still pending']);
+      expect(restarted.hasCompleted('trigger', 'g/10/20')).toBe(true);
+    } finally { restarted.stop(); }
+  });
+  it('leaves a corrupt ledger untouched when its copy cannot be saved', async () => {
+    const h = harness(); h.contents = '{broken';
+    h.store.preserveCorrupt = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+    const outbox = h.create();
+    try {
+      expect(() => outbox.hasCompleted('trigger', 'g/10/20')).toThrow('disk full');
+      await expect(outbox.complete('trigger', 'g/10/20', 'answer')).rejects.toThrow('disk full');
+      expect(h.contents).toBe('{broken');
+      expect(h.send).not.toHaveBeenCalled();
+    } finally { outbox.stop(); }
+  });
+  it.each(['EACCES', 'EPERM', 'EIO', 'EBUSY'])('propagates %s read failures without preserving or replacing the ledger', async code => {
+    const h = harness(); h.offline(); const first = h.create();
+    await first.complete('trigger', 'g/10/20', 'pending answer'); first.stop();
+    const original = h.contents; const { read } = h.store;
+    const write = vi.spyOn(h.store, 'write');
+    h.store.read = () => { throw Object.assign(new Error('read failed'), { code }); };
+    h.online(); const restarted = h.create();
+    try {
+      expect(() => restarted.hasCompleted('trigger', 'g/10/20')).toThrow(expect.objectContaining({ code }));
+      await expect(restarted.complete('next', 'g/10/20', 'answer')).rejects.toMatchObject({ code });
+      await restarted.drain();
+      expect(write).not.toHaveBeenCalled();
+      expect(h.preserved).toEqual([]);
+      expect(h.contents).toBe(original);
+      h.store.read = read; await restarted.drain();
+      expect(h.send.mock.calls.map(c => c[0])).toEqual(['pending answer']);
+    } finally { restarted.stop(); }
   });
   it('reclaims the oldest tombstone at capacity and preserves live pending delivery', async () => {
     const h = harness(); h.offline(); const outbox = h.create();
