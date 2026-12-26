@@ -260,7 +260,8 @@ async function startCustomNativeRealtimeAudio(
     finishStartCueRouteWait?.(allowed);
   };
   const readStartCueRoute = (input: Awaited<ReturnType<NativeRealtimeAudioModule['start']>>): void => {
-    if (!enableStartCue) return;
+    // A route change can reach JS before the older start snapshot resolves.
+    if (!enableStartCue || startCueRouteAllowed !== undefined) return;
     let allowed = false;
     tryMobileVoiceDiagnostics(() => {
       const ports = input?.inputPortTypes;
@@ -453,6 +454,9 @@ async function startCustomNativeRealtimeAudio(
       subscriptions.push(binding.module.addListener('onCaptureRouteChange', event => {
         tryMobileVoiceDiagnostics(() => {
           if (stoppingRequested || event.captureId !== activeCaptureId) return;
+          if (enableStartCue && (!startCueRequested || finishStartCueRouteWait) && Array.isArray(event.routeInputPortTypes)) {
+            settleStartCueRoute(event.routeInputPortTypes.some(port => START_CUE_INPUT_PORT_TYPES.has(port)));
+          }
           logMobileVoice('debug', 'capture route changed', {
             ...(event.reason === undefined ? {} : { reason: event.reason }),
             ...(event.previousInputPortTypes === undefined ? {} : { previousInputPortTypes: event.previousInputPortTypes }),
