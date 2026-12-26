@@ -1,10 +1,19 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isModelCatalogTargetDisconnected, isModelCatalogTargetRevoked, modelCatalogTransportDeviceId } from './invokeModelCatalog';
 import { isRoutedCatalogBackgroundRefreshSuppressed } from './routedCatalogAvailability';
-import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from './temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isCatalogQueueBusy, isTemporaryCatalogFailure } from './temporaryCatalogFailure';
 import { extractIpcError } from '@/utils/ipcError';
 
 const AUTHORIZATION_RETRY_DELAYS = [5_000, 15_000, 40_000, 60_000, 120_000];
+const QUEUE_BUSY_RETRY_DELAYS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000];
+
+function recoveryDelay(error: string | undefined, attempt: number): number | undefined {
+  if (isCatalogAuthorizationPending(error)) return AUTHORIZATION_RETRY_DELAYS[attempt];
+  if (isCatalogQueueBusy(error)) {
+    return QUEUE_BUSY_RETRY_DELAYS[Math.min(attempt, QUEUE_BUSY_RETRY_DELAYS.length - 1)];
+  }
+  return undefined;
+}
 
 interface Recovery {
   owner: DataOwnerGeneration;
@@ -89,8 +98,8 @@ export function trackCatalogRecovery(
   const entry: Recovery = { owner: getDataOwnerGeneration(), deviceId, read, current, attempt };
   pending.set(key, entry);
   detach ??= watchRecovery();
-  const delay = AUTHORIZATION_RETRY_DELAYS[attempt];
-  if (delay !== undefined && isCatalogAuthorizationPending(event.error)) {
+  const delay = recoveryDelay(event.error, attempt);
+  if (delay !== undefined) {
     entry.attempt++;
     entry.timer = setTimeout(() => retry(key, entry), delay);
   }
