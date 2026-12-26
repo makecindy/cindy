@@ -353,6 +353,44 @@ test(`the one health tracker sees every one-shot outcome and the window gets its
 });
 }
 
+for (const smart of [false, true]) {
+  test(`retesting a saved ${smart ? 'smart route' : 'pin'} clears prior failures only on commit`, { timeout: TEST_TIMEOUT_MS }, async t => {
+    const h = await createHarness(t, { realRoutes: smart });
+    const [first] = await h.pins();
+    if (smart) {
+      assert.ok(h.groups);
+      h.groups.handlers.set({ routes: [{
+        id: ROUTE_ID, name: 'Fixture route', strategy: 'order',
+        candidates: ['fixture/first', 'fixture/second'].map(model => ({ agentKind: 'cc' as const, providerId: 'xd', model })),
+      }] });
+    }
+    const models = [smart ? encodeAuxiliaryRouteRef(ROUTE_ID) : first];
+    const save = () => h.invoke<AuxiliaryModelSettingsState>('maker:auxiliary-model-settings:set', { models });
+    const health = () => h.invoke<AuxiliaryModelHealth>('maker:auxiliary-model-health:get');
+    const routes = () => h.invoke<AuxiliaryModelHealthSnapshot[]>('maker:auxiliary-model-route-health:get');
+    assert.deepEqual((await save()).models, models);
+    h.gateway.set(async () => ({ status: 500 }));
+    for (let i = 0; i < (smart ? 5 : 3); i++) {
+      const result = await h.review.oneShot.requestUtilityText(h.asMaker(), 'Name this task', { source: 'title' });
+      assert.equal(result.ok, false);
+    }
+    const failed = await health();
+    assert.equal(failed.status, 'unavailable');
+    assert.equal((await routes())[0]?.status, smart ? 'isolated' : 'warning');
+    h.gateway.set(async () => ({ status: 200 }));
+    assert.deepEqual(await h.invoke('maker:auxiliary-model-settings:test', { models }), { ok: true, tested: models });
+    assert.deepEqual(await health(), failed);
+    const before = h.gateway.requests.length;
+    assert.deepEqual((await save()).models, models);
+    assert.equal(h.gateway.requests.length, before + 1);
+    const after = await routes();
+    const tested = h.gateway.requests.at(-1)?.model;
+    assert.equal(after.find(row => row.model === tested)?.status, 'recovered');
+    if (smart) assert.equal(after.find(row => row.model !== tested)?.status, 'isolated');
+    assert.deepEqual(await health(), { status: 'ok' });
+  });
+}
+
 test('while held, test and save are refused before any request and reads write nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   const [first] = await h.pins();

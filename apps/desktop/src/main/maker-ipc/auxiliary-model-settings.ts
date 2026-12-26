@@ -14,6 +14,7 @@ import {
   readAuxiliaryModelSettingsState,
   writeAuxiliaryModelSettingsPatch,
 } from '../utility-model/auxiliary-model-settings-store.js';
+import { reportAuxiliaryChainOutcome } from '../utility-model/auxiliaryChainOutcomeSink.js';
 import { refreshAuxiliaryModelHealth, registerAuxiliaryModelHealthIpc } from '../utility-model/auxiliaryModelHealthService.js';
 import { hasOneshotProviderCredential } from '../utility-model/oneshotProviderUsability.js';
 import {
@@ -52,7 +53,10 @@ const desktopSettings = createAuxiliaryModelSettings({
   buildRouteOptions: (...args) => buildAuxiliaryRouteOptions(...args),
   refreshModelGroups: () => getModelGroupStartBridge()?.refresh?.(),
   getEffectiveChain: () => getEffectiveAuxiliaryModelChain(),
-  recoverTestedRoutes: (refs) => recoverTestedAuxiliaryRoutes(refs),
+  recoverTestedRoutes: (refs) => {
+    recoverTestedAuxiliaryRoutes(refs);
+    reportAuxiliaryChainOutcome('success');
+  },
   retainRoutes: (chain, saved) => retainAuxiliaryModelRoutes(chain, saved),
   dismissNotice: (sessionId, noticeId) => dismissAuxiliaryModelNotice(sessionId, noticeId),
   refreshHealth: () => refreshAuxiliaryModelHealth(),
