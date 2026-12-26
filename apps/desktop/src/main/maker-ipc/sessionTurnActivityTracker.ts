@@ -306,7 +306,6 @@ export function resolveProductTerminalOutcome(event: AgentEvent): {
 
 export function resolveWorkerTerminalOutcome(event: AgentEvent, product = resolveProductTerminalOutcome(event)) {
   const data = event.data as { type?: unknown; stopReason?: unknown } | null | undefined;
-  // ACP completes the prompt at these limits, but the Worker still owes the Lead a full result.
   if (product.status === 'done' && event.type === 'done' && data?.type === 'acp/prompt_end' &&
       (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')) {
     return { status: 'error' as const, finalText: product.finalText, diagnostic: `Turn ended with status: ${data.stopReason}` };
