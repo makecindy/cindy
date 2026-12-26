@@ -213,3 +213,97 @@ describe('/cmd 远程路由', () => {
     expect(last?.result?.spawnError).toContain('DEVICE_LINK_DEVICE_OFFLINE');
   });
 });
+
+describe('/goal 和 /learn 执行结果 accepted 契约', () => {
+  it('/goal 缺少 sessionId、controller 不可用或执行失败时返回 accepted: false，成功时返回 accepted: true', async () => {
+    const { registry, goalController } = makeHarness();
+
+    await expect(registry.execute('goal', { args: '完成迁移' })).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', error: 'goal-no-session' });
+
+    await expect(registry.execute('goal', { sessionId: 's1', args: '' })).resolves.toEqual({ accepted: true });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', goalAction: 'open-dialog' });
+
+    await expect(registry.execute('goal', { sessionId: 's1', args: '完成迁移' })).resolves.toEqual({ accepted: true });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', goalAction: 'set' });
+
+    await expect(registry.execute('goal', { sessionId: 's1', args: 'clear' })).resolves.toEqual({ accepted: true });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', goalAction: 'cleared' });
+
+    goalController.setGoal.mockRejectedValueOnce(new Error('goal busy'));
+    await expect(registry.execute('goal', { sessionId: 's1', args: '完成迁移' })).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', error: 'goal-failed' });
+
+    goalController.clearGoal.mockRejectedValueOnce(new Error('clear failed'));
+    await expect(registry.execute('goal', { sessionId: 's1', args: 'clear' })).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', error: 'goal-failed' });
+
+    const remoteUnsupported = makeHarness({
+      remoteInvoke: async () => {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed');
+      },
+    });
+    await expect(
+      remoteUnsupported.registry.execute('goal', { sessionId: 'rs', deviceId: 'dev-1', args: '目标 X' }),
+    ).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', error: 'remote-unsupported' });
+
+    const noControllerRegistry = new DesktopCommandRegistry();
+    registerBuiltinDesktopCommands(noControllerRegistry, {
+      getGoalController: () => null,
+      getLearnController: () => null,
+      isLearnEnabled: () => true,
+      remoteInvoke: vi.fn(async () => ({})),
+    });
+    await expect(
+      noControllerRegistry.execute('goal', { sessionId: 's1', args: '完成迁移' }),
+    ).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'goal', error: 'goal-failed' });
+  });
+
+  it('/learn 参数不足、controller 不可用、LEARN_BUSY 或失败时返回 accepted: false，成功时返回 accepted: true', async () => {
+    const { registry, learnController } = makeHarness();
+
+    await expect(registry.execute('learn', {})).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', error: 'learn-usage' });
+
+    await expect(registry.execute('learn', { sessionId: 's1', args: '学习流程' })).resolves.toEqual({
+      accepted: true,
+    });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', learnRunId: 'local-run' });
+
+    learnController.startLearn.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'LEARN_BUSY' }));
+    await expect(registry.execute('learn', { sessionId: 's1', args: '学习流程' })).resolves.toEqual({
+      accepted: false,
+    });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', error: 'learn-busy' });
+
+    learnController.startLearn.mockRejectedValueOnce(new Error('learn crashed'));
+    await expect(registry.execute('learn', { sessionId: 's1', args: '学习流程' })).resolves.toEqual({
+      accepted: false,
+    });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', error: 'learn-failed' });
+
+    const remoteUnsupported = makeHarness({
+      remoteInvoke: async () => {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed');
+      },
+    });
+    await expect(
+      remoteUnsupported.registry.execute('learn', { sessionId: 'rs', deviceId: 'dev-1', args: '学习流程' }),
+    ).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', error: 'remote-unsupported' });
+
+    const noControllerRegistry = new DesktopCommandRegistry();
+    registerBuiltinDesktopCommands(noControllerRegistry, {
+      getGoalController: () => null,
+      getLearnController: () => null,
+      isLearnEnabled: () => true,
+      remoteInvoke: vi.fn(async () => ({})),
+    });
+    await expect(
+      noControllerRegistry.execute('learn', { sessionId: 's1', args: '学习流程' }),
+    ).resolves.toEqual({ accepted: false });
+    expect(sentPayloads().at(-1)).toMatchObject({ command: 'learn', error: 'learn-failed' });
+  });
+});

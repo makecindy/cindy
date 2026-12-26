@@ -7544,6 +7544,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       } & import('../shared/cindyMakeDoctor').MakeDoctorCommandContext,
     ): Promise<{
       success: boolean;
+      accepted?: boolean;
       error?: string;
       doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
     }> => ipcRenderer.invoke('maker:execute-desktop-command', name, ctx),
