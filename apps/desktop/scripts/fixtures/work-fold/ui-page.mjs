@@ -6,7 +6,7 @@ export default {
     'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
-    'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => url === 'xdt-image://fixture/town-poster.png' ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22320%22 height=%22200%22%3E%3Crect width=%22320%22 height=%22200%22 fill=%22%23f4b8c5%22/%3E%3Ccircle cx=%22240%22 cy=%2260%22 r=%2228%22 fill=%22%23ffe08a%22/%3E%3Crect y=%22140%22 width=%22320%22 height=%2260%22 fill=%22%2386c5a4%22/%3E%3C/svg%3E\" : url;" },
+    'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => /^xdt-image:\\/\\/fixture\\/chart-/.test(url) ? 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"320\" height=\"200\"><rect width=\"320\" height=\"200\" fill=\"#eef2f7\"/>' + [0, 1, 2, 3].map((bar) => { const h = 30 + ((bar * 37 + Number(url.match(/chart-(\\d)/)[1]) * 53) % 120); return '<rect x=\"' + (40 + bar * 64) + '\" y=\"' + (175 - h) + '\" width=\"40\" height=\"' + h + '\" fill=\"#5b8def\"/>'; }).join('') + '</svg>') : url === 'xdt-image://fixture/town-poster.png' ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22320%22 height=%22200%22%3E%3Crect width=%22320%22 height=%22200%22 fill=%22%23f4b8c5%22/%3E%3Ccircle cx=%22240%22 cy=%2260%22 r=%2228%22 fill=%22%23ffe08a%22/%3E%3Crect y=%22140%22 width=%22320%22 height=%2260%22 fill=%22%2386c5a4%22/%3E%3C/svg%3E\" : url;" },
   },
   real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, Markdown, PinnedPlanPanel, CindyMakeTabBody, interaction feedback cards, and desktop turn event projection',
   notCovered: 'Full CCAgentSessionView, live model or Host sessions, #msg= navigation and the mobile renderer',
@@ -23,6 +23,7 @@ export default {
     'delivery-video': { about: 'Delivered videos outside the worktree show their titles, formats and sizes without a filesystem probe', viewport: { width: 552, height: 420 } },
     delivery: { about: 'Five downloaded PDFs remain visible once after a folded delivery', viewport: { width: 760, height: 570 } },
     'generated-image': { about: 'A plugin engine generate_image picture sits beside the folded work like other generated images; the expanded step does not repeat it' },
+    'command-images': { about: 'The newest four images a command wrote stay visible under the folded work; expanding moves them back to their step' },
     'todo-activity': { about: 'Conversation todo motion stops for actionable prompts and resumes while their terminal feedback is still visible' },
     'composer-todo-activity': { about: 'Composer plan flyout stays steady while waiting, then breathes again without dismissing the feedback' },
     'cindy-make-todo-activity': { about: 'Cindy Make follows foreground todo activity even when interaction feedback is retained' },
@@ -145,6 +146,23 @@ export default {
       assert.equal(await page.locator('[data-tool-process-media]').count(), 0);
       assert.equal(await picture.count(), 1);
       await ui.capture('expanded');
+      return;
+    }
+    if (ui.case === 'command-images') {
+      const strip = page.locator('[data-work-fold-images]');
+      const picture = strip.locator('img');
+      await picture.first().waitFor({ state: 'visible' });
+      assert.equal(await picture.count(), 4);
+      const toggle = page.locator('button[data-scroll-disclosure-header]').first();
+      await toggle.click();
+      await strip.first().waitFor({ state: 'visible' });
+      await ui.capture('phases');
+      await page.locator('button[data-scroll-disclosure-header][aria-expanded="false"]').last().click();
+      await strip.waitFor({ state: 'detached' });
+      await page.locator('[data-tool-process-media] img').nth(4).waitFor({ state: 'attached' });
+      await toggle.click();
+      await picture.first().waitFor({ state: 'visible' });
+      assert.equal(await picture.count(), 4);
       return;
     }
     if (ui.case === 'single') {

@@ -717,6 +717,27 @@ describe('远端电脑与设备互联终态错误本地化', () => {
     },
   );
 
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: '])(
+    'routes the shared member 30-day token limit to its quota guidance (%s)',
+    prefix => {
+      const raw = `${prefix}[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.`;
+      const expected = '此分享已达到分享者设置的近 30 天用量上限。可切换其他供应商继续，或联系分享者调整上限。';
+      expect(extractRemoteAgentErrorCode(raw)).toBe('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+      expect(isRemoteAgentFailure(raw)).toBe(true);
+      expect(remoteAgentFailureLogReason(raw)).toBe('remote_agent_member_token_limit_paused');
+      expect(terminalErrorText({ message: raw }, {
+        surface: 'personal',
+        supportsModelCommand: true,
+        providerLabel: 'OpenAI',
+        botLabel: 'Telegram 个人 bot',
+        modelLabel: 'GPT-6 Astra',
+        taskLabel: '我的任务（12345678）',
+      })).toContain(expected);
+      expect(terminalErrorText({ message: raw })).toBe(expected);
+      expect(terminalErrorText({ message: raw })).not.toContain('REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
+    },
+  );
+
   it('localizes Antigravity executor missing-tool-step failures for IM channels', () => {
     const raw =
       'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
