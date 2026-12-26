@@ -14,8 +14,14 @@ export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
 export const COMPOSER_DRAFT_MAX_BYTES = 512 * 1024;
 const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 
+export interface PersistedLocalComposerDraftPendingClear {
+  reason: ComposerDraftClearReason;
+  clearedAt: number;
+}
+
 interface StoredComposerDraft {
   missingHostHandler?: boolean;
+  pendingClear?: PersistedLocalComposerDraftPendingClear;
   v: 1;
   text: JSONContent;
   updatedAt: number;
@@ -25,6 +31,7 @@ export interface PersistedComposerDraft {
   sessionId: string;
   text: JSONContent;
   updatedAt: number;
+  pendingClear?: PersistedLocalComposerDraftPendingClear;
 }
 
 function storage(): Storage | null {
@@ -44,6 +51,23 @@ function storageKeyFor(ownerScopedKey: string): string {
   return `${STORAGE_PREFIX}${ownerScopedKey}`;
 }
 
+function parseStoredPendingClear(
+  rawClear: unknown,
+): PersistedLocalComposerDraftPendingClear | undefined {
+  if (!rawClear || typeof rawClear !== 'object') return undefined;
+  const candidate = rawClear as Partial<PersistedLocalComposerDraftPendingClear>;
+  if (typeof candidate.clearedAt !== 'number' || !Number.isFinite(candidate.clearedAt)) {
+    return undefined;
+  }
+  return {
+    reason:
+      candidate.reason === 'sent' || candidate.reason === 'deleted' || candidate.reason === 'manual'
+        ? candidate.reason
+        : 'manual',
+    clearedAt: candidate.clearedAt,
+  };
+}
+
 function parseStored(raw: string): StoredComposerDraft | null {
   try {
     const parsed = JSON.parse(raw) as Partial<StoredComposerDraft> | null;
@@ -58,7 +82,14 @@ function parseStored(raw: string): StoredComposerDraft | null {
     ) {
       return null;
     }
-    return parsed as StoredComposerDraft;
+    const pendingClear = parseStoredPendingClear(parsed.pendingClear);
+    return {
+      v: 1,
+      text: parsed.text,
+      updatedAt: parsed.updatedAt,
+      ...(parsed.missingHostHandler === true ? { missingHostHandler: true } : {}),
+      ...(pendingClear ? { pendingClear } : {}),
+    };
   } catch {
     return null;
   }
@@ -171,6 +202,7 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
     sessionId,
     text: draft.text,
     updatedAt: draft.updatedAt,
+    ...(draft.pendingClear ? { pendingClear: draft.pendingClear } : {}),
   }));
 }
 
@@ -358,7 +390,7 @@ export function writePersistedRemoteComposerDraft(
   const store = storage();
   if (!store) return false;
   const key = remoteStorageKeyFor(ownerScopedKey);
-  const clearsText = snapshot.dirtyText && snapshot.text === null;
+  const clearsText = Boolean((snapshot.dirtyText || snapshot.pendingClear) && snapshot.text === null);
   let previousRaw: string | null = null;
   let previous: PersistedRemoteComposerDraftSnapshot | null = null;
   let nextValue: string | undefined;
