@@ -411,7 +411,7 @@ it.each(['group', 'pool', 'local group'])('clears a stale %s balance only after 
   const picker = (enabled: boolean) => (
     <MixedBalanceProvider config={config} enabled={enabled}><Probe /></MixedBalanceProvider>
   );
-  const view = render(picker(true));
+  let view = render(picker(true));
   expect(seen.at(-1)).toBe(40);
   view.rerender(picker(false));
   seen.length = 0;
@@ -419,6 +419,14 @@ it.each(['group', 'pool', 'local group'])('clears a stale %s balance only after 
   expect(seen.every(value => value === 40)).toBe(true);
   view.rerender(picker(false));
 
+  if (kind === 'pool') {
+    mockState.providers = [{ ...provider, connected: false, subscriptionReadUnavailable: true }];
+    view.rerender(picker(true));
+    expect(seen.at(-1)).toBe(40);
+    view.unmount();
+    view = render(picker(true));
+    expect(seen.at(-1)).toBe(40);
+  }
   if (kind === 'local group') {
     mockState.pools.delete(providerId);
     view.rerender(picker(true));

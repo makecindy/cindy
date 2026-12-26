@@ -2837,6 +2837,7 @@ export function useRelationGraphData(
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, remoteGroupQuotaMembers, shareQuota, standalone, standaloneShown,
     balancesReady: !loading && !loadFailed && groupsState.ready && !groupsState.loading && !groupsState.failed
+      && !providers.some((provider) => provider.subscriptionReadUnavailable && !provider.suspended && !provider.removed)
       && standalone.every(({ providerId }) => pools.has(providerId) || (!!providerGroups[providerId] && !poolIds.includes(providerId))),
   };
 }
