@@ -527,6 +527,83 @@ describe('ToolLoopGuard', () => {
     expect(verdict).not.toHaveProperty('invalidArgs');
   });
 
+  it.each([true, false])('keeps INVALID_ARGS when another inner tool succeeds through call_tool (failFirst: %s)', (failFirst) => {
+    const guard = new ToolLoopGuard();
+    const helper = 'mcp:cindy_helper:call_tool';
+    const invalidArgsReceipt = JSON.stringify({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      data: { validation_errors: [{}], missing: ['args'] },
+    });
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 0; i < 12; i++) {
+      const isFail = failFirst ? i % 2 === 0 : i % 2 === 1;
+      verdict = feed(
+        guard,
+        String(i),
+        helper,
+        isFail ? { name: 'send_to_session' } : { name: 'get_capabilities', args: { key: 'x' } },
+        isFail ? invalidArgsReceipt : 'ok',
+        isFail,
+      );
+      if (i < 11) expect(verdict.kind).toBe('ok');
+    }
+    expect(verdict).toMatchObject({
+      kind: 'hard',
+      reason: 'pingpong',
+      count: 12,
+      invalidArgs: {
+        toolName: helper,
+        errorCode: 'INVALID_ARGS',
+        missing: ['args'],
+      },
+    });
+  });
+
+  it('drops INVALID_ARGS when the same inner tool succeeds through call_tool', () => {
+    const guard = new ToolLoopGuard();
+    const helper = 'mcp:cindy_helper:call_tool';
+    feed(guard, 'fail', helper, { name: 'send_to_session' }, JSON.stringify({
+      ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{}], missing: ['args'] },
+    }), true);
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 1; i < 12; i++) {
+      verdict = feed(guard, String(i), helper, { name: 'send_to_session', args: { text: 'hi' } }, `ok-${i}`);
+    }
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'pingpong', count: 12 });
+    expect(verdict).not.toHaveProperty('invalidArgs');
+  });
+
+  it.each([false, true])('scopes ghost_call INVALID_ARGS recovery by inner plugin and tool (sameTarget: %s)', (sameTarget) => {
+    const guard = new ToolLoopGuard();
+    const ghostCall = 'mcp__cindy__ghost_call';
+    const invalidArgsReceipt = JSON.stringify({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      data: { validation_errors: [{}], missing: ['args'] },
+    });
+    const okInput = sameTarget
+      ? { ghost_id: 'github', namespace: null, tool: 'create_pr', args: { title: 'x' } }
+      : { ghost_id: 'slack', namespace: null, tool: 'send', args: { text: 'x' } };
+    let verdict: ToolLoopGuardVerdict = { kind: 'ok' };
+    feed(guard, 'fail', ghostCall, { ghost_id: 'github', namespace: null, tool: 'create_pr' }, invalidArgsReceipt, true);
+    for (let i = 1; i < 12; i++) {
+      verdict = feed(guard, String(i), ghostCall, okInput, `ok-${i}`);
+    }
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'pingpong', count: 12 });
+    if (sameTarget) {
+      expect(verdict).not.toHaveProperty('invalidArgs');
+    } else {
+      expect(verdict).toMatchObject({
+        invalidArgs: {
+          toolName: ghostCall,
+          errorCode: 'INVALID_ARGS',
+          missing: ['args'],
+        },
+      });
+    }
+  });
+
   it('keeps the latest INVALID_ARGS summary when pingpong interrupts on another tool result', () => {
     const guard = new ToolLoopGuard();
     const invalidArgsReceipt = JSON.stringify({

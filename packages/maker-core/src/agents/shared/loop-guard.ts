@@ -4,6 +4,7 @@ import {
   parseToolLoopInvalidArgsDetails,
   type ToolLoopInvalidArgsDetails,
 } from '@cindy/maker-shared/tool-loop-error';
+import { parseToolName } from '@cindy/maker-shared/tool-use-descriptor';
 
 const DEFAULT_CONSECUTIVE_LIMIT = 4;
 const DEFAULT_WINDOW_SIZE = 12;
@@ -96,6 +97,32 @@ function readInvalidArgsReceipt(output: string): { missing: unknown } | null {
 
 function isSchedulerArgumentRejection(output: string): boolean {
   return readInvalidArgsReceipt(output) !== null;
+}
+
+function invalidArgsTargetKey(toolName: string, input: unknown): string {
+  const parsed = parseToolName(toolName);
+  const leaf = parsed.kind === 'plain' ? parsed.name : parsed.tool;
+  const record = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown>
+    : null;
+  const device = record && typeof record.device === 'string' ? record.device.trim() : '';
+  if (leaf === 'call_tool' || leaf === 'run_tool' || leaf === 'describe_tool') {
+    const innerName = record && typeof record.name === 'string' ? record.name : '';
+    return JSON.stringify([toolName, 'name', innerName, device]);
+  }
+  if (leaf === 'ghost_call') {
+    const ghostId = record && typeof record.ghost_id === 'string' ? record.ghost_id : '';
+    const innerTool = record && typeof record.tool === 'string' ? record.tool : '';
+    const ns = typeof record?.namespace === 'string' && record.namespace.length > 0
+      ? record.namespace
+      : '';
+    return JSON.stringify([toolName, 'ghost_call', ghostId, ns, innerTool, device]);
+  }
+  if (leaf === 'ghost_info' || leaf === 'ghost_manual') {
+    const ghostId = record && typeof record.ghost_id === 'string' ? record.ghost_id : '';
+    return JSON.stringify([toolName, leaf, ghostId, device]);
+  }
+  return toolName;
 }
 
 const LOOP_GUARD_EXEMPT_TOOL_NAMES = new Set([
@@ -208,7 +235,12 @@ export class ToolLoopGuard {
   private streakResults = 0;
   private streakStartedAt = 0;
 
-  private callWindow: { fingerprint: string; sequence: number; invalidArgs?: ToolLoopInvalidArgsDetails }[] = [];
+  private callWindow: {
+    fingerprint: string;
+    sequence: number;
+    invalidArgs?: ToolLoopInvalidArgsDetails;
+    invalidArgsKey?: string;
+  }[] = [];
   private stableReadWindow: string[] = [];
   private lastStartByCall = new Map<string, number>();
 
@@ -306,9 +338,13 @@ export class ToolLoopGuard {
       errorCode: 'INVALID_ARGS',
       missing: invalidArgsReceipt.missing,
     }) : undefined;
+    const invalidArgsKey = invalidArgsTargetKey(toolUse.name, toolUse.input);
     if (!isError) {
       for (const call of this.callWindow) {
-        if (call.invalidArgs?.toolName === toolUse.name) delete call.invalidArgs;
+        if (call.invalidArgs && call.invalidArgsKey === invalidArgsKey) {
+          delete call.invalidArgs;
+          delete call.invalidArgsKey;
+        }
       }
     }
     const withInvalidArgs = (verdict: ToolLoopGuardVerdict): ToolLoopGuardVerdict => {
@@ -458,7 +494,11 @@ export class ToolLoopGuard {
       }, [callFingerprint]));
     }
 
-    this.callWindow.push({ fingerprint: callFingerprint, sequence, invalidArgs: currentDetails });
+    this.callWindow.push({
+      fingerprint: callFingerprint,
+      sequence,
+      ...(currentDetails ? { invalidArgs: currentDetails, invalidArgsKey } : {}),
+    });
     const bufferSize = Math.max(this.windowSize, this.rotationWindowSize);
     if (this.callWindow.length > bufferSize) this.callWindow.shift();
 
