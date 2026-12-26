@@ -156,7 +156,7 @@ interface OwnerSession {
 }
 
 const REGIONAL_CHANNELS = new Set<string>(['wecom', 'dingtalk', 'wechat']);
-const RECOVERABLE_CHANNELS = new Set<string>(['telegram', 'discord', 'feishu']);
+const RECOVERABLE_CHANNELS = new Set<string>(['telegram', 'discord', 'feishu', 'imessage']);
 
 function unavailable(message: string): never { throwIpcError('PRECONDITION_FAILED', message); }
 function unsupported(message: string): never { throwIpcError('UNSUPPORTED_CAPABILITY', message); }
