@@ -389,16 +389,8 @@ function timelineOrderedMessages(
     || (message.role === 'assistant' && overlay?.pending?.has(message.clientId) === true)
     || (overlay?.tail?.has(message.clientId) === true && !isLocalHistoryOverlayRow(message));
   const historyIds = new Set(historyMessages.map((message) => message.clientId));
-  const restorePendingOrder = (sequence: readonly ChatMessage[]): ChatMessage[] => {
-    if (!overlay?.pending?.size) return [...sequence];
-    const liveById = new Map<string, ChatMessage>();
-    for (const message of sequence) {
-      if (message.role === 'assistant' && !liveById.has(message.clientId)) {
-        liveById.set(message.clientId, message);
-      }
-    }
-    return orderPendingHandoffLiveMessages(sequence, overlay.pending, liveById, historyIds);
-  };
+  const restorePendingOrder = (sequence: readonly ChatMessage[]): ChatMessage[] =>
+    orderPendingHandoffRows(sequence, overlay?.pending, historyIds);
   const orderedMessages = restorePendingOrder(messages);
   const tailMessages = overlay
     ? orderedMessages.filter((message) => historyById.has(message.clientId)
@@ -555,6 +547,21 @@ function placeLocalHistoryRows(
   return placed;
 }
 
+function orderPendingHandoffRows(
+  sequence: readonly ChatMessage[],
+  pending: ReadonlySet<string> | undefined,
+  historyIds: ReadonlySet<string>,
+): ChatMessage[] {
+  if (!pending?.size) return [...sequence];
+  const liveById = new Map<string, ChatMessage>();
+  for (const message of sequence) {
+    if (message.role === 'assistant' && !liveById.has(message.clientId)) {
+      liveById.set(message.clientId, message);
+    }
+  }
+  return orderPendingHandoffLiveMessages(sequence, pending, liveById, historyIds);
+}
+
 export function buddyLetterReplyTargets(
   messages: readonly ChatMessage[],
   historyMessages: readonly ChatMessage[] = [],
@@ -566,12 +573,13 @@ export function buddyLetterReplyTargets(
   const localMessages = cloudMessages.length === 0
     ? messages
     : messages.filter((message) => !isCloudScrollbackMessage(message));
+  const overlayMessages = overlay
+    ? localMessages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
+    : localMessages;
   const ordered = historyMessages.length === 0
     ? mergeCloudPrependMessages(
         cloudMessages,
-        overlay
-          ? localMessages.filter((message) => isRenderedHistoryOverlayRow(message, overlay))
-          : [...localMessages],
+        orderPendingHandoffRows(overlayMessages, overlay?.pending, new Set()),
         historyClearedAtMs,
       )
     : timelineOrderedMessages(
