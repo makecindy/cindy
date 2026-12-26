@@ -32,16 +32,19 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
+  const readStoreStrict = (store: SlackHookStore) =>
+    store.getStrict ? store.getStrict() : store.get();
+
   async function syncOnce(assertCurrent?: () => void): Promise<void> {
     assertCurrent?.();
     const store = deps.getStore();
     if (!store) return;
-    if (store.get().projectCatalogMigrated !== true) {
+    if (readStoreStrict(store).projectCatalogMigrated !== true) {
       const ready = await deps.loadCatalog();
       assertCurrent?.();
       if (!ready || !ready.isCurrent() || deps.getStore() !== store) return;
       let failed = false;
-      for (const directory of Object.values(store.get().workspaces)) {
+      for (const directory of Object.values(readStoreStrict(store).workspaces)) {
         if (!ready.isCurrent() || deps.getStore() !== store) return;
         assertCurrent?.();
         try {
@@ -62,7 +65,7 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
     const catalog = await deps.loadCatalog();
     assertCurrent?.();
     if (!catalog || !catalog.isCurrent() || deps.getStore() !== store) return;
-    const state = store.get();
+    const state = readStoreStrict(store);
     const plan = planProjectWorkspaces({
       current: state.workspaces,
       retired: state.retiredWorkspaces ?? {},

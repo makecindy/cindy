@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHookBindingStore } from '../bindings';
 
@@ -16,6 +16,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -120,4 +121,72 @@ it('reads the binding index once per synchronous inbox scan and invalidates on l
   expect(store.findBySession?.('old', false, true)).toHaveLength(0);
   store.remove('conn-1', 'k');
   expect(store.findBySession?.('new', false, true)).toHaveLength(0);
+});
+
+describe('读取失败与 JSON 损坏保护', () => {
+  it('文件不存在时照旧返回空，remove 不建文件，set 正常落盘', () => {
+    const store = makeStore();
+    expect(fs.existsSync(filePath())).toBe(false);
+    expect(store.get('conn-1', 'k')).toBeNull();
+    expect(store.getStrict?.('conn-1', 'k')).toBeNull();
+    expect(store.findBySession?.('sess-1')).toEqual([]);
+    expect(() => store.remove('conn-1', 'k')).not.toThrow();
+    expect(fs.existsSync(filePath())).toBe(false);
+
+    store.set('conn-1', 'k', 'sess-1');
+    expect(store.get('conn-1', 'k')).toBe('sess-1');
+  });
+
+  it('读取出错时 set / remove 拒绝写入且原文件一字节不变，不污染索引缓存，恢复后正常写入', () => {
+    const store = makeStore();
+    store.set('conn-slack', 'slack:C1:1.1', 'sess-old-1');
+    store.set('conn-feishu', 'feishu:oc_1:om_1', 'sess-old-2');
+
+    const target = filePath();
+    const beforeBytes = fs.readFileSync(target);
+    const orig = fs.readFileSync.bind(fs);
+    let failing = true;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (failing && p === target) {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    expect(store.get('conn-slack', 'slack:C1:1.1')).toBeNull();
+    expect(() => store.getStrict?.('conn-slack', 'slack:C1:1.1')).toThrow(/EMFILE/);
+    expect(store.findBySession?.('sess-old-1')).toEqual([]);
+    expect(() => store.set('conn-telegram', 'tg:123', 'sess-new')).toThrow(/EMFILE/);
+    expect(() => store.remove('conn-slack', 'slack:C1:1.1')).toThrow(/EMFILE/);
+    spy.mockRestore();
+
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+
+    failing = false;
+    expect(store.get('conn-slack', 'slack:C1:1.1')).toBe('sess-old-1');
+    expect(store.findBySession?.('sess-old-1')).toEqual([
+      { connectionId: 'conn-slack', externalKey: 'slack:C1:1.1' },
+    ]);
+
+    store.set('conn-telegram', 'tg:123', 'sess-new');
+    expect(store.get('conn-slack', 'slack:C1:1.1')).toBe('sess-old-1');
+    expect(store.get('conn-feishu', 'feishu:oc_1:om_1')).toBe('sess-old-2');
+    expect(store.get('conn-telegram', 'tg:123')).toBe('sess-new');
+  });
+
+  it.each([
+    ['语法损坏的 JSON', '{not-json'],
+    ['非对象根 JSON', '[]'],
+  ])('%s 时拒绝静默覆盖原文件并保持字节不变', (_label, brokenContent) => {
+    const target = filePath();
+    fs.writeFileSync(target, brokenContent, 'utf-8');
+    const beforeBytes = fs.readFileSync(target);
+    const store = makeStore();
+
+    expect(store.get('conn-1', 'k')).toBeNull();
+    expect(() => store.getStrict?.('conn-1', 'k')).toThrow(/corrupt/i);
+    expect(() => store.set('conn-1', 'k', 'sess-1')).toThrow(/corrupt/i);
+    expect(() => store.remove('conn-1', 'k')).toThrow(/corrupt/i);
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+  });
 });

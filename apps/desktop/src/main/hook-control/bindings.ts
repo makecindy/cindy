@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export interface HookBindingStore {
   findBySession?(sessionId: string, withGeneration?: boolean, batch?: boolean): Array<{ connectionId: string; externalKey: string; generation?: number }>;
   get(connectionId: string, externalKey: string): string | null;
+  getStrict?(connectionId: string, externalKey: string): string | null;
   set(connectionId: string, externalKey: string, sessionId: string): void;
   remove(connectionId: string, externalKey: string): void;
 }
@@ -23,16 +25,41 @@ export function createHookBindingStore(deps: {
 }): HookBindingStore {
   const { filePath, log } = deps;
 
-  function readAll(): BindingFile {
+  type ReadResult =
+    | { ok: true; data: BindingFile }
+    | { ok: false; kind: 'io' | 'corrupt'; error: unknown };
+
+  function readBindingFile(): ReadResult {
+    let rawText: string | null;
     try {
-      if (!fs.existsSync(filePath)) return {};
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-      return raw as BindingFile;
+      rawText = readAtomicFileSync(filePath, { repair: false });
     } catch (err) {
       log.warn(`read hook-bindings failed: ${err instanceof Error ? err.message : String(err)}`);
-      return {};
+      return { ok: false, kind: 'io', error: err };
     }
+    if (rawText === null) return { ok: true, data: {} };
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawText) as unknown;
+    } catch (err) {
+      log.warn(`read hook-bindings failed (corrupt JSON): ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, kind: 'corrupt', error: err };
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      const err = new Error('hook-bindings root must be an object');
+      log.warn(`read hook-bindings failed (corrupt JSON): ${err.message}`);
+      return { ok: false, kind: 'corrupt', error: err };
+    }
+    return { ok: true, data: raw as BindingFile };
+  }
+
+  function readForWrite(): BindingFile {
+    const result = readBindingFile();
+    if (result.ok) return result.data;
+    if (result.kind === 'corrupt') {
+      throw new Error('hook-bindings file is corrupt; refusing to overwrite it', { cause: result.error });
+    }
+    throw result.error;
   }
 
   function writeAll(data: BindingFile): void {
@@ -75,8 +102,10 @@ export function createHookBindingStore(deps: {
       if (!stat) return [];
       const identity = [stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
       if (reverseIndex?.identity !== identity) {
+        const result = readBindingFile();
+        if (!result.ok) return [];
         const targets = new Map<string, TargetRow[]>();
-        for (const [connectionId, rows] of Object.entries(readAll())) {
+        for (const [connectionId, rows] of Object.entries(result.data)) {
           if (!rows || typeof rows !== 'object' || Array.isArray(rows)) continue;
           for (const [externalKey, row] of Object.entries(rows)) {
             if (typeof row?.sessionId !== 'string') continue;
@@ -92,18 +121,27 @@ export function createHookBindingStore(deps: {
         ({ connectionId, externalKey, ...(withGeneration ? { generation } : {}) }));
     },
     get(connectionId, externalKey) {
-      const ns: unknown = readAll()[connectionId];
+      const result = readBindingFile();
+      if (!result.ok) return null;
+      const ns: unknown = result.data[connectionId];
+      if (!ns || typeof ns !== 'object' || Array.isArray(ns)) return null;
+      const row = (ns as Record<string, BindingRow | undefined>)[externalKey];
+      return typeof row?.sessionId === 'string' ? row.sessionId : null;
+    },
+    getStrict(connectionId, externalKey) {
+      const data = readForWrite();
+      const ns: unknown = data[connectionId];
       if (!ns || typeof ns !== 'object' || Array.isArray(ns)) return null;
       const row = (ns as Record<string, BindingRow | undefined>)[externalKey];
       return typeof row?.sessionId === 'string' ? row.sessionId : null;
     },
     set(connectionId, externalKey, sessionId) {
-      const data = readAll();
+      const data = readForWrite();
       namespaceFor(data, connectionId)[externalKey] = { sessionId, updatedAt: Date.now() };
       writeAll(data);
     },
     remove(connectionId, externalKey) {
-      const data = readAll();
+      const data = readForWrite();
       const ns: unknown = data[connectionId];
       if (!ns || typeof ns !== 'object' || Array.isArray(ns)) return;
       if (!Object.hasOwn(ns, externalKey)) return;
