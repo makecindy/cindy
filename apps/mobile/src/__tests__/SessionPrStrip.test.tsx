@@ -1203,6 +1203,34 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     expect(node.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('collapses and releases the back handler when hidden while expanded', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open' });
+    const render = async (hidden: boolean) => {
+      await act(async () => {
+        root.render(el(SessionPrStrip, {
+          deviceId: 'dev-1',
+          sessionId: 's-1',
+          enabled: true,
+          hidden,
+          horizontalInset: 16,
+        }));
+      });
+    };
+    await render(false);
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+    expect(h.backHandler).not.toBeNull();
+
+    await render(true);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(h.backHandler).toBeNull();
+
+    await render(false);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('keeps ComposerPrButton sheet active across triggerHidden changes until onClosed settles', async () => {
     const rows = [{ ref: ref(136), status: makeOkStatus(136) }];
     const summary = prCapsuleSummary(rows);

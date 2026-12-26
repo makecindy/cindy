@@ -481,6 +481,10 @@ export function SessionPrStripView({
     }
   }, [clearDeferredTimers, collapseEpochSV, dragging, finishCollapse, gestureClosing, progress, reduceMotion, targetExpanded]);
 
+  useEffect(() => {
+    if (hidden && expandedRef.current) collapse(false);
+  }, [collapse, hidden]);
+
   const collapseFromGesture = useCallback((epoch: number) => {
     if (epoch < collapseEpochRef.current) return;
     collapseEpochRef.current = epoch;
