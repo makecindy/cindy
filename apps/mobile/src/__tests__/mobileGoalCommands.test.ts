@@ -255,7 +255,7 @@ describe('new task /goal page callback', () => {
   it('blocks a goal when the draft would reuse an excluded credits provider', async () => {
     const harness = newHarness('/goal target', (bindings) => {
       Object.assign(bindings, { remoteAgentPick: null, effectiveModelGroupId: 'daily', effectiveModelGroupName: 'Daily' });
-      Object.assign(bindings.draft, { agentDeviceId: undefined, agentKind: 'codex', providerId: 'openai', model: 'gpt-5' });
+      Object.assign(bindings.draft as object, { agentDeviceId: undefined, agentKind: 'codex', providerId: 'openai', model: 'gpt-5' });
       Object.assign(bindings.maker as object, { resolveModelGroup: async () => ({
         outcome: 'unavailable', groupName: 'Daily', blockedFallbackProviderIds: ['openai'],
         trace: [{ state: 'skipped', why: 'limited', providerId: 'openai', model: 'gpt-5' }],
