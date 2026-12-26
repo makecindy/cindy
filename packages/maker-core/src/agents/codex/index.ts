@@ -1,5 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_READ_ONLY_QUERIES, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -770,6 +770,28 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
   description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
+
+const IM_SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. '
+    + 'For edits, builds or local tests, call cindy_request_worktree with purpose "task" or omit purpose. '
+    + 'For a user-requested external read or tool call that approved project queries cannot perform, try approved project queries first, then call cindy_request_worktree with purpose "external_read". Never bypass a denial. '
+    + 'After success end this turn immediately without replying. Normal tool permissions still apply.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      purpose: {
+        type: 'string',
+        enum: ['task', 'external_read'],
+        description: 'Use task (or omit) for edits, builds or local tests; use external_read for a user-requested external read or tool call that project queries cannot complete.',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+const SNAPSHOT_CHECKOUT_NOT_APPROVED = 'Checkout not approved. Stay in the snapshot and do not retry this turn.';
 
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
@@ -5398,8 +5420,9 @@ assertRouteCurrent();
     const imQuery = opts.readOnlyTools && !reviewMode && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT]
       && !opts.remoteHostId && !opts.deviceHosted
       ? opts.imProjectQuery : undefined;
+    let checkoutConfirmationTurnId: string | undefined;
     const sessionDynamicTools = [
-      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery ? [imQuery.snapshot ? IM_SNAPSHOT_WORKTREE_TOOL : IM_WORKTREE_TOOL] : []),
       ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
@@ -8557,6 +8580,15 @@ assertRouteCurrent();
       onSystemDenied?: (reason: string) => void;
     }
     const pendingApprovals = new Map<string, PendingEntry>();
+    interface PendingCheckoutConfirmation {
+      resolve: (decision: InteractionDecision) => void;
+      settled: boolean;
+      connectionId: string;
+      requestId: string | number;
+      threadId: string;
+      turnId: string;
+    }
+    const pendingCheckoutConfirmations = new Map<string, PendingCheckoutConfirmation>();
     const seenGuardianReviewIds = new Set<string>();
     const userInputBroker = new CodexInteractionBroker<ToolRequestUserInputResponse>();
     const dynamicToolBroker = new CodexInteractionBroker<DynamicToolCallResponse>();
@@ -8620,6 +8652,67 @@ assertRouteCurrent();
         log.error('interactionResolver threw → deny', { kind: req.kind, message: (e as Error).message });
         return defaultInteractionDecision(req, 'interaction_resolver_error');
       }
+    }
+
+    async function dispatchCheckoutConfirmation(
+      req: InteractionRequest,
+      meta: { requestId: string | number; threadId: string; turnId: string },
+    ): Promise<InteractionDecision> {
+      if (!interactionResolver) {
+        log.warn('dispatchCheckoutConfirmation without resolver — defaulting to deny', { requestId: req.requestId });
+        return defaultInteractionDecision(req, 'no_interaction_resolver');
+      }
+      const resolver = interactionResolver;
+      return new Promise<InteractionDecision>((resolve) => {
+        const entry: PendingCheckoutConfirmation = {
+          resolve,
+          settled: false,
+          connectionId,
+          requestId: meta.requestId,
+          threadId: meta.threadId,
+          turnId: meta.turnId,
+        };
+        pendingCheckoutConfirmations.set(req.requestId, entry);
+        const finalize = (decision: InteractionDecision) => {
+          if (entry.settled) return;
+          entry.settled = true;
+          if (pendingCheckoutConfirmations.get(req.requestId) === entry) {
+            pendingCheckoutConfirmations.delete(req.requestId);
+          }
+          resolve(decision);
+        };
+        const onResolverError = (e: unknown) => {
+          log.error('checkout confirmation resolver threw → deny', {
+            requestId: req.requestId, message: (e as Error).message,
+          });
+          finalize(defaultInteractionDecision(req, 'interaction_resolver_error'));
+        };
+        try {
+          Promise.resolve(resolver(req)).then(finalize).catch(onResolverError);
+        } catch (e) {
+          onResolverError(e);
+        }
+      });
+    }
+
+    function dismissCheckoutConfirmations(
+      reason: string,
+      predicate: (entry: PendingCheckoutConfirmation) => boolean = () => true,
+    ): number {
+      let dismissed = 0;
+      for (const [requestId, entry] of [...pendingCheckoutConfirmations]) {
+        if (entry.settled || !predicate(entry)) continue;
+        entry.settled = true;
+        pendingCheckoutConfirmations.delete(requestId);
+        entry.resolve({ kind: 'permission', behavior: 'deny', reason });
+        eventQueue.push({
+          type: 'interaction_dismissed',
+          data: { requestId, reason, resolvedAs: 'deny' },
+          source: 'codex',
+        });
+        dismissed += 1;
+      }
+      return dismissed;
     }
 
     async function withCodexGenerationPaused<T>(
@@ -8962,6 +9055,7 @@ assertRouteCurrent();
     }
 
     function dismissAllPending(reason: string, resolveAs: 'allow' | 'deny', preserveReviewing = false): void {
+      dismissCheckoutConfirmations(reason);
       if (pendingApprovals.size === 0) return;
       const entries = Array.from(pendingApprovals.entries());
       for (const [requestId, entry] of entries) {
@@ -9000,6 +9094,7 @@ assertRouteCurrent();
       reason: string,
       predicate: (meta: { threadId?: string; turnId?: string | null }) => boolean,
     ): void {
+      dismissCheckoutConfirmations(reason, entry => predicate({ threadId: entry.threadId, turnId: entry.turnId }));
       const dismissed = new Set<string>();
       for (const meta of elicitationBroker.cancelWhere(predicate, cancelledElicitation())) {
         dismissLiveAskUser(serverInteractionId(meta.requestId), reason);
@@ -10864,12 +10959,49 @@ assertRouteCurrent();
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
+          if (imQuery.snapshot) {
+            const operation = asRecord(params.arguments).operation;
+            const github = typeof operation === 'string' && (GITHUB_READ_ONLY_QUERIES.has(operation)
+              || operation === 'github_info' || operation === 'github_list_tools');
+            const unavailable = github
+              ? 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.'
+              : 'Project query unavailable';
+            const success = typeof result === 'string' && !!result;
+            const text = typeof result === 'object' ? result.error : result || unavailable;
+            return { success, contentItems: [{ type: 'inputText', text }] };
+          }
           if (!result) return reviewReadDenied();
           const success = typeof result === 'string';
           return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
-          if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
+          if (imQuery.snapshot) {
+            const snapshot = imQuery.snapshot;
+            const denied: DynamicToolCallResponse = {
+              success: false,
+              contentItems: [{ type: 'inputText', text: SNAPSHOT_CHECKOUT_NOT_APPROVED }],
+            };
+            const input = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
+              ? params.arguments as Record<string, unknown> : undefined;
+            const purpose = input?.purpose;
+            if (!input || Object.keys(input).some(key => key !== 'purpose')
+              || (purpose !== undefined && purpose !== 'task' && purpose !== 'external_read')) return denied;
+            const current = () => readIsActive() && !activeToolsDisabled && !activeTurnPermissionPolicy
+              && !imQuery.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true;
+            if (checkoutConfirmationTurnId === params.turnId || !current()) return denied;
+            checkoutConfirmationTurnId = params.turnId;
+            const externalRead = purpose === 'external_read';
+            const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+            const decision = await dispatchCheckoutConfirmation({
+              kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
+              input: inputForApproval,
+              description: externalRead
+                ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+            }, { requestId: meta.requestId, threadId: params.threadId, turnId: params.turnId });
+            if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
+              || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;
+          } else if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
             || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
           imQuery.requested = true;
           return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
@@ -10965,6 +11097,8 @@ assertRouteCurrent();
           success: false,
         },
       );
+      const checkoutCancelled = dismissCheckoutConfirmations('server_request_resolved', entry =>
+        entry.connectionId === connectionId && String(entry.requestId) === requestId) > 0;
       if (approvalCancelled) {
         eventQueue.push({
           type: 'interaction_dismissed',
@@ -10972,7 +11106,8 @@ assertRouteCurrent();
           source: 'codex',
         });
       }
-      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled && bufferedOrphanTurnIds.size > 0) {
+      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled
+        && !checkoutCancelled && bufferedOrphanTurnIds.size > 0) {
         resolvedWhileBufferedRequestIds.add(requestId);
       }
     }
@@ -11737,6 +11872,7 @@ assertRouteCurrent();
       }
       if (turn.status === 'completed') {
         detachPendingAskUserForSuccessfulTurn(turn.id);
+        dismissCheckoutConfirmations('turn_completed', entry => entry.turnId === turn.id);
       } else {
         cancelInteractionContinuation(`turn_${turn.status}`);
         dismissPendingUserInputForTurn(turn.id, `turn_${turn.status}`);
