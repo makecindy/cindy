@@ -47,6 +47,12 @@
     "footer": "日誌儲存在手機上，最多 7 天、8 MB，不會自動上傳。匯出的完整日誌不含對話內文和憑證；上傳只傳送篩選後的執行記錄和版本資訊。"
   },
   "title": "設定",
+  "newTaskPermission": {
+    "title": "新任務預設權限",
+    "followLast": "沿用上次選擇",
+    "footer": "新任務會以此權限開始，建立前後都可以個別變更。僅在這支手機上生效。",
+    "saveFailed": "未能儲存，請重試。"
+  },
   "promptRecommendation": {
     "label": "輸入建議",
     "description": "回覆後建議下一句，僅在這支手機上生效。",

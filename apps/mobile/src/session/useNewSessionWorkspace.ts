@@ -11,6 +11,7 @@ import {
 import {
   pickInitialNewSessionWorkspace,
   resolveInitialNewSessionWorkspaceKind,
+  startNewTaskWithDefaultPermission,
   type NewSessionDeviceOption,
   type NewSessionDraft,
   type NewSessionStoredPreferences,
@@ -112,6 +113,7 @@ interface WorkspaceIdentity {
   workspaceKindPreferenceOverridesRef?: RefObject<
     Record<string, NewSessionWorkspaceKind>
   >;
+  permissionPreferenceOverrideRef?: RefObject<string | null>;
   newSessionPreferences: NewSessionStoredPreferences | null;
   newSessionPreferencesLoaded: boolean;
   preferredDefaultDevice: NewSessionDeviceOption | null;
@@ -162,6 +164,7 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "newSessionPreferencesLoaded"
   | "workingDirPreferenceOverridesRef"
   | "workspaceKindPreferenceOverridesRef"
+  | "permissionPreferenceOverrideRef"
   | "userTouchedWorkspaceRef"
   | "userTouchedDeviceRef"
   | "preferredDefaultDevice"
@@ -191,6 +194,7 @@ export function useNewSessionWorkspacePreferences(
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
+    permissionPreferenceOverrideRef,
     initialWorkingDir,
     userTouchedWorkspaceRef,
     setDraft,
@@ -212,7 +216,7 @@ export function useNewSessionWorkspacePreferences(
       .then((preferences) => {
         if (cancelled) return;
         setNewSessionPreferences({
-          ...preferences,
+          ...startNewTaskWithDefaultPermission(preferences, permissionPreferenceOverrideRef?.current),
           workingDirByDevice: {
             ...preferences.workingDirByDevice,
             ...workingDirPreferenceOverridesRef.current,

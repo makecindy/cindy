@@ -32,6 +32,7 @@ interface WorkspaceState {
   firstMessageSelection: { start: number; end: number };
   selectedDeviceId: string;
   newSessionPreferencesLoaded: boolean;
+  newSessionPreferences: NewSessionStoredPreferences | null;
   selectDialogueWorkspace(): void;
   selectRecentProject(path: string): void;
   chooseWorkingDir(path: string): void;
@@ -42,7 +43,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences } = {}) {
+function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences; pickedPermission?: string } = {}) {
   let resolveRead!: (value: NewSessionStoredPreferences) => void;
   const pendingRead = new Promise<NewSessionStoredPreferences>((resolve) => { resolveRead = resolve; });
   const deviceOptions = [{ deviceId: 'a', name: 'A' }, { deviceId: 'b', name: 'B' }];
@@ -84,6 +85,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     }));
     const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
     const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+    const permissionPreferenceOverrideRef = useRef(options.pickedPermission ?? null);
     const newSessionPreferencesRef = useRef(newSessionPreferences);
     newSessionPreferencesRef.current = newSessionPreferences;
     const initialWorkspaceKeyRef = useRef<string | null>(null);
@@ -113,7 +115,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     ), [selectedDeviceId]);
     const common = { ...bindings, selectedDeviceId, setSelectedDeviceId, setSelectedDeviceName,
       newSessionPreferences, setNewSessionPreferences, newSessionPreferencesLoaded, setNewSessionPreferencesLoaded,
-      workingDirPreferenceOverridesRef, workspaceKindPreferenceOverridesRef, initialWorkspaceKeyRef, appliedDefaultDeviceKeyRef,
+      workingDirPreferenceOverridesRef, workspaceKindPreferenceOverridesRef, permissionPreferenceOverrideRef, initialWorkspaceKeyRef, appliedDefaultDeviceKeyRef,
       userTouchedDeviceRef, userTouchedWorkspaceRef, draft, setDraft, preferredDefaultDevice };
     useNewSessionStashedDraft({ ...common, sessionId: bindings.params.editSessionId, deviceId: 'a',
       restoreCreationDraft });
@@ -124,7 +126,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     const actions = useNewSessionWorkspaceActions({ ...common, patchDraft });
     useNewSessionInitialWorkspace({ ...common, recentWorkspaces, registeredProjectsSettled: true,
       selectWorkingDir: actions.selectWorkingDir });
-    current = { draft, selectedDeviceId, newSessionPreferencesLoaded, firstMessageSelection, ...actions,
+    current = { draft, selectedDeviceId, newSessionPreferencesLoaded, newSessionPreferences, firstMessageSelection, ...actions,
       switchDevice: deviceId => {
         userTouchedDeviceRef.current = true;
         if (deviceId === selectedDeviceId) return;
@@ -157,10 +159,11 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       deviceId = 'a',
       workingDirByDevice: Record<string, string> = {},
       workspaceKindByDevice: Record<string, NewSessionWorkspaceKind> = {},
+      permission: Pick<NewSessionStoredPreferences, 'defaultPermissionMode' | 'lastPermissionMode'> = {},
     ) {
       await act(async () => {
         resolveRead({ workspaceKind: kind, device: { deviceId, name: deviceId },
-          agentKind: null, permissionModeByAgent: {}, workingDirByDevice, workspaceKindByDevice, remoteAgentByDevice: {} });
+          agentKind: null, permissionModeByAgent: {}, workingDirByDevice, workspaceKindByDevice, remoteAgentByDevice: {}, ...permission });
         await pendingRead;
       });
     },
@@ -196,6 +199,15 @@ describe('new session workspace page effects', () => {
     expect(page.current.draft.firstMessage).toBe(DEFAULT_NEW_SESSION_DRAFT.firstMessage);
     await page.resolvePreferences('dialogue');
     expect(page.current.draft.firstMessage).toBe(DEFAULT_NEW_SESSION_DRAFT.firstMessage);
+  });
+
+  it.each([
+    ['the fixed default permission instead of the last selection', undefined, 'bypassPermissions'],
+    ['a permission chosen before preferences arrive', 'ask', 'ask'],
+  ])('opens with %s', async (_label, pickedPermission, expected) => {
+    const page = mountWorkspace({ pickedPermission });
+    await page.resolvePreferences('project', 'a', {}, {}, { defaultPermissionMode: 'bypassPermissions', lastPermissionMode: 'auto' });
+    expect(page.current.newSessionPreferences?.lastPermissionMode).toBe(expected);
   });
 
   it('keeps choices for both devices made before the stored preferences arrive', async () => {

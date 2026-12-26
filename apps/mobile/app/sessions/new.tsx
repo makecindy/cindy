@@ -346,6 +346,8 @@ import {
   availableNewSessionAgentOptions,
   defaultPermissionModeForNewSessionAgent,
   resolvePermissionModeForNewSessionAgent,
+  startNewTaskWithDefaultPermission,
+  withStartingPermission,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
   filterRemoteDirectoryEntries,
@@ -791,7 +793,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
   const initialNewSessionPreferences = useRef<NewSessionStoredPreferences | null | undefined>(undefined);
   if (initialNewSessionPreferences.current === undefined) {
-    initialNewSessionPreferences.current = peekNewSessionPreferences();
+    const cachedPreferences = peekNewSessionPreferences();
+    initialNewSessionPreferences.current = cachedPreferences && startNewTaskWithDefaultPermission(cachedPreferences);
   }
   const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(
     () => initialNewSessionPreferences.current ?? null,
@@ -800,6 +803,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   newSessionPreferencesRef.current = newSessionPreferences;
   const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+  const permissionPreferenceOverrideRef = useRef<string | null>(null);
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(() => newSessionPreferences !== null);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const defaultDeviceScopeKey = [
@@ -1319,6 +1323,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       plan,
       controlledDeviceId,
     );
+    const restoredPermission = saved.pluginEngine?.permissionMode
+      ?? (saved.permissionMode === 'plan' ? plan?.restorePermissionMode : saved.permissionMode);
+    if (restoredPermission) {
+      permissionPreferenceOverrideRef.current = restoredPermission;
+      setNewSessionPreferences((prev) => prev ? { ...prev, lastPermissionMode: restoredPermission } : prev);
+    }
     noteRestoredVoiceDictation(saved);
   }, [firstMessageStore, noteRestoredVoiceDictation, setFirstMessageSelection]);
   function removeCollabDraft() {
@@ -1823,6 +1833,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setNewSessionPreferencesLoaded,
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
+    permissionPreferenceOverrideRef,
     initialWorkingDir,
     userTouchedWorkspaceRef,
     setDraft,
@@ -1837,7 +1848,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setSelectedDeviceName,
   });
 
-  useNewSessionDefaultSelection({
+  const { startingPermissionPending } = useNewSessionDefaultSelection({
     newSessionPreferences,
     newSessionPreferencesLoaded,
     userTouchedRuntimeRef,
@@ -1863,6 +1874,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     capabilities,
     modelRows,
     modelSections,
+    prePlanPermissionModeRef,
+    carryPermissionToPluginEngine: (mode) => {
+      setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
+    },
   });
 
   useEffect(() => {
@@ -1934,7 +1949,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
     && !activePluginEngineRaw;
-  const creationPending = runtimePending || recoveredPluginEnginePending;
+  const creationPending = runtimePending || recoveredPluginEnginePending || startingPermissionPending;
   const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
@@ -3155,11 +3170,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const sequence = ++runtimeActionSeqRef.current;
     const targetCapabilities = await capabilitiesForSelection(config.agent, remoteDeviceId);
     if (!targetCapabilities || deviceAtStart !== selectedDeviceRef.current || sequence !== runtimeActionSeqRef.current) return false;
-    const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
+    const latestPreferences = newSessionPreferencesRef.current;
     const preferredPermission =
-      newSessionPreferences?.lastPermissionMode
-      ?? currentEffectivePermission
-      ?? newSessionPreferences?.permissionModeByAgent[config.agent]
+      latestPreferences?.lastPermissionMode
+      ?? displayPermissionMode
+      ?? latestPreferences?.permissionModeByAgent[config.agent]
       ?? defaultPermissionModeForNewSessionAgent(config.agent);
     const permission = resolvePermissionModeForNewSessionAgent(
       config.agent,
@@ -3167,14 +3182,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       targetCapabilities.permissionModes.map((option) => option.id),
     );
     const hasRememberedPermission =
-      newSessionPreferences?.lastPermissionMode !== undefined
-      || newSessionPreferences?.permissionModeByAgent[config.agent] !== undefined
+      latestPreferences?.lastPermissionMode !== undefined
+      || latestPreferences?.permissionModeByAgent[config.agent] !== undefined
       || activePluginEngine !== null;
-    if (permission !== currentEffectivePermission && !(await confirmFullAccessChange(currentEffectivePermission, permission, {
+    if (permission !== displayPermissionMode && !(await confirmFullAccessChange(displayPermissionMode, permission, {
       restoringRememberedChoice: hasRememberedPermission,
     }))) return false;
     if (deviceAtStart !== selectedDeviceRef.current || sequence !== runtimeActionSeqRef.current) return false;
     userTouchedRuntimeRef.current = true;
+    prePlanPermissionModeRef.current = permission;
     setPluginEngineChoice(null);
     setModelGroupChoice(null);
     const fastMode = targetCapabilities.hasFastMode === true && config.fast;
@@ -3185,12 +3201,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         pick: { deviceId: remoteDeviceId, agentKind: config.agent, model: config.modelId,
           providerId: config.providerId, effort: config.effort, fastMode },
       });
-      setDraft((current) => ({ ...current, agentKind: config.agent, permissionMode: permission }));
+      setDraft((current) => withStartingPermission({ ...current, agentKind: config.agent }, permission));
     } else {
       explicitProviderModelSelectionRef.current = config.modelId;
       setRemoteAgentChoice(null);
-      setDraft((current) => ({ ...current, agentKind: config.agent, model: config.modelId,
-        providerId: config.providerId, effort: config.effort, fastMode, permissionMode: permission }));
+      setDraft((current) => withStartingPermission({ ...current, agentKind: config.agent, model: config.modelId,
+        providerId: config.providerId, effort: config.effort, fastMode }, permission));
       requestHostChoiceWrite(true);
     }
     persistModelPreferences({
@@ -3207,7 +3223,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
     });
     return true;
-  }, [creating, selectedDeviceId, capabilitiesForSelection, newSessionPreferences, activePluginEngine, draft.permissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
+  }, [creating, selectedDeviceId, capabilitiesForSelection, activePluginEngine, displayPermissionMode, persistModelPreferences, requestHostChoiceWrite, writeHostModelGroupChoice]);
 
   const selectPluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
@@ -3587,6 +3603,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
 
   const selectPermissionMode = useCallback((mode: string) => {
     if (activePluginEngine) {
+      permissionPreferenceOverrideRef.current = mode;
       setPluginEngineChoice((current) => (current ? { ...current, permissionMode: mode } : current));
       const builtinPermission = resolvePermissionModeForNewSessionAgent(draft.agentKind, mode);
       patchDraft({ permissionMode: builtinPermission });
@@ -3610,6 +3627,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     void (async () => {
       patchDraft({ permissionMode: mode });
       if (mode === 'plan') return;
+      permissionPreferenceOverrideRef.current = mode;
       setNewSessionPreferences((prev) => prev
         ? {
             ...prev,
@@ -4740,10 +4758,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     explicitProviderModelSelectionRef.current = null;
     const seqAtTrigger = ++runtimeActionSeqRef.current;
     void saveNewSessionPreferences({ agentKind: nextKind });
-    const currentEffectivePermission = activePluginEngine?.permissionMode ?? draft.permissionMode;
     const preferredPermission =
       newSessionPreferences?.lastPermissionMode
-      ?? currentEffectivePermission
+      ?? displayPermissionMode
       ?? newSessionPreferences?.permissionModeByAgent[nextKind]
       ?? defaultPermissionModeForNewSessionAgent(nextKind);
     const nextPermissionMode = resolvePermissionModeForNewSessionAgent(nextKind, preferredPermission);
@@ -4751,12 +4768,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       newSessionPreferences?.lastPermissionMode !== undefined
       || newSessionPreferences?.permissionModeByAgent[nextKind] !== undefined
       || activePluginEngine !== null;
-    void confirmFullAccessChange(currentEffectivePermission, nextPermissionMode, {
+    void confirmFullAccessChange(displayPermissionMode, nextPermissionMode, {
       restoringRememberedChoice: hasRememberedPermission,
     }).then(async (confirmed) => {
       await waitHostDraftDefaults(selectedDeviceId, nextKind);
       if (selectedDeviceId !== selectedDeviceRef.current) return;
       if (seqAtTrigger !== runtimeActionSeqRef.current) return;
+      const latePermission = newSessionPreferences ? undefined : newSessionPreferencesRef.current?.lastPermissionMode;
+      const settledPermission = latePermission
+        ? resolvePermissionModeForNewSessionAgent(nextKind, latePermission)
+        : confirmed ? nextPermissionMode : null;
+      if (settledPermission) prePlanPermissionModeRef.current = settledPermission;
       setDraft((current) => {
         const rowsNow = flattenProviderSections(
           buildMobileModelSections({
@@ -4779,21 +4801,20 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const rememberedFast = next.providerId
           ? (draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
             : false;
-        return {
+        return withStartingPermission({
           ...current,
           agentKind: next.agentKind,
           model: next.model,
           effort: next.effort,
-          permissionMode: confirmed ? nextPermissionMode : current.permissionMode,
           providerId: next.providerId,
           fastMode: next.providerId
             && isFastRestorable(next.agentKind, next.providerId, next.model, rowsNow, targetAgentHasFast(selectedDeviceId, next.agentKind), rememberedFast)
             ? rememberedFast
             : false,
-        };
+        }, settledPermission ?? current.permissionMode);
       });
     });
-  }, [activePluginEngine, draft.agentKind, draft.permissionMode, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, hostRuntimeFor, newSessionPreferences, selectedDeviceId, waitHostDraftDefaults]);
+  }, [activePluginEngine, displayPermissionMode, draft.agentKind, deviceProviders.providers, deviceProviders.modelVisibilityOverrides, hostRuntimeFor, newSessionPreferences, selectedDeviceId, waitHostDraftDefaults]);
 
   useEffect(() => {
     if (!availableAgentKinds) return;
