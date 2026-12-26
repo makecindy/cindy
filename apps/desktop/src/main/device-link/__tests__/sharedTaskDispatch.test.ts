@@ -313,7 +313,7 @@ describe('sharedTask dispatch scope', () => {
       'writeFile', 'createFile', 'createFolder', 'renameEntry', 'deleteEntry']) {
       expect(call({ op, workdir: '/host/task' })).not.toThrow();
     }
-    for (const op of ['exportFileStart', 'exportFileStatus', 'exportDirStart', 'exportDirStatus', 'unknown']) {
+    for (const op of ['exportFileStart', 'exportFileStatus', 'exportFileCancel', 'exportDirStart', 'exportDirStatus', 'unknown']) {
       expect(call({ op, workdir: '/host/task' })).toThrow('PERMISSION_DENIED');
     }
     expect(call({ op: 'listDir' })).toThrow('PERMISSION_DENIED');

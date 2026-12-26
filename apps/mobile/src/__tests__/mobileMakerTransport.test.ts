@@ -578,6 +578,27 @@ describe("mobile maker transport", () => {
       "exportFileStatus",
     ]);
   });
+  it("sends the export cancellation after the read signal is aborted", async () => {
+    const abort = new AbortController();
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      if (request.op === "exportFileStart")
+        return { ok: true, transferId: "job", subscriptionId: "sub", size: 3 };
+      if (request.op === "exportFileStatus") {
+        abort.abort();
+        return { ok: true, state: "uploading", uploaded: 1 };
+      }
+      return { ok: true };
+    });
+    const maker = createMobileMakerTransport({ deviceId: "d", invoke: invoke as RemoteInvoke });
+    const open = vi.fn(async () => {});
+    await expect(
+      maker.fileBrowser.readBytes("/p", "a", abort.signal, open),
+    ).rejects.toThrow("FILE_PEER_CANCELLED");
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(invoke.mock.calls.at(-1)?.[2]).toEqual([
+      { op: "exportFileCancel", workdir: "/p", transferId: "job", subscriptionId: "sub" },
+    ]);
+  });
   it("rejects a legacy unscoped quota response for an independent account", async () => {
     const { maker, calls } = harness();
     await expect(maker.getCodexRateLimits("openai-second")).rejects.toThrow(

@@ -287,6 +287,43 @@ describe('file browser in host client mode', () => {
     expect(sshRoutingCalls()).toBe(0);
   });
 
+  it('notifies the source device and preserves cancellation when a relayed export is cancelled', async () => {
+    runClientBranch();
+    const abort = new AbortController();
+    spies.fetchRemoteFileToCache.mockImplementationOnce(async (_identity, execute, progress) => {
+      const dest = path.join(workdir, 'download');
+      await execute(dest, progress, abort.signal);
+      return dest;
+    });
+    spies.remoteInvoke.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.op === 'caps') return { ok: true, result: { fileRead: false } };
+      if (request.op === 'exportFileStart') {
+        return { ok: true, result: { ok: true, transferId: 'exp-1', subscriptionId: 'sub-1' } };
+      }
+      if (request.op === 'exportFileStatus') {
+        abort.abort();
+        return { ok: true, result: { ok: true, state: 'error', message: 'UPLOAD_CANCELLED' } };
+      }
+      throw new Error('DEVICE_OFFLINE');
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = invoke(FILE_BROWSER_INVOKE.FETCH_REMOTE, {
+        workdir: '/srv/project', relPath: 'large.bin', size: 100, mtimeMs: 1, deviceId: 'peer-1',
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(pending).resolves.toEqual({
+        ok: false, message: expect.stringContaining('FILE_PEER_CANCELLED'),
+      });
+      expect(spies.remoteInvoke.mock.calls.map(([, , [request]]) => request)).toContainEqual({
+        op: 'exportFileCancel', workdir: '/srv/project', transferId: 'exp-1', subscriptionId: 'sub-1',
+      });
+    } finally {
+      vi.useRealTimers();
+      spies.remoteInvoke.mockReset();
+    }
+  });
+
   it('rejects untrusted senders before any filesystem change', async () => {
     runClientBranch();
     spies.assertTrusted.mockImplementation(() => { throw Object.assign(new Error('untrusted'), { code: 'PERMISSION_DENIED' }); });
