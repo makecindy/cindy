@@ -16,6 +16,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
+import { createHostGroupTaskTool } from './agent/group-task-tool.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
@@ -876,7 +877,11 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     getSession: () => undefined,
     confirmations,
     taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
-    groupTasks: async () => { throw new Error('local send must not run'); },
+    groupTasks: createHostGroupTaskTool({
+      deviceId: () => 'host-dev-1',
+      activeInput: () => assert.fail('local send must not run'),
+      handoff: () => assert.fail('local handoff must not run'),
+    }),
     scheduler: { getScheduler: () => ({ list: async () => [], get: async () => null }) },
     hostDiagnostics: createHostDiagnosticsCallbacks({
       current: () => true,
@@ -905,6 +910,7 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     ['list_history_devices', {}],
     ['list_sessions', { device: 'all' }],
     ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
+    ['send_to_session', { device: 'peer', message: 'create a task' }],
     ['get_chat_history', { session_ids: ['peer::task-1'] }],
     ['list_projects', { device: 'peer' }],
     ['create_project', { device: 'peer', name: 'Demo' }],
