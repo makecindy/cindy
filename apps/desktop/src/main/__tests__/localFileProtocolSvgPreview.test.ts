@@ -17,7 +17,7 @@ describe('localFileProtocol SVG preview', () => {
   const fromFile = vi.fn(async () => new Response('png', { headers: { 'Content-Type': 'image/png' } }));
   const urlOf = (absPath: string) => `xdt-file://local/?path=${encodeURIComponent(absPath)}`;
   const open = (url: string) => {
-    registerLocalFileProtocolHandler({ fromFile, fromBytes: vi.fn() });
+    registerLocalFileProtocolHandler({ fromFile, fromDownload: vi.fn() });
     return vi.mocked(electron.protocol.handle).mock.lastCall![1](new Request(url) as never) as Promise<Response>;
   };
 

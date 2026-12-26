@@ -1104,22 +1104,11 @@ export const remoteMediaSchemePrivilege: CustomScheme = {
 
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
-async function previewRemoteSvg(original: Response, svgPreviews: typeof svgPreviewResponder): Promise<Response> {
-  if (!original.ok || !original.body) return original;
-  const reader = original.body.getReader();
-  try {
-    return await svgPreviews.fromBytes(await collectStreamWithLimit(reader, REMOTE_IMAGE_MAX_BYTES));
-  } catch (err) {
-    await reader.cancel().catch(() => {});
-    log.warn(`remote SVG preview failed: ${String(err)}`);
-    return new Response(null, { status: 502 });
-  }
-}
-
 export function registerRemoteMediaProtocolHandler(svgPreviews = svgPreviewResponder): void {
   protocol.handle(REMOTE_MEDIA_SCHEME, async (request) => {
-    const response = await handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
-    if (isSvgPreviewUrl(request.url)) return previewRemoteSvg(response, svgPreviews);
+    const open = () => handleRemoteMedia(request.url, request.headers.get('range'), request.signal, false, undefined, true);
+    if (isSvgPreviewUrl(request.url)) return svgPreviews.fromDownload(open, request.signal);
+    const response = await open();
     return parseRemoteMediaUrl(request.url)?.origUrl.startsWith('cindy-media:') ? restrictSvg(response) : response;
   });
   if (!sweepTimer) {

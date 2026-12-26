@@ -410,25 +410,23 @@ describe('handleRemoteMedia', () => {
       expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
     });
 
-    it('对端 SVG 的预览请求只返回渲染后的图片，取件失败时不渲染', async () => {
-      const fromBytes = vi.fn(async () => new Response('png', { headers: { 'Content-Type': 'image/png' } }));
-      registerRemoteMediaProtocolHandler({ fromBytes, fromFile: vi.fn() });
-      const serve = vi.mocked(protocol.handle).mock.lastCall![1];
-      const open = (path: string) => serve(new Request(svgPreviewUrl(
-        buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, `xdt-file://local/?path=${encodeURIComponent(path)}`),
-      )) as never) as Promise<Response>;
+    it('对端 SVG 的预览请求轮到时才取件，并且只返回渲染后的图片', async () => {
+      const turns: Array<() => Promise<Response>> = [];
+      const png = new Response('png', { headers: { 'Content-Type': 'image/png' } });
+      const fromDownload = vi.fn(async (download: () => Promise<Response>, _signal: AbortSignal) => { turns.push(download); return png; });
+      registerRemoteMediaProtocolHandler({ fromDownload, fromFile: vi.fn() });
+      const request = new Request(svgPreviewUrl(
+        buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, 'xdt-file://local/?path=%2Fwork%2Flogo.svg'),
+      ));
+      expect(await vi.mocked(protocol.handle).mock.lastCall![1](request as never)).toBe(png);
+      expect(fromDownload.mock.lastCall![1]).toBe(request.signal);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+
       const remote = { bytes: Buffer.from('<svg/>'), mimeType: 'image/svg+xml' };
       remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: 'oss/logo.svg', mimeType: remote.mimeType, size: 6 } });
       downloadToBuffer.mockResolvedValue({ bytes: remote.bytes, contentType: remote.mimeType });
       recordLocal.mockReturnValue({ kind: 'local', ...remote });
-      const preview = await open('/work/logo.svg');
-      expect([preview.headers.get('content-type'), await preview.text()]).toEqual(['image/png', 'png']);
-      expect(fromBytes).toHaveBeenCalledExactlyOnceWith(remote.bytes);
-
-      fromBytes.mockClear();
-      remoteInvoke.mockResolvedValue({ ok: false, error: 'offline' });
-      expect((await open('/work/offline.svg')).ok).toBe(false);
-      expect(fromBytes).not.toHaveBeenCalled();
+      expect(await (await turns[0]()).text()).toBe('<svg/>');
     });
 
     it('本机无此 blob(ENOENT)→ 照常远程取件(发送端竞态之外的正常远端图)', async () => {
