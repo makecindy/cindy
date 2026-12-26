@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import { sanitizeLocalCustomModelGroupSelection } from '../../../shared/modelGroups';
 import { isPluginEngineEffort, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
@@ -18,7 +18,11 @@ const registerSource = ts.createSourceFile(
 );
 
 let applyDraftPrefHandlerExpr: ts.Expression | undefined;
+let applyDraftRouteDeclaration: ts.FunctionDeclaration | undefined;
 function visitRegister(node: ts.Node) {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'applyNewMakerDraftRoute') {
+    applyDraftRouteDeclaration = node;
+  }
   if (
     ts.isCallExpression(node)
     && node.expression.getText(registerSource) === 'ipcMain.handle'
@@ -36,6 +40,14 @@ if (!applyDraftPrefHandlerExpr) {
 const applyDraftPrefCode = ts.transpileModule(`(${applyDraftPrefHandlerExpr.getText(registerSource)})`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
+
+if (!applyDraftRouteDeclaration) {
+  throw new Error('applyNewMakerDraftRoute missing');
+}
+const applyDraftRouteCode = ts.transpileModule(
+  `(${applyDraftRouteDeclaration.getText(registerSource).replace(/^export\s+/, '')})`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText;
 
 const appSource = ts.createSourceFile(
   'App.tsx',
@@ -196,5 +208,74 @@ describe('maker:apply-new-maker-draft-pref permissionMode write-back', () => {
     setDraftPermissionMode.mockClear();
     listener({ active: false, permissionMode: 'bypassPermissions' });
     expect(setDraftPermissionMode).not.toHaveBeenCalled();
+  });
+});
+
+describe('quota panel local source selection', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { from: 'built-in engine', overlay: {} },
+    {
+      from: 'plugin engine',
+      overlay: { pluginEngine: { providerId: 'acp-plugin:old:eng', modelId: 'default' }, pluginEngineSourcePinned: true },
+    },
+    { from: 'model group', overlay: { modelGroup: { type: 'route' as const, id: 'route-fast' } } },
+  ])('switches the draft from a $from to the clicked source and keeps its text and attachments', async ({ overlay }) => {
+    const storage = new Map<string, string>();
+    const localStorage = {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => { storage.set(key, value); },
+      removeItem: (key: string) => { storage.delete(key); },
+      key: (index: number) => [...storage.keys()][index] ?? null,
+      get length() { return storage.size; },
+    };
+    vi.stubGlobal('localStorage', localStorage);
+    vi.stubGlobal('window', { localStorage, addEventListener() {}, removeEventListener() {} });
+    const store = await import('../../../renderer/state/newMakerDraft');
+    const composer = await import('../../../renderer/lib/composerDraftStore');
+    const { NEW_MAKER_DRAFT_KEY } = await import('../../../renderer/features/cc-agent/newMakerDraftKeys');
+    store.__resetForTest();
+    store.consumePendingLocalPluginEngineNavigation();
+    store.patchVendorPrefs('cc', { model: 'claude-opus-5-5', providerId: 'anthropic' }, { selectVendor: true });
+    store.patchDraft({ workingDir: '/project', extraDirs: ['/extra'], ...overlay });
+    const text = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'unfinished request' }] }] };
+    const attachment = { id: 'a1', name: 'notes.txt', path: '/project/notes.txt', size: 5, ext: 'txt', category: 'file' as const, mimeType: 'text/plain' };
+    composer.saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [attachment] });
+
+    let sideWindow = true;
+    const listener = runInNewContext(onDraftPrefApplyCode, {
+      ...store,
+      agentKindToVendor: (agent: string) => (agent === 'claude-code' ? 'cc' : agent),
+      setProviderModelChoice: vi.fn(),
+      setProviderModelFast: vi.fn(),
+      isSecondaryWindow: () => sideWindow,
+      isSidebarWindow: () => false,
+    }) as (payload: unknown) => void;
+    const applyRoute = runInNewContext(applyDraftRouteCode, {
+      MAKER_PUSH: { DRAFT_PREF_APPLY: 'maker:draft-pref:apply' },
+      broadcastToAllWindows: (_channel: string, payload: unknown) => listener(payload),
+    }) as (route: unknown) => void;
+    const route = { harness: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', effort: 'high', fastMode: false };
+    applyRoute(route);
+    expect(store.getDraft()).toMatchObject({ vendor: 'cc', ...overlay });
+    expect(store.consumePendingLocalPluginEngineNavigation()).toBe(false);
+
+    sideWindow = false;
+    applyRoute(route);
+
+    const draft = store.getDraft();
+    expect(draft).toMatchObject({
+      vendor: 'codex',
+      pluginEngine: null,
+      modelGroup: null,
+      workingDir: '/project',
+      extraDirs: ['/extra'],
+    });
+    expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai', effort: 'high' });
+    expect(store.isDraftSourcePinned(draft)).toBe(true);
+    expect(composer.getDraft(NEW_MAKER_DRAFT_KEY)).toMatchObject({ text, attachments: [attachment] });
   });
 });

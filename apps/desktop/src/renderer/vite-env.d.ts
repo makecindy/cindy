@@ -3162,6 +3162,7 @@ interface ElectronAPI {
   onMakerDraftPrefApply: (
     cb: (payload: {
       selectDraftAgent?: true;
+      selectLocalRoute?: true;
       appDefaultSelection?: import('../shared/appDefaultModelSelection').AppDefaultModelSelection;
       agent?: 'claude-code' | 'codex' | 'pi' | 'acp';
       providerId?: string;
