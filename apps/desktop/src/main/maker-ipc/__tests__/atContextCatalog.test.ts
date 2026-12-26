@@ -119,4 +119,23 @@ describe('at context catalog', () => {
       limit: 25,
     });
   });
+
+  it('拆写的标签页和窗口标题可用合写或原写法查询搜到', () => {
+    const decomposed = 're\u0301sume\u0301';
+    const composed = decomposed.normalize('NFC');
+    const registry = {
+      listBySession: vi.fn(() => [{ sessionId: 'session-1', tabId: 'tab-1', webContentsId: 1 }]),
+      getWebContentsByTabId: vi.fn(() => ({
+        getURL: () => 'https://example.com/docs',
+        getTitle: () => decomposed,
+      })),
+    };
+    for (const query of ['re', 'e', composed]) {
+      expect(listAtBrowserTabs(registry as never, 'session-1', query, 10).map((tab) => tab.title))
+        .toEqual([decomposed]);
+      expect(readAtDesktopWindows({
+        windows: [{ window_id: 7, pid: 17, app_name: 'Notes.exe', title: decomposed }],
+      }, query, 10, 10).map((window) => window.title)).toEqual([decomposed]);
+    }
+  });
 });

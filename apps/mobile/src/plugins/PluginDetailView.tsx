@@ -33,6 +33,7 @@ import { PluginNotice, type PluginNoticeProps } from "./PluginNotice";
 import { pluginDetailNotices } from "./pluginDetailNotices";
 
 export interface PluginDetailViewProps {
+  screenFocused?: boolean;
   row: HostedRemoteCollectionItem;
   enabled: boolean;
   busy: boolean;
@@ -88,7 +89,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
   const [permissionsExpanded, setPermissionsExpanded] = useState(false);
   const [toolsOverflow, setToolsOverflow] = useState(false);
   useEffect(() => { setToolsExpanded(false); setPermissionsExpanded(false); }, [p.row.key]);
-  const { visible: keyboardVisible } = useMobileKeyboardState();
+  const { visible: keyboardVisible } = useMobileKeyboardState(p.screenFocused);
   const text = (value: Parameters<typeof resolveRemoteText>[0]) =>
     resolveRemoteText(value, i18n.language);
   const uri = p.row.item.display.avatar?.value;

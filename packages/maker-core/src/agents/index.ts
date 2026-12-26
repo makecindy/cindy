@@ -125,6 +125,7 @@ export {
   type AutoReviewAgentContext,
   type AutoReviewDecision,
   type AutoReviewDelegate,
+  type AutoReviewDirectAsk,
   type AutoReviewRequest,
   type AutoReviewTimeoutPolicy,
 } from './shared/auto-review-decision.js';
@@ -140,8 +141,23 @@ export {
   SHELL_MACOS_HEADLESS_CHROME_DENIAL_CODE,
   SHELL_MACOS_HEADLESS_CHROME_DENIAL_REASON,
 } from './shared/macos-headless-chrome-shell.js';
-export type { CredentialCommandOptions, GitRead, ReviewableAction } from './shared/auto-review.js';
-export { classifyShellCommand, reviewAction, shellCommandReadsCredentials } from './shared/auto-review.js';
+export type {
+  CatastrophicDeleteMatch,
+  CatastrophicDeleteOptions,
+  CatastrophicDeleteReason,
+  CatastrophicDeleteShell,
+  CredentialCommandOptions,
+  GitRead,
+  ReadOnlyShellInspectionOptions,
+  ReviewableAction,
+} from './shared/auto-review.js';
+export {
+  classifyShellCommand,
+  findCatastrophicDeleteTarget,
+  isReadOnlyShellInspectionCommand,
+  reviewAction,
+  shellCommandReadsCredentials,
+} from './shared/auto-review.js';
 export type {
   ToolLoopReviewDecision,
   ToolLoopReviewer,

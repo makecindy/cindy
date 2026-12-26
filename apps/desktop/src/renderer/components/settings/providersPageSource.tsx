@@ -174,6 +174,12 @@ function useSharedTaskCatalogues(receivedShares: ReturnType<typeof useProviderSh
   return { taskShareProviderCatalogues, taskEngineShareCatalogues };
 }
 
+export const isHostWeb = (): boolean => typeof window !== 'undefined' && (window as unknown as { __CINDY_HOST_WEB__?: boolean }).__CINDY_HOST_WEB__ === true;
+const HOST_WEB_UNSUPPORTED_FEATURES: ReadonlySet<ProvidersPageFeature> = new Set([
+  'order', 'subscriptionAccounts', 'accountGroups', 'rename', 'resetName', 'providerIcon', 'remove', 'disable', 'pickerHide', 'remoteAccess',
+  'refreshModels', 'setup', 'disconnect', 'byok', 'byokRefresh', 'fileImport', 'localAppImport', 'shareJoin', 'speechModels', 'localRuntimes',
+]);
+
 export const localProvidersPageSource: ProvidersPageSource = {
   target: { kind: 'local' },
   api: localSourceApi,
@@ -206,7 +212,7 @@ export const localProvidersPageSource: ProvidersPageSource = {
     useXdAssetPrimaryAction: atCall(() => useXdAssetPrimaryAction),
     useProviderLoginPrompt: () => null,
   },
-  can: () => true,
+  can: (feature) => !(isHostWeb() && HOST_WEB_UNSUPPORTED_FEATURES.has(feature)),
 };
 
 const ProvidersPageSourceContext = createContext<ProvidersPageSource>(localProvidersPageSource);

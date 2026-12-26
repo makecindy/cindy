@@ -1,8 +1,9 @@
+import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, isCopilotUsageProvider } from '../../../shared/copilotUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { limitingBailianCodingWindow } from '../../../shared/bailianCodingUsage';
 import { isSourceRouteProviderId } from '../../../shared/modelGroups';
-import { MODEL_CONTEXT_WINDOW_SUFFIX } from '../../../shared/usageModelIdentity';
+import { isVercelGatewayProvider } from '../../../shared/vercelGatewayUsage';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
@@ -12,7 +13,7 @@ import {
   formatCompactTimeUntilReset,
   WEEKLY_WINDOW_MINUTES,
 } from '@/lib/compactQuotaCountdown';
-import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, type AgentKind } from '@cindy/model-providers';
+import { getModel, isClaudeSubscriptionProvider, isCodexGatewayWireModel, isOpenAiSubscriptionProvider, stripContextWindowSuffix, type AgentKind } from '@cindy/model-providers';
 import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useProviders } from '@/hooks/useProviders';
@@ -33,9 +34,7 @@ import {
   DAILY_SOFT_LIMIT_FACTOR,
   formatCompactMoney,
   formatCompactTokens,
-  formatItemizedUsageModelLabel,
   formatTurnCostMoney,
-  formatTurnCostUsd,
 } from '@/lib/usageFormat';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
@@ -109,14 +108,9 @@ import {
   isXaiSubscriptionAlerting,
   isXaiWeeklyUsageCurrent,
 } from '../../../shared/xaiSubscriptionUsage';
-import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
-import {
-  formatOutputTokenRate,
-  formatTurnDuration,
-  getTurnUsageSuggestion,
-} from '@/lib/turnUsageTooltip';
-import { aggregateAssistantTurnUsageDetails } from '@/lib/userTurnUsage';
-import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage, type LatestTurnUsageSummary } from './latestTurnUsage';
+import { isSessionSubscriptionEstimate } from '../../../shared/turnEstimateAmounts';
 import {
   DEFAULT_USAGE_CURRENCY,
   gatewayMoney,
@@ -132,7 +126,6 @@ import {
 import {
   QuotaHoverCard,
   type QuotaHoverCardSessionUsage,
-  type QuotaHoverCardTurnUsage,
 } from './QuotaHoverCard';
 import { QuotaResetConfetti } from './QuotaResetConfetti';
 import { quotaFullCelebrations } from './quotaFullCelebrations';
@@ -147,12 +140,16 @@ import {
   buildKimiUsageCard,
   buildOpenCodeGoUsageCard,
   buildStepFunPlanUsageCard,
+  buildMiniMaxPlanUsageCard,
+  miniMaxPlanWindowTitle,
   buildCopilotUsageCard,
   formatQuotaResetDuration,
   buildMimoTokenPlanUsageCard,
   buildBailianPersonalUsageCard,
   buildQianfanPersonalUsageCard,
   buildBailianCodingUsageCard,
+  buildVercelGatewayUsageCard,
+  formatDeepSeekBalanceAmount,
   type UsageCardAccount,
 } from './usageCardModel';
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
@@ -555,87 +552,6 @@ function getZhipuChipWindows(
   return windows;
 }
 
-interface LatestTurnUsageSummary {
-  money?: RegionalMoney;
-  costUsd?: number;
-  isEstimate?: boolean;
-  isUserTurnTotal: boolean;
-  details: TurnUsageDetails;
-}
-
-function formatTurnUsagePercent(value: number | null): string | null {
-  if (value === null || !Number.isFinite(value)) return null;
-  const percent = Math.min(100, Math.max(0, value * 100));
-  if (Math.abs(percent - Math.round(percent)) < 0.05) return `${Math.round(percent)}%`;
-  return `${percent.toFixed(1).replace(/\.0$/, '')}%`;
-}
-
-function formatQuotaCacheLine(details: TurnUsageDetails, t: TFunction): string {
-  const read = formatCompactTokens(Math.max(0, Math.floor(details.cacheReadTokens)));
-  const create = formatCompactTokens(Math.max(0, Math.floor(details.cacheCreateTokens)));
-  const rate = formatTurnUsagePercent(details.cacheHitRate);
-  const localized = t(rate ? 'usageDetails.cacheLine' : 'usageDetails.cacheLineNoRate', {
-    read,
-    create,
-    rate: rate ?? '',
-  });
-
-  return localized
-    .replace(/^[^:：]+[:：]\s*/, '')
-    .replace(/^读取\s/, '读 ')
-    .replace(' · 写入 ', ' · 写 ')
-    .replace(' · 命中率 ', ' · 命中 ');
-}
-
-function quotaTurnModel(details: TurnUsageDetails, t: TFunction): string | null {
-  if (details.model) return details.model;
-  if (details.models?.length === 1) return details.models[0];
-  if (details.models && details.models.length > 1) {
-    return t('usageDetails.multipleModels', { count: details.models.length });
-  }
-  return null;
-}
-
-function toQuotaHoverCardTurnUsage(
-  summary: LatestTurnUsageSummary | null,
-  t: TFunction,
-): QuotaHoverCardTurnUsage | null {
-  if (!summary) return null;
-  const { details } = summary;
-  const costText = details.userTurnAmounts?.length
-    ? details.userTurnAmounts.map(formatTurnCostMoney).join(' + ')
-    : summary.money
-    ? formatTurnCostMoney(summary.money)
-    : summary.costUsd != null
-      ? formatTurnCostUsd(summary.costUsd)
-      : null;
-
-  return {
-    costText,
-    costIsEstimate: summary.isEstimate,
-    isUserTurnTotal: summary.isUserTurnTotal,
-    totalTokensText: formatCompactTokens(Math.max(0, Math.floor(details.totalTokens))),
-    inputTokensText: formatCompactTokens(details.inputTokens),
-    outputTokensText: formatCompactTokens(details.outputTokens),
-    outputRateText: formatOutputTokenRate(details),
-    turnDurationText:
-      typeof details.turnDurationMs === 'number'
-        ? formatTurnDuration(details.turnDurationMs, t)
-        : null,
-    cacheLineText: formatQuotaCacheLine(details, t),
-    model: quotaTurnModel(details, t),
-    ...(details.perModelCost
-      ? {
-          perModelCost: details.perModelCost.map((entry) => ({
-            model: formatItemizedUsageModelLabel(entry.model),
-            costText: formatTurnCostMoney(entry.money),
-          })),
-        }
-      : {}),
-    suggestionText: getTurnUsageSuggestion(details, t),
-  };
-}
-
 function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: RegionalMoney): string {
   return (amounts?.length ? amounts : [fallback]).map(money =>
     money.kind === 'actual-cost' && money.approximate ? `≈${formatTurnCostMoney(money)}` : formatTurnCostMoney(money),
@@ -662,44 +578,12 @@ function toQuotaHoverCardSessionUsage(
     costIsEstimate:
       totalMoney?.kind === 'value-estimate' ||
       Boolean(!actualMoney?.amount && estimatedValueMoney?.amount),
+    costIsSubscriptionValue: isSessionSubscriptionEstimate(sessionUsage),
     ...(actualMoney?.amount ? { actualCostText: formatSessionAmounts(sessionUsage.actualAmounts, actualMoney) } : {}),
     ...(estimatedValueMoney?.amount
       ? { estimatedValueText: formatSessionAmounts(sessionUsage.estimatedAmounts, estimatedValueMoney) }
       : {}),
   };
-}
-
-function findLatestTurnUsageSummary(messages: ChatMessage[]): LatestTurnUsageSummary | null {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role !== 'assistant' || !message.turnUsageDetails) continue;
-    const userTurnMoney = message.userTurnMoney?.amount ? message.userTurnMoney : undefined;
-    const userTurnCostUsd =
-      typeof message.userTurnCostUsd === 'number' && message.userTurnCostUsd > 0
-        ? message.userTurnCostUsd
-        : undefined;
-    const displayedMoney = userTurnMoney ?? message.turnMoney;
-    return {
-      ...(userTurnMoney
-        ? { money: userTurnMoney }
-        : userTurnCostUsd != null
-          ? { costUsd: userTurnCostUsd }
-          : message.turnMoney?.amount
-            ? { money: message.turnMoney }
-            : typeof message.turnCostUsd === 'number' && message.turnCostUsd > 0
-              ? { costUsd: message.turnCostUsd }
-              : {}),
-      ...((userTurnMoney || userTurnCostUsd != null
-        ? message.userTurnCostIsEstimate
-        : message.turnCostIsEstimate) === true || displayedMoney?.kind === 'value-estimate'
-        ? { isEstimate: true }
-        : {}),
-      isUserTurnTotal: Boolean(userTurnMoney || userTurnCostUsd != null),
-      details:
-        aggregateAssistantTurnUsageDetails(messages, message.clientId) ?? message.turnUsageDetails,
-    };
-  }
-  return null;
 }
 
 function useLatestTurnUsageSummary(sessionId: string | undefined): LatestTurnUsageSummary | null {
@@ -785,15 +669,30 @@ function formatDeepSeekBalanceSegment(
   return t('providerAccountUsage.deepSeek.chipBalance', { balance });
 }
 
+function formatVercelBalanceSegment(
+  snapshot: ProviderAccountUsageSnapshot | null,
+  t: TFunction,
+  locale?: string,
+): string | null {
+  if (!snapshot || snapshot.kind !== 'vercel-gateway-credits') return null;
+  return t('providerAccountUsage.vercel.balance', {
+    amount: formatDeepSeekBalanceAmount(snapshot.balance, 'USD', locale),
+  });
+}
+
 function renderSegmentedLabel(segments: React.ReactNode[], wrap = false): React.ReactNode {
-  if (wrap) return segments.map((seg, i) => (
-    <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
-      {seg}
-      {i < segments.length - 1 && (
-        <span aria-hidden="true" className="mx-2 inline-block h-3 w-px bg-current opacity-30" />
-      )}
+  if (wrap) return (
+    <span className="flex min-w-0 max-w-full overflow-x-clip">
+      <span className="-mr-[17px] flex min-w-0 flex-wrap items-center justify-end gap-y-1">
+        {segments.map((seg, i) => (
+          <span key={i} className="inline-flex min-h-5 items-center whitespace-nowrap tabular-nums">
+            {seg}
+            <span aria-hidden="true" className="mx-2 inline-block h-3 w-px shrink-0 bg-current opacity-30" />
+          </span>
+        ))}
+      </span>
     </span>
-  ));
+  );
   return segments.map((seg, i) => (
     <React.Fragment key={i}>
       {i > 0 && (
@@ -858,8 +757,14 @@ export function TodaySpendChip({
   const { hasSavedKey: hasGatewayKey, isReconciling: gatewayKeyReconciling } = useApiKey();
   const claudeOAuthConnected = useClaudeOAuthConnected(isDefaultRouteClaudeSession);
   const observedClaudeRoute = useClaudeSessionRoute(sessionId, isDefaultRouteClaudeSession);
+  const implicitClaudeBinding = useSessionSubscriptionAccount(
+    null, null, isDefaultRouteClaudeSession && observedClaudeRoute !== 'gateway',
+  );
+  const implicitClaudeAccount = implicitClaudeBinding?.providerId === 'anthropic'
+    ? implicitClaudeBinding : null;
+  const hasImplicitClaudeBinding = implicitClaudeAccount?.state === 'bound';
   const ccBillingFormPending =
-    isDefaultRouteClaudeSession &&
+    isDefaultRouteClaudeSession && !hasImplicitClaudeBinding &&
     observedClaudeRoute == null &&
     (gatewayKeyReconciling || (!hasGatewayKey && claudeOAuthConnected == null));
   const { providers: localQuotaProviders, loading: localQuotaLoading, error: localQuotaError } = useProviders();
@@ -894,9 +799,9 @@ export function TodaySpendChip({
         !isRemoteClaudeSession &&
         (isClaudeAccount ||
           (providerId == null &&
-            (observedClaudeRoute != null
+            (hasImplicitClaudeBinding || (observedClaudeRoute != null
               ? observedClaudeRoute === 'subscription'
-              : !gatewayKeyReconciling && !hasGatewayKey && claudeOAuthConnected === true)))) ||
+              : !gatewayKeyReconciling && !hasGatewayKey && claudeOAuthConnected === true))))) ||
         ((vendorKey === 'pi' || vendorKey === 'codex') && !remoteHostId && isClaudeAccount)));
   const isOpenAiAccount =
     providerId === 'openai' || isOpenAiSubscriptionProvider(selectedQuotaProvider);
@@ -965,6 +870,7 @@ export function TodaySpendChip({
     !isChatgptBridge &&
     !isXaiBridge;
   const usesCodexQuotaForm = isCodexOauth || isChatgptBridge;
+  const wrapCodexQuota = usesCodexQuotaForm && !mixed;
   const usesXaiQuotaForm = isCodexXaiProvider || isXaiBridge;
   const codexFamilyQuotaForm = usesCodexQuotaForm || isCodexXaiProvider;
   const isAnyRemoteSession = Boolean(remoteHostId) || isDeviceLinkRemote;
@@ -988,22 +894,28 @@ export function TodaySpendChip({
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesBailianCodingForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianCodingProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
+  const usesVercelGatewayForm = !isAnyRemoteSession && !remoteHostId && !!providerAccountAgent
+    && isVercelGatewayProvider(selectedQuotaProvider, providerAccountAgent);
+  const canReadMiniMaxPlan = !isAnyRemoteSession && !!providerAccountAgent
+    && isMiniMaxPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesQianfanPersonalForm = !isAnyRemoteSession && !!providerAccountAgent && isQianfanPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesCopilotUsageForm = !isAnyRemoteSession && !!providerAccountAgent && isCopilotUsageProvider(selectedQuotaProvider, providerAccountAgent);
-  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
-  const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
+  const usesExistingProviderAccountForm = usesQianfanPersonalForm || usesCopilotUsageForm || usesStepFunPlanForm || usesBailianPersonalForm || usesBailianCodingForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesOtherProviderAccountForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
-    usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
+    (usesOtherProviderAccountForm || canReadMiniMaxPlan) && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
     usesKimiCodingForm || usesOpenCodeGoForm ? accountDeviceId : null,
   );
+  const usesMiniMaxPlanForm = canReadMiniMaxPlan && providerAccountUsage.result?.status !== 'unsupported';
+  const usesProviderAccountUsageForm = usesOtherProviderAccountForm || usesMiniMaxPlanForm;
   const providerAccountSnapshot =
     providerAccountUsage.result?.status === 'ready' ? providerAccountUsage.result.snapshot : null;
   const isClaudeGateway =
     vendorKey === 'cc' &&
     !isAnyRemoteSession &&
     !isSubscriptionBridge &&
-    !ccBillingFormPending &&
+    !ccBillingFormPending && !hasImplicitClaudeBinding &&
     (providerId === 'xd' ||
       (providerId == null &&
         (observedClaudeRoute != null
@@ -1034,8 +946,12 @@ export function TodaySpendChip({
         !isClaudeSubscription &&
         !isSubscriptionBridge &&
         (providerId == null || providerId === 'xd')));
+  const claudeTaskAccount = isClaudeSubscription && !isSubscriptionBridge ? implicitClaudeAccount : null;
   const taskAccount = sessionAccountDisplay(
-    usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge) ? sessionAccount : null, t,
+    claudeTaskAccount?.state === 'unassigned' ? { providerId: 'anthropic', state: 'loading' }
+      : claudeTaskAccount ?? (usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge)
+        ? sessionAccount : null),
+    t,
   );
   const readsTaskAccountUsage = taskAccount?.replacesUsage === true;
   const hasPerProviderUsageReader =
@@ -1196,7 +1112,7 @@ export function TodaySpendChip({
       ? getModel(selectedQuotaProvider, modelId, providerAccountAgent)
       : undefined;
   const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
-    modelId?.trim().replace(MODEL_CONTEXT_WINDOW_SUFFIX, '') ?? '',
+    stripContextWindowSuffix(modelId?.trim() ?? ''),
   );
   const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
     sessionId,
@@ -1418,10 +1334,13 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
+  const sessionEstimateLabel = quotaCardSessionUsage?.costIsSubscriptionValue
+    ? 'todaySpend.sessionValueEstimateLabel'
+    : 'todaySpend.sessionEstimateLabel';
   const sessionSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
-          ? 'todaySpend.codex.sessionValueLabel'
+          ? sessionEstimateLabel
           : 'todaySpend.sessionCostLabel',
         { cost: formatTurnCostMoney(sessionUsage.totalMoney) },
       )
@@ -1432,7 +1351,7 @@ export function TodaySpendChip({
             })
           : null,
         sessionUsage.estimatedValueMoney?.amount
-          ? t('todaySpend.codex.sessionValueLabel', {
+          ? t(sessionEstimateLabel, {
               cost: formatSessionAmounts(sessionUsage.estimatedAmounts, sessionUsage.estimatedValueMoney),
             })
           : null,
@@ -1477,8 +1396,8 @@ export function TodaySpendChip({
               : null;
   const [windowLabelNowMs, setWindowLabelNowMs] = React.useState(() => Date.now());
   React.useLayoutEffect(() => {
-    if (usesStepFunPlanForm) setWindowLabelNowMs(Date.now());
-  }, [usesStepFunPlanForm, providerId]);
+    if (usesStepFunPlanForm || usesMiniMaxPlanForm) setWindowLabelNowMs(Date.now());
+  }, [usesStepFunPlanForm, usesMiniMaxPlanForm, providerId]);
   const codexResetSummary = React.useMemo(
     () => summarizeCodexRateLimitReset(codexRateLimits, windowLabelNowMs),
     [codexRateLimits, windowLabelNowMs],
@@ -1512,7 +1431,21 @@ export function TodaySpendChip({
     : undefined;
   const codingPercent = codingChipWindow ? 100 * codingChipWindow.remaining / codingChipWindow.total : 0;
   const commandCodeSnapshot = providerAccountSnapshot?.kind === 'command-code-quota' ? providerAccountSnapshot : null;
-  const chipWindows: ChipWindowSegment[] = copilotWindow?.percentRemaining != null ? [{
+  const miniMaxSnapshot = providerAccountSnapshot?.kind === 'minimax-plan-quota' ? providerAccountSnapshot : null;
+  const chipWindows: ChipWindowSegment[] = usesMiniMaxPlanForm
+    ? (providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? (miniMaxSnapshot?.windows ?? []).filter(window => window.resetsAt === null
+          || window.resetsAt > windowLabelNowMs || isResetPending(window.resetsAt, windowLabelNowMs)).map(window => ({
+          key: `minimax-${window.id}`,
+          label: formatCompactTimeUntilReset(window.resetsAt === null ? null : window.resetsAt / 1000, windowLabelNowMs, t)
+            ?? miniMaxPlanWindowTitle(window, t),
+          remainingPercent: window.remainingPercent,
+          resetsAtMs: window.resetsAt,
+          resetPending: isResetPending(window.resetsAt, windowLabelNowMs),
+          level: quotaLevelFromUsed(100 - window.remainingPercent),
+        }))
+      : [])
+    : copilotWindow?.percentRemaining != null ? [{
     key: 'copilot-period',
     label: formatQuotaResetDuration(copilotWindow.resetsAt === null ? null : copilotWindow.resetsAt / 1000, windowLabelNowMs, t)
       ?? t('providerAccountUsage.mimo.period'),
@@ -1705,6 +1638,7 @@ export function TodaySpendChip({
       && !usesXaiQuotaForm
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
+      && !usesMiniMaxPlanForm
       && !usesCopilotUsageForm
       && !usesMimoTokenPlanForm
       && !usesCommandCodeForm
@@ -1728,6 +1662,7 @@ export function TodaySpendChip({
     usesXaiQuotaForm,
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
+    usesMiniMaxPlanForm,
     usesCopilotUsageForm,
     usesMimoTokenPlanForm,
     usesCommandCodeForm,
@@ -1819,9 +1754,13 @@ export function TodaySpendChip({
     const deepSeekBalanceSegment = usesDeepSeekAccountForm
       ? formatDeepSeekBalanceSegment(providerAccountSnapshot, t, formatterLocale)
       : null;
+    const vercelBalanceSegment = usesVercelGatewayForm
+      ? formatVercelBalanceSegment(providerAccountSnapshot, t, formatterLocale)
+      : null;
     const chipSegments = [
       ...(apiKeyLabel ? [apiKeyLabel] : []),
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
+      ...(usesVercelGatewayForm && vercelBalanceSegment ? [vercelBalanceSegment] : []),
       ...windowSegments,
     ];
     if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
@@ -1854,7 +1793,7 @@ export function TodaySpendChip({
         : null;
     labelNode =
       chipSegments.length > 0 ? (
-        renderSegmentedLabel(chipSegments, isClaudeSubscription)
+        renderSegmentedLabel(chipSegments, wrapCodexQuota || isClaudeSubscription)
       ) : codexQuotaEmptyState ? (
         <span className="tabular-nums opacity-60">
           {t(
@@ -1877,6 +1816,8 @@ export function TodaySpendChip({
         ? buildBailianCodingUsageCard(codingSnapshot, t, i18n.resolvedLanguage ?? i18n.language, windowLabelNowMs)
         : usesBailianPersonalForm
         ? buildBailianPersonalUsageCard(bailianWindow, t)
+        : usesMiniMaxPlanForm
+        ? buildMiniMaxPlanUsageCard(miniMaxSnapshot, t, windowLabelNowMs)
         : usesMimoTokenPlanForm
         ? buildMimoTokenPlanUsageCard(
             providerAccountSnapshot?.kind === 'mimo-token-plan-quota' ? providerAccountSnapshot : null,
@@ -1890,6 +1831,13 @@ export function TodaySpendChip({
         ? buildStepFunPlanUsageCard(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
+        : usesVercelGatewayForm
+        ? buildVercelGatewayUsageCard(
+            providerAccountSnapshot?.kind === 'vercel-gateway-credits' ? providerAccountSnapshot : null,
+            t,
+            windowLabelNowMs,
+            formatterLocale,
+          )
         : usesCodexQuotaForm
         ? buildCodexUsageCard(
             accountUsage && taskCreditsSnapshot ? { ...accountUsage, credits: taskCreditsSnapshot } : accountUsage,
@@ -1914,7 +1862,7 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesCopilotUsageForm || usesBailianCodingForm || usesBailianPersonalForm || usesMiniMaxPlanForm || usesMimoTokenPlanForm || usesVercelGatewayForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesCommandCodeForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         const error = providerAccountUsage.result.error;
         account.emptyText = usesQianfanPersonalForm && (error === 'auth' || error === 'no-credentials' || error === 'updating')
@@ -2098,10 +2046,14 @@ export function TodaySpendChip({
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
-  const buttonClass = cn(
+  const chipLayout = cn(
+    wrapCodexQuota ||
     isClaudeSubscription
-      ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
+      ? 'inline-flex min-h-5 min-w-0 max-w-full items-center justify-end'
       : 'inline-flex h-5 shrink-0 items-center',
+  );
+  const buttonClass = cn(
+    chipLayout,
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2114,7 +2066,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn(chipLayout, 'gap-3')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();

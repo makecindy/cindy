@@ -11,6 +11,13 @@ import type { Server } from "node:http";
 import { createBrowserRuntimeState, stopBrowserRuntime } from "./browser/runtime-lifecycle.js";
 import { type BrowserServerState, createBrowserRouteContext } from "./browser/server-context.js";
 
+import { configureWindowsChromeHandoff } from "../../../shim/windows-chrome-handoff.js";
+import { refreshResolvedBrowserConfigFromDisk } from "./browser/resolved-config-refresh.js";
+
+configureWindowsChromeHandoff(getBrowserControlState, current => {
+  refreshResolvedBrowserConfigFromDisk({ current, refreshConfigFromDisk: true, mode: "cached" });
+});
+
 type BrowserControlOwner = "server" | "service";
 
 let state: BrowserServerState | null = null;

@@ -58,6 +58,7 @@ export async function commitStagedChanges(
       stdin: message,
       timeoutMs: 120_000,
       maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
+      settleAfterExit: true,
     });
     const { stdout } = await runGit(['rev-parse', 'HEAD'], { cwd: repoRoot });
     return { commitOid: stdout.trim(), stdout: result.stdout, stderr: result.stderr };

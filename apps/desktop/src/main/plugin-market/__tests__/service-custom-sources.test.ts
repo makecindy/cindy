@@ -12,6 +12,7 @@ import type { InstalledGhost } from '../../../shared/ghost.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
+import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from '@cindy/plugin-protocol';
 
 const runtime = vi.hoisted(() => ({
   userDataRoot: '',
@@ -288,6 +289,7 @@ function writeLocalMarket(
     id: string;
     version?: string;
     minCindyVersion?: string;
+    whenToUse?: string;
     icon?: string;
     iconBytes?: string | Buffer;
   }>,
@@ -305,6 +307,7 @@ function writeLocalMarket(
           plugin.icon ? { icon: plugin.icon } : {},
         ),
         ...(plugin.minCindyVersion ? { minCindyVersion: plugin.minCindyVersion } : {}),
+        ...(plugin.whenToUse ? { whenToUse: plugin.whenToUse } : {}),
       }),
     );
     fs.writeFileSync(path.join(pluginDir, 'main.js'), '// entry');
@@ -1756,15 +1759,27 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     expect(runtime.install).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the validated manifest for custom plugin detail', async () => {
+  it('returns capability guidance from the validated custom plugin manifest', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
-    const dir = writeLocalMarket(root, 'team-lib', [{ rel: 'plugins/alpha', id: 'alpha' }]);
+    const whenToUse = 'Inspect project release schedules';
+    const rawHint = ` \u202e${whenToUse}\u2069 `;
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', whenToUse: rawHint },
+      { rel: 'plugins/beta', id: 'beta', whenToUse: ' \u202e \u2069 ' },
+    ]);
     const h = harness([], [{ name: 'team-lib', dir }]);
 
     const detail = await h.service.detail(customMarketPluginId('team-lib', 'alpha'));
-    expect(detail.manifest?.id).toBe('alpha');
+    expect(detail.manifest).toMatchObject({ id: 'alpha', whenToUse: rawHint });
     expect(detail.sourceType).toBe('local-market');
+    expect(detail.whenToUse).toBe(whenToUse);
+    const { items } = await h.service.query({ scope: 'custom' });
+    expect(items.find(item => item.ghostId === 'alpha')).toMatchObject({ whenToUse });
+    const beta = items.find(item => item.ghostId === 'beta');
+    expect(beta).toBeDefined();
+    expect(beta).not.toHaveProperty('whenToUse');
+    await expect(h.service.detail(customMarketPluginId('team-lib', 'beta'))).resolves.not.toHaveProperty('whenToUse');
     await expect(
       h.service.detail(customMarketPluginId('team-lib', 'missing')),
     ).rejects.toMatchObject({
@@ -1775,6 +1790,47 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     ).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
+  });
+
+  it('omits whitespace-only and oversized hints at the custom catalog projection boundary', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/blank', id: 'blank' },
+      { rel: 'plugins/long', id: 'long' },
+    ]);
+    const h = harness([], [{ name: 'team-lib', dir }]);
+    const discover = MarketSourceManager.prototype.forEachDiscoveredSource;
+    const discovery = vi.spyOn(MarketSourceManager.prototype, 'forEachDiscoveredSource')
+      .mockImplementation(function (this: MarketSourceManager, visit) {
+        return discover.call(this, entry => {
+          if (entry.result.ok) {
+            const [blank, long] = entry.result.marketplace.plugins;
+            blank!.manifest.whenToUse = ' \n\t ';
+            long!.manifest.whenToUse = 'x'.repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS + 1);
+          }
+          return visit(entry);
+        });
+      });
+    try {
+      const { items } = await h.service.query({ scope: 'custom' });
+      expect(items.map(item => item.ghostId).sort()).toEqual(['blank', 'long']);
+      for (const item of items) expect(item).not.toHaveProperty('whenToUse');
+    } finally {
+      discovery.mockRestore();
+    }
+  });
+
+  it('matches custom market search queries against manifest whenToUse', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
+    roots.push(root);
+    const dir = writeLocalMarket(root, 'team-lib', [
+      { rel: 'plugins/alpha', id: 'alpha', whenToUse: 'Inspect Jira sprints and triage backlog tickets' },
+      { rel: 'plugins/beta', id: 'beta', whenToUse: 'Generate diagrams' },
+    ]);
+    const h = harness([], [{ name: 'team-lib', dir }]);
+    const { items } = await h.service.query({ scope: 'custom', query: 'triage backlog' });
+    expect(items.map(item => item.ghostId)).toEqual(['alpha']);
   });
 
   it('installs a custom market plugin and records local-market provenance', async () => {

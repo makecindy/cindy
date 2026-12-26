@@ -39,10 +39,16 @@ export function CloudSubagentSettings({
   const { t } = useTranslation();
   const route = isRoute(state.value?.claudeCode) ? state.value.claudeCode : null;
   if (!attempt) {
-    const selected = state.choices?.claudeCode?.find(({ value }) =>
+    const choices = state.choices?.claudeCode;
+    const selected = choices?.find(({ value }) =>
       isRoute(value) && value.providerId === route?.providerId && value.modelId === route?.modelId,
     );
     const smart = subagentModelSettings.subagentModelsSmartRoutingLabel;
+    const fallback = route?.providerId === null && auxiliaryRouteRefId(route.modelId)
+      ? t(choices?.length && choices.every(({ value }) => isRoute(value) && value.providerId !== null)
+        ? 'modelGroups.title'
+        : 'settings.remoteControl.v2.popover.routeUnavailable')
+      : [route?.modelId, route?.providerId].filter(Boolean).join(' · ');
     return (
       <SettingsSection
         title={t('settings.subagentModels.title')}
@@ -51,8 +57,7 @@ export function CloudSubagentSettings({
         <SettingsCard>
           <SettingsRow
             title="Claude Code"
-            value={route ? selected?.label ?? [route.modelId, route.providerId].filter(Boolean).join(' · ')
-              : t('settings.subagentModels.unspecified')}
+            value={route ? selected?.label ?? fallback : t('settings.subagentModels.unspecified')}
           />
           <SettingsRow
             title={<span id={smart.targetId}>{t(smart.titleKey)}</span>}

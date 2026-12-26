@@ -69,6 +69,7 @@ const DRIZZLE_PROXY_SCHEMA = [
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       one_m INTEGER NOT NULL DEFAULT 0,
       codex_plan_json TEXT,
       list_preview TEXT,

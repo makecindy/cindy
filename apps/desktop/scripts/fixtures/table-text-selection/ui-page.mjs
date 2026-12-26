@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { buildPage } from '../../ui-page/build.mjs';
-import { pageResponse } from '../../ui-page/run.mjs';
+import { origin, pageResponse } from '../../ui-page/run.mjs';
 
 const longCell = '说明开始：这段中文包含 空格，并在单元格中自动换行，复制后仍须完整保留。说明结束';
 const content = `表格前正文：完整起点。\n\n表格前第二段包含 中文 空格。\n\n| 名称 | 内容 | 说明 |\n| --- | --- | --- |\n| 项目甲 Alpha | 中文 空格 42 | ${longCell} |\n| 项目乙 Beta | | 末行 Final |\n\n表格后正文：完整终点。\n\n表格后第二段保留换行。`;
@@ -27,7 +27,7 @@ export default {
     const bundle = await buildPage(this);
     await page.context().route('http://localhost:49157/**', async route => {
       const url = new URL(route.request().url());
-      const response = pageResponse(`http://cindy-ui.test${url.pathname}${url.search}`, bundle, ctx);
+      const response = pageResponse(`${origin}${url.pathname}${url.search}`, bundle, ctx);
       if (response) await route.fulfill(response); else await route.abort();
     });
     await page.goto('http://localhost:49157/');

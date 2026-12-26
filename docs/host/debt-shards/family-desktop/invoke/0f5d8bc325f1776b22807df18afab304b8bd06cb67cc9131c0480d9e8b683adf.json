@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "desktop:mcp:authorize",
+  "row": "| `desktop:mcp:authorize` | invoke | W（受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑） | 两次快照都未注册（按需注册或未走到） | 0 | `maker-ipc/mcpHandlers.ts` |",
+  "retiredDebt": false
+}

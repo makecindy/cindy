@@ -16,6 +16,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 
 const cindy = await import('../cindyPrefsStore.js');
 const task = await import('../pluginTaskPrefsStore.js');
+const { desktopTaskWriter } = await import('../../maker-ipc/pluginTaskWriterCore.js');
 
 const CINDY_FILE = 'ghost-cindy-prefs.json';
 const TASK_FILE = 'ghost-errand-prefs.json';
@@ -160,7 +161,129 @@ describe('legacy per-ability pins → plugin model preference', () => {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, '{not json');
     writeJson(TASK_FILE, { errand: { writer: { permissionMode: 'auto' } } });
+    expect(task.readPluginTaskConfig('writer', { allowMigrate: false })).toEqual({ permissionMode: 'auto' });
     expect(task.readPluginTaskConfig('writer')).toEqual({ permissionMode: 'auto' });
     expect(fs.readFileSync(target, 'utf8')).toBe('{not json');
+  });
+
+  it('projects single-plugin reads including pi pins without writing either file and tracks external changes', () => {
+    writeJson(CINDY_FILE, {
+      overrides: {
+        writer: { 'text.oneshot': 'cat:openai:codex:synth-model' },
+        piPlugin: { 'text.oneshot': 'cat:local:pi:qwen-3' },
+        keep: { 'text.oneshot': 'cat:openai:codex:legacy' },
+      },
+    });
+    writeJson(TASK_FILE, {
+      errand: {
+        writer: { permissionMode: 'acceptEdits', workingDir: '/project', effort: 'high', fastMode: true },
+        keep: { agentKind: 'pi', providerId: 'local', model: 'chosen' },
+      },
+    });
+    const cindyPath = path.join(owner.root, owner.id, CINDY_FILE);
+    const taskPath = path.join(owner.root, owner.id, TASK_FILE);
+    const cindyBefore = fs.readFileSync(cindyPath, 'utf8');
+    const taskBefore = fs.readFileSync(taskPath, 'utf8');
+
+    const writerConfig = task.readPluginTaskConfig('writer', { allowMigrate: false });
+    expect(writerConfig).toEqual({
+      agentKind: 'codex',
+      providerId: 'openai',
+      model: 'synth-model',
+      permissionMode: 'acceptEdits',
+      workingDir: '/project',
+    });
+    expect(task.readPluginTaskConfig('piPlugin', { allowMigrate: false })).toEqual({
+      agentKind: 'pi',
+      providerId: 'local',
+      model: 'qwen-3',
+    });
+    const keepConfig = task.readPluginTaskConfig('keep', { allowMigrate: false });
+    expect(keepConfig).toEqual({ agentKind: 'pi', providerId: 'local', model: 'chosen' });
+    keepConfig.model = 'mutated';
+    expect(task.readPluginTaskConfig('keep', { allowMigrate: false })).toEqual({
+      agentKind: 'pi',
+      providerId: 'local',
+      model: 'chosen',
+    });
+    expect(fs.readFileSync(cindyPath, 'utf8')).toBe(cindyBefore);
+    expect(fs.readFileSync(taskPath, 'utf8')).toBe(taskBefore);
+
+    writeJson(CINDY_FILE, {
+      overrides: {
+        writer: { 'text.oneshot': 'cat:anthropic:claude-code:claude-sonnet-4-6' },
+      },
+    });
+    expect(task.readPluginTaskConfig('writer', { allowMigrate: false })).toEqual({
+      agentKind: 'cc',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      permissionMode: 'acceptEdits',
+      workingDir: '/project',
+    });
+
+    fs.rmSync(cindyPath);
+    expect(task.readPluginTaskConfig('writer', { allowMigrate: false })).toEqual({
+      permissionMode: 'acceptEdits',
+      workingDir: '/project',
+      effort: 'high',
+      fastMode: true,
+    });
+  });
+
+  it('falls back to read-only projection when desktopTaskWriter is not accepting migrations', () => {
+    writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:openai:codex:gpt-5.5' } } });
+    writeJson(TASK_FILE, { errand: { writer: { permissionMode: 'auto' } } });
+    const cindyPath = path.join(owner.root, owner.id, CINDY_FILE);
+    const taskPath = path.join(owner.root, owner.id, TASK_FILE);
+    const cindyBefore = fs.readFileSync(cindyPath, 'utf8');
+    const taskBefore = fs.readFileSync(taskPath, 'utf8');
+    const acceptingSpy = vi.spyOn(desktopTaskWriter, 'accepting', 'get').mockReturnValue(false);
+    try {
+      expect(task.readPluginTaskConfig('writer')).toEqual({
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.5',
+        permissionMode: 'auto',
+      });
+      expect(task.readAllPluginTaskConfigs().writer).toEqual({
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.5',
+        permissionMode: 'auto',
+      });
+      expect(fs.readFileSync(cindyPath, 'utf8')).toBe(cindyBefore);
+      expect(fs.readFileSync(taskPath, 'utf8')).toBe(taskBefore);
+    } finally {
+      acceptingSpy.mockRestore();
+    }
+  });
+
+  it('keeps the effective pin when another process completes migration mid-read', () => {
+    writeJson(CINDY_FILE, { overrides: { writer: { 'text.oneshot': 'cat:openai:codex:gpt-5.5' } } });
+    writeJson(TASK_FILE, { errand: { writer: { permissionMode: 'auto' } } });
+    const cindyPath = path.join(owner.root, owner.id, CINDY_FILE);
+    const errandStore = task.getHostPluginErrandStore();
+    const originalRead = errandStore.read.bind(errandStore);
+    const readSpy = vi.spyOn(errandStore, 'read').mockImplementation(() => {
+      const snapshot = originalRead();
+      writeJson(TASK_FILE, {
+        errand: {
+          writer: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.5', permissionMode: 'auto' },
+        },
+      });
+      if (fs.existsSync(cindyPath)) fs.rmSync(cindyPath);
+      return snapshot;
+    });
+    try {
+      expect(task.readPluginTaskConfig('writer', { allowMigrate: false })).toEqual({
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.5',
+        permissionMode: 'auto',
+      });
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });

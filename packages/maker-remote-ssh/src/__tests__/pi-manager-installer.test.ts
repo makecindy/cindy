@@ -498,6 +498,74 @@ describe('ensurePiManagerDaemon', () => {
     ]);
   });
 
+  it.each([
+    ['unconfirmed socket', res(0, 'UNKNOWN\n'), res(0, 'PROTOCOL_OK\n')],
+    ['failed socket probe', res(1, 'DEAD\n'), res(0, 'PROTOCOL_OK\n')],
+    ['truncated socket probe', res(0, ''), res(0, 'PROTOCOL_OK\n')],
+    ['unconfirmed handshake', res(0, 'ALIVE\n'), res(0, 'PROTOCOL_UNKNOWN\n')],
+    ['missing handshake', res(0, 'ALIVE\n'), res(0, '')],
+    ['failed handshake command', res(0, 'ALIVE\n'), res(1, 'PROTOCOL_MISMATCH\n')],
+    ['invalid handshake result', res(0, 'ALIVE\n'), res(0, 'NOT_PROTOCOL_OK\n')],
+  ] as const)('keeps the manager intact after %s and checks again on retry', async (id, socketProbe, protocolProbe) => {
+    const labels: string[] = [];
+    let retry = false;
+    const host = makeHost(id, async (_cmd, opts) => {
+      labels.push(opts?.label ?? '');
+      if (opts?.label === 'pi-manager-probe') return res(0, FULL_PROBE);
+      if (opts?.label === 'pi-manager-daemon-check') return retry ? res(0, 'ALIVE\n') : socketProbe;
+      if (opts?.label === 'pi-manager-protocol-check') return retry ? res(0, 'PROTOCOL_OK\n') : protocolProbe;
+      return res(0, 'STARTED\n');
+    });
+    await expect(ensurePiManagerDaemon(host, { protocolVersion: 1 })).rejects.toThrow('Cannot verify');
+    expect(labels).not.toContain('pi-manager-daemon-spawn');
+    expect(labels).not.toContain('pi-manager-daemon-cleanup');
+    retry = true;
+    await expect(ensurePiManagerDaemon(host, { protocolVersion: 1 })).resolves.toBeUndefined();
+    expect(labels.slice(-2)).toEqual(['pi-manager-daemon-check', 'pi-manager-protocol-check']);
+    expect(labels).not.toContain('pi-manager-daemon-spawn');
+  });
+
+  it.each([
+    ['compatible', 1, 'PROTOCOL_OK', true],
+    ['incompatible', 1, 'PROTOCOL_MISMATCH', false],
+    ['uncertain', 1, 'PROTOCOL_UNKNOWN', false],
+    ['no expected version', undefined, 'PROTOCOL_OK', false],
+  ] as const)('requires a matching hello for a live socket with an unverified pid (%s)', async (id, protocolVersion, protocol, usable) => {
+    const probes: string[] = [];
+    const host = makeHost(id, async (_cmd, opts) => {
+      if (opts?.label === 'pi-manager-probe') return res(0, FULL_PROBE);
+      probes.push(opts?.label ?? '');
+      if (opts?.label === 'pi-manager-daemon-check') return res(0, 'UNVERIFIED_PID\n');
+      if (opts?.label === 'pi-manager-protocol-check') return res(0, protocol);
+      throw new Error('Unexpected daemon restart');
+    });
+    const result = ensurePiManagerDaemon(host, { protocolVersion });
+    if (usable) await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toThrow('Cannot verify');
+    expect(probes).toEqual(protocolVersion === undefined
+      ? ['pi-manager-daemon-check']
+      : ['pi-manager-daemon-check', 'pi-manager-protocol-check']);
+  });
+
+  it('restarts after an explicit incompatible hello from the connected manager', async () => {
+    const labels: string[] = [];
+    const host = makeHost('confirmed-mismatch', async (_cmd, opts) => {
+      labels.push(opts?.label ?? '');
+      if (opts?.label === 'pi-manager-probe') return res(0, FULL_PROBE);
+      if (opts?.label === 'pi-manager-daemon-check') return res(0, 'ALIVE\n');
+      if (opts?.label === 'pi-manager-protocol-check') return res(0, 'PROTOCOL_MISMATCH\n');
+      if (opts?.label === 'pi-manager-daemon-spawn') return res(0, 'STARTED\n');
+      if (opts?.label === 'pi-manager-daemon-wait') return res(0, 'READY\n');
+      throw new Error('unexpected manager command');
+    });
+    await ensurePiManagerDaemon(host, { protocolVersion: 1 });
+    expect(labels.slice(-3)).toEqual([
+      'pi-manager-protocol-check',
+      'pi-manager-daemon-spawn',
+      'pi-manager-daemon-wait',
+    ]);
+  });
+
   it('protocolVersion hello mismatch → DEAD → daemon re-spawn (round 18-U3 HIGH behavior)', async () => {
     const labels: string[] = [];
     const host = makeHost('h1', async (_cmd, opts) => {

@@ -56,8 +56,8 @@ export function createExecutionOwner(ports: ExecutionOwnerPorts) {
 
 type Publication<T> = (scope: CredentialsRotationScope) => Promise<() => T>;
 type ModelExecutionPorts = ExecutionOwnerPorts &
-  Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'onClaudeModels'> & {
-    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter'>;
+  Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'prepareCodexRediscovery' | 'onClaudeModels'> & {
+    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list'>;
     agentGraph: Pick<OwnerRefreshPorts, 'maker'>;
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
@@ -85,6 +85,7 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
     return result;
   }
   const maker = ports.agentGraph.maker;
+  const prepareCodexRediscovery = ports.prepareCodexRediscovery;
   const execution: OwnerRefreshPorts = {
     modelAccess: ports.modelAccess, modelGroups: ports.modelGroups, projection: ports.projection,
     readRecovery: ports.readRecovery, maker,
@@ -115,6 +116,8 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
       if (!kind) throwIpcError('INVALID_PARAMS', 'Unknown subscription provider');
       return kind;
     },
+    prepareCodexRediscovery: prepareCodexRediscovery && ((id, admit) =>
+      prepareCodexRediscovery(id, () => { current().admit(); admit(); })),
     onCodexModels: (id, models, scope) => publish(s => ports.prepareCodexModels(id, models, s), scope),
     onClaudeModels(id, models) { current().admit(); ports.onClaudeModels(id, models); },
     refreshCatalog: scope => publish(ports.catalog, scope),

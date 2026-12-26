@@ -287,6 +287,9 @@ describe('outbox retryability, creation failure classification, and error humani
     expect(isAutoRecoveringRemoteError(new Error('outer', { cause: retryableUpload }))).toBe(true);
     expect(isAutoRecoveringRemoteError(Object.assign(new Error('peer timeout'), { code: 'FILE_PEER_TIMEOUT' }))).toBe(true);
     expect(isAutoRecoveringRemoteError('[FILE_PEER_UNAVAILABLE] peer offline')).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 0, code: 'AGENT_NET_NETWORK_ERROR' })).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 0, code: 'AGENT_NET_REQUEST_TIMEOUT' })).toBe(true);
+    expect(isAutoRecoveringRemoteError({ status: 403, code: 'AGENT_NET_IDENTITY_REFUSED' })).toBe(false);
     expect(isAutoRecoveringRemoteError(new Error('HTTP 403 Forbidden'))).toBe(false);
   });
 

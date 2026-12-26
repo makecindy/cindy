@@ -201,4 +201,30 @@ describe('remote model permissions', () => {
   it.each([{}, ['x', 'x'], [''], [' x'], [42], Array(4097).fill('m')])('refuses malformed model selections %#', (value) => {
     expect(isRemoteModelSelection(value)).toBe(false);
   });
+  it('persists member 30d token limits independently of models and budgets and withdraws delegated execution', async () => {
+    const store = make();
+    const budget = { rules: [{ id: 'a', models: ['astra'], maxPercent: 30 }], recommendedModel: 'terra', basis: 'member-input-output-7d' as const, enabled: false };
+    const limit = { basis: 'member-input-output-30d' as const, enabled: true, maxTokens: 50_000_000 };
+    await store.set('p', ['astra'], 'alice', () => {}, budget);
+    expect(store.read('p', 'alice').memberTokenLimit).toBeNull();
+    expect(store.allowsDelegatedExecution('p', 'astra', 'alice')).toBe(true);
+    await store.setTokenLimit('p', 'alice', limit, () => {});
+    expect(make().read('p', 'alice')).toMatchObject({ models: ['astra'], memberBudget: budget, memberTokenLimit: limit });
+    expect(make().read('p', 'bob').memberTokenLimit).toBeNull();
+    expect(make().read('p').memberTokenLimit).toBeNull();
+    expect(make().allowsDelegatedExecution('p', 'astra', 'alice')).toBe(false);
+    expect(make().allows('p', 'astra', 'alice')).toBe(true);
+    await store.set('p', null, 'alice', () => {}, null);
+    expect(make().read('p', 'alice').memberTokenLimit).toEqual(limit);
+    await store.setTokenLimit('p', 'alice', null, () => {});
+    expect(make().read('p', 'alice').memberTokenLimit).toBeNull();
+    expect(make().allowsDelegatedExecution('p', 'astra', 'alice')).toBe(true);
+  });
+  it('denies damaged member token limit rules without changing owner access', () => {
+    fs.mkdirSync(path.dirname(filePath()), { recursive: true });
+    fs.writeFileSync(filePath(), JSON.stringify({ providers: { p: { members: {}, tokenLimits: { alice: { maxTokens: -1 } } } } }));
+    expect(make().allows('p', 'astra', 'alice')).toBe(false);
+    expect(make().allowsDelegatedExecution('p', 'astra', 'alice')).toBe(false);
+    expect(make().allows('p', 'astra')).toBe(true);
+  });
 });

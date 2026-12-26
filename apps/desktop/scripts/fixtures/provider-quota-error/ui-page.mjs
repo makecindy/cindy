@@ -7,6 +7,9 @@ export default {
   real: 'ErrorBanner, ErrorTailErrorBanner, localized provider quota summary and raw error disclosure',
   notCovered: 'Live API calls, provider billing, account balance changes and retry execution',
   cases: {
+    'owner-token-limit': { about: 'Same-account provider usage limit without retry' },
+    'owner-token-history': { about: 'Same-account limit in narrow saved history', viewport: { width: 320, height: 400 } },
+    'member-token-limit': { about: '#21458: member token pause without retry or computer handoff' },
     'plugin-cooling': { about: '#17500: first plugin send shows cooldown and viewer-local retry time', viewport: { width: 320, height: 360 } },
     'shared-resume': { about: '#10187: rejected shared history offers context handoff, not unchanged retry' },
     'shared-resume-tail': { about: '#10187: persisted errors use the same recovery action' },
@@ -21,6 +24,16 @@ export default {
     narrow: { about: 'Quota summary wraps on a narrow display', viewport: { width: 320, height: 480 } },
   },
   async check(page, ui) {
+    if (ui.case === 'member-token-limit' || ui.case.startsWith('owner-token-')) {
+      const guidance = ui.case === 'member-token-limit'
+        ? 'providerShare.memberTokenLimit.paused'
+        : 'chat.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED';
+      assert.ok(await page.getByText(await ui.t(guidance), { exact: true }).isVisible());
+      for (const key of ['chat.errorBanner.retry', 'sharedTaskRecovery.choose']) {
+        assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), 0);
+      }
+      return;
+    }
     if (ui.case === 'plugin-cooling') {
       const guidance = await page.evaluate(() => {
         const resetAt = new Intl.DateTimeFormat(document.documentElement.lang || 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);

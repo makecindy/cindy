@@ -87,11 +87,16 @@ function RemoteTeammateSettingsContent(props: Props) {
       try {
         if (!(await hostDeclaresBotSettings(bot.deviceId))) return !cancelled && setSupport({ state: 'unsupported' });
         const caps = await readBotSettingsCaps(bot.deviceId);
-        if (!cancelled)
+        if (!cancelled) {
+          if (!caps.ops.includes('profile.get')) {
+            setSupport({ state: 'unsupported' });
+            return;
+          }
           setSupport((previous) =>
             previous.state === 'ready' && previous.ops.size === caps.ops.length && caps.ops.every((op) => previous.ops.has(op))
               ? previous
               : { state: 'ready', ops: new Set(caps.ops) });
+        }
       } catch (error) {
         if (!cancelled)
           setSupport((previous) =>

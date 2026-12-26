@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "task-copy:request",
+  "row": "| `task-copy:request` | invoke | contract | — | 0 | `task-migration/service.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

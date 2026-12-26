@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   aggregateTeammateStatus,
+  partnerTaskDoneAckKey,
+  hasUnacknowledgedPartnerTaskDone,
   mergeTeammateTaskStatus,
   isRelevantBotGroupFailure,
   isRelevantBotGroupInteraction,
@@ -11,6 +13,11 @@ import {
 } from '../teammateStatus';
 
 describe('teammate avatar status', () => {
+  it('does not hide a later completion from a slower device after the fast-device task disappears', () => {
+    const summary = { unreadDoneCount: 1, unreadDoneKeys: ['slow-device:task:500'] };
+    const ack = { partnerKey: 'cindy', acknowledgements: { [partnerTaskDoneAckKey('cindy', 'fast-device:task:1000')]: 1_000 } };
+    expect(hasUnacknowledgedPartnerTaskDone(summary, ack)).toBe(true);
+  });
   it('keeps group outer status independent of task activity while preserving private bot status', () => {
     const tasks = { sidebarTasks: [{}], workingCount: 1, unreadDoneCount: 1, awaitingCount: 0, errorCount: 0 };
     expect(mergeTeammateTaskStatus('idle', tasks, 'group')).toBe('idle');
@@ -20,6 +27,42 @@ describe('teammate avatar status', () => {
     expect(mergeTeammateTaskStatus('idle', tasks)).toBe('running');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, workingCount: 0 })).toBe('done');
     expect(mergeTeammateTaskStatus('idle', { ...tasks, awaitingCount: 1 })).toBe('awaiting');
+  });
+
+  it('clears partner done status once acknowledged while keeping newer completions, waits, errors and direct unread visible', () => {
+    const baseSummary = {
+      sidebarTasks: [{}],
+      workingCount: 0,
+      unreadDoneCount: 1,
+      unreadDoneKeys: ['task:1000'],
+      awaitingCount: 0,
+      errorCount: 0,
+    };
+    const taskDoneAck = { partnerKey: 'bot', acknowledgements: { [partnerTaskDoneAckKey('bot', 'task:1000')]: 1_000 } };
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot')).toBe('done');
+    expect(mergeTeammateTaskStatus('idle', baseSummary, 'bot', { taskDoneAck })).toBe('idle');
+    expect(
+      mergeTeammateTaskStatus(
+        'idle',
+        { ...baseSummary, unreadDoneKeys: ['task:2000'] },
+        'bot',
+        { taskDoneAck },
+      ),
+    ).toBe('done');
+    expect(
+      mergeTeammateTaskStatus('unread', baseSummary, 'bot', { taskDoneAck }),
+    ).toBe('unread');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, awaitingCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('awaiting');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, errorCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('error');
+    expect(
+      mergeTeammateTaskStatus('idle', { ...baseSummary, workingCount: 1 }, 'bot', { taskDoneAck }),
+    ).toBe('running');
+    expect(hasUnacknowledgedPartnerTaskDone(baseSummary, taskDoneAck)).toBe(false);
+    expect(hasUnacknowledgedPartnerTaskDone({ ...baseSummary, unreadDoneKeys: ['task:2000'] }, taskDoneAck)).toBe(true);
   });
 
   it('keeps a pending decision visible over concurrent work, errors and unread, even after reading', () => {

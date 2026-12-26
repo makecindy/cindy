@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot, MiniMaxPlanWindow } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
@@ -19,6 +20,7 @@ import type {
   ZhipuCodingPlanQuotaSnapshot,
 } from '../../../shared/providerAccountUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
+import type { VercelGatewayCreditsSnapshot } from '../../../shared/vercelGatewayUsage';
 import {
   isXaiWeeklyUsageCurrent,
   type XaiSubscriptionUsageSnapshot,
@@ -200,6 +202,37 @@ export function buildDeepSeekUsageCard(
   };
 }
 
+export function buildVercelGatewayUsageCard(
+  snapshot: VercelGatewayCreditsSnapshot | null,
+  t: TFunction,
+  nowMs: number,
+  locale?: string,
+): UsageCardAccount {
+  const title = 'Vercel AI Gateway';
+  if (!snapshot) return { title, windows: [], emptyText: t('quotaCard.waiting') };
+  const money = (value: string) => formatDeepSeekBalanceAmount(value, 'USD', locale);
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  const elapsed = (time: number | null) => time !== null && time <= nowMs;
+  const details = [t('providerAccountUsage.vercel.balance', { amount: money(snapshot.balance) })];
+  const pass = snapshot.tokenPass;
+  if (pass) {
+    const passElapsed = elapsed(pass.resetsAt);
+    details.push(pass.remaining === null || passElapsed
+      ? t('providerAccountUsage.vercel.passUnreadable')
+      : t('providerAccountUsage.vercel.passRemaining', { amount: money(pass.remaining) }));
+    if (pass.resetsAt !== null && !passElapsed) {
+      details.push(t('providerAccountUsage.vercel.passResetsAt', { at: date.format(pass.resetsAt) }));
+    }
+    if (pass.window && !passElapsed && !elapsed(pass.window.resetsAt)) {
+      details.push(t('providerAccountUsage.vercel.windowUsed', { used: money(pass.window.used), limit: money(pass.window.limit) }));
+      if (pass.window.resetsAt !== null) {
+        details.push(t('providerAccountUsage.vercel.windowResetsAt', { at: date.format(pass.window.resetsAt) }));
+      }
+    }
+  }
+  return { title, windows: [], details, updatedAt: snapshot.fetchedAt };
+}
+
 export function buildZhipuUsageCard(
   snapshot: ZhipuCodingPlanQuotaSnapshot | null,
   t: TFunction,
@@ -291,7 +324,8 @@ export function buildCodexUsageCard(
       }),
     );
   if (credits?.unlimited) details.push(t('todaySpend.codex.balanceUnlimited'));
-  else if (credits && !credits.hasCredits) details.push(t('todaySpend.codex.balanceDepleted'));
+  else if (credits && !credits.hasCredits && numericBalance !== 0)
+    details.push(t('todaySpend.codex.balanceDepleted'));
   else if (credits?.hasCredits && !hasBalance) details.push(t('todaySpend.codex.balanceAvailable'));
   if (resetSummary?.hasResetCreditCount)
     details.push(
@@ -409,6 +443,27 @@ export function buildXaiUsageCard(
     details,
     updatedAt: usage?.updatedAt,
     emptyText: windows.length ? undefined : t('todaySpend.xai.noQuotaDetail'),
+  };
+}
+
+export function miniMaxPlanWindowTitle(window: MiniMaxPlanWindow, t: TFunction): string {
+  return t(window.id === 'weekly' ? 'providerAccountUsage.kimi.limit_7d'
+    : window.durationMs === 5 * 60 * 60_000 ? 'providerAccountUsage.kimi.limit_5h'
+    : 'providerAccountUsage.minimax.currentWindow');
+}
+
+export function buildMiniMaxPlanUsageCard(snapshot: MiniMaxPlanUsageSnapshot | null, t: TFunction, nowMs: number): UsageCardAccount {
+  const windows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  return {
+    title: t('providerAccountUsage.minimax.title'),
+    windows: windows.map(window => ({
+      key: `minimax-${window.id}`,
+      title: miniMaxPlanWindowTitle(window, t),
+      showRemaining: true,
+      window: { utilization: 100 - window.remainingPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
 

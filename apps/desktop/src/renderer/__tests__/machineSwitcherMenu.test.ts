@@ -350,7 +350,10 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('triggerText');
     expect(menuSource).toContain("t('ccAgent.sidebar.allSessions')");
     expect(menuSource).toContain("t('ccAgent.sidebar.scopeLocalSessions')");
-    expect(menuSource).toMatch(/<span className="truncate[^"]*">\{triggerText\}<\/span>/);
+    expect(menuSource).toMatch(/<DeviceInstanceLabel\s+name=\{triggerText\}/);
+    expect(read('features', 'remote-device', 'DeviceInstanceLabel.tsx')).toContain(
+      '<span className="truncate">{name}</span>',
+    );
     expect(menuSource).toContain('<ChevronDown size={13}');
     expect(menuSource).toContain('SCOPE_TITLE_CLASS');
     expect(menuSource).not.toContain('h-8 w-full');
@@ -426,7 +429,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(menuSource).toContain('useRemoteSessionBootstrapLoading(selectedDeviceId)');
     expect(menuSource).toContain('aria-busy={remoteSessionBootstrapLoading}');
     expect(menuSource).toMatch(
-      /<span className="truncate">\{triggerText\}<\/span>\s*<ChevronDown[\s\S]*?animate-spinner motion-reduce:animate-none/,
+      /<DeviceInstanceLabel\s+name=\{triggerText\}[^>]*\/>\s*<ChevronDown[\s\S]*?animate-spinner motion-reduce:animate-none/,
     );
     expect(menuSource).toContain('<Loader2 size={12} strokeWidth={1.8} />');
   });

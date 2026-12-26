@@ -13,5 +13,12 @@ export function wireWave4CloudWindows(ports: Wave4CloudWindowsServices) {
       if (!operation) throwIpcError('PRECONDITION_FAILED', 'Cloud settings owner unavailable');
       return operation;
     },
-  } satisfies Pick<HostAssemblySources, 'captureCloudSettingsOperation'>;
+    captureCloudChatRoomOperation(request, channel) {
+      const owner = ports.captureWave4(request);
+      if (!owner) throwIpcError('PERMISSION_DENIED', 'Authenticated cloud room window required');
+      const operation = owner.operation('chatRooms', channel);
+      if (!operation) throwIpcError('PRECONDITION_FAILED', 'Cloud room owner unavailable');
+      return operation;
+    },
+  } satisfies Pick<HostAssemblySources, 'captureCloudSettingsOperation' | 'captureCloudChatRoomOperation'>;
 }

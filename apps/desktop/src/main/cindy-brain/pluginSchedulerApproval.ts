@@ -37,7 +37,7 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
       if (remote && !group) throw new Error('UNSUPPORTED_CAPABILITY');
       const data = record(remote ? group!.data : payload.data);
       if (!data || data.id !== args.id) throw new Error('UNSUPPORTED_CAPABILITY');
-      const { webhookStatus: _status, ...schedule } = data;
+      const { webhookStatus: _status, deferral: _deferral, ...schedule } = data;
       if (remote) for (const key of ['targetSessionId', 'sessionId']) {
         const value = schedule[key], prefix = `${args.device}::`;
         if (typeof value === 'string' && value.startsWith(prefix)) schedule[key] = value.slice(prefix.length);

@@ -5,9 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 
-import type { AgentIslandDisplayState, AgentIslandSoundChoice } from '../../shared/agentIsland.js';
+import {
+  DEFAULT_AGENT_ISLAND_SOUND_VOLUME,
+  normalizeAgentIslandSoundVolume,
+  type AgentIslandDisplayState,
+  type AgentIslandSoundChoice,
+} from '../../shared/agentIsland.js';
 import type { AgentIslandLayoutPreference } from './geometry.js';
 import { createLogger } from '../logger.js';
+import { encodeNativeJsonLine, stringifyWellFormedJson } from '../utils/nativeJson.js';
 
 const log = createLogger('agent-island:native');
 
@@ -139,6 +145,7 @@ type NativePayload = {
   displayId?: unknown;
   soundId?: unknown;
   soundPath?: unknown;
+  volume?: unknown;
   screens?: unknown;
   preferredDisplayId?: unknown;
 };
@@ -161,7 +168,7 @@ export class MacAgentIslandNativeHost {
   private lastSentUpdateKey: string | null = null;
   private lastSentUrgentSignature: string | null = null;
   private lastSentUpdateAt = -Infinity;
-  private pendingSounds: AgentIslandSoundChoice[] = [];
+  private pendingSounds: Array<{ sound: AgentIslandSoundChoice; volume: number }> = [];
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private restartHealthyTimer: ReturnType<typeof setTimeout> | null = null;
   private restartAttempts = 0;
@@ -204,13 +211,14 @@ export class MacAgentIslandNativeHost {
     return true;
   }
 
-  playSound(sound: AgentIslandSoundChoice): boolean {
+  playSound(sound: AgentIslandSoundChoice, volume: number = DEFAULT_AGENT_ISLAND_SOUND_VOLUME): boolean {
     if (this.permanentlyFailed || (sound.type === 'builtin' && sound.id === 'none')) return false;
+    const normalizedVolume = normalizeAgentIslandSoundVolume(volume);
     if (this.ready && this.child) {
-      this.sendSound(sound);
+      this.sendSound(sound, normalizedVolume);
       return true;
     }
-    this.pendingSounds.push(sound);
+    this.pendingSounds.push({ sound, volume: normalizedVolume });
     if (this.restartTimer) return true;
     void this.ensureStarted();
     return true;
@@ -246,7 +254,7 @@ export class MacAgentIslandNativeHost {
     this.starting = null;
     if (!child || child.killed) return;
     try {
-      child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
+      child.stdin.write(encodeNativeJsonLine({ type: 'shutdown' }));
     } catch {
     }
     child.kill();
@@ -527,7 +535,7 @@ export class MacAgentIslandNativeHost {
       const reply = (success: boolean): void => {
         if (this.child !== child || typeof requestId !== 'string') return;
         try {
-          child.stdin.write(`${JSON.stringify({ type: 'completion-action-result', requestId, success })}\n`);
+          child.stdin.write(encodeNativeJsonLine({ type: 'completion-action-result', requestId, success }));
         } catch (error) {
           log.warn('failed to send completion action result', { error });
         }
@@ -651,7 +659,7 @@ export class MacAgentIslandNativeHost {
     const dedupKey = buildNativeUpdateDedupKey(update);
     if (dedupKey === this.lastSentUpdateKey) return;
     try {
-      this.child.stdin.write(`${JSON.stringify(update)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(update));
       this.lastSentUpdateKey = dedupKey;
       this.lastSentUrgentSignature = buildUrgentTransitionSignature(update);
       this.lastSentUpdateAt = Date.now();
@@ -665,18 +673,18 @@ export class MacAgentIslandNativeHost {
   private flushPendingSounds(): void {
     if (!this.ready || !this.child || this.pendingSounds.length === 0) return;
     const sounds = this.pendingSounds.splice(0, this.pendingSounds.length);
-    for (const sound of sounds) {
-      this.sendSound(sound);
+    for (const { sound, volume } of sounds) {
+      this.sendSound(sound, volume);
     }
   }
 
-  private sendSound(sound: AgentIslandSoundChoice): void {
+  private sendSound(sound: AgentIslandSoundChoice, volume: number): void {
     if (!this.ready || !this.child) return;
     const payload = sound.type === 'custom'
-      ? { type: 'play-sound', soundPath: sound.path }
-      : { type: 'play-sound', soundId: sound.id };
+      ? { type: 'play-sound', soundPath: sound.path, volume }
+      : { type: 'play-sound', soundId: sound.id, volume };
     try {
-      this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      this.child.stdin.write(encodeNativeJsonLine(payload));
     } catch (error) {
       log.warn('failed to send native helper sound command', {
         sound: sound.type === 'custom' ? sound.path : sound.id,
@@ -776,7 +784,7 @@ function buildNativeUpdateDedupKey(update: NativeUpdate): string {
         ]),
       )
     : undefined;
-  return JSON.stringify({
+  return stringifyWellFormedJson({
     type: update.type,
     state: normalizeDisplayStateForDedup(update.state),
     frame: update.frame,

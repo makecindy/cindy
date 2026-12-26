@@ -120,14 +120,18 @@ describe('WorktreeRestoreBanner', () => {
     expect(mocks.restoreForSession.mock.calls).toEqual([['first'], ['second']]);
   });
 
-  it('reports the Host reference check after Electron serializes the IPC error', async () => {
+  it.each([
+    ['WORKTREE_REFERENCES_UNVERIFIED', 'referencesUnverified'],
+    ['WORKTREE_IN_USE', 'inUse'],
+    ['WORKTREE_STATE_CHANGED', 'stateChanged'],
+  ])('reports the Host refusal %s after Electron serializes the IPC error', async (code, failureKey) => {
     mocks.restoreForSession.mockRejectedValueOnce(new Error(
-      "Error invoking remote method 'worktree:restore-for-session': Error: [WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references",
+      `Error invoking remote method 'worktree:restore-for-session': Error: [${code}] Host refused the restore`,
     ));
     mountBanner();
     fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+      `chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.${failureKey}`,
     ));
     expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
   });
@@ -315,5 +319,31 @@ describe('WorktreeRestoreBanner', () => {
     view.unmount();
     mountBanner();
     expect(await screen.findByTestId('worktree-restore-banner')).toBeTruthy();
+  });
+
+  it('cancels deferred status check on rapid session switch and falls back when rAF is paused in background windows', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('requestAnimationFrame', vi.fn(() => 99));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+      const view = render(banner('rapid-s1'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      view.rerender(banner('rapid-s2'));
+      expect(mocks.restoreStatus).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32);
+      });
+      expect(mocks.restoreStatus).toHaveBeenCalledTimes(1);
+      expect(mocks.restoreStatus).toHaveBeenCalledWith('rapid-s2');
+      expect(screen.getByTestId('worktree-restore-banner')).toBeTruthy();
+      expect(mocks.addSessionAttention).toHaveBeenCalledWith('rapid-s2', 'error');
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

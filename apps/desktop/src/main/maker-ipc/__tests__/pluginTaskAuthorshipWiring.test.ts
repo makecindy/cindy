@@ -5,7 +5,7 @@ import { captureHostWakeRoute, createChannelTurnObserver, hostWakeTurnSource } f
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { readMessageSourcePlugin, readMessageSourcePluginRelay, sanitizeSourceName } from '@cindy/maker-shared/message-source';
-import { bindTaskActionInput } from '../taskActionAuthorization.js';
+import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -17,12 +17,13 @@ import { buildPluginMessage } from '../../../shared/pluginMessage.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
 import { MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import { captureAgentRequest } from '../forwardedRequest.js';
-import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { isSessionAgentRequestReceipt, restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
+import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -62,13 +63,9 @@ it.each([false, true])('preserves target scope through accepted delivery (delega
     },
     tx: async () => ({ revision: 1, sessionIntent: restoreAutoReviewUserIntent(history), reviewIntent: restoreAutoReviewUserIntent(history) }),
   } };
-  const queueStart = source.indexOf('  async function buildSessionControlInputItem(params: {');
-  const queueEnd = source.indexOf('  const orcaInterAgentDispatcher:', queueStart);
-  const buildQueueItem = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-    compile(source.slice(queueStart, queueEnd) + '\nreturn buildSessionControlInputItem;'))(
-    async () => ({ agentKind: 'codex', model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer' }),
-    (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, bindTaskActionInput,
-  );
+  const buildQueueItem = createSessionControlInputBuilder({
+    agentKind: 'codex', model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer',
+  });
   const sendStart = source.indexOf('    send: async (pluginId, taskId, clientId, text, guard, validateTarget, delivery');
   const sendEnd = source.indexOf('    deliverySettled:', sendStart);
   const sendBindings = {
@@ -232,16 +229,12 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
 
 it.each(['codex', 'claude-code'] as const)(
   'queues attachment-only %s sends while rejecting empty and context-only sends', async (agentKind) => {
-    const queueStart = source.indexOf('  async function buildSessionControlInputItem(params: {');
-    const queueEnd = source.indexOf('  const orcaInterAgentDispatcher:', queueStart);
-    const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-      compile(source.slice(queueStart, queueEnd) + '\nreturn buildSessionControlInputItem;'))(
-      async () => ({ agentKind, model: 'm', permissionMode: 'auto', workingDir: '/answer' }),
-      (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, bindTaskActionInput,
-    );
+    const build = createSessionControlInputBuilder({
+      agentKind, model: 'm', permissionMode: 'auto', workingDir: '/answer',
+    });
     const enqueue = vi.fn(async (params) => build(params));
     const bindings = {
-      assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+      assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
       sessionQueueOriginForDispatcher: () => undefined, readSenderIdentity: async () => ({}),
       extractPlainText: (text: string) => text,
       getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) } }),
@@ -251,14 +244,17 @@ it.each(['codex', 'claude-code'] as const)(
       runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
       modelChoiceStore: { read: async () => null },
       maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind }) },
-      assertSessionNotRestarting: () => {}, withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(), scheduledModelScope: { restoreBeforeSend: async () => {} },
+      assertSessionNotRestarting: () => {}, withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(), withSendToSessionLockAndWake: (_id: string, run: () => Promise<unknown>, onReleased: () => void) => run().finally(onReleased), scheduledModelScope: { restoreBeforeSend: async () => {} },
       getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null,
         agentDeviceId: agentKind === 'claude-code' ? 'share:attachment-fixture' : undefined }),
       isProviderShareAgentDeviceId,
+      isSessionAgentRequestReceipt,
       canRecoverDirectSessionOrigin,
-      inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn() },
+      prepareDispatcherReply,
+      inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
       handoffProvisioningHolder: null,
       enqueueSendToSessionMessage: enqueue,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
     };
     const start = source.indexOf('  async function sendToSessionInternal(params: {');
     const end = source.indexOf('  const welcomeDispatchReceipts', start);
@@ -292,14 +288,9 @@ it('keeps empty receipts distinct from missing authorship on direct persistence'
 });
 
 it('builds a durable queued plugin input with its accepted task text', async () => {
-  const start = source.indexOf('  async function buildSessionControlInputItem(params: {');
-  const end = source.indexOf('  const orcaInterAgentDispatcher:', start);
-  expect(start).toBeGreaterThan(0);
-  const createOpts = { model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer' };
-  const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-    compile(source.slice(start, end) + '\nreturn buildSessionControlInputItem;'))(
-      vi.fn(async () => createOpts), (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, bindTaskActionInput,
-    );
+  const build = createSessionControlInputBuilder({
+    model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer',
+  });
   const base = { targetSessionId: 'lead', clientId: 'plugin-input', message: 'Plugin instructions', persistedContent: 'Plugin instructions', meta: {} };
   const queued = JSON.parse(JSON.stringify(await build({ ...base, autoReviewUserText: base.message, sourcePlugin: { pluginId: 'p' } })));
   expect(queued).toMatchObject({ text: base.message, persistedContent: base.persistedContent, autoReviewUserText: base.message, permissionMode: 'auto', sourcePlugin: { pluginId: 'p' } });
@@ -351,13 +342,9 @@ it('reviews accepted plugin task text alongside earlier user restrictions', () =
 });
 
 it('keeps host receipts hidden in the queue while the model text omits the trigger prefix', async () => {
-  const start = source.indexOf('  async function buildSessionControlInputItem(params: {');
-  const end = source.indexOf('  const orcaInterAgentDispatcher:', start);
-  const createOpts = { model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer' };
-  const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-    compile(source.slice(start, end) + '\nreturn buildSessionControlInputItem;'))(
-      vi.fn(async () => createOpts), (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, bindTaskActionInput,
-    );
+  const build = createSessionControlInputBuilder({
+    model: 'm', effort: 'high', permissionMode: 'auto', workingDir: '/answer',
+  });
   const receipt = '[任务回执] 后台任务已完成。task_id: d-1';
   const queued = await build({
     targetSessionId: 'lead', clientId: 'bot-delegation-completion:d-1', meta: {},

@@ -124,6 +124,31 @@ function renderFilter() {
   return renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
 }
 
+it('remembers hiding empty projects independently without changing pin order', () => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  localStorage.setItem('cc-agent.sidebar.filter.hideEmptyProjects', 'true');
+  const view = renderFilter();
+  expect(view.result.current.hideEmptyProjects).toBe(true);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(view.result.current.hideEmptyProjects).toBe(false);
+  act(() => view.result.current.setHideEmptyProjects!(true));
+  act(() => mode.result.current.setMode('tasks'));
+  act(() => view.result.current.setHideEmptyProjects!(false));
+  view.unmount();
+
+  const reopened = renderFilter();
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  act(() => mode.result.current.setMode('inbox'));
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.resetContentFilters());
+  expect(reopened.result.current.hideEmptyProjects).toBe(true);
+  act(() => reopened.result.current.setHideEmptyProjects!(false));
+  expect(reopened.result.current.hideEmptyProjects).toBe(false);
+  expect(mutatePinnedOrder).not.toHaveBeenCalled();
+  act(() => mode.result.current.setMode('tasks'));
+});
+
 it('restores separate sidebar filters across mode switches, resets and remounts', () => {
   const mode = renderHook(useTaskListMode);
   act(() => mode.result.current.setMode('tasks'));

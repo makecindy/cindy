@@ -510,6 +510,45 @@ describe('remote history preserves original folding', () => {
     view.setActive(false);
   });
 
+  it.each([true, false])('times only the latest work across questions and steering, live and reopened (streaming=%s)', async (streaming) => {
+    const steer = (index: number) => ({ ...row(index, 'user', 'Also check this'), agentMeta: { delivery: 'steer' } });
+    const rows = [
+      row(0, 'user', 'Work'), thought(1),
+      row(2, 'ask_user', { requestId: 'q', status: 'answered', questions: [{ question: 'Continue?' }], answers: { 'Continue?': 'Yes' } }),
+      thought(3), steer(4), steer(5), thought(6), steer(7),
+    ];
+    const { view, render } = harness(rows, streaming, true);
+    try {
+      await view.refresh();
+      const expected = [false, false, streaming];
+      expect(view.getSnapshot().items.filter(item => item.type === 'work').map(item => item.summary.isStreaming)).toEqual(expected);
+      for (const items of [buildMobileMessageRenderItems(rows, { isSessionStreaming: streaming }), render()]) {
+        expect(items.map(item => item.key)).toEqual([
+          'message-client-0', 'work-client-1', 'message-client-2', 'work-client-3',
+          'message-client-4', 'message-client-5', 'work-client-6', 'message-client-7',
+        ]);
+        expect(items.filter(item => item.type === 'work_group').map(group => group.isStreaming)).toEqual(expected);
+      }
+    } finally {
+      view.setActive(false);
+    }
+  });
+
+  it('keeps a background tool visible when steering moves the timer to later work', async () => {
+    const rows = [row(0, 'user', 'Work'), call(1, 'Bash'),
+      { ...row(2, 'user', 'Check this too'), agentMeta: { delivery: 'steer' } }, thought(3)];
+    const { view, render } = harness(rows, true, true);
+    try {
+      await view.refresh();
+      for (const items of [buildMobileMessageRenderItems(rows, { isSessionStreaming: true }), render()]) {
+        expect(items[1]).toMatchObject({ type: 'work_group', isStreaming: false, hasRunningTools: true });
+        expect(items[3]).toMatchObject({ type: 'work_group', isStreaming: true });
+      }
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it.each([false, true])('keeps steering visible while recovering work on both sides (streaming=%s)', async (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Before steer'), thought(2),
       { ...row(3, 'user', 'Check this too'), agentMeta: { delivery: 'steer' } },
@@ -751,6 +790,30 @@ it.each([false, true])('selects visible rows without reading unused raw bodies (
   view.setActive(false);
 });
 
+it('deduplicates a cold history tail against the live projection without a terminal event', async () => {
+  const error = { message: 'Third-party quota reached.', reason: 'acp-usage-limit' };
+  const rows = [row(0, 'user', 'Earlier'), row(1, 'error', error), row(2, 'user', 'Next'),
+    { ...row(3, 'assistant', ''), agentMeta: { modelChange: { modelOnly: true, fromModel: 'a', toModel: 'b' } } },
+    { ...row(4, 'error', error), agentMeta: { replyToClientId: 'client-2' } }];
+  const { view } = harness(rows);
+  await view.refresh();
+  const render = (activeError?: { message: string; reason?: string; clientId?: string; targetClientId?: string }) =>
+    buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'en', messages: [], options: { sessionId: 'session' } },
+      activeError,
+    }).items.flatMap(item => item.type === 'message' && item.message.role === 'error' ? [item.message.source.clientId] : []);
+  try {
+    expect(render(error)).toEqual(['client-1']);
+    expect(render({ ...error, clientId: 'client-4' })).toEqual(['client-1']);
+    expect(render({ ...error, clientId: 'new-error' })).toEqual(['client-1', 'client-4']);
+    expect(render({ ...error, targetClientId: 'client-5' })).toEqual(['client-1', 'client-4']);
+    expect(render({ ...error, reason: 'other' })).toEqual(['client-1', 'client-4']);
+    expect(render({ message: 'Another error' })).toEqual(['client-1', 'client-4']);
+    expect(render()).toEqual(['client-1', 'client-4']);
+  } finally { view.setActive(false); }
+});
+
 it.each([false, true])('hides only the live error identity and restores history when cleared (history=%s)', async ready => {
   const rows = [row(0, 'user', 'Earlier request'),
     row(1, 'error', { message: 'No capacity' }),
@@ -762,7 +825,7 @@ it.each([false, true])('hides only the live error identity and restores history 
   const render = (activeErrorClientId: string | null) => buildMobileSessionRenderWindow({
     history: { view, snapshot: view.getSnapshot(), messages: [], streaming: false, sessionId: 'session' },
     raw: { cacheKey: 'en', messages: rows, options: { sessionId: 'session' } },
-    activeErrorClientId,
+    activeError: activeErrorClientId ? { message: 'No capacity', clientId: activeErrorClientId } : null,
   }).items.filter(item => item.type === 'message' && item.message.role === 'error')
     .map(item => item.type === 'message' ? item.message.source.clientId : '');
   try {

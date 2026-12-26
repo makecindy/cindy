@@ -1,4 +1,5 @@
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -18,10 +19,12 @@ import { isBotToolsetProviderAvailable } from '../../../desktop/src/main/maker-h
 import { applyBotRuntimeToolPolicy } from '../../../desktop/src/main/maker-host/botRuntimeToolPolicy.js';
 import { attestCindyOfficialSkills } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
-import { ESSENTIAL_PLUGIN_IDS } from '../../../desktop/src/main/maker-host/plugins/types.js';
+import { ESSENTIAL_PLUGIN_IDS, BOT_BASELINE_PLUGIN_IDS } from '../../../desktop/src/main/maker-host/plugins/types.js';
 import { listBotTeammates } from '../../../desktop/src/main/localDb/botHistoryScope.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botSessionLinks, customMcpServers, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { joinSharedSkillPreparation } from '../../../desktop/src/main/skillhub/sharedSkillPreparation.js';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
@@ -102,10 +105,13 @@ export function createHostCompanionStart(ports: {
       .where(eq(sessions.id, id)).limit(1);
     if (!row || (!row.botId && row.source !== 'bot')) return null;
     const botId = row.botId;
+    const privateTopic = row.role === 'thread'
+      ? await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]) : null;
+    const privateTopicReady = !!privateTopic && privateTopic.botId === botId;
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
+        || (!groupAccess && (!(isHostRunnableCompanionLane(row) || privateTopicReady) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };
@@ -118,8 +124,101 @@ export function createHostCompanionStart(ports: {
     return check;
   }
 
+  async function listCreationCapabilities(input: {
+    botId: string;
+    workingDir: string;
+    agentKind: AgentKind;
+    client: DbClient;
+    assertOwner: () => void;
+  }) {
+    input.assertOwner();
+    await joinSharedSkillPreparation(ports.prepareSharedSkills, 'bot-capability');
+    input.assertOwner();
+    const { skills } = await ports.getMaker().listAgentSkills(input.agentKind, { workingDir: input.workingDir });
+    input.assertOwner();
+    const attested = attestCindyOfficialSkills(skills, await ports.managedSkills());
+    input.assertOwner();
+    const skillByName = new Map<string, { id: string; name: string; description: string; available: boolean; joined: boolean; cindyOfficial: boolean }>();
+    for (const skill of attested) {
+      const entry = {
+        id: skill.name,
+        name: skill.name,
+        description: skill.description ?? '',
+        available: skill.enabled !== false && skill.runtimeStatus !== 'failed',
+        joined: false,
+        cindyOfficial: skill.cindyOfficial === true,
+      };
+      const kept = skillByName.get(entry.id);
+      if (kept?.cindyOfficial && kept.available && !entry.cindyOfficial) continue;
+      skillByName.set(entry.id, entry);
+    }
+    const skillEntries = [...skillByName.values()].filter((entry) => entry.available);
+
+    const runtimeCatalog = buildBotMcpCatalog({
+      agentKind: input.agentKind,
+      providers: ports.providers(input.agentKind),
+      builtinNames: ports.builtinNames(),
+      customServers: await ports.customServers(),
+    });
+    input.assertOwner();
+    const availableCustom = new Set(
+      runtimeCatalog.filter((entry) => entry.source === 'custom' && entry.available !== false).map((entry) => entry.name),
+    );
+    const harness = runtimeCatalog.filter((entry) => entry.source === 'harness');
+    const customRows = await input.client.drizzle
+      .select({ id: customMcpServers.id, name: customMcpServers.name, transport: customMcpServers.transport })
+      .from(customMcpServers);
+    input.assertOwner();
+    const mcpEntries = customRows
+      .filter((row) => !harness.some((entry) => entry.name === row.id))
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.transport,
+        available: availableCustom.has(row.id),
+        joined: false,
+      }))
+      .concat(
+        harness.map((entry) => ({
+          id: entry.name,
+          name: entry.name,
+          description: 'Engine-provided connectors; not Cindy tasks, routines or plugins.',
+          available: entry.available !== false,
+          joined: false,
+        })),
+      )
+      .filter((entry) => entry.available);
+
+    const registry = createPluginRegistry();
+    const toolsetEntries = (
+      await Promise.all(
+        registry
+          .getPlugins()
+          .filter((plugin) => !BOT_BASELINE_PLUGIN_IDS.has(plugin.id))
+          .map(async (plugin) => ({
+            id: plugin.id,
+            name: plugin.name,
+            description: plugin.description,
+            available:
+              (await registry.getEnableState(plugin.id, input.workingDir)).effectiveEnabled &&
+              isBotToolsetProviderAvailable(ports.providers(input.agentKind), {
+                botId: input.botId,
+                workingDir: input.workingDir,
+                agentKind: input.agentKind,
+                remoteHostId: null,
+                toolsetId: plugin.id,
+              }),
+            joined: false,
+          })),
+      )
+    ).filter((entry) => entry.available);
+    input.assertOwner();
+    return { skill: skillEntries, mcp: mcpEntries, toolset: toolsetEntries };
+  }
+
   return {
     prepare,
+    listCreationCapabilities,
     async hydrate(id: string, opts: CreateSessionOptions, check: () => void) {
       check();
       const snapshot = await hydrateBotProfileRuntime(opts as MakerSessionCreateOpts, configured);

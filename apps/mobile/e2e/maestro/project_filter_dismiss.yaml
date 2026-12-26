@@ -1,0 +1,27 @@
+appId: ${APP_ID}
+---
+- runFlow:
+    when:
+      visible:
+        id: "home.searchFilter.backdrop"
+    commands:
+      - tapOn:
+          id: "home.searchFilter.backdrop"
+- runFlow:
+    when:
+      visible:
+        id: "pullDownMenu.item.status.active"
+    commands:
+      - pressKey: BACK
+- runFlow:
+    when:
+      visible: "^(Active|活跃)$"
+      platform: iOS
+    commands:
+      - tapOn:
+          point: "50%, 8%"
+- extendedWaitUntil:
+    notVisible: "^(Active|活跃)$"
+    timeout: 5000
+- assertVisible:
+    id: "deviceDetail.projectSearchInput"

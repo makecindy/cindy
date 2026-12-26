@@ -1,5 +1,6 @@
 import { getGhostCardService, getGhostPipeDispatcher } from '../cindy-brain/index.js';
 import { tryGetOrcaCollabService } from '../maker-ipc/register.js';
+import { readInputDeliveryReceipts } from '../localDb/agentInputQueueSnapshots.js';
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
 import { desktopScriptGhostResolverRuntime } from './script-capability-ghosts.desktop';
@@ -16,6 +17,7 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
   constructor(deps: ConstructorParameters<typeof SharedBroker>[0] = {}) {
     super(deps, {
       ...desktopScriptGhostResolverRuntime,
+      readInputDeliveryReceipts,
       getGhostCardService: () => getGhostCardService(),
       getGhostPipeDispatcher: () => getGhostPipeDispatcher(),
       tryGetOrcaCollabService: () => tryGetOrcaCollabService(),

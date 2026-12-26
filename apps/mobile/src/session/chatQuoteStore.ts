@@ -15,11 +15,14 @@ export interface OrderedQuoteDraft {
 export const QUOTE_MAX_CHARS = 4000;
 
 export function truncateQuoteText(text: string): string {
-  return text.length > QUOTE_MAX_CHARS ? `${text.slice(0, QUOTE_MAX_CHARS)}…` : text;
+  if (text.length <= QUOTE_MAX_CHARS) return text;
+  const splitsSurrogatePair = (text.codePointAt(QUOTE_MAX_CHARS - 1) ?? 0) > 0xffff;
+  return `${text.slice(0, splitsSurrogatePair ? QUOTE_MAX_CHARS - 1 : QUOTE_MAX_CHARS)}…`;
 }
 
 const STORAGE_KEY_PREFIX = 'xdt.chatQuotes.v1';
 const PERSIST_DEBOUNCE_MS = 400;
+const MAX_CACHED_SESSIONS = 64;
 const EMPTY_QUOTES: readonly ChatQuote[] = Object.freeze([]);
 
 const quotesBySession = new Map<string, readonly ChatQuote[]>();
@@ -29,6 +32,62 @@ const hydratedSessions = new Set<string>();
 const listenersBySession = new Map<string, Set<() => void>>();
 const pendingPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
+const MAX_MUTATION_EPOCH_ENTRIES = MAX_CACHED_SESSIONS * 4;
+const mutationEpochs = new Map<string, number>();
+let mutationCounter = 0;
+let mutationEpochFloor = 0;
+
+function bumpMutationEpoch(normalized: string): void {
+  mutationEpochs.delete(normalized);
+  mutationEpochs.set(normalized, ++mutationCounter);
+  while (mutationEpochs.size > MAX_MUTATION_EPOCH_ENTRIES) {
+    const oldest = mutationEpochs.keys().next().value;
+    if (oldest === undefined) break;
+    mutationEpochs.delete(oldest);
+    mutationEpochFloor = ++mutationCounter;
+  }
+}
+
+function readMutationEpoch(normalized: string): number {
+  return mutationEpochs.get(normalized) ?? mutationEpochFloor;
+}
+
+function isSessionPinned(key: string): boolean {
+  return (
+    pendingPersistTimers.has(key) ||
+    pendingStorageOperations.has(key) ||
+    listenersBySession.has(key)
+  );
+}
+
+function trimQuoteCaches(): void {
+  if (quotesBySession.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...quotesBySession.keys()]) {
+    if (quotesBySession.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key)) continue;
+    quotesBySession.delete(key);
+    orderedDraftBySession.delete(key);
+    hydratedSessions.delete(key);
+  }
+}
+
+function trimHydratedSessions(): void {
+  if (hydratedSessions.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...hydratedSessions]) {
+    if (hydratedSessions.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key) || quotesBySession.has(key)) continue;
+    hydratedSessions.delete(key);
+  }
+}
+
+function trimClearedSessions(): void {
+  if (clearedSessions.size <= MAX_CACHED_SESSIONS) return;
+  for (const key of [...clearedSessions]) {
+    if (clearedSessions.size <= MAX_CACHED_SESSIONS) break;
+    if (isSessionPinned(key)) continue;
+    clearedSessions.delete(key);
+  }
+}
 
 export function appendQuote(sessionId: string, quote: ChatQuote): void {
   const normalized = normalizeSessionId(sessionId);
@@ -105,17 +164,23 @@ export async function hydrateQuotes(sessionId: string): Promise<void> {
   const normalized = normalizeSessionId(sessionId);
   if (!normalized || hydratedSessions.has(normalized)) return;
   hydratedSessions.add(normalized);
+  trimHydratedSessions();
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
 
+  const epochAtRead = readMutationEpoch(normalized);
   const stored = await AsyncStorage.getItem(storageKeyForSession(normalized)).catch(() => null);
   if (!stored) return;
   if (quotesBySession.has(normalized) || clearedSessions.has(normalized)) return;
+  if (readMutationEpoch(normalized) !== epochAtRead) return;
   const parsed = parseStoredState(stored);
   if (parsed.quotes.length === 0) return;
+  quotesBySession.delete(normalized);
   quotesBySession.set(normalized, Object.freeze(parsed.quotes));
   if (parsed.orderedDraft) {
+    orderedDraftBySession.delete(normalized);
     orderedDraftBySession.set(normalized, Object.freeze(parsed.orderedDraft));
   }
+  trimQuoteCaches();
   notify(normalized);
 }
 
@@ -137,21 +202,28 @@ function setQuotesInternal(
   quotes: ChatQuote[],
   orderedDraft?: OrderedQuoteDraft,
 ): void {
+  bumpMutationEpoch(normalized);
   const frozen = Object.freeze(quotes);
+  quotesBySession.delete(normalized);
   quotesBySession.set(normalized, frozen);
   const frozenDraft = orderedDraft ? Object.freeze({ ...orderedDraft }) : undefined;
-  if (frozenDraft) orderedDraftBySession.set(normalized, frozenDraft);
-  else orderedDraftBySession.delete(normalized);
+  if (frozenDraft) {
+    orderedDraftBySession.delete(normalized);
+    orderedDraftBySession.set(normalized, frozenDraft);
+  } else orderedDraftBySession.delete(normalized);
   clearedSessions.delete(normalized);
   schedulePersist(normalized, frozen, frozenDraft);
+  trimQuoteCaches();
   notify(normalized);
 }
 
 function clearQuotesInternal(normalized: string): void {
+  bumpMutationEpoch(normalized);
   cancelPendingPersist(normalized);
   const hadValue = quotesBySession.delete(normalized);
   orderedDraftBySession.delete(normalized);
   clearedSessions.add(normalized);
+  trimClearedSessions();
   enqueueStorageOperation(normalized, () =>
     AsyncStorage.removeItem(storageKeyForSession(normalized)),
   );
@@ -299,6 +371,8 @@ export const __testing = {
     orderedDraftBySession.clear();
     clearedSessions.clear();
     hydratedSessions.clear();
+    mutationEpochs.clear();
+    mutationEpochFloor = ++mutationCounter;
     listenersBySession.clear();
   },
 };

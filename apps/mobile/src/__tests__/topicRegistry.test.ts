@@ -10,6 +10,36 @@ import {
 } from '@/device-link/topicRegistry';
 
 describe('DeviceLinkTopicRegistry', () => {
+  it('only recovers lightweight activity owned by a live background scene', () => {
+    const registry = new DeviceLinkTopicRegistry();
+    registry.trackSubscribe('home', 'pc', ['sessions', 'session:work']);
+    registry.trackSubscribe('home', 'other', ['sessions']);
+    expect(registry.backgroundSessionDevices()).toEqual([]);
+    registry.trackSubscribe('scene', 'pc', ['sessions', 'session:work'], { backgroundSessions: true });
+    expect(registry.backgroundSessionDevices()).toEqual(['pc']);
+    expect(registry.backgroundSessionDevices('other')).toEqual([]);
+    expect(registry.allowsBackgroundSubscription('pc', ['sessions'])).toBe(true);
+    expect(registry.allowsBackgroundSubscription('pc', ['sessions', 'session:work'])).toBe(false);
+    expect(registry.allowsBackgroundSubscription('pc', ['session:work'])).toBe(false);
+    expect(registry.allowsBackgroundSubscription('other', ['sessions'])).toBe(false);
+    expect(registry.untrackSubscribe('scene', 'pc')).toEqual([]);
+    expect(registry.hasTopic('pc', 'sessions')).toBe(true);
+    expect(registry.allowsBackgroundSubscription('pc', ['sessions'])).toBe(false);
+    expect(registry.backgroundSessionDevices()).toEqual([]);
+  });
+
+  it('retains the new scene on late cleanup and drops background recovery on account reset', () => {
+    const registry = new DeviceLinkTopicRegistry();
+    for (const owner of ['old', 'new']) {
+      registry.trackSubscribe(owner, 'pc', ['sessions'], { backgroundSessions: true });
+    }
+    registry.untrackSubscribe('old', 'pc');
+    expect(registry.backgroundSessionDevices('pc')).toEqual(['pc']);
+    registry.clear();
+    expect(registry.backgroundSessionDevices()).toEqual([]);
+    expect(registry.allowsBackgroundSubscription('pc', ['sessions'])).toBe(false);
+  });
+
   it('records open links and subscribed topics as a replayable plan', () => {
     const registry = new DeviceLinkTopicRegistry();
 

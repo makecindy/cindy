@@ -29,6 +29,7 @@ export type SessionQueueListErrorCode =
   | "REMOTE_UNAVAILABLE";
 
 export interface SessionQueueDeps {
+  crossDeviceAvailable?: boolean;
   readExpiredSessionInput?: (sessionId: string, clientId: string, senderSessionId: string) => Promise<{
     status: "expired"; source: string; expires_at: string;
   } | null>;
@@ -44,9 +45,15 @@ export interface SessionQueueDeps {
   getSessionRuntime?: SessionControlDeps["getSessionRuntime"];
 }
 
-const DESCRIPTION =
-  "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId），" +
-  "跨电脑传 deviceId::sessionId（来自 list_sessions）。每条返回队列位置、来源、入队时间、" +
+const LOCAL_ONLY_PREFIX =
+  "【仅本机】当前宿主尚不支持作为发起端操作其它电脑上的任务（其它电脑在线也一样）；重连或升级其它电脑均无效。";
+
+const describeQueue = (deps: SessionQueueDeps): string =>
+  (deps.crossDeviceAvailable === false
+    ? `${LOCAL_ONLY_PREFIX}只读列出本机任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId）。`
+    : "只读列出本机或同账号已授权电脑上任意 session 当前尚未消费的输入队列，并在可用时一并返回目标当前运行态（phase、active、current_action_summary、graceful_stop_state、queue_block）。本机传 session_id（或 local::sessionId），" +
+      "跨电脑传 deviceId::sessionId（来自 list_sessions）。") +
+  "每条返回队列位置、来源、入队时间、" +
   "正文摘要与 consuming 状态；consuming=true 表示该条正在投递。给已有任务发消息前拿不准前面是否已有排队或是否该插话时可配合 get_task_digest 使用；修改、撤回、转插话或调整顺序用 update / cancel / steer / move_session_queued_message。" +
   "失败码: NOT_FOUND / HOST_NOT_READY / REMOTE_UNSUPPORTED / REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE / INVALID_ARGS / INTERNAL。";
 
@@ -80,18 +87,26 @@ export function registerListSessionQueueTool(
   registry.register({
     name: "list_session_queue",
     category: "history",
-    description: DESCRIPTION,
+    description: describeQueue(deps),
     inputShape: {
       queued_message_id: z.string().min(1).optional().describe("本机任务：按发送回执的 ID 查询这条消息及其过期结果。"),
       session_id: z
         .string()
         .min(1)
-        .describe("目标 session id，建议来自 list_sessions；跨电脑传 deviceId::sessionId。"),
+        .describe(deps.crossDeviceAvailable === false
+          ? "目标 session id，建议来自 list_sessions；仅本机，当前宿主尚不支持作为发起端跨电脑操作任务。"
+          : "目标 session id，建议来自 list_sessions；跨电脑传 deviceId::sessionId。"),
     },
     handler: async ({ session_id, queued_message_id }) => {
       const normalized = normalizeQueueSessionId(session_id);
       if (!normalized.ok) {
         return errorPayload("INVALID_ARGS", normalized.message);
+      }
+      if (normalized.remote && deps.crossDeviceAvailable === false) {
+        return errorPayload(
+          "REMOTE_UNSUPPORTED",
+          "当前宿主尚不支持作为发起端操作其它电脑上的任务（目标电脑在线也一样）；重连或升级目标电脑均无效。",
+        );
       }
       const ctx = getSessionContext?.();
       const callerSessionId = ctx?.sessionId;

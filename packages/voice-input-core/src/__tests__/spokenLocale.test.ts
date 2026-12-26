@@ -30,6 +30,26 @@ describe('spokenLocale', () => {
     })).toBe('en-GB');
   });
 
+  it.each([
+    ['fr', 'fr-CA', 'Bonjour tout le monde', 'fr-CA'],
+    ['de', 'de-DE', 'Guten Morgen zusammen', 'de-DE'],
+    ['es', 'en-US', 'Buenos días a todos', 'es-ES'],
+    ['pt-BR', 'pt-PT', 'Bom dia a todos', 'pt-PT'],
+    ['id', 'id-ID', 'Selamat pagi semua', 'id-ID'],
+  ])('keeps the %s fallback when Latin text is ambiguous', (appLanguage, deviceLanguageTag, text, expected) => {
+    const input = { appLanguage, deviceLanguageTag };
+    expect(inferPreferredSpokenLocale(input)).toBe(expected);
+    expect(inferPreferredSpokenLocale({ ...input, recentTexts: [text] })).toBe(expected);
+    expect(inferPreferredSpokenLocale({ ...input, recentLocales: ['en-US'] })).toBe(expected);
+  });
+
+  it('keeps explicit choices and script-specific evidence ahead of a Latin fallback', () => {
+    const input = { appLanguage: 'fr', deviceLanguageTag: 'fr-CA' };
+    expect(inferPreferredSpokenLocale({ ...input, explicitLocale: 'en-US', recentTexts: ['Bonjour'] })).toBe('en-US');
+    expect(inferPreferredSpokenLocale({ ...input, recentTexts: ['おはよう'] })).toBe('ja-JP');
+    expect(inferPreferredSpokenLocale({ appLanguage: 'zh-CN', recentTexts: ['Hello world'] })).toBe('en-US');
+  });
+
   it('detects Japanese and Korean scripts and respects Traditional Chinese context', () => {
     expect(inferSpokenLocaleFromText('おはようございます')).toBe('ja-JP');
     expect(inferSpokenLocaleFromText('안녕하세요 오늘 일정')).toBe('ko-KR');

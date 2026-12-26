@@ -164,13 +164,25 @@ export function resolveActivePluginEngine(
   const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
   if (!engine || !isPluginEngineSelectable(engine) || engine.boundByokModels !== undefined) return null;
   const known = engine.models.some((model) => model.id === selection.modelId);
-  const modelId = known ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
+  if (!known && engine.defaultModelAllowed === false) return null;
+  const modelId = known || engine.models.length === 0 ? selection.modelId : PLUGIN_ENGINE_DEFAULT_MODEL;
   return {
     engine,
     modelId,
     permissionMode: pluginEnginePermissionMode(draftPermissionMode ?? selection.permissionMode, engine),
     effort: resolvePluginEngineEffort(engine, modelId, selection.effort),
   };
+}
+
+export function restrictedPluginEngine(
+  engines: readonly PluginEngineChoice[],
+  selection: PluginEngineSelection | null | undefined,
+): PluginEngineChoice | null {
+  if (!selection || pluginEngineHostProviderIdFromProviderId(selection.providerId)) return null;
+  const engine = engines.find((item) => isSamePluginEngineChoice(item, selection));
+  return engine && isPluginEngineSelectable(engine) && engine.boundByokModels === undefined
+    && engine.defaultModelAllowed === false && !engine.models.some((model) => model.id === selection.modelId)
+    ? engine : null;
 }
 
 type PluginEngineEffortPurpose = 'new-task' | 'session';

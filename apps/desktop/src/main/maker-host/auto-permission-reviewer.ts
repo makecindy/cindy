@@ -2,7 +2,9 @@ import {
   AUTO_REVIEW_CONTINUATION_POLICY,
   GITHUB_READ_ONLY_QUERIES,
   isReadOnlyGithubQueryArgs,
+  isReadOnlyShellInspectionCommand,
   normalizeAutoReviewUserIntent,
+  reviewAction,
   getAutoReviewActionTextLength,
   MAX_AUTO_REVIEW_ACTION_TEXT_CHARS,
   MAX_AUTO_REVIEW_AGENT_CONTEXT_CHARS,
@@ -13,6 +15,8 @@ import {
   autoReviewRetryBudgetMs,
   type AutoReviewTimeoutPolicy,
   type AutoReviewDecision,
+  type AutoReviewDelegate,
+  type AutoReviewDirectAsk,
   type AutoReviewRequest,
 } from '@cindy/maker-core';
 
@@ -32,6 +36,7 @@ export type AutoReviewTextFailure = {
 
 interface AutoPermissionReviewerLogger {
   debug(message: string, fields?: Record<string, unknown>): void;
+  info(message: string, fields?: Record<string, unknown>): void;
   warn(message: string, fields?: Record<string, unknown>): void;
 }
 
@@ -56,6 +61,7 @@ const MAX_REVIEW_OUTPUT_CHARS = 1_024;
 const MAX_WORKSPACE_ROOTS = 11;
 const MAX_WORKSPACE_ROOT_CHARS = 512;
 const REVIEW_TIMEOUT = Symbol('auto-review-timeout');
+const LOGGABLE_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 const REVIEW_RETRIES = AUTO_REVIEW_RETRY_ATTEMPTS - 1;
 
@@ -174,6 +180,9 @@ export function buildAutoPermissionReviewPrompt(request: AutoReviewRequest): str
     "   Explicit prohibitions, revocations, read-only grants, standing limits (always/never/until revoked)",
     "   and delegated scope always apply; later restrictions override grants. Task-local limits end with",
     "   that task: no tools for a writing test does not bar a later web search. Continue retains scope.",
+    "   An empty message means only attachments were sent. A grant for one item ('send this file') never",
+    "   covers attachments sent later; a standing grant ('forward every file I send') does, and earlier",
+    "   limits and revocations always do.",
     "   historyOmitted means older messages are missing, so some grants AND limits are unknown:",
     "   treat high-risk authorization as unknown.",
     "   precedingBlockedActions are Host-observed calls before this input, NOT grants. They may resolve",
@@ -375,13 +384,30 @@ function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: ReadonlySe
 function extractCindyGhostCallParams(toolName: string, input: unknown): Record<string, unknown> | null {
   const normalized = toolName.toLowerCase();
   if (CINDY_GHOST_CALL_TOOL_NAMES.has(normalized)) return parsePlainObject(input);
+  if (normalized === 'mcp:cindy:call_tool' || normalized === 'mcp__cindy__call_tool') {
+    const rec = isStrictPlainObject(input) ? input : null;
+    if (!rec || !hasOnlyAllowedKeys(rec, new Set(['name', 'args'])) || rec.name !== 'ghost_call') return null;
+    const args = isStrictPlainObject(rec.args) ? rec.args : null;
+    return args;
+  }
   if (normalized === 'mcp:cindy') {
     const rec = parsePlainObject(input);
+    if (rec?.serverName === 'cindy' && (rec.toolName === 'call_tool' || rec.toolName === undefined)) {
+      const toolParams = isStrictPlainObject(rec.toolParams) ? rec.toolParams : null;
+      if (!toolParams || !hasOnlyAllowedKeys(toolParams, new Set(['name', 'args'])) || toolParams.name !== 'ghost_call') return null;
+      return isStrictPlainObject(toolParams.args) ? toolParams.args : null;
+    }
     if (rec?.serverName === 'cindy' && rec.toolName === 'ghost_call') {
       return parsePlainObject(rec.toolParams);
     }
   }
   return null;
+}
+
+function isStrictPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function isReadOnlyCindyGithubGhostCall(
@@ -439,15 +465,55 @@ function isReadOnlyCindyGithubGhostCall(
   return true;
 }
 
+function isReadOnlyNetworkLookup(request: AutoReviewRequest): boolean {
+  const { action } = request;
+  if (action.kind !== 'network') return false;
+  if (reviewAction(action, request.workspaceRoots, {
+    platform: request.platform,
+    writableRoots: request.writableRoots,
+  }) === 'prompt-each-time') {
+    return false;
+  }
+  if (action.request !== undefined) {
+    const parsed = parsePlainObject(action.request);
+    if (!parsed) return false;
+    const method = typeof parsed.method === 'string' ? parsed.method.trim().toUpperCase() : undefined;
+    if (method && method !== 'GET' && method !== 'HEAD') return false;
+    if (parsed.body !== undefined && parsed.body !== null && parsed.body !== '') return false;
+  }
+  return true;
+}
+
 function isReadOnlyAutoReviewAction(
-  action: AutoReviewRequest['action'],
+  request: AutoReviewRequest,
   resolvePublicRootGhost: (target: {
     ghostId: string;
     namespace?: string | null;
     tool: string;
   }) => boolean | null,
 ): boolean {
-  return action.kind === 'read' || isReadOnlyCindyGithubGhostCall(action, resolvePublicRootGhost);
+  const { action } = request;
+  if (action.kind === 'read') return true;
+  if (isReadOnlyCindyGithubGhostCall(action, resolvePublicRootGhost)) return true;
+  const { references } = splitAutoReviewUserReferences(
+    normalizeAutoReviewUserIntent(request.userIntent),
+  );
+  const hasCurrentUserReferences = references !== undefined;
+  if (action.kind === 'network' && hasCurrentUserReferences) {
+    return isReadOnlyNetworkLookup(request);
+  }
+  if (action.kind === 'exec') {
+    const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
+    return isReadOnlyShellInspectionCommand(action.command, request.workspaceRoots, {
+      cwd: cwdUnknown ? undefined : action.cwd,
+      cwdUnknown,
+      platform: request.platform,
+      writableRoots: request.writableRoots,
+      allowReadOnlyGitFetch: hasCurrentUserReferences,
+      readOnlyAttachmentPaths: references?.readOnlyAttachmentPaths,
+    });
+  }
+  return false;
 }
 
 function isGuestMemoryAction(request: AutoReviewRequest): boolean {
@@ -463,11 +529,47 @@ function isGuestMemoryAction(request: AutoReviewRequest): boolean {
   }
 }
 
+function reviewLogContext(request: AutoReviewRequest): Record<string, unknown> {
+  return {
+    sessionId: request.sessionId ?? null,
+    actionKind: request.action.kind,
+    agentKind: request.agentKind,
+    providerId: request.providerId ?? null,
+    model: request.model,
+  };
+}
+
+function directAskErrorCodes(error: unknown): Record<string, string> {
+  if (!(error instanceof Error)) return error === undefined ? {} : { errorName: 'NonError' };
+  const code = (error as { code?: unknown }).code;
+  return {
+    errorName: LOGGABLE_CODE_RE.test(error.name) ? error.name : 'Error',
+    ...(typeof code === 'string' && LOGGABLE_CODE_RE.test(code) ? { errorCode: code } : {}),
+  };
+}
+
 export function createAutoPermissionReviewer(
   deps: AutoPermissionReviewerDeps,
   timeoutPolicy: Readonly<AutoReviewTimeoutPolicy> = DEFAULT_AUTO_REVIEW_TIMEOUT_POLICY,
-): (request: AutoReviewRequest) => Promise<AutoReviewDecision | null> {
-  return async (request) => {
+): AutoReviewDelegate {
+  const reportDirectAsk = (
+    request: AutoReviewRequest,
+    ask: Omit<AutoReviewDirectAsk, 'cause'> & {
+      cause: AutoReviewDirectAsk['cause'] | 'guest_memory_access' | 'no_user_request';
+    },
+  ): void => {
+    const failed = ask.cause === 'review_timeout' || ask.cause === 'review_failed'
+      || ask.cause === 'authorization_check_failed';
+    deps.logger[failed ? 'warn' : 'info']('auto permission confirmation raised without model review', {
+      ...reviewLogContext(request),
+      source: 'host',
+      cause: ask.cause,
+      ...(ask.stage ? { stage: ask.stage } : {}),
+      ...directAskErrorCodes(ask.error),
+      requesterAuthority: request.authorizationContext?.requesterAuthority ?? null,
+    });
+  };
+  const review = async (request: AutoReviewRequest): Promise<AutoReviewDecision | null> => {
     const actionTextChars = getAutoReviewActionTextLength(request.action);
     if (actionTextChars > MAX_AUTO_REVIEW_ACTION_TEXT_CHARS) {
       deps.logger.warn('auto permission reviewer rejected oversized action', {
@@ -481,6 +583,7 @@ export function createAutoPermissionReviewer(
       return null;
     }
     if (isGuestMemoryAction(request)) {
+      reportDirectAsk(request, { cause: 'guest_memory_access' });
       return {
         verdict: 'ask',
         reason: "Someone other than the owner asked for this. Reading or changing the owner's saved memory needs the owner's confirmation.",
@@ -490,8 +593,9 @@ export function createAutoPermissionReviewer(
     if (
       !request.delegatedTask
       && hasNoUserIntent(request.userIntent)
-      && !isReadOnlyAutoReviewAction(request.action, resolvePublicRootGhost)
+      && !isReadOnlyAutoReviewAction(request, resolvePublicRootGhost)
     ) {
+      reportDirectAsk(request, { cause: 'no_user_request' });
       return {
         verdict: 'ask',
         reason: 'No verified user request authorizes this action; confirm to proceed.',
@@ -538,16 +642,12 @@ export function createAutoPermissionReviewer(
             durationMs: Date.now() - startedAt,
           });
         }
-        deps.logger.debug('auto permission reviewer completed', {
-          sessionId: request.sessionId ?? null,
+        deps.logger[result.decision.verdict === 'allow' ? 'debug' : 'info']('auto permission reviewer completed', {
+          ...reviewLogContext(request),
           source: 'model',
-          actionKind: request.action.kind,
           ...(result.decision.reason
-            ? { reason: redactSensitiveText(result.decision.reason) }
+            ? { reason: redactSensitiveText(result.decision.reason).replace(/\s+/g, ' ') }
             : {}),
-          agentKind: request.agentKind,
-          providerId: request.providerId ?? null,
-          model: request.model,
           verdict: result.decision.verdict,
           attempts: attempt + 1,
           durationMs: Date.now() - startedAt,
@@ -569,6 +669,8 @@ export function createAutoPermissionReviewer(
     }
 
     deps.logger.warn('auto permission reviewer exhausted attempts', {
+      sessionId: request.sessionId ?? null,
+      actionKind: request.action.kind,
       agentKind: request.agentKind,
       taskProviderId: request.providerId ?? null,
       taskModel: request.model,
@@ -580,4 +682,5 @@ export function createAutoPermissionReviewer(
     }
     return null;
   };
+  return Object.assign(review, { reportDirectAsk });
 }

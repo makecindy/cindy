@@ -11,7 +11,22 @@ import {
   pluginSessionActivityClearKeys,
   pluginSessionCustomGitCleanupScope,
 } from '../cindy-brain/pluginSessionInstallationKey.js';
-import { openSession } from '../localDb/sessionOpening.js';
+import { openSession, type OpenedSessionRow } from '../localDb/sessionOpening.js';
+
+export async function insertPluginTaskAndSession(
+  db: DbClient,
+  receipt: PluginTaskReceipt,
+  row: OpenedSessionRow,
+  assertOwner: () => void,
+): Promise<void> {
+  const receiptInsert = db.drizzle.insert(pluginTaskRequests).values(receipt).toSQL();
+  const sessionInsert = db.drizzle.insert(sessions).values(row).toSQL();
+  assertOwner();
+  await db.tx('pluginTasks.createPage', {
+    receipt: { sql: receiptInsert.sql, params: receiptInsert.params },
+    session: { sql: sessionInsert.sql, params: sessionInsert.params },
+  }, undefined, assertOwner);
+}
 
 export async function openPluginPageSession(
   db: DbClient,
@@ -20,13 +35,7 @@ export async function openPluginPageSession(
   assertCurrent: () => void,
 ): Promise<void> {
   await openSession({ id: receipt.id, body: { title }, source: 'plugin-page', assertCurrent }, async (row, assertOwner) => {
-    const receiptInsert = db.drizzle.insert(pluginTaskRequests).values(receipt).toSQL();
-    const sessionInsert = db.drizzle.insert(sessions).values(row).toSQL();
-    assertOwner();
-    await db.tx('pluginTasks.createPage', {
-      receipt: { sql: receiptInsert.sql, params: receiptInsert.params },
-      session: { sql: sessionInsert.sql, params: sessionInsert.params },
-    });
+    await insertPluginTaskAndSession(db, receipt, row, assertOwner);
   });
 }
 

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 
 const h = vi.hoisted(() => ({
+  panelLayout: null as (() => void) | null,
+  startSpring: vi.fn(),
   timing: [] as Array<(finished: boolean) => void>,
   emit: vi.fn(),
   modal: null as Record<string, any> | null,
@@ -27,13 +29,15 @@ vi.mock('react-native', async () => {
     children?: ReactNode;
     testID?: string;
     onPress?: () => void;
+    onLayout?: () => void;
     accessibilityState?: { busy?: boolean; disabled?: boolean };
     pointerEvents?: string;
     accessibilityElementsHidden?: boolean;
     importantForAccessibility?: string;
   };
-  const View = ({ children, testID, onPress, pointerEvents, accessibilityElementsHidden, importantForAccessibility }: Props) =>
-    createElement('div', {
+  const View = ({ children, testID, onPress, onLayout, pointerEvents, accessibilityElementsHidden, importantForAccessibility }: Props) => {
+    if (testID === 'home.chromeMenu.panel') h.panelLayout = onLayout ?? null;
+    return createElement('div', {
       'data-testid': testID,
       'data-pointer-events': pointerEvents,
       'aria-hidden': accessibilityElementsHidden,
@@ -42,6 +46,7 @@ vi.mock('react-native', async () => {
         if (!event.currentTarget.closest('[data-pointer-events="none"]')) onPress?.();
       },
     }, children);
+  };
   return {
     View,
     ScrollView: View, Pressable: View,
@@ -76,6 +81,7 @@ vi.mock('react-native-reanimated', async () => {
     runOnUI: (fn: (...args: never[]) => void) => fn,
     cancelAnimation: () => {},
     withSpring: (value: number, _config?: unknown, done?: (finished: boolean) => void) => {
+      h.startSpring(value);
       if (done) h.timing.push(done);
       return value;
     },
@@ -158,6 +164,7 @@ describe('Android home drawer window and close lifecycle', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     h.modal = null;
+    h.panelLayout = null;
     h.timing.splice(0);
     h.reduceMotion = false;
     h.platform.OS = 'android';
@@ -183,6 +190,57 @@ describe('Android home drawer window and close lifecycle', () => {
     expect(typeof h.modal!.onRequestClose).toBe('function');
     expect(container.querySelector('[data-testid="rn.modal"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="home.chromeDrawer"]')).not.toBeNull();
+  });
+
+  it('starts the iOS drawer directly on first layout without rebuilding the panel or restarting on resize', () => {
+    h.platform.OS = 'ios';
+    const props = drawerProps();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    expect(h.startSpring).not.toHaveBeenCalled();
+    act(() => {
+      h.panelLayout!();
+      expect(h.startSpring).toHaveBeenCalledWith(1);
+    });
+    act(() => h.panelLayout!());
+    expect(h.startSpring).toHaveBeenCalledOnce();
+    act(() => root.render(<HomeChromeDrawer {...props} open={false} />));
+    act(() => h.timing.splice(0).forEach(done => done(true)));
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).toBeNull();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    expect(h.startSpring).toHaveBeenCalledOnce();
+    act(() => h.panelLayout!());
+    expect(h.startSpring).toHaveBeenCalledTimes(2);
+  });
+
+  it('can reopen when the first panel layout arrives during an interrupted close', () => {
+    h.platform.OS = 'ios';
+    const props = drawerProps();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    act(() => root.render(<HomeChromeDrawer {...props} open={false} />));
+    act(() => h.panelLayout!());
+    expect(h.startSpring).not.toHaveBeenCalled();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    expect(h.startSpring).toHaveBeenCalledWith(1);
+    act(() => h.timing.splice(0).forEach(done => done(true)));
+    expect(props.onClosed).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')).not.toBeNull();
+  });
+
+  it.each(['ios', 'android'] as const)('animates back in when a delayed exit completion and a reopen commit together on %s', platform => {
+    h.platform.OS = platform;
+    const props = drawerProps();
+    act(() => root.render(<HomeChromeDrawer {...props} />));
+    act(() => h.panelLayout!());
+    act(() => root.render(<HomeChromeDrawer {...props} open={false} />));
+    const panel = container.querySelector('[data-testid="home.chromeMenu.panel"]');
+    act(() => {
+      h.timing.splice(0).forEach(done => done(true));
+      root.render(<HomeChromeDrawer {...props} />);
+    });
+    expect(container.querySelector('[data-testid="home.chromeMenu.panel"]')).toBe(panel);
+    expect(container.querySelector('[data-testid="home.chromeDrawer"]')!.getAttribute('data-pointer-events')).toBe('auto');
+    expect(h.startSpring.mock.calls).toEqual([[1], [1]]);
+    expect(props.onClosed).not.toHaveBeenCalled();
   });
 
   it('keeps iOS on the FullWindowOverlay window with no Modal', async () => {

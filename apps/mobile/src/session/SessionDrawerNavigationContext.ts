@@ -5,7 +5,7 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 export const SessionDrawerNavigationContext = createContext<((href: Href) => boolean) | undefined>(undefined);
 
-export const TaskListTransitionContext = createContext<((action: () => void) => void) | undefined>(undefined);
+export const TaskListTransitionContext = createContext<((action: () => void) => boolean | void) | undefined>(undefined);
 
 export function useTaskListTransition() {
   const job = useRef<{ action(): void; dispatched: boolean; startedAt: number } | null>(null);
@@ -22,10 +22,11 @@ export function useTaskListTransition() {
     forwardNavigationLock.reset();
     setInstant(false);
   }, []);
-  const run = useCallback((action: () => void) => {
-    if (job.current) return;
+  const run = useCallback((action: () => void): boolean => {
+    if (job.current) return false;
     job.current = { action, dispatched: false, startedAt: performance.now() };
     setInstant(true);
+    return true;
   }, []);
   useEffect(() => {
     if (!instant) return;

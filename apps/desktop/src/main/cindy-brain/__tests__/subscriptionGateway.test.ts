@@ -48,8 +48,8 @@ import type { RuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 
 const createSessionNotification = createGhostProductionCallbacks<{
   notifyGhostSessionEvent(
-    kind: 'created' | 'archived' | 'switched',
-    data: { sessionId: string },
+    kind: 'created' | 'archived' | 'switched' | 'updated',
+    data: { sessionId: string; changes?: { title?: string | null } },
     claim: () => Promise<boolean>,
     releaseRaw: (resetPrimary?: boolean) => void,
   ): void;
@@ -716,7 +716,7 @@ describe('subscriptionGateway owner boundary', () => {
 const TURN_DATA = { sessionId: 's1', agent: 'claude-code' };
 
 describe('asynchronous notification discovery', () => {
-  it.each(['created', 'archived', 'switched'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
+  it.each(['created', 'archived', 'switched', 'updated'] as const)('scans once per %s event without filesystem watchers', async (kind) => {
     const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('watch unavailable'); });
     const subscriber = ghost('a', { topics: ['session'] });
     const scan = vi.fn(async () => [subscriber]);
@@ -742,6 +742,23 @@ describe('asynchronous notification discovery', () => {
       index.dispose();
       watch.mockRestore();
     }
+  });
+
+  it('publishes did-session-updated with the changed fields and the resolved workdir', async () => {
+    const subscriber = ghost('a', { topics: ['session'] });
+    const { gw, sent, running } = makeGateway({ listGhosts: () => [subscriber] });
+    running.add('a');
+    const { notifyGhostSessionEvent } = createSessionNotification({
+      ghostOwnerScope: { capture: () => 1, isCurrent: () => true, isStable: () => true },
+      getGhostSubscriptionGateway: () => gw,
+      isGhostEligibleSession: async () => ({ outcome: 'eligible', workdir: '/work' }),
+    });
+    notifyGhostSessionEvent('updated', { sessionId: 'A', changes: { title: 'New' } }, async () => true, () => {});
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.payload).toMatchObject({
+      topic: 'session', name: 'did-session-updated', data: { sessionId: 'A', workdir: '/work', changes: { title: 'New' } },
+    });
   });
 
   it.each([false, true])('recovers after discovery fails (retry same focus: %s)', async (retrySameFocus) => {
@@ -2637,8 +2654,8 @@ describe('control points', () => {
     const input = { sessionId: 'task', phase: 'payload' as const, route: { agentKind: 'pi' as const, model: 'm1', providerId: 'p' }, request: { model: 'm1', max_tokens: 100 } };
     const response = gw.screenControlPoint(requestPoint, input, { pluginId: 'r1', onFailure: 'block' });
     await vi.advanceTimersByTimeAsync(0);
-    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', request: { model: 'm1', max_tokens: 200 } });
-    expect(await response).toMatchObject({ action: 'transform', request: { model: 'm1', max_tokens: 200 } });
+    gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[0].payload as { hookId: string }).hookId, action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
+    expect(await response).toMatchObject({ action: 'transform', readbackTool: 'read_original', request: { model: 'm1', max_tokens: 200 } });
     const invalid = gw.screenControlPoint(requestPoint, { ...input, phase: 'select' }, { pluginId: 'r1', onFailure: 'skip' });
     await vi.advanceTimersByTimeAsync(0);
     gw.handleVerdict('r1', { type: 'event-verdict', hookId: (sent[1].payload as { hookId: string }).hookId, action: 'route', route: { agentKind: 'pi' } });

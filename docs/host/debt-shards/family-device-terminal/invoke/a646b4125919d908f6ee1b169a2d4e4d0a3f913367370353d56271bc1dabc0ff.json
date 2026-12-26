@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-terminal:start",
+  "row": "| `device-terminal:start` | invoke | contract | — | 0 | `device-terminal-window/windows.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

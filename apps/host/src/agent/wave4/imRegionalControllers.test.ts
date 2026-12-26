@@ -293,3 +293,31 @@ test('controller teardown cannot release another account or a replacement genera
   await f.drain();
   next.assertCurrent();
 });
+
+test('regional personal WeCom refuses writes and registration before network, socket or secrets when the original window cannot receive pushes', async t => {
+  const allowed = new Set<string>();
+  const asked: Array<{ document: string; channel: string }> = [];
+  const f = await fixture(t, ports => {
+    ports.canSendToDocument = (registration, channel) => {
+      asked.push({ document: registration.document, channel });
+      return allowed.has(channel);
+    };
+  });
+  for (const [key, arg] of [['wecomBot:set-config', config], ['wecomBot:reconnect', undefined],
+    [toggle, { enabled: false }], ['wecomBot:disconnect', undefined], [begin, undefined]] as const) {
+    await assert.rejects(f.a.invoke(key, arg), /Originating-window regional delivery unavailable/);
+  }
+  assert.deepEqual([f.calls.sockets, f.calls.polls, f.calls.writes], [0, 0, 0]);
+  assert.deepEqual(f.saved(), []);
+  assert.deepEqual(f.frames, []);
+  assert.ok(asked.length > 0 && asked.every(item => item.document === 'a'));
+  allowed.add('wecomBot:status-changed');
+  await f.a.invoke('wecomBot:set-config', config);
+  assert.equal(f.calls.sockets, 1);
+  await assert.rejects(f.a.invoke(begin), /Originating-window regional delivery unavailable/);
+  assert.equal(f.calls.polls, 0);
+  allowed.add('wecomBot:registration-status');
+  const started = await f.a.invoke(begin) as { ok: boolean; runId: number };
+  assert.equal(started.ok, true);
+  assert.deepEqual(await f.a.invoke(cancel, { runId: started.runId }), { ok: true });
+});

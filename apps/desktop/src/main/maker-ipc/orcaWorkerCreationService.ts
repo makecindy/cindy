@@ -15,6 +15,8 @@ import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import type { DispatchWorkerTaskResult, OrcaWorkerEffort, OrcaWorkerStatus } from './orcaTeamService.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
+import { createLogger } from '../logger.js';
+import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
@@ -311,6 +313,46 @@ export type OrcaWorkerCreationResult =
       limit?: OrcaWorkerLimitSnapshot;
     };
 
+const routeEffortLog = createLogger('orca-worker-route-effort');
+
+type WorkerRouteResolutionReason =
+  | 'route-missing-fallback'
+  | 'route-missing-failed'
+  | 'route-resolve-failed-fallback'
+  | 'route-resolve-failed-failed'
+  | 'route-unavailable-fallback'
+  | 'route-unavailable-failed'
+  | 'route-routed-explicit-effort'
+  | 'route-routed-without-effort'
+  | 'route-routed-effort-low'
+  | 'route-routed-effort-medium'
+  | 'route-routed-effort-high'
+  | 'route-routed-effort-other';
+
+function workerRouteResolutionReason(params: {
+  modelGroup: Awaited<ReturnType<ModelGroupSessionStart['prepare']>>;
+  resolveFailed: boolean;
+  effort: string | undefined;
+  hasExplicitFallbackAgent: boolean;
+  explicitTaskEffort: boolean;
+}): WorkerRouteResolutionReason {
+  if (params.modelGroup?.route) {
+    if (params.explicitTaskEffort) return 'route-routed-explicit-effort';
+    if (!params.effort) return 'route-routed-without-effort';
+    if (params.effort === 'low') return 'route-routed-effort-low';
+    if (params.effort === 'medium') return 'route-routed-effort-medium';
+    if (params.effort === 'high') return 'route-routed-effort-high';
+    return 'route-routed-effort-other';
+  }
+  if (params.resolveFailed) {
+    return params.hasExplicitFallbackAgent ? 'route-resolve-failed-fallback' : 'route-resolve-failed-failed';
+  }
+  if (params.modelGroup === null) {
+    return params.hasExplicitFallbackAgent ? 'route-missing-fallback' : 'route-missing-failed';
+  }
+  return params.hasExplicitFallbackAgent ? 'route-unavailable-fallback' : 'route-unavailable-failed';
+}
+
 export interface OrcaWorkerCreateParams {
   leadSessionId: string;
   role: string;
@@ -322,6 +364,7 @@ export interface OrcaWorkerCreateParams {
   providerId?: string | null;
   initialTask?: string;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
   initialTaskImages?: string[];
   retryRejectedInitialTask?: boolean;
   workingDir?: string;
@@ -472,6 +515,7 @@ export interface OrcaWorkerCreationDeps {
     useCompanionModelDefaults?: boolean;
     model?: string;
     modelGroup?: string;
+    routeTaskEffort?: string | null;
     providerId?: string;
     agentDeviceId?: string | null;
     effort?: string;
@@ -1008,6 +1052,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(params.botId ? { botId: params.botId } : {}),
           ...(useCompanionModelDefaults ? { useCompanionModelDefaults: true } : {}),
           ...(params.modelGroup ? { modelGroup: params.modelGroup } : {}),
+          ...(params.modelGroup && params.routeTaskEffort !== undefined
+            ? { routeTaskEffort: params.routeTaskEffort } : {}),
           ...(trimmedModel !== undefined ? { model: trimmedModel } : {}),
           ...(explicitSourceId ? { providerId: explicitSourceId } : {}),
           ...(params.agentDeviceId !== undefined ? { agentDeviceId: params.agentDeviceId } : {}),
@@ -1249,6 +1295,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       return { ok: false, errorCode: 'NOT_FOUND', message: `lead session ${workingParams.leadSessionId} not found` };
     }
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (lead.remoteHostId && workingParams.botId !== undefined) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Companion Workers are not supported for SSH Lead Workers' };
+    }
+    if (lead.remoteHostId && workingParams.modelGroup !== undefined) {
+      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Model groups are not supported for SSH Lead Workers' };
+    }
     if (workingParams.workerPermissionMode === undefined) {
       workingParams = {
         ...workingParams,
@@ -1275,15 +1327,36 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
-    const callerExplicitModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
+    const requestedRouteEffort = workingParams.routeTaskEffort;
+    const routeTaskEffort = requestedRouteEffort === null || isModelGroupTaskEffort(requestedRouteEffort)
+      ? requestedRouteEffort : undefined;
+    if (workingParams.modelGroup && requestedRouteEffort !== undefined && routeTaskEffort === undefined) {
+      routeEffortLog.debug('Ignoring unknown Worker route task effort');
+    }
+    const legacyModelGroupEffort = workingParams.modelGroup && workingParams.executionDeviceId === undefined
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
+    const callerExplicitModelGroupEffort = routeTaskEffort === null ? undefined : routeTaskEffort ?? legacyModelGroupEffort;
+    let routeResolveFailed = false;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
+      onResolveError: () => { routeResolveFailed = true; },
     }) : null;
     const groupRoute = modelGroup?.route;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined) {
+      routeEffortLog.info('Worker route resolution', {
+        stage: 'worker-create-route',
+        reason: workerRouteResolutionReason({
+          modelGroup,
+          resolveFailed: routeResolveFailed,
+          effort: groupRoute?.effort,
+          hasExplicitFallbackAgent,
+          explicitTaskEffort: callerExplicitModelGroupEffort !== undefined,
+        }),
+      });
+    }
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
       return {
         ok: false,

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { validateGhostManifest } from '../../../shared/ghost';
 import { buildGhostRecommendationSnapshot } from '../ghostRecommendationSnapshot';
+import { readGhostActivityTimestampsById } from '../ghostOrderMetadata';
 
 const state = vi.hoisted(() => ({
   root: '',
@@ -181,5 +182,7 @@ it('tracks update timestamps without overwriting addedAt and projects the latest
     new Map([['example', 5000]]),
   );
   expect(withNewerMarket.sources[0].updatedAt).toBe(5000);
+  const activity = readGhostActivityTimestampsById([ghost]);
+  expect(activity.get('example')).toEqual({ installedAt: 1000, updatedAt: 3000 });
   vi.restoreAllMocks();
 });

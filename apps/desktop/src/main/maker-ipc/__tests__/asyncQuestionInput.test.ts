@@ -1,6 +1,7 @@
 import {
   persistAskUserQuestionAttachments,
   sanitizeAskUserDecisionForBroadcast,
+  validateAskUserQuestionAttachments,
 } from '../askUserQuestionAttachments';
 import {
   channelQuestionAnswerOrigin,
@@ -11,7 +12,7 @@ import {
   telegramQuestionAnswerOrigin,
   telegramQuestionOrigin,
 } from '../telegramQuestionReply';
-import { stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
+import { queuedDeviceInputOrigin, stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
 import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
@@ -40,12 +41,12 @@ function harness() {
     steerControlInput: vi.fn(async () => 'not-attempted'),
     enqueue: vi.fn(), resume: vi.fn(),
   };
-  const build = vi.fn(async (params: unknown) => params);
+  const build = vi.fn(async (params: { message: string }) => ({ ...params, text: params.message }));
   const noteAsyncQuestionReplyClientId = vi.fn();
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    stampOrigin: item => item, noteAsyncQuestionReplyClientId,
+    noteAsyncQuestionReplyClientId,
   });
   return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
@@ -55,6 +56,9 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
   const h = harness();
   h.coordinator.steerControlInput.mockImplementation(async () => { h.pause(); return outcome; });
   await h.run();
+  expect(h.coordinator.steerControlInput).toHaveBeenCalledWith(
+    'task', expect.objectContaining({ touchUserSend: true }), expect.anything(),
+  );
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
   expect(h.coordinator.resume).not.toHaveBeenCalled();
   expect(h.noteAsyncQuestionReplyClientId).toHaveBeenCalledWith(
@@ -91,7 +95,7 @@ it('keeps the protective pause of an ACK-uncertain steer when another answer is 
 
 it.each(['restore', 'build'])('does not override a newer Stop during %s', async (stage) => {
   const h = harness(); h.pause();
-  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return params; });
+  if (stage === 'build') h.build.mockImplementation(async (params) => { h.stop(); return { ...params, text: params.message }; });
   else h.coordinator.ensureQueueRestored.mockImplementation(async () => { h.stop(); });
   await expect(h.run()).rejects.toThrow('Question session changed');
   expect(h.coordinator.enqueue).not.toHaveBeenCalled();
@@ -123,6 +127,7 @@ it.each(['telegram', 'feishu'])('queues late %s answers with host-only provenanc
   await h.run('Answer', origin);
   expect(h.coordinator.steerControlInput).not.toHaveBeenCalled();
   const item = h.coordinator.enqueue.mock.calls[0][1];
+  expect(queuedDeviceInputOrigin(item)).toBe('unknown');
   const queuedOrigin = telegramQuestionAnswerOrigin(item);
   expect(hasChannelQuestionRoute(queuedOrigin)).toBe(true);
   expect(hasTelegramQuestionRoute(queuedOrigin)).toBe(channel === 'telegram');
@@ -158,6 +163,33 @@ it('forwards question image attachments as files with attachment-aware clientId 
   expect(h.build.mock.calls[1][0]).toMatchObject({ files: [imgB] });
   expect(isAnsweredAsyncQuestionClientId(h.coordinator.enqueue.mock.calls[0][1].clientId)).toBe(true);
   expect(h.coordinator.enqueue.mock.calls[0][1].clientId).not.toBe(h.coordinator.enqueue.mock.calls[1][1].clientId);
+});
+
+it('keeps shapes and the crop on question images, in the fields each client version can read', () => {
+  const image = {
+    id: 'marked', name: 'marked.png', path: 'clipboard://1', ext: '.png', size: 4, category: 'image',
+    mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png`, annotated: true,
+    annotationSourceUrl: `cindy-media://blobs/${'b'.repeat(64)}.png`,
+  };
+  const pen = { points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] };
+  const arrow = { kind: 'arrow', points: pen.points };
+  const annotationCrop = { x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.6 };
+  const [shapes, strokes, broken] = validateAskUserQuestionAttachments([
+    { ...image, annotationMarks: [pen, arrow], annotationCrop },
+    { ...image, annotationStrokes: [pen] },
+    { ...image, annotationMarks: [{ kind: 'sticker', points: pen.points }], annotationCrop: 'all' },
+  ]);
+  expect(shapes).toMatchObject({ annotationMarks: [pen, arrow], annotationCrop });
+  expect(shapes).not.toHaveProperty('annotationStrokes');
+  expect(strokes).toMatchObject({ annotationStrokes: [pen] });
+  expect(broken).not.toHaveProperty('annotationMarks');
+  expect(broken).not.toHaveProperty('annotationCrop');
+
+  const { images } = sanitizeAskUserDecisionForBroadcast({
+    kind: 'ask_user_question', answers: {}, attachments: [shapes, broken],
+  }) as { images: Array<Record<string, unknown>> };
+  expect(images[0]).toMatchObject({ annotationMarks: [pen, arrow] });
+  expect(images[1]).not.toHaveProperty('annotationSourceUrl');
 });
 
 it('strips caller images in broadcast sanitizer and promotes base64 fallback to durable URL before acceptance', async () => {

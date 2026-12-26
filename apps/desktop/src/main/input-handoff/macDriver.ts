@@ -2,9 +2,11 @@ import { execFile, spawn } from 'node:child_process';
 import { nativeImage } from 'electron';
 import { promisify } from 'node:util';
 import {
+  forgetDesktopInputChecks,
   readDesktopInputPermission,
   resolveDesktopInputBinary,
 } from '../remote-desktop/inputHost.js';
+import { encodeNativeJsonLine } from '../utils/nativeJson.js';
 import type {
   FoundQr,
   NativeActRequest,
@@ -76,7 +78,7 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number): P
       }
     });
     child.stdin.on('error', () => undefined);
-    child.stdin.write(`${JSON.stringify(request)}\n`);
+    child.stdin.write(encodeNativeJsonLine(request));
   });
 }
 
@@ -191,7 +193,12 @@ export function createMacHandoffDriver(): HandoffDriver {
     },
     async requestPermission() {
       const binary = await resolveDesktopInputBinary();
-      await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      forgetDesktopInputChecks();
+      try {
+        await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024 }).catch(() => undefined);
+      } finally {
+        forgetDesktopInputChecks();
+      }
     },
     async windows(options) {
       const result = (await runHelper({

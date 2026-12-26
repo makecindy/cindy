@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearWebViewRuntimeCache,
   getCachedDrawioRuntime,
   getCachedMermaidRuntime,
   getCachedModelViewerRuntime,
@@ -154,6 +155,69 @@ describe('webviewRuntimeAssets', () => {
       nativeLoaderMocks.gunzip.mockResolvedValueOnce('not-json');
       await expect(nativeRuntime.loadPdfRuntime()).rejects.toThrow();
       expect(nativeRuntime.getCachedPdfRuntime()).toBeNull();
+    } finally {
+      if (previousExtension) cgzExtensions['.cgz'] = previousExtension;
+      else delete cgzExtensions['.cgz'];
+    }
+  });
+
+  it('clears cached runtimes without disrupting in-flight loads and reloads on demand across platforms', async () => {
+    const previousExtension = cgzExtensions['.cgz'];
+    cgzExtensions['.cgz'] = (mod) => {
+      mod.exports = 101;
+    };
+    try {
+      const nativeRuntime = await import('@/session/webviewRuntimeAssets.native');
+      const webRuntime = await import('@/session/webviewRuntimeAssets.web');
+      expect(typeof clearWebViewRuntimeCache).toBe('function');
+      expect(typeof webRuntime.clearWebViewRuntimeCache).toBe('function');
+
+      nativeRuntime.resetWebViewRuntimeCacheForTests();
+      nativeLoaderMocks.fileBase64.mockResolvedValue('H4sIA');
+      nativeLoaderMocks.gunzip
+        .mockResolvedValueOnce('window.mermaid = { v: 1 };')
+        .mockResolvedValueOnce('window.GraphViewer = { v: 1 };')
+        .mockResolvedValueOnce(JSON.stringify({ js: 'pdf1', css: 'css1', binaryAssets: {} }))
+        .mockResolvedValueOnce('window.ModelViewer = { v: 1 };');
+
+      await Promise.all([
+        nativeRuntime.loadMermaidRuntime(),
+        nativeRuntime.loadDrawioRuntime(),
+        nativeRuntime.loadPdfRuntime(),
+        nativeRuntime.loadModelViewerRuntime(),
+      ]);
+
+      expect(nativeRuntime.getCachedMermaidRuntime()).toBe('window.mermaid = { v: 1 };');
+      expect(nativeRuntime.getCachedDrawioRuntime()).toBe('window.GraphViewer = { v: 1 };');
+      expect(nativeRuntime.getCachedPdfRuntime()?.js).toBe('pdf1');
+      expect(nativeRuntime.getCachedModelViewerRuntime()).toBe('window.ModelViewer = { v: 1 };');
+
+      nativeRuntime.clearWebViewRuntimeCache();
+      expect(nativeRuntime.getCachedMermaidRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedDrawioRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedPdfRuntime()).toBeNull();
+      expect(nativeRuntime.getCachedModelViewerRuntime()).toBeNull();
+
+      let resolvePending!: (value: string) => void;
+      let markGunzipEntered!: () => void;
+      const gunzipEntered = new Promise<void>((resolve) => { markGunzipEntered = resolve; });
+      nativeLoaderMocks.gunzip.mockImplementationOnce(
+        () => new Promise<string>((resolve) => {
+          resolvePending = resolve;
+          markGunzipEntered();
+        }),
+      );
+      const inFlightFirst = nativeRuntime.loadMermaidRuntime();
+      await gunzipEntered;
+      nativeRuntime.clearWebViewRuntimeCache();
+      const inFlightSecond = nativeRuntime.loadMermaidRuntime();
+      resolvePending('window.mermaid = { v: 2 };');
+
+      const [first, second] = await Promise.all([inFlightFirst, inFlightSecond]);
+      expect(first).toBe('window.mermaid = { v: 2 };');
+      expect(second).toBe(first);
+      expect(nativeLoaderMocks.gunzip).toHaveBeenCalledTimes(5);
+      expect(nativeRuntime.getCachedMermaidRuntime()).toBe('window.mermaid = { v: 2 };');
     } finally {
       if (previousExtension) cgzExtensions['.cgz'] = previousExtension;
       else delete cgzExtensions['.cgz'];

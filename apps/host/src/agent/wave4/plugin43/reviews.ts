@@ -5,6 +5,7 @@ import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate
 import { ORGANIZATION_REVIEW_ID_PREFIX } from '../../../../../desktop/src/shared/pluginAuthor.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../../assembly/domain-admission.js';
 import type { RequestDocumentScope } from '../../../assembly/request-document.js';
+import { authorReviewMembershipKey } from '../authorReviewIdentityCore.js';
 import type { AuthorReviewScope, HostPluginContribPorts, HostPluginContribRuntime } from '../pluginContribRuntime.js';
 
 type Grant = RequestDocumentScope & { assertBeforeCommit(): void };
@@ -40,7 +41,7 @@ function membership(ports: PluginReviewPorts, owner: string) {
   const { user, isAuthenticated } = ports.auth.state();
   if (!isAuthenticated || user?.id !== owner || ports.boundaryPending() ||
       (user.membershipKind === 'org' ? !user.orgId : user.membershipKind !== 'personal' || !!user.orgId)) changed();
-  return JSON.stringify([ports.auth.realm(), user.id, user.passportId, user.membershipKind, user.orgId, user.orgSlug]);
+  return authorReviewMembershipKey(ports.auth.realm(), user);
 }
 
 export function createPluginReviewSource(ports: PluginReviewPorts) {

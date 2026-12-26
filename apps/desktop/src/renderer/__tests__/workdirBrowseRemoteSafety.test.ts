@@ -106,11 +106,18 @@ describe('workdir browse remote safety', () => {
     const project = { projectKey: 'device:studio:C:/Work/Test', sessions: [task] };
     expect(projectFilesRoute(project, 'first', [other], 'darwin')).toBe('/cc-agent/files/first?device=studio');
     expect(projectFilesRoute({ ...project, sessions: [] }, 'first', [other], 'darwin')).toBeNull();
+
+    const uncTask = { ...session({ id: 'unc-1', workingDir: '//server/share/app' }), deviceLinkDeviceId: 'studio' };
+    const uncProject = { projectKey: 'device:studio://Server/Share/App', sessions: [uncTask] };
+    const winScope = { localPlatform: 'darwin', remotePlatforms: new Map([['studio', { platform: 'win32' }]]) };
+    const linuxScope = { localPlatform: 'darwin', remotePlatforms: new Map([['studio', { platform: 'linux' }]]) };
+    expect(projectFilesRoute(uncProject, 'unc-1', [uncTask], winScope)).toBe('/cc-agent/files/unc-1?device=studio');
+    expect(projectFilesRoute(uncProject, 'unc-1', [uncTask], linuxScope)).toBeNull();
   });
 
-  it('uses project identity when listing same-project session tabs', () => {
+  it('uses project identity with platform comparison scope when listing same-project session tabs', () => {
     expect(routeSource).toContain('projectIdentityKeyForSession');
-    expect(routeSource).toContain('projectIdentityKeyForSession(s) === currentProjectKey');
+    expect(routeSource).toContain('projectKeyComparisonKey');
   });
 
   it('only offers local projects with active sessions in the doc-mode project switcher', () => {
@@ -134,6 +141,53 @@ describe('workdir browse remote safety', () => {
         activeSessionCount: 1,
       },
     ]);
+  });
+
+  it('merges Windows project casings in the doc-mode switcher', () => {
+    const projects = buildDocModeSwitchProjects([
+      session({ id: 'upper', workingDir: 'D:/AI/Project', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      session({ id: 'lower', workingDir: 'd:/ai/project', updatedAt: '2026-06-15T00:00:01.000Z' }),
+    ], 'win32');
+
+    expect(projects).toEqual([
+      {
+        projectKey: 'local:d:/ai/project',
+        displayName: 'project',
+        sessionId: 'lower',
+        activeSessionCount: 2,
+      },
+    ]);
+  });
+
+  it('does not merge Windows project casings in the doc-mode switcher on non-Windows', () => {
+    const projects = buildDocModeSwitchProjects([
+      session({ id: 'upper', workingDir: 'D:/AI/Project', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      session({ id: 'lower', workingDir: 'd:/ai/project', updatedAt: '2026-06-15T00:00:01.000Z' }),
+    ], 'darwin');
+
+    expect(projects).toHaveLength(2);
+  });
+
+  it('uses the remote device platform when merging device project casings', () => {
+    const upper = {
+      ...session({ id: 'studio-upper', workingDir: '//Server/Share/App', updatedAt: '2026-06-15T00:00:00.000Z' }),
+      deviceLinkDeviceId: 'studio',
+    };
+    const lower = {
+      ...session({ id: 'studio-lower', workingDir: '//server/share/app', updatedAt: '2026-06-15T00:00:01.000Z' }),
+      deviceLinkDeviceId: 'studio',
+    };
+    const windowsStudio = {
+      localPlatform: 'darwin',
+      remotePlatforms: new Map([['studio', { platform: 'win32' }]]),
+    };
+    const posixStudio = {
+      localPlatform: 'win32',
+      remotePlatforms: new Map([['studio', { platform: 'linux' }]]),
+    };
+
+    expect(buildDocModeSwitchProjects([upper, lower], windowsStudio)).toHaveLength(1);
+    expect(buildDocModeSwitchProjects([upper, lower], posixStudio)).toHaveLength(2);
   });
 
   it('includes pinned active sessions when building doc-mode switch projects', () => {

@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-author:review-updates",
+  "row": "| `plugin-author:review-updates` | invoke | contract | — | 0 | `plugin-author/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

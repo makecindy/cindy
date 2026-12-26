@@ -55,6 +55,7 @@ export interface SharedTaskResources {
   changed(id: string): void;
   revoke(id: string, member?: string): void;
   refreshFailed(error: unknown): void;
+  recoverConnection?(): boolean;
 }
 function denied(): never { return throwIpcError('PERMISSION_DENIED', 'Shared task authority changed'); }
 let binding: symbol | null = null;
@@ -81,7 +82,11 @@ function scheduleCloseRetry(token: symbol, stop: () => Promise<void>, delay = 10
   closeRetry = { token, timer };
 }
 
-export async function startHostSharedTasks(resources: SharedTaskResources, options: { waitForRollback?: boolean } = {}) {
+export async function startHostSharedTasks(resources: SharedTaskResources, options: {
+  waitForRollback?: boolean;
+  prepare?(check: Check): Promise<void>;
+  activate?(beforeHello: Check): Promise<void>;
+} = {}) {
   const r = { ...resources };
   const root = fs.lstatSync(r.admission.profile, { bigint: true });
   const realm = r.network.realm, serverRoot = r.network.serverRoot;
@@ -174,6 +179,10 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
   }
   try {
     check();
+    if (options.prepare) {
+      await options.prepare(check);
+      check();
+    }
     const db = {
       query: async <T>(sql: string, params?: unknown[]) => {
         check();
@@ -211,6 +220,19 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
       lifetime();
       if (owner !== r.owner || deviceId !== r.deviceId || region !== realm) denied();
     });
+    if (options.activate) {
+      lifetime();
+      let sent = false, pending = true;
+      try {
+        await options.activate(() => {
+          if (!pending || sent) denied();
+          lifetime();
+          sent = true;
+        });
+      } finally { pending = false; }
+      if (!sent) denied();
+      lifetime();
+    }
     generation = link.generation();
     if (!Number.isSafeInteger(generation)) denied();
     check();
@@ -292,7 +314,7 @@ export async function startHostSharedTasks(resources: SharedTaskResources, optio
     }
     let lastRefresh = performance.now(), restoring: Promise<void> | undefined;
     timer = setInterval(() => {
-      if (restoring || closing.size || stopped) return;
+      if (restoring || closing.size || stopped || r.recoverConnection?.()) return;
       const remote = performance.now() - lastRefresh >= 30_000 && authority.needsAuthorityRefresh();
       restoring = track(async () => {
         for (const receipt of unresolved.values()) await serial(receipt.prepared.sessionId, () => settle(receipt));

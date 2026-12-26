@@ -170,9 +170,10 @@ test('fork survives lost delivery and writer reopen without a second child', asy
   f.state.authorized = true;
   const api = await f.reopen();
   const status = { ...forkRequest, action: 'status' as const };
-  assert.equal((await api['maker:fork']({ ...f.call, callerDocument: 'doc-2' }, status)).state, 'not-sent');
+  const reloaded = await api['maker:fork']({ ...f.call, callerDocument: 'doc-2' }, status);
   const receipt = await api['maker:fork'](f.call, status);
   assert.equal(receipt.state, 'complete');
+  assert.deepEqual([reloaded.state, reloaded.session?.id], ['complete', receipt.session?.id]);
   assert.equal((await f.fork()).session?.id, receipt.session?.id);
   assert.deepEqual([f.state.sends, f.children()], [1, 1]);
 });

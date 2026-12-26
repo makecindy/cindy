@@ -18,6 +18,7 @@ import {
   codexAuthLinkAcceptanceFor,
   codexAuthPathsShareIdentity,
   inspectCodexAuthLink,
+  reconcileSharedCodexAuth,
   relinkSharedCodexAuth,
   recoverCodexAuth,
 } from '../maker-host/codex-auth-link';
@@ -609,5 +610,64 @@ describe('Windows 死 SID ACL 自愈 (#3469)', () => {
 
     expect(out.kind).toBe('swap-failed-intact');
     expect(execFileImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe('reconcileSharedCodexAuth Windows backoff and manual retry', () => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', platformDescriptor);
+  });
+
+  it('bypasses backoff once when ignoreBackoff is set, refreshes backoff on EPERM, and clears backoff when symlink succeeds', async () => {
+    fs.writeFileSync(systemAuth, SYSTEM_CONTENT);
+    const topology = await inspectCodexAuthLink(systemAuth, myAuth);
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const eperm = () => Object.assign(new Error('EPERM: symlink denied'), { code: 'EPERM', syscall: 'symlink' });
+    const symlink = vi.spyOn(fs.promises, 'symlink')
+      .mockRejectedValueOnce(eperm())
+      .mockRejectedValueOnce(eperm())
+      .mockImplementationOnce(async (_target, sidecarPath) => {
+        fs.writeFileSync(String(sidecarPath), SYSTEM_CONTENT);
+      });
+
+    const first = await reconcileSharedCodexAuth(systemAuth, myAuth, topology, 1, undefined);
+    expect(first.kind).toBe('link-unsupported');
+    expect(first.deferred).toBeUndefined();
+    expect(first.backoff).toBeDefined();
+    expect(symlink).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(start + 60_000);
+    const deferred = await reconcileSharedCodexAuth(systemAuth, myAuth, topology, 1, first.backoff);
+    expect(deferred.kind).toBe('link-unsupported');
+    expect(deferred.deferred).toBe(true);
+    expect(deferred.backoff).toBe(first.backoff);
+    expect(symlink).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(start + 120_000);
+    const retriedDenied = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, 1, deferred.backoff, { ignoreBackoff: true },
+    );
+    expect(retriedDenied.kind).toBe('link-unsupported');
+    expect(retriedDenied.deferred).toBeUndefined();
+    expect(retriedDenied.backoff?.deniedAt).toBe(start + 120_000);
+    expect(symlink).toHaveBeenCalledTimes(2);
+
+    clock.mockReturnValue(start + 180_000);
+    const deferredAfterRetry = await reconcileSharedCodexAuth(systemAuth, myAuth, topology, 1, retriedDenied.backoff);
+    expect(deferredAfterRetry.deferred).toBe(true);
+    expect(symlink).toHaveBeenCalledTimes(2);
+
+    clock.mockReturnValue(start + 240_000);
+    const retriedLinked = await reconcileSharedCodexAuth(
+      systemAuth, myAuth, topology, 1, deferredAfterRetry.backoff, { ignoreBackoff: true },
+    );
+    expect(retriedLinked.kind).toBe('linked');
+    expect(retriedLinked.backoff).toBeUndefined();
+    expect(retriedLinked.deferred).toBeUndefined();
+    expect(symlink).toHaveBeenCalledTimes(3);
   });
 });

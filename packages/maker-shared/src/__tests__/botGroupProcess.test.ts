@@ -128,6 +128,34 @@ it('keeps thinking and tool summaries between their original stage notes', async
   expect(JSON.stringify(messages)).not.toContain('Final answer');
 });
 
+it('honors explicit ACP tool result status in group work records', () => {
+  const call = (id: string) => row(id, 'tool_use', { toolName: 'Task', acpKind: 'other', input: {}, toolUseId: id });
+  const settled = (id: string, isError: boolean) => ({
+    ...row(id, 'tool_result', FAILED_COMMAND_RESULT, { toolResultIsError: isError }), toolUseId: id });
+  const rows = [row(ref.clientId, 'user', 'Request'),
+    call('failed'), settled('failed', true),
+    progress('retry', 'Retrying'), call('retry'), settled('retry', false),
+    progress('legacy', 'Legacy'), call('legacy'), { ...row('legacy-result', 'tool_result', FAILED_COMMAND_RESULT), toolUseId: 'legacy' }];
+  const projection = projectBotGroupProcess(rows, false);
+  const activities = projection.segments.flatMap(segment =>
+    segment.kind === 'work' ? projectWorkActivities(segment.items, false).activities : []);
+  expect(activities.filter(activity => activity.kind === 'tool')
+    .map(activity => [activity.key, activity.toolResultIsError]))
+    .toEqual([['failed', true], ['retry', false], ['legacy', undefined]]);
+  const summaries = projection.segments.filter(segment => segment.kind === 'work').map(segment =>
+    summarizeTeammateWork(projectWorkActivities(segment.items, false).activities));
+  expect(summaries.map(summary => summary.failedCount)).toEqual([1, 0, 1]);
+});
+
+it('honors explicit status on an adjacent ACP tool result without a toolUseId', () => {
+  const call = row('call', 'tool_use', { toolName: 'Task', acpKind: 'other', input: {} });
+  const result = row('result', 'tool_result', FAILED_COMMAND_RESULT, { toolResultIsError: false });
+  const projection = projectBotGroupProcess([call, result], false);
+  const activities = projection.segments.flatMap(segment =>
+    segment.kind === 'work' ? projectWorkActivities(segment.items, false).activities : []);
+  expect(summarizeTeammateWork(activities).failedCount).toBe(0);
+});
+
 it('retains a failed read followed by a successful retry within one stage', async () => {
   const { projectBotGroupProcess } = await import('../botGroupProcess.js');
   const { projectWorkActivities, summarizeTeammateWork } = await import('../workActivityProjection.js');

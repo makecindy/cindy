@@ -18,7 +18,7 @@ import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeMeta } from './types';
 import { hasRecordedRecovery } from './recycleRecordCore';
-import { sameWorktreeFiles } from './recoveryArchiveIO';
+import { sameRestoredWorktreeFiles } from './recoveryArchiveIO';
 import type * as archive from './recoveryArchive';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
@@ -219,12 +219,12 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   return true;
 }
 
-export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified';
+export type RecordedWorktreeRestoreResult = boolean | null | 'references-unverified' | 'in-use';
 
-async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string) {
-  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId });
+async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string): Promise<true | 'references-unverified' | 'in-use'> {
+  const paths = await loadLiveSessionPathKeys({ excludeSessionId: sessionId, excludeOwnRuntimeLeases: true });
   if (!hasLiveSessionReference(meta, paths)) return true;
-  return paths === null ? 'references-unverified' : false;
+  return paths === null ? 'references-unverified' : 'in-use';
 }
 
 export async function restoreRecordedWorktreeWith(
@@ -293,7 +293,7 @@ export async function restoreRecordedWorktreeWith(
       if (record.phase === 'snapshotted') {
         await assertWorktreeGitIdentity(record.meta);
         const sameContent = record.archive
-          ? sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
+          ? sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
           : await worktreeContentMatches(worktreePath, record.snapshot);
         if (!sameContent) return false;
         return finishRestore(record, legacyGuardHeld);
@@ -304,7 +304,7 @@ export async function restoreRecordedWorktreeWith(
       }
       await assertManagedResourcePath(record.meta, [worktreePath]);
       if (record.archive) {
-        if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
+        if (!sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
       } else if (await gitMetadataUsable(worktreePath)
         && !(await recordedFilesMatch(record, worktreePath))) {
         return false;

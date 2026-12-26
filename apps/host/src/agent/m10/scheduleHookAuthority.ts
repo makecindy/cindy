@@ -2,8 +2,17 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { captureProjectRoot, assertProjectRootSync } from '@cindy/maker-core/at-resources';
 import { parseCindyNodeScriptPath } from '../../../../desktop/src/main/scheduler-host/pre-run-hook-protocol.js';
+import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { captureLocalSession, captureWindow, type OperationAuthority } from './deviceOperationOrigin.js';
+
+export function matchesScheduleWorkingDir(candidate: string | null, sessionCwd: string): boolean {
+  const normalizedSession = normalizeWorkingDirForStorage(sessionCwd);
+  if (!normalizedSession) return false;
+  if (candidate === null) return true;
+  const normalizedCandidate = normalizeWorkingDirForStorage(candidate);
+  return normalizedCandidate !== null && normalizedCandidate === normalizedSession;
+}
 
 interface HookRequest {
   targetSessionId: string;
@@ -58,15 +67,18 @@ export function createScheduleHookAuthority(ports: OperationAuthority & {
     const original = captureWindow(ports, request);
     const session = captureLocalSession(id, original.owner.dataOwnerId);
     const cwd = session.cwd;
-    if (!cwd || !path.isAbsolute(cwd) || (workingDir != null && workingDir !== cwd)) denied();
+    if (!cwd || !path.isAbsolute(cwd) || (workingDir != null && !matchesScheduleWorkingDir(workingDir, cwd))) denied();
     const approval = ports.approvedHook?.(request, id, cwd, command);
     const script = parseCindyNodeScriptPath(command);
     if (!approval && (!script || !path.resolve(cwd, script).startsWith(path.resolve(cwd) + path.sep))) denied();
     const paths = [...new Set([...(script ? [script] : []), ...(approval?.scripts ?? [])])];
     if (paths.length > 16) denied();
-    const saved = () => session.snapshot.client.withMemberDatabase?.(db => db.prepare(
-      "SELECT id FROM schedules WHERE target_session_id=? AND pre_run_hook_command=? AND (working_dir IS NULL OR working_dir=?) AND source='user' ORDER BY id LIMIT 1",
-    ).pluck().get(id, command, cwd));
+    const saved = () => session.snapshot.client.withMemberDatabase?.(db => {
+      const rows = db.prepare(
+        "SELECT id, working_dir FROM schedules WHERE target_session_id=? AND pre_run_hook_command=? AND source='user' ORDER BY id",
+      ).all(id, command) as Array<{ id: string; working_dir: string | null }>;
+      return rows.find(row => matchesScheduleWorkingDir(row.working_dir, cwd))?.id;
+    });
     const schedule = approval ? null : saved();
     if (!approval && !schedule) denied();
     const approved = () => {

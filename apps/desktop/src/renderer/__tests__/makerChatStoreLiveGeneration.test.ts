@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { makerChatStore } from '@/lib/makerChatStore';
+import { EMPTY_SESSION_STATE, handleStreamEvent, makerChatStore } from '@/lib/makerChatStore';
 import { sessionAlertEventId } from '@/hooks/useSessionRunningStatus';
 
 function applyStatus(
@@ -40,6 +40,21 @@ function applyStatus(
 }
 
 describe('makerChatStore live generation at turn start', () => {
+  it('shows the matching original image name only for a live Claude omission', () => {
+    const message = 'Image "bad.png" was omitted because its data is invalid. Send a replacement image if needed. Your text was retained.';
+    const state = { ...EMPTY_SESSION_STATE, messages: [{
+      clientId: 'request', role: 'user' as const, content: 'inspect', isStreaming: false, createdAt: '2026-12-16T00:00:00Z',
+      images: ['good', 'bad'].map(name => ({ url: 'cindy-media://blobs/' + name + '.png', originalName: name + ' original.png', mimeType: 'image/png' })),
+    }] };
+    const event = { sessionId: 'image', type: 'error', source: 'claude-code', data: { message, isTerminal: false } } as const;
+    expect(handleStreamEvent(state, event)).toMatchObject({
+      error: null, errorReason: 'claude-image-omitted', isStreaming: true,
+      recoverableError: message.replace('bad.png', 'bad original.png'),
+    });
+    expect(handleStreamEvent(state, { ...event, data: { message, isTerminal: true } }).error).toBe(message);
+    expect(handleStreamEvent(state, { ...event, data: { message: 'retrying', isTerminal: false } }).errorReason).toBeNull();
+  });
+
   it.each([false, true])('ignores a retired host notice while running=%s without swallowing a terminal error', (running) => {
     const sessionId = `retired-notice-${running}`;
     try {

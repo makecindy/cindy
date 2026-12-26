@@ -279,6 +279,7 @@ describe('sendToSession ordering', () => {
       'dispatchOrEnqueueOrcaInterAgentMessage: OrcaInterAgentDispatcher',
     );
     expect(dispatcherWiring).not.toContain('useHostSendTransaction');
+    expect(dispatcherWiring).toMatch(/prepareLiveModelGroupRoute: \(sessionId, hasImages\) =>\s*runDesktopModelGroupBeforeSend\(sessionId, \{[^}]*bootstrapAfterSwitch: true[^}]*hasImages/);
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 
@@ -636,7 +637,10 @@ describe('sendToSession ordering', () => {
     );
     expect(setModelBlock).toContain('patch.effort = atomicSelection.effort;');
     expect(setModelBlock).toContain('patch.fastMode = atomicSelection.fastMode;');
-    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistModelChoice = 'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)';
+    expect(setModelBlock).toContain(persistModelChoice);
+    expect(setModelBlock).toContain('const pendingCommit = internalOptions.modelChoiceCommit;');
+    expect(setModelBlock).toContain('{ ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit');
     expect(setModelBlock).toContain('markRemoteSettingPersistedInsideHandler(response);');
     expect(setModelBlock).toContain('return Object.assign(response, {');
     expect(setModelBlock).not.toContain('return {\n          ...response,');
@@ -648,15 +652,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       setModelBlock,
       'applyRuntimeSelectionAxesWithRecovery({',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expectOrder(
       setModelBlock,
       'setSessionFastMode(sessionId, selectionToCommit.fastMode);',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expect(setModelBlock.lastIndexOf('agentSwitchPending.clear(sessionId);')).toBeGreaterThan(
-      setModelBlock.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'),
+      setModelBlock.indexOf(persistModelChoice),
     );
     expectOrder(
       setModelBlock,

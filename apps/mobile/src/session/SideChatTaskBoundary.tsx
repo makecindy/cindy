@@ -11,12 +11,14 @@ export function SideChatTaskBoundary({
   sessionId,
   enabled,
   isRemovalDeferred,
+  onBack,
 }: {
   children: ReactNode;
   deviceId: string;
   sessionId: string;
   enabled: boolean;
   isRemovalDeferred?: (ownerDeviceId: string, removedSessionId: string) => boolean;
+  onBack?: () => void;
 }) {
   const router = useRouter();
   const focused = useIsFocused();
@@ -26,6 +28,8 @@ export function SideChatTaskBoundary({
   const returnedIdentity = useRef<string | null>(null);
   const isRemovalDeferredRef = useRef(isRemovalDeferred);
   isRemovalDeferredRef.current = isRemovalDeferred;
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   useEffect(() => {
     setRemovedIdentity((prev) => (prev === identity ? prev : null));
     if (returnedIdentity.current !== identity) returnedIdentity.current = null;
@@ -42,7 +46,8 @@ export function SideChatTaskBoundary({
     if (!focused || !removed || returnedIdentity.current === identity) return;
     returnedIdentity.current = identity;
     Keyboard.dismiss();
-    goBackGuarded(router);
+    if (onBackRef.current) onBackRef.current();
+    else goBackGuarded(router);
   }, [focused, identity, removed, router]);
   return removed ? null : children;
 }

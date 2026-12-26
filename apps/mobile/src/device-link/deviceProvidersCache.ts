@@ -226,16 +226,31 @@ export function getCachedDeviceProviders(
   return saved ? displayProviderPayload(saved) : undefined;
 }
 
-export async function fetchDeviceProviders(
+function fetchDeviceProvidersInternal(
   deviceId: string,
   fetcher: DeviceProvidersFetcher,
+  retriedSuperseded: boolean,
 ): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
-  if (cached) return cached;
+  if (cached) return Promise.resolve(cached);
   const fp = freshInflight.get(deviceId);
-  if (fp) return joinProviderRead(deviceId, fp, () => fetchDeviceProviders(deviceId, fetcher));
+  if (fp) {
+    return joinProviderRead(
+      deviceId,
+      fp,
+      (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, retriedSuperseded || fromSuperseded),
+      retriedSuperseded,
+    );
+  }
   const ip = inflight.get(deviceId);
-  if (ip) return joinProviderRead(deviceId, ip, () => fetchDeviceProviders(deviceId, fetcher));
+  if (ip) {
+    return joinProviderRead(
+      deviceId,
+      ip,
+      (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, retriedSuperseded || fromSuperseded),
+      retriedSuperseded,
+    );
+  }
 
   const startGen = deviceGen.get(deviceId) ?? 0;
   const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
@@ -269,8 +284,8 @@ export async function fetchDeviceProviders(
       return payload;
     })
     .catch((e) => {
+      if (inflight.get(deviceId) === p) inflight.delete(deviceId);
       if (isCurrent()) {
-        inflight.delete(deviceId);
         if (!isDeviceProvidersSupersededError(e)) notifyDeviceProvidersError(deviceId, e);
       }
       throw e;
@@ -283,16 +298,32 @@ export async function fetchDeviceProviders(
   return p;
 }
 
+export async function fetchDeviceProviders(
+  deviceId: string,
+  fetcher: DeviceProvidersFetcher,
+): Promise<DeviceProvidersPayload> {
+  return fetchDeviceProvidersInternal(deviceId, fetcher, false);
+}
+
 function joinProviderRead(
   deviceId: string,
   pending: Promise<DeviceProvidersPayload>,
-  next: () => Promise<DeviceProvidersPayload>,
+  next: (fromSuperseded: boolean) => Promise<DeviceProvidersPayload>,
+  retriedSuperseded = false,
 ): Promise<DeviceProvidersPayload> {
   const generation = getDeviceProvidersGen(deviceId);
-  if (readGeneration.get(pending) === generation) return pending;
+  if (readGeneration.get(pending) === generation) {
+    if (retriedSuperseded) return pending;
+    return pending.catch((error: unknown) => {
+      if (isDeviceProvidersSupersededError(error) && getDeviceProvidersGen(deviceId) === generation) {
+        return next(true);
+      }
+      throw error;
+    });
+  }
   return pending.catch(() => undefined).then(() => {
     if (getDeviceProvidersGen(deviceId) !== generation) throw createSupersededProviderReadError('Provider read superseded');
-    return next();
+    return next(false);
   });
 }
 
@@ -310,11 +341,11 @@ export async function fetchDeviceProvidersFresh(
   fetcher: DeviceProvidersFetcher,
 ): Promise<DeviceProvidersPayload> {
   const fp = freshInflight.get(deviceId);
-  if (fp) return joinProviderRead(deviceId, fp, () => fetchDeviceProviders(deviceId, fetcher));
+  if (fp) return joinProviderRead(deviceId, fp, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
 
   const ip = inflight.get(deviceId);
   if (ip && readGeneration.get(ip) !== getDeviceProvidersGen(deviceId)) {
-    return joinProviderRead(deviceId, ip, () => fetchDeviceProviders(deviceId, fetcher));
+    return joinProviderRead(deviceId, ip, (fromSuperseded) => fetchDeviceProvidersInternal(deviceId, fetcher, fromSuperseded));
   }
   if (ip) {
     inflight.delete(deviceId);
@@ -339,6 +370,7 @@ export async function fetchDeviceProvidersFresh(
           ? { modelVisibilityOverrides: res.modelVisibilityOverrides }
           : {}),
       };
+      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => expireDeviceProviders(deviceId))) {
           cache.delete(deviceId);
@@ -353,6 +385,7 @@ export async function fetchDeviceProvidersFresh(
       return payload;
     })
     .catch((error: unknown) => {
+      if (freshInflight.get(deviceId) === p) freshInflight.delete(deviceId);
       if (isCurrent() && !isDeviceProvidersSupersededError(error)) notifyDeviceProvidersError(deviceId, error);
       throw error;
     });

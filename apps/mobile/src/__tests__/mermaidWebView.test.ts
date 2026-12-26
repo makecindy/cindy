@@ -6,8 +6,10 @@ import {
   buildMermaidFlowchartCss,
   buildMermaidLoaderJs,
   buildMermaidWebViewHtml,
+  clearMermaidWebViewHtmlCache,
   mixMermaidHexColor,
 } from '@/session/mermaidWebViewHtml';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
@@ -26,6 +28,14 @@ const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
     };
   };
 };
+
+function mermaidScript(document: Document): string {
+  const scripts = document.querySelectorAll('script:not([src])');
+  expect(scripts).toHaveLength(1);
+  const body = scripts[0]?.textContent;
+  if (!body?.trim()) throw new Error('Expected a non-empty inline Mermaid script');
+  return body;
+}
 
 describe('mermaidWebView', () => {
   it('builds a self-contained WebView document that loads Mermaid in strict mode', () => {
@@ -154,9 +164,6 @@ describe('mermaidWebView', () => {
   it('executes the emitted script to style database icon cards, rounded decision diamonds, smooth links, and layout fallback', async () => {
     const source = 'flowchart TD\nStart --> Check{Valid?}\nCheck --> Users[(Users)]';
     const html = buildMermaidWebViewHtml(source, { mermaidJs: '' });
-    const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/);
-    expect(scriptMatch).toBeTruthy();
-
     const dom = new JSDOM(html, { url: 'https://xdt-maker-mobile.local', runScripts: 'outside-only' });
     const initializedConfigs: Record<string, unknown>[] = [];
     const renderCalls: Array<{ id: string; text: string }> = [];
@@ -207,7 +214,7 @@ describe('mermaidWebView', () => {
       },
     };
 
-    dom.window.eval(scriptMatch![1]);
+    dom.window.eval(mermaidScript(dom.window.document));
     const root = dom.window.document.getElementById('root')!;
     await vi.waitFor(() => {
       expect(root.querySelector('.node.cindyDatabaseCard rect.label-container.database')).toBeTruthy();
@@ -241,7 +248,6 @@ describe('mermaidWebView', () => {
 
     async function renderWithBundledMermaid(source: string) {
       const html = buildMermaidWebViewHtml(source, { mermaidJs: '' });
-      const scriptBody = html.match(/<script>([\s\S]*)<\/script>/)![1];
       const dom = new JSDOM(html, { url: 'https://xdt-maker-mobile.local/', runScripts: 'outside-only' });
       const context = dom.getInternalVMContext();
       try {
@@ -299,7 +305,7 @@ describe('mermaidWebView', () => {
             return (this.textContent || '').length * 8;
           };
         `, context);
-        runInContext(scriptBody, context, { timeout: 10_000 });
+        runInContext(mermaidScript(dom.window.document), context, { timeout: 10_000 });
         const root = dom.window.document.getElementById('root')!;
         await vi.waitFor(() => {
           expect(root.querySelector('svg')).toBeTruthy();
@@ -369,7 +375,6 @@ describe('mermaidWebView', () => {
   it('smooths step links on pure-rect flowcharts, falls back when database layout fails, and respects explicit themes', async () => {
     const source = 'flowchart TD\nA --> B[(DB)]';
     const html = buildMermaidWebViewHtml(source, { mermaidJs: '' });
-    const scriptBody = html.match(/<script>([\s\S]*)<\/script>/)![1];
 
     const encodedPoints = Buffer.from(
       JSON.stringify([
@@ -407,7 +412,7 @@ describe('mermaidWebView', () => {
         return { svg: pureRectSvg };
       },
     };
-    fallbackDom.window.eval(scriptBody);
+    fallbackDom.window.eval(mermaidScript(fallbackDom.window.document));
     const fallbackRoot = fallbackDom.window.document.getElementById('root')!;
     await vi.waitFor(() => {
       expect(fallbackRoot.querySelector('path.flowchart-link')?.getAttribute('d')).toMatch(/^M100,100C/);
@@ -428,12 +433,38 @@ describe('mermaidWebView', () => {
         return { svg: pureRectSvg };
       },
     };
-    customThemeDom.window.eval(scriptBody);
+    customThemeDom.window.eval(mermaidScript(customThemeDom.window.document));
     const customRoot = customThemeDom.window.document.getElementById('root')!;
     await vi.waitFor(() => {
       expect(customRoot.querySelector('path.flowchart-link')).toBeTruthy();
     });
     expect(customRoot.querySelector('path.flowchart-link')?.getAttribute('d')).toBe('M100,100L140,152');
     expect(customConfigs.every((cfg) => cfg.themeCSS === undefined)).toBe(true);
+  });
+
+  it('clears cached Mermaid runtime serialization directly and via memory pressure releasers, then rebuilds identical HTML', () => {
+    const runtimeJs = 'window.mermaid={version:"mermaid-cache-probe"};';
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      clearMermaidWebViewHtmlCache();
+      const firstHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      const secondHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(secondHtml).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      clearMermaidWebViewHtmlCache();
+      const rebuiltAfterDirectClear = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltAfterDirectClear).toBe(firstHtml);
+      expect(rebuiltAfterDirectClear).toContain('mermaid-cache-probe');
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(2);
+
+      runMemoryPressureReleasers();
+      const rebuiltAfterPressure = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltAfterPressure).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(3);
+    } finally {
+      clearMermaidWebViewHtmlCache();
+      stringifySpy.mockRestore();
+    }
   });
 });

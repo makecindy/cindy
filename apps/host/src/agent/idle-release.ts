@@ -1,5 +1,6 @@
 import type { Maker } from '@cindy/maker-core';
 import {
+  createBotBoundIdleReleaseCheck,
   createClaudeIdleReleaseWatcher,
   createIdleReleaseRuntimeClose,
   createOrdinaryIdleReleaseTaskCheck,
@@ -8,7 +9,9 @@ import {
   ORDINARY_CLAUDE_TASK_SQL,
   ORDINARY_CODEX_TASK_SQL,
   ORDINARY_PLUGIN_ENGINE_TASK_SQL,
+  type ClaudeIdleReleaseDeps,
 } from '../../../desktop/src/main/maker-ipc/claudeIdleReleaseWatcher.ts';
+import { hasPendingImSessionInput } from '../../../desktop/src/main/im/shared/orchestrator.ts';
 import {
   createPiIdleReleaseCandidateQueries,
   createPiIdleReleaseClose,
@@ -41,6 +44,7 @@ export function createHostIdleRelease(deps: {
   hasPendingInteraction(sessionId: string): boolean;
   hasPendingCredentialSwitch?(sessionId: string): boolean;
   readClaudeMinutes(): number;
+  automaticMemoryPressure?: ClaudeIdleReleaseDeps['memoryPressure'];
   readOrcaWorkerIdleMinutes(): number | Promise<number>;
   hasPendingOrcaWorkerReport(sessionId: string): boolean;
   assertOrcaWriteAllowed(): void;
@@ -68,11 +72,16 @@ export function createHostIdleRelease(deps: {
     || hasIdleReleaseQueuedWork(coordinator, id)
     || pendingCredentialSwitch(id);
 
+  const isOrdinaryTask = (sql: string) => createOrdinaryIdleReleaseTaskCheck(getDbClient, sql);
+  const isBotBound = createBotBoundIdleReleaseCheck(getDbClient);
+  const hasInFlightBotInput = (id: string) => hasPendingImSessionInput(id);
   const claude = createClaudeIdleReleaseWatcher({
     listSessions, getSession,
     readMinutes: deps.readClaudeMinutes,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: isHostBusyWithClaudeActivity,
     withLock: withSendToSessionLock,
     close,
@@ -84,8 +93,11 @@ export function createHostIdleRelease(deps: {
     agentKind: 'codex',
     listSessions, getSession,
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    memoryPressure: deps.automaticMemoryPressure,
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_CODEX_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)
@@ -100,8 +112,11 @@ export function createHostIdleRelease(deps: {
     agentKind: 'acp',
     listSessions, getSession,
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
-    isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    memoryPressure: deps.automaticMemoryPressure,
+    isOrdinaryTask: isOrdinaryTask(ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound,
     hasPendingInput,
+    hasInFlightBotInput,
     isHostBusy: (id) => deps.isTurnPendingCompletion(id)
       || deps.hasPendingInteraction(id)
       || hasIdleReleaseQueuedWork(coordinator, id)

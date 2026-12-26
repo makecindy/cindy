@@ -15,7 +15,9 @@ import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import { assertSharedTaskMedia } from './sharedTaskMediaAccess.js';
+import { readPreparedMedia } from './mediaReadCore.js';
 import { readFileVersion } from './fileVersion.js';
+import { mobileVideoPreview } from './mobileVideoPreview.js';
 import { resolveCompatMp4ForFile } from './videoCompatCacheCore.js';
 import { createSingleFlightMap } from '../file-browser/exportUploadCacheCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -322,6 +324,10 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           thumbnail?: unknown;
           prepareOnly?: unknown;
           metadataOnly?: unknown;
+          mediaStart?: unknown;
+          inlineOriginal?: unknown;
+          playbackRange?: unknown;
+          playbackPreview?: unknown;
           videoCompat?: unknown;
           reusable?: unknown;
           fileExport?: MediaFileExportRequest;
@@ -346,7 +352,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   }
   const localFile = canExport && typeof record.url === 'string' && /^xdt-file:\/\/open\?path=[^&#]+$/.test(record.url);
   if (request && !localFile) throw new Error('FILE_EXPORT_UNAVAILABLE');
-  const generation = request && peer
+  const generation = (request || (record.playbackPreview && canExport)) && peer
     ? { global: remoteControlAccessGeneration(), device: deviceAccessGeneration(peer) }
     : null;
   const authorized = await resolveAuthorizedMedia(arg);
@@ -373,17 +379,11 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   }
   const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
   const mediaScope = sharedTask?.author.sharedTaskId ?? sharedTaskMediaId();
-  const transportScope = agentNetMediaCacheScope();
+  agentNetMediaDestination();
   const streamReusable = record.reusable === true && url.startsWith('xdt-file://');
   const ownerPrefix = streamReusable ? `${activeOwnerScopeKey()}\0` : '';
   const compatSuffix = compatVersion ? `:${compatVersion}` : videoCompat ? ':mp4' : '';
   const reusableSuffix = streamReusable ? ':reusable' : '';
-  const cacheKey =
-    ownerPrefix +
-    (transportScope ? transportScope + '\0' : '') +
-    (mediaScope ? `${mediaScope}:${url}` : url) +
-    compatSuffix +
-    reusableSuffix;
   const skipCache = record.skipCache === true;
   const prepareLocalFile = async (): Promise<MediaFetchResult> => {
     const file = await open(absPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -400,6 +400,24 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
           mimeType ??
           mimeOf((uploadExtHint ?? path.extname(absPath)).replace(/^\./, '').toLowerCase()),
       };
+      if (canExport && !request && record.prepareOnly === true && record.metadataOnly === true &&
+          (record.mediaStart !== undefined || record.playbackRange !== undefined)) {
+        const preview = generation && record.playbackPreview && !videoCompat && result.mimeType === 'video/mp4'
+          ? await mobileVideoPreview(record, {
+            scope: JSON.stringify([activeOwnerScopeKey(), peer, generation.global, generation.device]), file, path: absPath,
+            size: before.size, version: identity.version, sourceVersion,
+          }) : undefined;
+        if (generation && (generation.global !== remoteControlAccessGeneration() ||
+            generation.device !== deviceAccessGeneration(peer) || !isControllerAccessAllowed(peer))) throw new Error('ACCESS_REVOKED');
+        if (preview && (await readFileVersion(file, absPath, await file.stat(), sourceVersion)).version !== identity.version)
+          throw new Error('FILE_PEER_CHANGED');
+        const prepared = preview
+          ? await readPreparedMedia(record, { ...result, size: preview.bytes.length, version: preview.version }, file, preview, absPath)
+          : await readPreparedMedia(record, result, file, identity, absPath, sourceVersion);
+        assertCurrent();
+        if (agentNetMediaDestination() !== peer) throw new Error('DEVICE_LINK_SCOPE_CHANGED');
+        if (prepared) return preview ? { ...prepared, playbackPreview: preview.quality } : prepared;
+      }
       if (record.metadataOnly === true || before.size > FILE_INLINE_MAX_BYTES) {
         log.debug(`media:fetch prepare → transfer size=${before.size} mime=${result.mimeType}`);
         return { ...result, transferRequired: true, ...(localFile && !videoCompat && before.size > FILE_INLINE_MAX_BYTES ? { supportsFileExport: true } : {}) };
@@ -421,6 +439,7 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
     }
   };
   if (request && peer && generation) {
+    const transportScope = agentNetMediaCacheScope();
     const owner = captureAgentNetMediaGuard(assertCurrent);
     const check = () => {
       owner();
@@ -487,6 +506,13 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
   if (record.prepareOnly === true) {
     return prepareLocalFile();
   }
+  const transportScope = agentNetMediaCacheScope();
+  const cacheKey =
+    ownerPrefix +
+    (transportScope ? transportScope + '\0' : '') +
+    (mediaScope ? `${mediaScope}:${url}` : url) +
+    compatSuffix +
+    reusableSuffix;
 
   const cacheable = url.startsWith('xdt-image://') || url.startsWith('cindy-media://') || streamReusable;
   const versioned = !cacheable && !/^(audio|video)\//.test(

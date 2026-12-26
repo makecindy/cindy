@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  collectAppAttentionStatuses,
   countAppAttention,
   type AppAttentionCountInput,
 } from '../features/cc-agent/lib/appAttentionCount';
+import {
+  createSidebarVisibilityMatcher,
+  type SidebarVisibilityContext,
+} from '../features/cc-agent/lib/sidebarTaskFilters';
 
 function session(id: string, extra: Partial<Session> = {}): Session {
   return { id, status: 'active', ...extra } as Session;
@@ -239,5 +244,103 @@ describe('app attention total', () => {
       })),
     ).toBe(1);
     expect(countAppAttention(input({ sessions, attentionKinds }))).toBe(0);
+  });
+
+  it('excludes sidebar-hidden task-created done tasks while keeping awaiting, error, and pinned ones', () => {
+    const childOrigin = { kind: 'session' as const, sessionId: 'parent', title: 'Parent' };
+    const sessions = [
+      session('ordinary', { workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' }),
+      session('child-done', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        createdBySession: childOrigin,
+      }),
+      session('child-pinned-done', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        createdBySession: childOrigin,
+        pinnedAt: '2026-12-09T09:00:00.000Z',
+      }),
+      session('child-awaiting', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        createdBySession: childOrigin,
+      }),
+      session('child-error', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        createdBySession: childOrigin,
+      }),
+      session('im-feishu', {
+        source: 'feishu',
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+      }),
+      session('teammate-task', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        createdBySession: { kind: 'session', sessionId: 'bot-main', botId: 'bot-1', title: 'Cindy' },
+      }),
+      session('snoozed-inbox', {
+        workingDir: '/repo',
+        projectDir: '/repo',
+        workspaceKind: 'project',
+        snoozedUntil: '2026-12-09T12:00:00.000Z',
+      }),
+    ];
+    const attentionKinds = new Map<string, 'done' | 'awaiting' | 'error'>([
+      ['ordinary', 'done'],
+      ['child-done', 'done'],
+      ['child-pinned-done', 'done'],
+      ['child-awaiting', 'awaiting'],
+      ['child-error', 'error'],
+      ['im-feishu', 'done'],
+      ['teammate-task', 'done'],
+      ['snoozed-inbox', 'done'],
+    ]);
+    const context: SidebarVisibilityContext = {
+      rules: {
+        mode: 'inbox',
+        hideAutomations: false,
+        hideIm: true,
+        hideTaskCreated: true,
+        creators: 'none',
+        projects: 'all',
+        vendor: 'all',
+        lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set(),
+      pinnedProjectKeys: new Set(),
+      taskCreatorIndex: new Map(),
+      localPlatform: 'darwin',
+      now: Date.parse('2026-12-09T10:00:00.000Z'),
+      attention: {
+        attentionKinds: new Map([
+          ['child-awaiting', 'awaiting'],
+          ['child-error', 'error'],
+        ]),
+      },
+    };
+    const isSessionHidden = createSidebarVisibilityMatcher(context);
+    const statuses = collectAppAttentionStatuses(input({ sessions, attentionKinds, isSessionHidden }));
+    expect([...statuses.entries()]).toEqual([
+      ['ordinary', 'done'],
+      ['child-pinned-done', 'done'],
+      ['child-awaiting', 'awaiting'],
+      ['child-error', 'error'],
+    ]);
+    expect(countAppAttention(input({ sessions, attentionKinds, isSessionHidden }))).toBe(4);
+
+    const tasksModeHidden = createSidebarVisibilityMatcher({
+      ...context,
+      rules: { ...context.rules, mode: 'tasks', hideIm: false, hideTaskCreated: false, creators: 'all' },
+    });
+    expect(countAppAttention(input({ sessions, attentionKinds, isSessionHidden: tasksModeHidden }))).toBe(8);
   });
 });

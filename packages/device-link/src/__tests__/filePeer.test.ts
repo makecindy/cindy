@@ -53,6 +53,16 @@ describe("file transfer signaling", () => {
     expect(parseFilePeerRequest({ action: "stream-rpc", connection, payload: "{}", body: "aGk=", timeoutMs: 10 * 60 * 60_000 }))
       .toEqual({ action: "stream-rpc", connection, payload: "{}", body: "aGk=", timeoutMs: 60 * 60_000 });
   });
+  it("keeps only the exact task-copy purpose on caps and stream-open so untagged requests stay byte-identical", () => {
+    expect(parseFilePeerRequest({ action: "caps", purpose: "task-copy" })).toEqual({ action: "caps", purpose: "task-copy" });
+    expect(parseFilePeerRequest({ action: "stream-open", sessionBound: true, purpose: "task-copy" }))
+      .toEqual({ action: "stream-open", sessionBound: true, purpose: "task-copy" });
+    for (const purpose of [undefined, "plugin-package", "Task-Copy", 1, null, ["task-copy"]]) {
+      expect(parseFilePeerRequest({ action: "caps", purpose })).toEqual({ action: "caps" });
+      expect(parseFilePeerRequest({ action: "stream-open", purpose })).toEqual({ action: "stream-open" });
+    }
+    expect(parseFilePeerRequest({ action: "offer", sdp: "v=0", purpose: "task-copy" })).toEqual({ action: "offer", sdp: "v=0" });
+  });
   it("enables session-bound lifetime only with explicit boolean opt-in", () => {
     const offer = { action: "offer", sdp: "v=0" };
     expect(parseFilePeerRequest({ ...offer, sessionBound: true })).toEqual({ ...offer, sessionBound: true });

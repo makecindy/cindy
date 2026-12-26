@@ -8,6 +8,7 @@ import zhCN from '../../../i18n/locales/zh-CN/common.json';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, params?: { name?: string }) => {
   const code = key.split('.').at(-1)!;
   const values = key.includes('.capability.') ? zhCN.bots.groupChat.notice.capability
+    : key.includes('.effortRecovery.') ? zhCN.bots.groupChat.notice.effortRecovery
     : key.includes('.runtimeFailureReason.') ? zhCN.bots.groupChat.notice.runtimeFailureReason
     : key.includes('.runtimeFailureDiagnostic.') ? zhCN.bots.groupChat.notice.runtimeFailureDiagnostic
     : key.includes('.errorBanner.') ? zhCN.chat.errorBanner
@@ -33,6 +34,28 @@ describe('group failure notice', () => {
     expect(trigger.textContent).toContain('Nova');
     fireEvent.click(trigger);
     expect(screen.getByTestId('bot-group-inline-failure-popover').textContent).toContain('回复超时');
+  });
+
+  it.each([
+    ['BOT_EFFORT_UNSUPPORTED', '伙伴设置'],
+    ['GROUP_BOT_EFFORT_UNSUPPORTED', '本群运行设置'],
+  ])('directs only the owned member to the setting that rejected %s', (errorCode, target) => {
+    const member = { botId: 'b1', name: 'Nova', actorKind: 'bot' as const, isOwned: true, avatar: '', avatarColor: 'gray', status: 'active' as const };
+    const diagnostic = { stage: 'dispatch' as const, summary: 'Unsupported effort', errorCode, recordedAt: 1 };
+    render(<BotGroupInlineFailureNote members={[member]} failures={[{
+      executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'b1', botName: member.name,
+      code: 'RUNTIME_ERROR', planId: null, localDiagnostic: diagnostic,
+    }]} />);
+    const trigger = screen.getByTestId('bot-group-inline-failure');
+    expect(trigger.textContent).toContain('推理强度');
+    fireEvent.click(trigger);
+    expect(screen.getByTestId('bot-group-inline-failure-popover').textContent).toContain(target);
+    const { container, rerender } = render(<BotGroupRuntimeFailureNotice name={member.name} member={member} code="RUNTIME_ERROR" diagnostic={diagnostic} />);
+    expect(container.textContent).toContain(target);
+    rerender(<BotGroupRuntimeFailureNotice name={member.name} member={{ ...member, isOwned: false }} code="RUNTIME_ERROR" diagnostic={diagnostic} />);
+    expect(container.textContent).not.toContain(target);
+    rerender(<BotGroupRuntimeFailureNotice name={member.name} member={member} code="RUNTIME_ERROR" diagnostic={{ ...diagnostic, stage: 'runtime' }} />);
+    expect(container.textContent).not.toContain(target);
   });
 
   it('uses defined semantic surface and border tokens inside the inline failure details popover', () => {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
   resolveSidebarRightStatus,
@@ -222,6 +223,16 @@ describe('sidebar queued status', () => {
       createElement(SidebarRightStatusIndicator, { kind: 'queued', isActive: false }),
     );
     expect(getByRole('img').getAttribute('aria-label')).toBe('newChat.pendingQueue.queued');
+  });
+
+  it('marks running, done, awaiting, and error as emphasized row states while idle and queued stay normal', () => {
+    expect(isSidebarRightStatusUnreadOrBusy('running')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('done')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('awaiting')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('error')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('time')).toBe(false);
+    expect(isSidebarRightStatusUnreadOrBusy('queued')).toBe(false);
+    expect(isSidebarRightStatusUnreadOrBusy('auto-continue')).toBe(false);
   });
 });
 

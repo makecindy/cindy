@@ -1,5 +1,6 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { getSystemErrorMap } from 'node:util';
 import {
   MAX_OFFLINE_INBOX_INTENTS,
   normalizeOfflineInboxIntent,
@@ -8,9 +9,12 @@ import {
   type OfflineInboxIntent,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import { ownerScopedUserDataPath } from '../appSessionState';
-import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { createLogger, maskPath } from '../logger.js';
+import { AtomicBackupUnrecoverableError, atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate';
 
+const log = createLogger('device-link:offline-inbox');
 const STORE_FILENAME = 'offline-inbox-intents.json';
 const MAX_STORE_BYTES = 256 * 1024;
 
@@ -31,6 +35,7 @@ export function createOfflineInboxIntentStore(
   resolveFilePath: () => string,
 ): OfflineInboxIntentStore {
   let chain: Promise<unknown> = Promise.resolve();
+  let failedWritePath: string | undefined;
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = chain.then(task, task);
@@ -66,9 +71,19 @@ export function createOfflineInboxIntentStore(
     }
     try {
       atomicWriteFileSync(filePath, serialized);
-    } catch {
+    } catch (error) {
+      if (failedWritePath !== filePath) {
+        failedWritePath = filePath;
+        const errno = (error as NodeJS.ErrnoException | null)?.errno;
+        const code = error instanceof AtomicBackupUnrecoverableError
+          ? error.code
+          : getSystemErrorMap().get(errno ?? 0)?.[0] ?? 'UNKNOWN';
+        log.warn(`offline inbox intent write failed code=${code} path=${describeErrorChain(maskPath(filePath))}`);
+      }
       throwIpcError('INTERNAL', 'Failed to persist offline inbox intents');
     }
+    if (failedWritePath === filePath) log.info('offline inbox intent write recovered');
+    failedWritePath = undefined;
     return normalized;
   }
 

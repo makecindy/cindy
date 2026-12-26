@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CornerDownLeft, Pencil } from 'lucide-react';
 
@@ -12,23 +12,42 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { SendButton } from './SendButton';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { sixAnswerRows, useAnswerComposerExpanded } from './useAnswerComposerExpanded';
+import { formatPlanReviewFeedback, type PlanAnnotation } from './planAnnotations';
 
 interface PlanActionCardProps {
   keyboardShortcutsEnabled?: boolean;
   requestId: string;
+  submitting?: boolean;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   onCancel?: (requestId: string) => void;
+  annotations?: PlanAnnotation[];
 }
 
+const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
+
 export function PlanActionCard({
-  requestId, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  requestId, submitting: submitted = false, onRespond, onCancel, keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  annotations: annotationsProp,
 }: PlanActionCardProps) {
   const { t } = useTranslation();
+  const annotations = annotationsProp ?? EMPTY_PLAN_ANNOTATIONS;
+  const feedbackAnnotations = useMemo(
+    () => annotations.filter((annotation) => annotation.comment.trim().length > 0),
+    [annotations],
+  );
+  const hasAnnotations = feedbackAnnotations.length > 0;
+  const buildFeedbackText = useCallback(
+    (overall: string) =>
+      formatPlanReviewFeedback(feedbackAnnotations, overall, {
+        quoteLabel: t('newChat.planReview.feedbackQuoteLabel'),
+        commentLabel: t('newChat.planReview.feedbackCommentLabel'),
+      }),
+    [feedbackAnnotations, t],
+  );
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const [feedback, setFeedback] = useState('');
   const [isEditing, setIsEditing] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
   const [voiceSubmitting, setVoiceSubmitting] = useState(false);
   const [voiceReleaseToSendActive, setVoiceReleaseToSendActive] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -76,7 +95,6 @@ export function PlanActionCard({
   const handleApprove = useCallback(() => {
     if (submitted || voiceSubmitRef.current) return;
     if (voiceRef.current.isBusy) void voiceRef.current.cancel();
-    setSubmitted(true);
     onRespond(requestId, true);
   }, [requestId, onRespond, submitted]);
 
@@ -88,26 +106,23 @@ export function PlanActionCard({
       try {
         const finalText = await voiceRef.current.stop();
         if (!mountedRef.current || finalText === null) return;
-        const trimmed = finalText.trim();
-        if (!trimmed) return;
-        setSubmitted(true);
-        onRespond(requestId, false, trimmed);
+        const formatted = buildFeedbackText(finalText);
+        if (!formatted) return;
+        onRespond(requestId, false, formatted);
       } finally {
         voiceSubmitRef.current = false;
         if (mountedRef.current) setVoiceSubmitting(false);
       }
       return;
     }
-    const trimmed = feedbackRef.current.trim();
-    if (!trimmed) return;
-    setSubmitted(true);
-    onRespond(requestId, false, trimmed);
-  }, [requestId, onRespond, submitted]);
+    const formatted = buildFeedbackText(feedbackRef.current);
+    if (!formatted) return;
+    onRespond(requestId, false, formatted);
+  }, [buildFeedbackText, requestId, onRespond, submitted]);
 
   const handleCancel = useCallback(() => {
     if (submitted || !onCancel || voiceSubmitRef.current) return;
     if (voiceRef.current.isBusy) void voiceRef.current.cancel();
-    setSubmitted(true);
     onCancel(requestId);
   }, [requestId, onCancel, submitted]);
 
@@ -153,7 +168,7 @@ export function PlanActionCard({
   useEffect(() => {
     if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (isEditing || submitted) return;
+      if (e.repeat || isEditing || submitted) return;
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       if (shouldCardShortcutYield(e, e.key === 'Escape' ? 'dismiss' : 'activate', cardRef.current)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
@@ -245,10 +260,10 @@ export function PlanActionCard({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void handleSubmitFeedback();
+                  if (!e.repeat) void handleSubmitFeedback();
                 }
                 if (e.key === 'Escape') {
-                  if (voiceRef.current.isBusy || voiceSubmitRef.current) return;
+                  if (e.repeat || voiceRef.current.isBusy || voiceSubmitRef.current) return;
                   e.preventDefault();
                   setIsEditing(false);
                   setFeedback('');
@@ -298,7 +313,7 @@ export function PlanActionCard({
               onReleaseToSendChange={setVoiceReleaseToSendActive}
               onStopAndSend={handleSubmitFeedback}
             />
-            {isEditing && (
+            {(isEditing || hasAnnotations) && (
               <Tip
                 text={
                   voiceReleaseToSendActive
@@ -310,7 +325,11 @@ export function PlanActionCard({
                   ref={sendButtonRef}
                   highlighted={voiceReleaseToSendActive}
                   onClick={() => void handleSubmitFeedback()}
-                  disabled={submitted || voiceSubmitting || (!voice.isBusy && !hasFeedbackText)}
+                  disabled={
+                    submitted ||
+                    voiceSubmitting ||
+                    (!voice.isBusy && !hasFeedbackText && !hasAnnotations)
+                  }
                   ariaLabel={t('newChat.planReview.submitFeedbackAria')}
                 />
               </Tip>

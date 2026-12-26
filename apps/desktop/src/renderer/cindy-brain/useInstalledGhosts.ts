@@ -1,14 +1,14 @@
 import { useSyncExternalStore } from 'react';
 
-import type { InstalledGhost } from '../../shared/ghost';
+import type { DesktopInstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 
-let cachedGhosts: InstalledGhost[] | null = null;
+let cachedGhosts: DesktopInstalledGhost[] | null = null;
 const storeListeners = new Set<() => void>();
 let changedSubscribed = false;
 let unsubscribeChanged: (() => void) | null = null;
 
-function ensureLoaded(): InstalledGhost[] {
+function ensureLoaded(): DesktopInstalledGhost[] {
   if (cachedGhosts === null) {
     try {
       cachedGhosts = window.electronAPI.ghosts.listSync().ghosts;
@@ -29,7 +29,7 @@ function ensureLoaded(): InstalledGhost[] {
   return cachedGhosts;
 }
 
-function getInstalledGhostsSnapshot(): InstalledGhost[] {
+function getInstalledGhostsSnapshot(): DesktopInstalledGhost[] {
   return ensureLoaded();
 }
 
@@ -56,25 +56,25 @@ export function __resetInstalledGhostsStoreForTest(): void {
   resetInstalledGhostsStore();
 }
 
-const EMPTY_GHOSTS: InstalledGhost[] = [];
+const EMPTY_GHOSTS: DesktopInstalledGhost[] = [];
 const emptySnapshot = () => EMPTY_GHOSTS;
 const noSubscription = () => () => {};
 
-export function useInstalledGhosts(enabled = true): InstalledGhost[] {
+export function useInstalledGhosts(enabled = true): DesktopInstalledGhost[] {
   return useSyncExternalStore(
     enabled ? subscribeInstalledGhosts : noSubscription,
     enabled ? getInstalledGhostsSnapshot : emptySnapshot,
   );
 }
 
-export function readInstalledGhostsSnapshot(): InstalledGhost[] {
+export function readInstalledGhostsSnapshot(): DesktopInstalledGhost[] {
   return ensureLoaded();
 }
 
-let indexedRoster: InstalledGhost[] | undefined;
-let rosterByInstance = new Map<string, InstalledGhost>();
+let indexedRoster: DesktopInstalledGhost[] | undefined;
+let rosterByInstance = new Map<string, DesktopInstalledGhost>();
 
-export function useInstalledGhostByInstance(instanceId?: string): InstalledGhost | undefined {
+export function useInstalledGhostByInstance(instanceId?: string): DesktopInstalledGhost | undefined {
   return useSyncExternalStore(instanceId ? subscribeInstalledGhosts : noSubscription, () => {
     if (!instanceId) return;
     const roster = getInstalledGhostsSnapshot();

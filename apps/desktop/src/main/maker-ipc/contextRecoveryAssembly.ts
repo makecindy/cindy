@@ -322,18 +322,19 @@ export interface RecoveryCallbackPorts {
     getInputAbortSignal(sessionId: string): AbortSignal;
     skippedOversizedInputClientId?(sessionId: string, claim: ClaimedOversizedInput): string | undefined;
   } | null;
-  resetWireNotes(sessionId: string): void;
+  resetWireNotes(sessionId: string, replayedDeviceNote?: string): void;
   persistSkippedOversizedInput?(sessionId: string, clientId: string): void;
 }
 
 export function contextRecoveryRebuilt(
-  ports: RecoveryCallbackPorts, sessionId: string, source?: 'account-selection',
+  ports: RecoveryCallbackPorts, ...[sessionId, source]: Parameters<NonNullable<ContextOverflowRolloverDeps['onRebuilt']>>
 ): void {
   const coordinator = ports.getCoordinator();
   if (source !== 'account-selection' && !coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
-  ports.resetWireNotes(sessionId);
+  if (typeof source === 'object') ports.resetWireNotes(sessionId, source.replayedDeviceNote);
+  else ports.resetWireNotes(sessionId);
 }
 
 export function contextRecoveryAbortSignal(

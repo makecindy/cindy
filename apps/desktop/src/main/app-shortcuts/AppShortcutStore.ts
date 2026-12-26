@@ -3,8 +3,11 @@ import path from 'node:path';
 
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createLogger } from '../logger.js';
+import { HostSettingsError } from '../host-settings/operations.js';
+import { ShortcutReservationError } from './ShortcutReservationError.js';
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import {
+  appShortcutCombosEqual,
   appShortcutOverridesOf,
   comboToElectronAccelerator,
   findAppShortcutConflict,
@@ -31,6 +34,10 @@ const log = createLogger('app-shortcuts:store');
 
 export const APP_SHORTCUTS_FILE_NAME = 'app-shortcuts.v1.json';
 
+type UnavailableShortcut = { unavailable: AppShortcutCombo };
+type GlobalShortcutReservation = (previous: AppShortcutOverrides, next: AppShortcutOverrides) =>
+  UnavailableShortcut | (() => void) | undefined;
+
 export type AppShortcutOverrideRejection =
   | 'unknown-id'
   | 'not-rebindable'
@@ -40,10 +47,12 @@ export type AppShortcutOverrideRejection =
   | 'system-reserved'
   | 'menu-inexpressible'
   | 'global-unusable'
+  | UnavailableShortcut
   | 'conflict';
 
 export interface AppShortcutStoreOptions {
   getFilePath: () => string;
+  getVoiceShortcut?: () => AppShortcutCombo | null;
   platform: string;
   linuxX11?: boolean;
   osRelease?: string;
@@ -63,8 +72,20 @@ export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
   private stamp: string | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
+  private reserveGlobalShortcuts?: GlobalShortcutReservation;
+  private voiceCombo: AppShortcutCombo | null = null;
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
+
+  setGlobalShortcutReservation(reserve: GlobalShortcutReservation | undefined): void {
+    this.reserveGlobalShortcuts = reserve;
+  }
+
+  setVoiceShortcut(combo: AppShortcutCombo | null): boolean {
+    if (this.voiceCombo === combo || (this.voiceCombo && combo && appShortcutCombosEqual(this.voiceCombo, combo))) return false;
+    this.voiceCombo = combo;
+    return true;
+  }
 
   private hostFile() {
     return createOverrideSettingsFile<Record<string, unknown>>({
@@ -87,24 +108,36 @@ export class AppShortcutStore {
   inspectHost() { return this.hostFile().inspect(); }
 
   async commitHost(overrides: AppShortcutOverrides, editableIds: readonly AppShortcutId[], options: OverrideSettingsCommitOptions) {
-    const result = await this.hostFile().commitAtomic(state => {
-      const current = { ...((state.value.overrides ?? {}) as AppShortcutOverrides) };
-      for (const id of editableIds) delete current[id];
-      Object.assign(current, overrides);
+    const file = this.hostFile();
+    let applicationFailed = false;
+    file.onChanged(() => { applicationFailed = this.applyPublishedOverrides(file.read().overrides); });
+    const receipt = await file.commitAtomic(state => {
+      const previous = (state.value.overrides ?? {}) as AppShortcutOverrides;
+      const next = { ...previous };
+      for (const id of editableIds) delete next[id];
+      Object.assign(next, overrides);
       for (const [id, combo] of Object.entries(overrides)) {
         if (!isAppShortcutId(id) || !editableIds.includes(id)) throw new Error('Shortcut unavailable');
-        const reason = this.validateOverride(id, combo, current);
+        const reason = this.validateOverride(id, combo, next);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      if (this.restoredDefaultConflicts(current, editableIds).length) throw new Error('Shortcut conflict');
-      return { set: { version: 1, overrides: current } };
+      if (this.restoredDefaultConflicts(next, editableIds).length) throw new Error('Shortcut conflict');
+      return {
+        set: { version: 1, overrides: next },
+        prepareWrite: () => this.reserveForPublication(previous, next),
+      };
     }, options);
-    this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
+    return { ...receipt, applicationFailed };
+  }
+
+  private applyPublishedOverrides(stored: unknown): boolean {
+    this.stamp = fileStamp(this.options.getFilePath());
+    this.overrides = normalizeAppShortcutOverrides(stored, this.options.platform);
     const snapshot = { ...this.overrides };
     let applicationFailed = false;
     try { this.options.onChanged?.(snapshot); } catch { applicationFailed = true; }
     for (const listener of this.changeListeners) { try { listener(snapshot); } catch { applicationFailed = true; } }
-    return { ...result, applicationFailed };
+    return applicationFailed;
   }
 
   subscribe(listener: (overrides: AppShortcutOverrides) => void): () => void {
@@ -140,15 +173,40 @@ export class AppShortcutStore {
     return this.getEffectiveMap().get(id) ?? [];
   }
 
-  getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11, this.options.osRelease);
+  getEffectiveMap(
+    yieldToCombos: readonly AppShortcutCombo[] = this.voiceCombo ? [this.voiceCombo] : [],
+    overrides = this.load(),
+  ): Map<AppShortcutId, AppShortcutCombo[]> {
+    return getEffectiveAppShortcuts(overrides, this.options.platform, yieldToCombos, this.options.linuxX11, this.options.osRelease);
+  }
+
+  private prepareGlobalShortcuts(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
+    const voice = this.currentVoiceShortcut();
+    if (voice) {
+      for (const [id, candidate] of Object.entries(next)) {
+        if (!candidate || !appShortcutCombosEqual(candidate, voice)) continue;
+        const old = normalizeAppShortcutCombo(previous[id as AppShortcutId]);
+        if (!old || !appShortcutCombosEqual(old, candidate)) return { unavailable: candidate };
+      }
+    }
+    return this.reserveGlobalShortcuts?.(previous, next);
+  }
+
+  private currentVoiceShortcut(): AppShortcutCombo | null {
+    return this.options.getVoiceShortcut ? this.options.getVoiceShortcut() : this.voiceCombo;
+  }
+
+  private reserveForPublication(previous: AppShortcutOverrides, next: AppShortcutOverrides) {
+    const undo = this.prepareGlobalShortcuts(previous, next);
+    if (typeof undo === 'object') throw new HostSettingsError('APP_SHORTCUT_UNAVAILABLE');
+    return undo;
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
     const reason = this.validateOverride(id, combo, this.load());
     if (reason) return reason;
-    this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: combo === null ? null : normalizeAppShortcutCombo(combo)! });
-    return null;
+    const normalized = combo === null ? null : normalizeAppShortcutCombo(combo)!;
+    return this.replaceOverrides({ ...this.load(), [id as AppShortcutId]: normalized });
   }
 
   private validateOverride(id: unknown, combo: unknown, current: AppShortcutOverrides): AppShortcutOverrideRejection | null {
@@ -181,14 +239,14 @@ export class AppShortcutStore {
     return null;
   }
 
-  clearOverride(id: unknown): void {
-    if (!isAppShortcutId(id)) return;
+  clearOverride(id: unknown): AppShortcutOverrideRejection | null {
+    if (!isAppShortcutId(id)) return null;
     const current = this.load();
-    if (!(id in current)) return;
+    if (!(id in current)) return null;
     const next = { ...current };
     delete next[id];
     if (this.restoredDefaultConflicts(next, [id]).length) throw new Error('Shortcut conflict');
-    this.replaceOverrides(next);
+    return this.replaceOverrides(next);
   }
 
   private restoredDefaultConflicts(overrides: AppShortcutOverrides, ids: readonly AppShortcutId[]): AppShortcutId[] {
@@ -198,7 +256,7 @@ export class AppShortcutStore {
     ));
   }
 
-  resetAll(): void {
+  resetAll(): AppShortcutOverrideRejection | null {
     const current = this.load();
     const next = { ...current };
     const resetIds: AppShortcutId[] = [];
@@ -212,7 +270,8 @@ export class AppShortcutStore {
       if (!conflicts.length) break;
       for (const id of conflicts) next[id] = current[id];
     }
-    if (resetIds.some(id => !Object.hasOwn(next, id))) this.replaceOverrides(next);
+    if (resetIds.some(id => !Object.hasOwn(next, id))) return this.replaceOverrides(next);
+    return null;
   }
 
   portableSettings(): PortableOverrideSettings {
@@ -226,9 +285,12 @@ export class AppShortcutStore {
         }
         return out;
       },
-      applyPatch: async (select) => {
-        let writtenOverrides: AppShortcutOverrides | null = null;
-        await this.hostFile().updateAtomic((state) => {
+      applyPatch: async (select, assertWritable, publishLocked, reportWritten) => {
+        const accepted: string[] = [];
+        let unavailable = false;
+        const file = this.hostFile();
+        file.onChanged(() => { this.applyPublishedOverrides(file.read().overrides); });
+        await file.updateAtomic((state) => {
           const current = normalizeAppShortcutOverrides(state.value.overrides, this.options.platform);
           const customizedHere: Record<string, unknown> = {};
           for (const [id, combo] of Object.entries(current)) {
@@ -236,25 +298,34 @@ export class AppShortcutStore {
           }
           const requested = select(customizedHere);
           const next: AppShortcutOverrides = { ...current };
-          let changed = false;
+          const voice = this.currentVoiceShortcut();
           for (const [id, rawCombo] of Object.entries(requested)) {
             if (Object.prototype.hasOwnProperty.call(current, id)) continue;
-            if (this.validateOverride(id, rawCombo, next) !== null) continue;
-            next[id as AppShortcutId] = rawCombo === null ? null : normalizeAppShortcutCombo(rawCombo)!;
-            changed = true;
+            if (!isAppShortcutId(id) || this.validateOverride(id, rawCombo, next) !== null) continue;
+            const combo = normalizeAppShortcutCombo(rawCombo);
+            if (combo && voice && appShortcutCombosEqual(combo, voice) && getAppShortcutDefinition(id).scope !== 'global') continue;
+            next[id] = combo;
+            accepted.push(id);
           }
-          if (!changed) return null;
-          writtenOverrides = next;
+          if (!accepted.length) return null;
           return { version: 1, overrides: next };
-        }, { preserveDefaults: true });
-        if (!writtenOverrides) return false;
-        this.overrides = writtenOverrides;
-        const snapshot = { ...(writtenOverrides as AppShortcutOverrides) };
-        try { this.options.onChanged?.(snapshot); } catch { }
-        for (const listener of this.changeListeners) {
-          try { listener(snapshot); } catch { }
-        }
-        return true;
+        }, {
+          preserveDefaults: true,
+          assertWritable,
+          publishLocked,
+          prepareWrite: (state, patch) => {
+            const reservation = this.prepareGlobalShortcuts(
+              normalizeAppShortcutOverrides(state.value.overrides, this.options.platform),
+              normalizeAppShortcutOverrides(patch.overrides, this.options.platform),
+            );
+            if (typeof reservation !== 'object') return reservation;
+            unavailable = true;
+            return false;
+          },
+        });
+        if (unavailable) throw new ShortcutReservationError();
+        reportWritten?.(accepted);
+        return accepted.length > 0;
       },
     };
   }
@@ -277,12 +348,21 @@ export class AppShortcutStore {
     return this.overrides;
   }
 
-  private replaceOverrides(next: AppShortcutOverrides): void {
-    this.save(next);
+  private replaceOverrides(next: AppShortcutOverrides): AppShortcutOverrideRejection | null {
+
+    const rollbackReservation = this.prepareGlobalShortcuts(this.load(), next);
+    if (typeof rollbackReservation === 'object') return rollbackReservation;
+    try {
+      this.save(next);
+    } catch (error) {
+      rollbackReservation?.();
+      throw error;
+    }
     this.overrides = next;
     const snapshot = { ...next };
     this.options.onChanged?.(snapshot);
     this.changeListeners.forEach((listener) => listener(snapshot));
+    return null;
   }
 
   private save(overrides: AppShortcutOverrides): void {

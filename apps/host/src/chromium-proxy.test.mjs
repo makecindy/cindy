@@ -289,7 +289,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
 
   const source = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === '--help'"));
+  const preparation = source.slice(source.indexOf('const command ='), source.indexOf("if (command === 'providers') {"));
   const listener = source.slice(source.indexOf("server.on('error'"), source.indexOf('let shuttingDown ='));
   const ports = {
     server, PORT: 0, profileDir, instanceId: 'fixture', account: {}, runtime: {}, shuttingDown: false,
@@ -312,6 +312,7 @@ function launchServe(t, { startHostSystemProxySettings, resolveAccountUser, warn
     reconcileHostSkillProjectionOwner: async () => undefined,
     warnIfNoAgentBinaries() {}, harnessBinaries: { status: () => ({}) },
     startHostSystemProxySettings, resolveAccountUser,
+    unattended: undefined, stop() {},
     disposeOwnerRuntime() {}, commitVolatileAppSession() {}, classifyHostStartFailure() {},
   };
   const body = ts.transpileModule(`return async () => {

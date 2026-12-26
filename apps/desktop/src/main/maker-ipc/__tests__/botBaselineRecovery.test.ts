@@ -11,6 +11,7 @@ import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, updateScheduledModelBaselineIfUnchanged, type ScheduledModelSelection } from '../scheduledModelSelection';
+import { applyScheduledRuntimeModelSelection } from '../scheduledRuntimeModelSelection.js';
 import { readSshCodexModelList } from '../../remote-ssh/codex-model-list';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { projectSessionRuntimeControl } from '../sessionRuntimeControl';
@@ -317,7 +318,7 @@ describe('SSH baseline restoration through production profile application', () =
         applied = { ...frozen, model, providerId, ...axes };
         return {};
       },
-      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      applyScheduledRuntimeModelSelection,
     });
     const recover = vi.fn(async () => { applied = saved; baseline = null; return true; });
     const scope = createScheduledModelScope({
@@ -433,7 +434,7 @@ describe('SSH baseline restoration through production profile application', () =
         performSessionAgentSwitch,
         persistSessionFields,
         applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
-        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        applyScheduledRuntimeModelSelection,
       });
 
       await apply('task-1', baseline);
@@ -578,7 +579,7 @@ describe('SSH baseline restoration through production profile application', () =
         performSessionAgentSwitch,
         persistSessionFields: vi.fn(async () => {}),
         applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
-        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+        applyScheduledRuntimeModelSelection,
       });
 
       const scope = createScheduledModelScope({

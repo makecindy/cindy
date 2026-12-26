@@ -29,6 +29,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
         translation: {
           'todaySpend.claude.windowSegment': '{{label}} 剩余 {{remaining}}',
           'todaySpend.resetPendingSegment': '{{label}} 重置中',
+          'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
+          'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
           'quotaCard.usageTitle': '用量',
           'quotaCard.resetPending': '重置中',
           'quotaCard.fiveHourLabel': '5 小时限额',
@@ -51,6 +53,8 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
         translation: {
           'todaySpend.claude.windowSegment': '{{label}} {{remaining}} left',
           'todaySpend.tooltip.sessionUsed': 'Task cost {{cost}}',
+          'todaySpend.codex.sessionValueLabel': 'Session value {{cost}}',
+          'todaySpend.sessionEstimateLabel': 'Estimated session cost {{cost}}',
           'todaySpend.codex.sessionTokensLine': '{{tokens}} tokens',
           'todaySpend.resetPendingSegment': '{{label}} resetting',
           'quotaCard.usageTitle': 'Usage',
@@ -98,6 +102,30 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(screen.getByRole('button').textContent).toContain('73%');
     await act(async () => { await vi.advanceTimersByTimeAsync(PLUGIN_USAGE_READ_INTERVAL_MS * 2); });
     expect(invoke.mock.calls).toEqual(Array(2).fill(['computer-a', 'maker:get-plugin-engine-usage', ['agy:agy', { sessionId: 'project-task' }]]));
+  });
+
+  it('drops the previous owner\'s usage and reads again when the data owner changes without remounting', async () => {
+    const i18n = await makeI18n();
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-switch-a');
+    const getPluginEngineUsage = vi.fn()
+      .mockResolvedValueOnce({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 73 }] })
+      .mockResolvedValue({ updatedAt: Date.now(), windows: [{ label: 'Gemini', remainingPercent: 41 }] });
+    vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+    const view = render(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button').textContent).toContain('73%');
+
+    setDataOwnerGeneration('owner-switch-b');
+    view.rerender(<I18nextProvider i18n={i18n}>
+      <PluginEngineUsageChip engineKey="owner-switch:agy" deviceId={null} running={false} />
+    </I18nextProvider>);
+    expect(screen.queryByRole('button')?.textContent ?? '').not.toContain('73%');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getPluginEngineUsage).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button').textContent).toContain('41%');
   });
 
   it('filters multi-group usage to the active model, orders 5h before weekly with compact countdown, and colors only the alert percentage', async () => {
@@ -256,6 +284,95 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     fireEvent.keyDown(trigger, { key: 'Escape' });
     expect(screen.queryByTestId('quota-hover-card')).toBeNull();
     expect(estimatedSessionValue).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      label: 'subscription estimate',
+      entries: [
+        {
+          clientId: 'turn-sub',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'subscription' as const },
+        },
+      ],
+      expected: '本任务价值 $1.25',
+      unexpected: '本任务估算费用',
+    },
+    {
+      label: 'non-subscription estimate',
+      entries: [
+        {
+          clientId: 'turn-provider',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'provider' as const },
+        },
+      ],
+      expected: '本任务估算费用 $1.25',
+      unexpected: '本任务价值',
+    },
+    {
+      label: 'mixed subscription and non-subscription estimates',
+      entries: [
+        {
+          clientId: 'turn-sub',
+          money: usdMoney(1.25, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'subscription' as const },
+        },
+        {
+          clientId: 'turn-provider',
+          money: usdMoney(1, 'value-estimate'),
+          turnUsageDetails: { inputTokens: 100, outputTokens: 50, billingSource: 'provider' as const },
+        },
+      ],
+      expected: '本任务估算费用 $2.25',
+      unexpected: '本任务价值',
+    },
+  ])('labels session estimates by billing source when consumptionSummary is absent ($label)', async ({
+    label,
+    entries,
+    expected,
+    unexpected,
+  }) => {
+    const now = Date.now();
+    const taskSessionId = `task-estimate-label-${label.replace(/\s+/g, '-')}`;
+    setDataOwnerGeneration(taskSessionId);
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        getPluginEngineUsage: vi.fn(async () => ({
+          updatedAt: now,
+          windows: [{ label: '5h', windowMinutes: 300, remainingPercent: 80, resetsAt: now + 3_600_000 }],
+        })),
+      },
+      localDb: {
+        messages: {
+          estimatedSessionValue: vi.fn(async () => ({ entries, costBreakdown: [] })),
+        },
+        sessions: { get: async () => null },
+      },
+      onUsageSessionSpendChanged: () => () => {},
+    });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="estimate-label:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId="gemini-4-neon"
+          taskSessionId={taskSessionId}
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => {});
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+
+    expect(screen.queryByTestId('quota-provider-breakdown')).toBeNull();
+    const usage = screen.getByTestId('quota-session-usage');
+    expect(usage.textContent).toContain(expected);
+    expect(usage.textContent).not.toContain(unexpected);
   });
 
   it.each([

@@ -2,10 +2,13 @@ import { mkdtemp, realpath, mkdir, rm, symlink, readFile, writeFile, rename } fr
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import type { Session } from '@cindy/maker-core';
+import { ClaudeCodeAgent, Maker, sanitizeClaudeProjectKey, type CreateSessionOptions, type Logger, type Session, type SessionMeta } from '@cindy/maker-core';
+const sdk = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: sdk.query, forkSession: vi.fn() }));
 const h = vi.hoisted(() => ({ root: '', owner: 'a', row: null as Record<string, unknown> | null }));
 vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
+  getDataOwnerLifetime: () => h.owner === 'a' ? 0 : 1,
   ownerScopedUserDataPath: (file: string) => path.join(h.root, h.owner, file),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: h.owner, ownerGeneration: 1 }),
   isAppSessionBoundaryPending: () => false,
@@ -24,9 +27,19 @@ vi.mock('../localDb/client/current.js', () => ({
 }));
 import { scanAtResourceCatalog } from '../maker-ipc/atResourcesCore.js';
 import { assertProjectRoot, captureProjectRoot } from '@cindy/maker-core/at-resources';
-import { forgetProjectRoot, forgetProjectRootIdentity, readAtResourceRootIdentities, resolveAtResourceRoot, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
+import {
+  forgetProjectRoot,
+  forgetProjectRootIdentity,
+  hasStaleProjectRoot,
+  readAtResourceRootIdentities,
+  refreshProjectRoot,
+  resolveAtResourceRoot,
+  readProjectDirectories,
+  recordProjectRoot,
+  setProjectDirectories,
+} from '../projectDirectoryStore';
 import { configureProjectDirectoryProbe, validateProjectDirectories } from '../projectDirectoryValidation';
-import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater } from '../projectDirectoryRuntime';
+import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime';
 import { applyRemoteDirectoryGrantUpdate } from '../maker-ipc/remoteDirectoryGrantUpdate.js';
 import { libraryExtraDirSlot } from '../maker-ipc/extraDirsValidator.js';
 import {
@@ -130,6 +143,144 @@ it('applies the owning project to a worktree on each turn and preserves legacy t
   await applyProjectDirectoriesForTurn(session);
   expect(observed).toEqual({ read: [reference], write: [] });
   expect(h.row.extraDirs).toBe(JSON.stringify([reference]));
+});
+
+it('resumes a local Claude worker twice without forking on unchanged project access', async () => {
+  const sdkSessionId = 'worker-history';
+  h.row = { ...h.row, extraDirs: '[]', orcaRole: 'worker', sdkSessionId };
+  await setProjectDirectories('local:' + main, [{ path: reference, access: 'read' }], () => {});
+  const configDir = path.join(h.root, 'claude');
+  const history = path.join(configDir, 'projects', sanitizeClaudeProjectKey(main));
+  await mkdir(history, { recursive: true });
+  await writeFile(path.join(history, sdkSessionId + '.jsonl'), '{"type":"summary"}\n');
+  vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+  const inputs: string[] = [];
+  sdk.query.mockImplementation(({ prompt, options }) => ({
+    close() {},
+    async *[Symbol.asyncIterator]() {
+      for await (const input of prompt) {
+        inputs.push(input.message.content);
+        yield { type: 'system', subtype: 'init', session_id: options.sessionId ?? options.resume };
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'done', usage: {} };
+      }
+    },
+  }));
+  const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+  const agent = new ClaudeCodeAgent({
+    logger, runtimeConfig: {}, binaryPath: process.execPath,
+    auth: {
+      getState: async () => ({ authenticated: true }), getAuthEnv: async () => ({}),
+      logout: async () => {}, triggerLogin: async () => ({ authenticated: true }),
+    },
+  });
+  const meta: SessionMeta = {
+    id: 'worker', agentKind: 'claude-code', workDir: main, model: 'claude-sonnet-4-6',
+    workspaceKind: 'project', projectDir: main, title: 'worker', createdAt: 1, updatedAt: 1, sdkSessionId,
+  };
+  const update = vi.fn(async (_id: string, patch: Partial<SessionMeta>) => Object.assign(meta, patch));
+  const maker = new Maker({
+    logger, agents: { 'claude-code': agent },
+    storage: { get: async () => meta, update, list: vi.fn(), create: vi.fn(), delete: vi.fn(), compareAndClearSdkSessionId: vi.fn() },
+    lifecycleHooks: {
+      prepareStartOptions: prepareClaudeWorkerProjectDirectories,
+      beforeTurn: (session, _signal, start) => applyProjectDirectoriesForTurn(session, start),
+    },
+  });
+  const resume = () => maker.createSession({
+    id: meta.id, agentKind: meta.agentKind, model: meta.model, workingDir: main, extraDirs: [],
+    resumeSessionId: meta.sdkSessionId, vendorOptions: { orcaRole: 'worker' },
+  });
+  try {
+    for (const prompt of ['first wake', 'second wake']) {
+      const session = await resume();
+      await session.send(prompt);
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(session.sdkSessionId).toBe(sdkSessionId);
+      await maker.closeSession(meta.id);
+    }
+    expect(sdk.query).toHaveBeenCalledTimes(2);
+    for (const [{ options }] of sdk.query.mock.calls) {
+      expect(options.resume).toBe(sdkSessionId);
+      expect(options.additionalDirectories).toEqual([reference]);
+      expect(options.forkSession).toBeUndefined();
+      expect(options.sessionId).toBeUndefined();
+    }
+    expect(inputs).toEqual(['first wake', 'second wake']);
+    expect(update.mock.calls.every(([, patch]) => !patch.sdkSessionId || patch.sdkSessionId === sdkSessionId)).toBe(true);
+    expect(h.row.extraDirs).toBe('[]');
+
+    const session = await resume();
+    await setProjectDirectories('local:' + main, undefined, () => {});
+    await session.send('after revocation');
+    await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+    expect(sdk.query).toHaveBeenCalledTimes(4);
+    const rebuilt = sdk.query.mock.calls[3]![0].options;
+    expect(rebuilt).toMatchObject({ resume: sdkSessionId, forkSession: true });
+    expect(rebuilt.additionalDirectories).toBeUndefined();
+    expect(inputs).toEqual(['first wake', 'second wake', 'after revocation']);
+  } finally {
+    await maker.closeSession(meta.id);
+    vi.unstubAllEnvs();
+    sdk.query.mockReset();
+  }
+});
+
+function workerStart(): CreateSessionOptions {
+  h.row = { ...h.row, orcaRole: 'worker', sdkSessionId: 'worker-history' };
+  return {
+    agentKind: 'claude-code', workingDir: main, model: 'claude-sonnet-4-6',
+    resumeSessionId: 'worker-history', vendorOptions: { orcaRole: 'worker' }, extraDirs: [reference],
+  };
+}
+
+it('rechecks grants removed between worker startup and first input without promoting a read override', async () => {
+  const start = workerStart();
+  const key = 'local:' + main;
+  await setProjectDirectories(key, [{ path: reference, access: 'write' }, { path: output, access: 'write' }], () => {});
+  await prepareClaudeWorkerProjectDirectories('worker', start);
+  expect(start).toMatchObject({ extraDirs: [reference], writableDirs: [output] });
+  await setProjectDirectories(key, undefined, () => {});
+  const session = { id: 'worker', workDir: main, capabilities, setExtraDirs: vi.fn(), setWritableDirs: vi.fn() };
+  await applyProjectDirectoriesForTurn(session as unknown as Session, start);
+  expect(session.setWritableDirs).toHaveBeenCalledWith([], undefined);
+  expect(session.setExtraDirs).toHaveBeenCalledWith([reference], null, undefined);
+  expect(h.row!.writableDirs).toBe('[]');
+});
+
+it('refuses stale paths and a worker whose account changed before its first turn', async () => {
+  const start = workerStart();
+  const granted = await mkdtemp(path.join(h.root, 'worker-access-'));
+  await setProjectDirectories('local:' + main, [{ path: granted, access: 'read' }], () => {});
+  await prepareClaudeWorkerProjectDirectories('worker', start);
+  const session = { id: 'worker', workDir: main, capabilities, setExtraDirs: vi.fn(), setWritableDirs: vi.fn() };
+  await rename(granted, granted + '-moved');
+  await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow();
+  const retry = workerStart();
+  await expect(prepareClaudeWorkerProjectDirectories('worker', retry)).rejects.toThrow();
+  expect(retry.extraDirs).toEqual([reference]);
+  h.owner = 'b';
+  await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow('account changed');
+  expect(session.setExtraDirs).not.toHaveBeenCalled();
+  expect(session.setWritableDirs).not.toHaveBeenCalled();
+});
+
+it('leaves task grants intact without defaults or when starting a different route', async () => {
+  const key = 'local:' + main;
+  await setProjectDirectories(key, undefined, () => {});
+  const start = workerStart();
+  await prepareClaudeWorkerProjectDirectories('worker', start);
+  expect(start).toEqual(workerStart());
+  await setProjectDirectories(key, [{ path: output, access: 'write' }], () => {});
+  for (const change of [
+    { extraDirs: [] }, { workingDir: output }, { agentKind: 'codex' },
+    { remoteHostId: 'ssh' }, { agentDeviceId: 'other' }, { reviewMode: true }, { readOnlyTools: true },
+    { resumeSessionId: undefined }, { resumeSessionId: 'different' }, { vendorOptions: { orcaRole: 'lead' } },
+    { vendorOptions: { orcaRole: 'worker', forkSession: true } },
+  ] satisfies Partial<CreateSessionOptions>[]) {
+    const candidate = { ...start, ...change };
+    await prepareClaudeWorkerProjectDirectories('worker', candidate);
+    expect(candidate).toEqual({ ...start, ...change });
+  }
 });
 
 it.each(['extraDirs', 'writableDirs'] as const)('keeps saved grants and prepares the turn when %s is unsupported', async (axis) => {
@@ -363,3 +514,67 @@ it('rolls back only the root identity introduced by a failed registration', asyn
   await forgetProjectRoot(main, () => {});
   expect(readProjectDirectories()[`local:${main}`]).toBeUndefined();
 });
+
+it.skipIf(process.platform !== 'darwin')(
+  'self-heals legacy persisted macOS roots and attachments across reboot device drift while rejecting replaced ancestors',
+  async () => {
+    h.owner = path.basename(await mkdtemp(path.join(h.root, 'darwin-drift-')));
+    const project = path.join(h.root, h.owner, 'project');
+    const attached = path.join(h.root, h.owner, 'attached');
+    await Promise.all([mkdir(project), mkdir(attached)]);
+    const key = 'local:' + project;
+    const shiftAncestors = (ancestors: readonly string[], delta: bigint) =>
+      ancestors.map((entry) => {
+        const [dev, ino] = entry.split(':');
+        return `${BigInt(dev!) + delta}:${ino!}`;
+      });
+    const projectIdentity = await captureProjectRoot(project);
+    const attachedIdentity = await captureProjectRoot(attached);
+    const file = path.join(h.root, h.owner, 'project-directories.json');
+    await writeFile(file, JSON.stringify({
+      directories: { [key]: [{ path: attached, access: 'read' }] },
+      roots: {
+        [project]: { ...projectIdentity, ancestors: shiftAncestors(projectIdentity.ancestors, 29n) },
+      },
+      directoryIdentities: {
+        [key]: [{ ...attachedIdentity, ancestors: shiftAncestors(attachedIdentity.ancestors, 29n) }],
+      },
+    }));
+    await writeFile(path.join(project, 'reboot-main.txt'), 'ok');
+    await writeFile(path.join(attached, 'reboot-ref.txt'), 'ok');
+
+    const scan = (workingDir: string) => scanAtResourceCatalog('pi', { workingDir }, (requested, check) =>
+      resolveAtResourceRoot([project], requested, check), () => {});
+
+    const mainScan = await scan(project);
+    expect(mainScan.success).toBe(true);
+    expect(mainScan.items.map(item => item.name)).toContain('reboot-main.txt');
+
+    const refScan = await scan(attached);
+    expect(refScan.success).toBe(true);
+    expect(refScan.items.map(item => item.name)).toContain('reboot-ref.txt');
+
+    expect(await hasStaleProjectRoot(project)).toBe(false);
+
+    const splitMain = {
+      ...projectIdentity,
+      ancestors: projectIdentity.ancestors.map((entry, index) => {
+        const [dev, ino] = entry.split(':');
+        const delta = index === projectIdentity.ancestors.length - 1 ? 88n : 29n;
+        return `${BigInt(dev!) + delta}:${ino!}`;
+      }),
+    };
+    await writeFile(file, JSON.stringify({
+      directories: { [key]: [{ path: attached, access: 'read' }] },
+      roots: { [project]: splitMain },
+      directoryIdentities: { [key]: [attachedIdentity] },
+    }));
+    expect((await scan(project)).success).toBe(false);
+    expect(await hasStaleProjectRoot(project)).toBe(true);
+
+    const previous = await refreshProjectRoot(projectIdentity, () => {});
+    expect(previous).toEqual(splitMain);
+    expect(await hasStaleProjectRoot(project)).toBe(false);
+    expect((await scan(project)).success).toBe(true);
+  },
+);

@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
+import { providerYears } from './recapProviderYears.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { providerShareUsageRangeStart } from '../device-link/providerShareUsageStore.js';
+import { providerShareUsageRangeStart, providerUsageLocalDay as localDay } from './providerUsageDates.js';
+import { writeAtomicJsonFile } from '../remote-agent/host/atomicJsonFile.js';
 import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
 import type { ProviderShareUsageRange } from '../../shared/providerShare.js';
 
@@ -78,12 +80,6 @@ export interface ProviderPartyUsageHistory {
   relays: Array<ProviderPartyDailyUsage & { deviceId: string }>;
 }
 
-function localDay(at: number): string {
-  const date = new Date(at);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 function shiftDay(day: string, delta: number): string {
   return localDay(new Date(`${day}T12:00:00`).getTime() + delta * 86_400_000);
 }
@@ -108,11 +104,18 @@ function parseRow(value: unknown): PartyUsageRow | null {
   };
 }
 
-export function createProviderPartyUsageStore(filePath: string, options: { now?: () => number } = {}) {
+export interface ProviderPartyUsageStoreOptions {
+  now?: () => number;
+  transactionCheck?: () => void;
+}
+
+export function createProviderPartyUsageStore(filePath: string, options: ProviderPartyUsageStoreOptions = {}) {
   const now = options.now ?? Date.now;
   let rows: Map<string, PartyUsageRow> | null = null;
+  let recap: { day: string; years: ReturnType<typeof providerYears> } | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let writing: Promise<void> = Promise.resolve();
+  let dirty = false;
 
   const keyOf = (row: Pick<PartyUsageRow, 'day' | 'providerId' | 'party' | 'deviceId' | 'memberKey' | 'kind' | 'model'>) =>
     JSON.stringify([row.day, row.providerId, row.party, row.deviceId, row.memberKey, row.kind, row.model]);
@@ -134,6 +137,7 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
   }
 
   function prune(map: Map<string, PartyUsageRow>): void {
+    recap = undefined;
     const cutoff = localDay(now() - RETAIN_DAYS * 86_400_000);
     for (const [key, row] of map) if (row.day < cutoff) map.delete(key);
     if (map.size <= MAX_ROWS) return;
@@ -145,6 +149,10 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
     const map = load();
     prune(map);
     const body = JSON.stringify({ version: FILE_VERSION, rows: [...map.values()] });
+    if (options.transactionCheck) {
+      await writeAtomicJsonFile(filePath, body, { mode: 0o600, assertWritable: options.transactionCheck });
+      return;
+    }
     const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     try {
@@ -156,6 +164,11 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
   }
 
   function scheduleFlush(): void {
+    recap = undefined;
+    if (options.transactionCheck) {
+      dirty = true;
+      return;
+    }
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -200,6 +213,12 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       }
       scheduleFlush();
       return day;
+    },
+
+    providerYears() {
+      const day = localDay(now());
+      if (recap?.day !== day) recap = { day, years: providerYears(load().values(), day) };
+      return recap.years;
     },
 
     groupOwners(): string[] {
@@ -296,6 +315,28 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
       return { local: local[0] ?? null, devices: devices.sort(recent), relays: relays.sort(recent) };
     },
 
+    tokenSnapshot(providerId: string, days: number): {
+      available: boolean; windowStart: string; windowEnd: string; nextWindowAt: number;
+      models: Array<{ model: string; tokens: number }>;
+    } {
+      const at = now();
+      const start = localDay(at - days * 86_400_000);
+      const date = new Date(at);
+      const models = new Map<string, number>();
+      for (const row of load().values()) {
+        if (row.providerId !== providerId || (row.party !== 'local' && row.party !== 'device') || row.day < start) continue;
+        const tokens = row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheCreateTokens;
+        models.set(row.model, (models.get(row.model) ?? 0) + tokens);
+      }
+      return {
+        available: true,
+        windowStart: start,
+        windowEnd: localDay(at),
+        nextWindowAt: new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime(),
+        models: [...models].map(([model, tokens]) => ({ model, tokens })),
+      };
+    },
+
     history(providerId: string): ProviderPartyUsageHistory {
       const self: ProviderPartyDailyUsage = { lastUsedAt: null, days: [] };
       const relays = new Map<string, ProviderPartyDailyUsage & { deviceId: string }>();
@@ -346,6 +387,19 @@ export function createProviderPartyUsageStore(filePath: string, options: { now?:
     },
 
     async flush(): Promise<void> {
+      if (options.transactionCheck) {
+        if (!dirty) return;
+        dirty = false;
+        const run = writing.then(writeNow);
+        writing = run.catch(() => undefined);
+        try {
+          await run;
+        } catch (error) {
+          dirty = true;
+          throw error;
+        }
+        return;
+      }
       if (timer) {
         clearTimeout(timer);
         timer = null;
@@ -368,6 +422,14 @@ export function currentProviderPartyUsageStore(): ProviderPartyUsageStore {
     stores.set(filePath, store);
   }
   return store;
+}
+
+export function currentProviderYears() {
+  try {
+    return currentProviderPartyUsageStore().providerYears();
+  } catch {
+    return undefined;
+  }
 }
 
 export async function flushProviderPartyUsage(): Promise<void> {

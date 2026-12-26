@@ -32,7 +32,7 @@ export function PlanModeChip({ onExit, disabled, testID, icon, label, exitAccess
       accessibilityRole="button"
       accessibilityState={{ disabled }}
       disabled={disabled}
-      hitSlop={8}
+      hitSlop={{ top: 3, bottom: 3, left: 8, right: 8 }}
       onPress={onExit}
       style={({ pressed }) => [styles.close, pressed && styles.pressed]}
       testID={testID ? `${testID}.exit` : undefined}
@@ -97,7 +97,10 @@ function makeChipStyles(colors: ThemeColors) {
     },
     close: {
       alignItems: 'center' as const,
+      height: 28,
       justifyContent: 'center' as const,
+      marginHorizontal: -7,
+      width: 28,
     },
     pressed: {
       opacity: 0.6,

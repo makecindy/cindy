@@ -1,3 +1,4 @@
+import type { Maker, Session } from '@cindy/maker-core';
 import { remoteAgentBusyReason } from '../../shared/remoteAgentLimits.js';
 
 export class BotCapabilityRefreshDeferredError extends Error {
@@ -18,8 +19,13 @@ export interface BotCompactRuntimeSession {
   readonly id: string;
   readonly instanceId: string;
   isTurnRunning(): boolean;
+  getTurnControlSnapshot(): { active: boolean };
   listBackgroundTasks(): ReadonlyArray<unknown>;
   countPendingWakeContinuations?(): number;
+}
+
+export function isBotRuntimeTurnActive(session: BotCompactRuntimeSession): boolean {
+  return session.isTurnRunning() || session.getTurnControlSnapshot().active;
 }
 
 export interface BotCompactBoundary {
@@ -65,21 +71,36 @@ export function botRuntimeRefreshNeedsReplacement(snapshot: {
   return !snapshot || !snapshot.runtimeEpochBaseline || snapshot.runtimeEpochChanged;
 }
 
+export function isFailedRuntimeRefresh(maker: Maker, session: Session): boolean {
+  return session.hasStartedClosing() && session.getStatus() === 'error'
+    && maker.getSessionCloseReason(session) === 'runtime-refresh';
+}
+
+export async function closeBotRuntimeIfIdle(maker: Maker, session: Session): Promise<boolean> {
+  const retryFailedRefresh = isFailedRuntimeRefresh(maker, session);
+  const result = await maker.closeSessionIfCurrent(
+    session, 'runtime-refresh', retryFailedRefresh ? undefined : { onlyIfIdle: true },
+  );
+  return result === 'closed';
+}
+
 export async function replaceBotRuntimeAfterPreflight<T>(deps: {
   preflight(): Promise<boolean>;
   isCurrentOwner(): boolean;
   isIdle?(): boolean;
-  close(): Promise<void>;
+  closeIfIdle(): Promise<boolean>;
   bootstrap(): Promise<T>;
 }): Promise<T | null> {
   if (!await deps.preflight()) return null;
-  if (!deps.isCurrentOwner()) {
-    throw new Error('Bot runtime owner changed before compact refresh');
-  }
-  if (deps.isIdle && !deps.isIdle()) {
+  const assertCurrentOwner = () => {
+    if (!deps.isCurrentOwner()) throw new Error('Bot runtime owner changed before compact refresh');
+  };
+  assertCurrentOwner();
+  if (deps.isIdle && !deps.isIdle()) throw new BotRuntimeBecameBusyError();
+  if (!await deps.closeIfIdle()) {
+    assertCurrentOwner();
     throw new BotRuntimeBecameBusyError();
   }
-  await deps.close();
   return deps.bootstrap();
 }
 
@@ -114,6 +135,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
 
   async function attemptRefresh(
     session: BotCompactRuntimeSession,
+    retryDeferredBoundary = false,
   ): Promise<BotRuntimeRefreshAttempt | Error> {
     const entry = pending.get(session.id);
     if (!entry || entry.session !== session || entry.boundary.sessionInstanceId !== session.instanceId) {
@@ -121,12 +143,16 @@ export function createBotCompactRuntimeRefreshCoordinator(
     }
     const existing = inFlight.get(session.id);
     if (existing) {
-      if (existing.entry === entry) return existing.operation;
+      if (existing.entry === entry) {
+        const outcome = await existing.operation;
+        if (outcome !== 'deferred' || !retryDeferredBoundary || pending.get(session.id) !== entry) return outcome;
+        return attemptRefresh(session);
+      }
       await existing.operation;
       return attemptRefresh(session);
     }
     if (
-      session.isTurnRunning()
+      isBotRuntimeTurnActive(session)
       || session.listBackgroundTasks().length > 0
       || (session.countPendingWakeContinuations?.() ?? 0) > 0
       || deps.hasPendingInteraction(session.id)
@@ -162,7 +188,7 @@ export function createBotCompactRuntimeRefreshCoordinator(
   }
 
   function isBlockedOnlyByBackgroundTasks(session: BotCompactRuntimeSession): boolean {
-    return !session.isTurnRunning()
+    return !isBotRuntimeTurnActive(session)
       && !deps.hasPendingInteraction(session.id)
       && !inFlight.has(session.id)
       && (session.listBackgroundTasks().length > 0
@@ -181,7 +207,12 @@ export function createBotCompactRuntimeRefreshCoordinator(
   return {
     noteBoundary,
     async attempt(session: BotCompactRuntimeSession): Promise<BotCompactRuntimeRefreshOutcome> {
-      const outcome = await attemptRefresh(session);
+      const entry = pending.get(session.id);
+      const outcome = await attemptRefresh(session, true);
+      if (outcome === 'deferred' && entry?.session === session && pending.get(session.id) === entry
+        && isBlockedOnlyByBackgroundTasks(session)) {
+        deps.onReady?.(session.id);
+      }
       return outcome instanceof Error || outcome === 'refresh-failed' ? 'deferred' : outcome;
     },
     async attemptForSend(session: BotCompactRuntimeSession): Promise<BotRuntimeRefreshAttempt> {

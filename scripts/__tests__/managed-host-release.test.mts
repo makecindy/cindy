@@ -13,10 +13,12 @@ import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost }
 import { signPackagedWindowsBinaries } from '../../apps/desktop/forge-windows-signing.ts';
 import { build as viteBuild } from 'vite';
 import { parsePackageArgs } from '../../apps/desktop/scripts/ci/package-lib.mjs';
-import { coldStartVerifier, checksumPin } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
+import { coldStartVerifier, checksumPin, treeObserverHeaderMatches } from '../../apps/desktop/src/main/releaseHandoverCore.ts';
 import { linuxCutoverPaths } from '../../apps/desktop/src/main/linuxCutoverBinding.ts';
 import { enterManagedDesktop, managedRoute, pendingManagedRetirement, requestManagedRetirement } from '../../apps/desktop/src/main/profileHandoverLauncher.ts';
 import { writeChecksums } from '../../apps/host/scripts/host-package-release.ts';
+import { stageHostTreeObserver } from '../../apps/host/scripts/host-package-tree-observer.ts';
+import { inspectTreeObserverExecutable } from '../../apps/host/src/agent/wave4/maintenanceTreeObserverExecutableCore.ts';
 
 const { join } = path;
 const commit = 'a'.repeat(40);
@@ -50,6 +52,22 @@ async function compileEntry(pin: unknown, minify: boolean) {
   return chunk.code;
 }
 
+function observerHeader(platform: 'linux' | 'darwin', arch: string) {
+  if (platform === 'darwin') {
+    const header = Buffer.alloc(32);
+    header.writeUInt32LE(0xfeedfacf, 0);
+    header.writeUInt32LE(arch === 'arm64' ? 0x0100000c : 0x01000007, 4);
+    header.writeUInt32LE(2, 12);
+    return header;
+  }
+  const header = Buffer.alloc(64);
+  header.writeUInt32BE(0x7f454c46, 0);
+  header.set([2, 1, 1], 4);
+  header.writeUInt16LE(3, 16);
+  header.writeUInt16LE(arch === 'arm64' ? 0xb7 : 0x3e, 18);
+  return header;
+}
+
 async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 'linux', arch = 'x64') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(join(os.tmpdir(), 'release fixture-')));
   t.after(() => fs.promises.rm(dir, { recursive: true, force: true }));
@@ -69,6 +87,11 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   fs.writeFileSync(join(root, node), 'node fixture', { mode: 0o755 });
   fs.writeFileSync(join(root, 'bin', 'host.mjs'), 'throw Error("fixture must not run")');
   fs.writeFileSync(join(root, 'release.json'), JSON.stringify(release));
+  const observer = join(root, 'resources', 'native', 'cindy-tree-observer');
+  if (platform !== 'win32') {
+    fs.mkdirSync(path.dirname(observer), { recursive: true });
+    fs.writeFileSync(observer, observerHeader(platform, arch), { mode: 0o755 });
+  }
   const select = () => managedHostBuild(JSON.stringify({ root, publicKey, commit }))!;
   async function authorize() {
     await writeChecksums(root, platform === 'darwin');
@@ -91,7 +114,7 @@ async function fixture(t: TestContext, platform: 'linux' | 'win32' | 'darwin' = 
   const launch = { ...target, resources, executable, packaged: true, custom: false, reset: false, api: false, unused: false };
   const stage = () => stageManagedHost(build, resources, target, bundle);
   const verify = () => coldStartVerifier(fs, build.pin, launch)!();
-  return { pack, bundle, launch, root, node, publicKey, select, authorize, build, target, release, resources, stage, verify,
+  return { pack, bundle, launch, root, node, observer, publicKey, select, authorize, build, target, release, resources, stage, verify,
     installed: join(resources, 'cindy-host'), appData: join(dir, 'profiles') };
 }
 
@@ -172,6 +195,114 @@ test('untrusted signature, stale Desktop bundle and source replacement fail clos
   fs.unlinkSync(join(f.root, 'bin', 'host.mjs'));
   await assert.rejects(f.stage());
   assert.ok(!fs.existsSync(f.installed));
+});
+
+const observerPath = (root: string) => join(root, 'resources', 'native', 'cindy-tree-observer');
+
+function offlineCheck(f: Awaited<ReturnType<typeof fixture>>) {
+  const script = fileURLToPath(new URL('../../apps/desktop/scripts/check-managed-host.mts', import.meta.url));
+  return spawnSync(process.execPath, ['--import', 'tsx', script, '--host', f.root, '--key', f.publicKey,
+    '--commit', commit, '--platform', f.target.platform, '--arch', f.target.arch, '--version', f.target.version,
+    '--region', f.target.region, '--resources', f.resources], { encoding: 'utf8', windowsHide: true });
+}
+
+test('bundling refuses a signed Host whose tree observer the packaged runtime would refuse', async t => {
+  for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64']] as const) {
+    const f = await fixture(t, platform, arch);
+    const other = arch === 'arm64' ? 'x64' : 'arm64';
+    const linked = join(path.dirname(f.root), 'observer hard link');
+    const cases: [string, () => void][] = [
+      ['missing', () => fs.unlinkSync(f.observer)],
+      ['not executable', () => fs.chmodSync(f.observer, 0o644)],
+      ['group writable', () => fs.chmodSync(f.observer, 0o775)],
+      ['other writable', () => fs.chmodSync(f.observer, 0o757)],
+      ['hard linked', () => fs.linkSync(f.observer, linked)],
+      ['wrong arch', () => fs.writeFileSync(f.observer, observerHeader(platform, other))],
+      ['foreign format', () => fs.writeFileSync(f.observer, observerHeader(platform === 'darwin' ? 'linux' : 'darwin', arch))],
+      ['directory', () => { fs.unlinkSync(f.observer); fs.mkdirSync(f.observer); fs.writeFileSync(join(f.observer, 'x'), 'x'); }],
+    ];
+    for (const [label, damage] of cases) {
+      damage();
+      const build = await f.authorize();
+      const code = Buffer.from(await compileEntry(build.pin, true));
+      await assert.rejects(stageManagedHost(build, f.resources, f.target, () => code), /Invalid managed Host release/,
+        platform + ' ' + label);
+      assert.equal(fs.existsSync(f.installed), false);
+      fs.rmSync(linked, { force: true });
+      fs.rmSync(f.observer, { recursive: true, force: true });
+      fs.writeFileSync(f.observer, observerHeader(platform, arch));
+      fs.chmodSync(f.observer, 0o755);
+    }
+    const build = await f.authorize();
+    const code = Buffer.from(await compileEntry(build.pin, true));
+    await stageManagedHost(build, f.resources, f.target, () => code);
+    assert.equal(fs.statSync(observerPath(f.installed)).mode & 0o777, 0o755);
+  }
+  const win = await fixture(t, 'win32');
+  await win.stage();
+  assert.equal(fs.existsSync(observerPath(win.installed)), false);
+});
+
+test('the installed observer is rechecked offline, at cold start and after verification', async t => {
+  for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64']] as const) {
+    const f = await fixture(t, platform, arch);
+    await f.stage();
+    const installed = observerPath(f.installed);
+    assert.equal(offlineCheck(f).status, 0);
+    const check = await f.verify();
+    check();
+    fs.chmodSync(installed, 0o775);
+    assert.throws(check, /Invalid managed Host release/);
+    for (const mode of [0o775, 0o757, 0o644]) {
+      fs.chmodSync(installed, mode);
+      assert.deepEqual(fs.readFileSync(installed), fs.readFileSync(f.observer));
+      await assert.rejects(f.verify(), /tree observer/, platform + ' ' + mode.toString(8));
+      const offline = offlineCheck(f);
+      assert.equal(offline.status, 1, platform + ' ' + mode.toString(8));
+      assert.match(offline.stderr, /tree observer/);
+    }
+    fs.chmodSync(installed, 0o755);
+    (await f.verify())();
+    assert.equal(offlineCheck(f).status, 0);
+  }
+});
+
+test('the Desktop observer header rule agrees with the Host executable check', () => {
+  for (const platform of ['darwin', 'linux'] as const) {
+    for (const arch of ['arm64', 'x64']) {
+      for (const [bytesPlatform, bytesArch] of [['darwin', 'arm64'], ['darwin', 'x64'], ['linux', 'arm64'], ['linux', 'x64']] as const) {
+        const header = observerHeader(bytesPlatform, bytesArch);
+        for (const bytes of [header, header.subarray(0, 16), Buffer.concat([header.subarray(0, 12), Buffer.from([6, 0, 0, 0]), header.subarray(16)])]) {
+          assert.equal(treeObserverHeaderMatches(bytes, platform, arch), inspectTreeObserverExecutable(bytes, { platform, arch }).ok,
+            [platform, arch, bytesPlatform, bytesArch, bytes.length].join(' '));
+        }
+      }
+    }
+  }
+});
+
+test('a natively built and post-signed tree observer bundles into Desktop and survives the cold-start check', async t => {
+  const platform = process.platform;
+  if (platform !== 'darwin' && platform !== 'linux') return t.skip('no tree observer for ' + platform);
+  const f = await fixture(t, platform, process.arch);
+  fs.rmSync(f.observer);
+  const staged = await stageHostTreeObserver({ destination: f.observer, platform, arch: process.arch });
+  assert.ok(staged.staged);
+  if (platform === 'darwin') {
+    const sign = spawnSync('/usr/bin/codesign', ['--force', '--options', 'runtime', '--sign', '-', f.observer], { encoding: 'utf8' });
+    assert.equal(sign.status, 0, sign.stderr);
+  }
+  const build = await f.authorize();
+  await f.pack(await compileEntry(build.pin, true));
+  await stageManagedHost(build, f.resources, f.target, f.bundle);
+  const installed = observerPath(f.installed);
+  assert.deepEqual(fs.readFileSync(installed), fs.readFileSync(f.observer));
+  for (const mode of [0o755, 0o775, 0o644, 0o755]) {
+    fs.chmodSync(installed, mode);
+    const verify = coldStartVerifier(fs, build.pin, f.launch)!();
+    if (mode === 0o755) (await verify)();
+    else await assert.rejects(verify, /tree observer/, mode.toString(8));
+  }
 });
 
 test('installed release rejects redirects and changed Desktop metadata', async t => {

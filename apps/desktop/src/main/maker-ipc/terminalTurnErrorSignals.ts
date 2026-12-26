@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { AgentEvent } from '@cindy/maker-core';
 import { parseOutputLimitDetails } from '@cindy/maker-shared';
 import { parseAgentInputToolLoopDetails, type ReconnectHandoff } from '../../shared/agentInputQueue.js';
@@ -18,10 +19,12 @@ export function readTerminalTurnErrorSignals(
               reason?: unknown;
               sdkError?: unknown;
               errorStatus?: unknown;
+              unreadableMedia?: unknown;
               pendingToolCount?: unknown;
               reconnectHandoff?: unknown;
               toolLoop?: unknown;
               outputLimit?: unknown;
+              actionRequired?: unknown;
               usageLimit?: unknown;
               usageResetAt?: unknown;
               codexErrorInfo?: unknown;
@@ -43,6 +46,7 @@ export function readTerminalTurnErrorSignals(
         ...(typeof errData?.sdkError === 'string' ? { sdkError: errData.sdkError } : {}),
         ...(typeof errData?.reason === 'string' ? { reason: errData.reason } : {}),
         ...(typeof errData?.errorStatus === 'number' ? { errorStatus: errData.errorStatus } : {}),
+        ...(errData?.unreadableMedia === true ? { unreadableMedia: true } : {}),
         ...(errData?.reason === 'codex_reconnect_stalled' &&
           typeof errData.pendingToolCount === 'number' &&
           Number.isSafeInteger(errData.pendingToolCount) && errData.pendingToolCount > 0
@@ -56,6 +60,8 @@ export function readTerminalTurnErrorSignals(
           },
         } : {}),
         ...(toolLoop ? { toolLoop } : {}),
+        ...(errData?.reason === ACP_ACTION_REQUIRED_REASON
+          ? { actionRequired: readAcpActionRequiredDetails(errData.actionRequired) } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errData?.usageLimit === true ? { usageLimit: true } : {}),
         ...(typeof errData?.usageResetAt === 'number' && Number.isFinite(errData.usageResetAt)

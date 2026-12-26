@@ -1,9 +1,10 @@
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import { runByokAction } from './byokAction.js';
-import type { ByokRetryStatus, ByokStatus } from '../../shared/modelAccess.js';
+import type { ByokGroupQuotaSnapshot, ByokRetryStatus, ByokStatus } from '../../shared/modelAccess.js';
 
 interface ByokControl {
   getStatus(): ByokStatus;
+  readGroupQuota?(): Promise<ByokGroupQuotaSnapshot | null>;
   sync(): Promise<boolean>;
   retryBinding?(pluginId: string, event: IpcMainInvokeEvent): Promise<void>;
 }
@@ -15,6 +16,10 @@ export function registerByokIpc(
   ipc.handle('model-access:byok-status', (event) => {
     assertSender(event);
     return control.getStatus();
+  });
+  ipc.handle('model-access:byok-group-quota', (event, ...args: unknown[]) => {
+    assertSender(event);
+    return args.length === 0 ? control.readGroupQuota?.() ?? null : null;
   });
   ipc.handle('model-access:byok-retry', async (event, pluginId?: unknown): Promise<ByokRetryStatus> => {
     assertSender(event);

@@ -76,10 +76,9 @@ describe('remote SSH managed-host mutation contract', () => {
   });
 
   it('serializes add, update, and remove with config reloads', () => {
-    expect(addHostBody()).toContain('return remoteHostHydrationQueue.run(async () => {');
-    for (const operation of ['update', 'remove'] as const) {
-      expect(sharedHostBody(operation))
-        .toContain('return remoteHostHydrationQueue.run(async () => {');
+    expect(source).toContain('remoteHostHydrationQueue.run(() => withSshDirectoryWriterLock(work));');
+    for (const operation of ['add', 'update', 'remove'] as const) {
+      expect(sharedHostBody(operation)).toContain('return runSshDirectoryWrite(async () => {');
     }
   });
 

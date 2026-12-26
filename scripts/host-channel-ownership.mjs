@@ -95,6 +95,9 @@ const deviceInvokes = [
   ['local-db:history:messages',
     '手机和远端窗口读历史走设备互联；Host 先核同账号历史访问，再用共享历史处理器读取。',
     'packages/device-link/src/allowlist.ts:63、apps/host/src/device-link.ts:597'],
+  ['local-db:history:query',
+    '仅接受同账号非共享设备经设备互联查询，本机窗口不按此名称调用；Host 在设备路由核对当前对端后交给原始账号的记录执行器。',
+    'apps/desktop/src/main/localDb/ipc/historyQuery.ts:15、apps/mobile/src/session/readTeammateTasks.ts:54、apps/desktop/src/preload/remoteReadBridge.ts:9、apps/host/src/device-link.ts:2524、apps/host/src/agent/wave4/productionOwnerPorts.ts:98'],
   ['local-db:messages:view-intent',
     '本机历史视图不调此名称（makerChatStore 本机分支不发请求），只有远端会话视图经设备互联上报展开组；Host 写入当前调用的 historyView 状态。',
     'apps/desktop/src/renderer/lib/makerChatStore.ts:11762、apps/mobile/src/device-link/historyViewCapability.ts:6、apps/host/src/device-link.ts:1979'],
@@ -219,6 +222,10 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(noteRoute?.thenStatement, 'deps.modelGroups.routeNote'));
   const status = 'local-db:sessions:delete-status:v1';
   add(status, call(registered(device, 'registry.register', status), 'readRemoteSessionDeletionStatus'));
+  const historyQuery = 'local-db:history:query';
+  add(historyQuery, call(registered(device, 'registry.register', historyQuery), 'historyQuery.query')
+    && call(device, 'createDeviceHistoryQuery', args => args[2]?.getText() === 'deps.dispatchHistoryQuery')
+    && property(options, 'dispatchHistoryQuery')?.initializer?.getText() === 'productionOwner?.dispatchHistoryQuery');
 
   const orcaPort = property(options, 'getOrca')?.initializer;
   const hasOrca = orcaPort?.body?.getText() === 'orca';

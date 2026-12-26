@@ -9,6 +9,15 @@ import {
 import type { RemoteSession } from "@/session/types";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
 
+const foreground = vi.hoisted(() => ({ listeners: new Set<(state: string) => void>() }));
+vi.mock('@/platform/appForegroundState', () => ({
+  getEffectiveAppState: () => 'active',
+  subscribeAppForegroundState: (listener: (state: string) => void) => {
+    foreground.listeners.add(listener);
+    return { remove: () => foreground.listeners.delete(listener) };
+  },
+}));
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => {
@@ -86,6 +95,27 @@ function harness(r: SessionMenuUsageReader) {
 }
 
 describe("menu usage refresh lifecycle", () => {
+  it('pauses in background, refreshes once when overdue and avoids a burst on quick returns', async () => {
+    vi.useFakeTimers();
+    const r = reader();
+    const h = harness(r);
+    await h.render();
+    const move = (state: 'active' | 'background') => act(async () => {
+      foreground.listeners.forEach(listener => listener(state));
+    });
+    await move('background');
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(r.getSessionEstimatedValue).toHaveBeenCalledOnce();
+    await move('active');
+    await move('background');
+    await move('active');
+    expect(r.getSessionEstimatedValue).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(r.getCodexRateLimits).toHaveBeenCalledTimes(3);
+    await h.render(session('a'), false);
+    expect(foreground.listeners.size).toBe(0);
+  });
+
   it("reads on opening the primary sheet, polls only while visible, and retains values on reopening", async () => {
     vi.useFakeTimers();
     const r = reader();

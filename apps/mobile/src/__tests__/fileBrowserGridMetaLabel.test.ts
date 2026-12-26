@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
-import { buildFileBrowserGridItems, summarizeFileBrowserGrid } from '@/session/fileBrowserGrid';
+import { buildFileBrowserGridItems, formatFileBrowserDate, summarizeFileBrowserGrid } from '@/session/fileBrowserGrid';
 
 const entry = (size: number) => [{
   name: 'archive.zip',
@@ -55,4 +55,18 @@ describe('mobile file browser grid summary', () => {
     expect(summarizeFileBrowserGrid([file, dir, file])).toBe(oneDir);
     expect(summarizeFileBrowserGrid([dir, file, dir])).toBe(oneFile);
   });
+});
+
+it('sorts numeric names and formats mixed day and year boundaries independently per listing', () => {
+  const now = new Date(2026, 0, 2, 12).getTime();
+  const files = ['item10', 'item1', 'item2', 'item3'].map((name, i) => ({
+    ...entry(128)[0], name, relPath: name, mtimeMs: new Date(2026, 0, 2 - i, 11).getTime(),
+  }));
+  for (const time of [now, now + 86_400_000]) {
+    const grid = buildFileBrowserGridItems(files, 'name', time);
+    expect(grid.map(row => row.name)).toEqual(['item1', 'item2', 'item3', 'item10']);
+    for (const row of grid) {
+      expect(row.metaLabel).toContain(formatFileBrowserDate(row.mtimeMs, time));
+    }
+  }
 });

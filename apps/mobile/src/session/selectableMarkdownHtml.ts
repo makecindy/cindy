@@ -417,8 +417,11 @@ export function buildSelectableMarkdownCss(options: SelectableMarkdownHtmlOption
     }
     #xdt-content .list-marker {
       color: ${textColor};
-      flex: 0 0 ${markerWidth}px;
+      flex: 0 0 auto;
+      font-variant-numeric: tabular-nums;
+      min-width: ${markerWidth}px;
       text-align: right;
+      white-space: nowrap;
     }
     .list-text {
       flex: 1;

@@ -15,6 +15,10 @@
   ],
   "patches": [
     {
+      "file": "extension/src/browser-control-state.ts",
+      "desc": "expose live state to the synchronous Windows ownership boundary"
+    },
+    {
       "file": "extension/src/browser/cdp.ts",
       "desc": "let callers create automation-only tabs without activating the headed browser window"
     },
@@ -172,7 +176,11 @@
     },
     {
       "file": "extension/src/browser/server-context.availability.ts",
-      "desc": "register verified Windows Chrome before using the managed route"
+      "desc": "verify Windows launch ownership and retire failed managed Chrome restarts"
+    },
+    {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "retry transient local macOS CDP failures before replacing a managed browser"
     },
     {
       "file": "extension/src/browser/server-context.selection.ts",
@@ -204,7 +212,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "08a3ca81c72e518b2c6886547d59d8f6c8611522e6327d040459db2b0fd73964",
+  "contentHash": "3e1b49b6345a8dffc34af4e6ec5057c2c4c8262e183f3b932f1f42f95efeef16",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

@@ -7,6 +7,8 @@ import {
   useDeviceLinkDeviceListRequestState,
 } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import type { DeviceLinkDeviceView } from '../../../../shared/deviceLinkIpc';
 import { useSchedules } from './useSchedules';
@@ -54,6 +56,17 @@ const EMPTY_BUCKET: RemoteDeviceBucket = {
   loadedOnce: false,
   error: null,
 };
+
+const remoteDeviceBucketCache = createOwnerScopedLruCache<string, RemoteDeviceBucket>(64);
+const remoteFullScheduleByDeviceCache = createOwnerScopedLruCache<string, Map<string, Map<string, Schedule>>>(4);
+
+function getOwnerFullScheduleCache(owner = getDataOwnerGeneration()): Map<string, Map<string, Schedule>> {
+  const existing = remoteFullScheduleByDeviceCache.get('__all__', owner);
+  if (existing) return existing;
+  const fresh = new Map<string, Map<string, Schedule>>();
+  remoteFullScheduleByDeviceCache.set('__all__', fresh, owner);
+  return fresh;
+}
 
 function isEligibleSchedulerPeer(d: DeviceLinkDeviceView): boolean {
   if (d.isSelf || !d.controlEnabled || !isCindyApp(d.app) || isMobilePlatform(d.platform)) {
@@ -239,9 +252,18 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       });
   }, [deviceList, relayOnline, revokedSet]);
 
-  const [buckets, setBuckets] = useState<Record<string, RemoteDeviceBucket>>({});
+  const [buckets, setBuckets] = useState<Record<string, RemoteDeviceBucket>>(() => {
+    const owner = getDataOwnerGeneration();
+    const initial: Record<string, RemoteDeviceBucket> = {};
+    for (const peer of peerDescriptors) {
+      if (peer.revoked) continue;
+      const cached = remoteDeviceBucketCache.get(peer.deviceId, owner);
+      if (cached) initial[peer.deviceId] = cached;
+    }
+    return initial;
+  });
   const seqByDeviceRef = useRef<Map<string, number>>(new Map());
-  const fullCacheRef = useRef<Map<string, Map<string, Schedule>>>(new Map());
+  const fullCacheRef = useRef<Map<string, Map<string, Schedule>>>(getOwnerFullScheduleCache());
   const mountedRef = useRef(true);
 
   const devicesLoaded =
@@ -253,11 +275,26 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
   );
 
   useEffect(() => {
+    const owner = getDataOwnerGeneration();
+    fullCacheRef.current = getOwnerFullScheduleCache(owner);
     const isAllowed = (id: string) =>
       !revokedSet.has(id) && (deviceList === null || availableRemoteIds.has(id));
     pruneDisallowedRemoteRefs(fullCacheRef.current, seqByDeviceRef.current, isAllowed);
-    setBuckets((prev) => pruneDisallowedRemoteBuckets(prev, isAllowed));
-  }, [availableRemoteIds, deviceList, revokedSet]);
+    remoteDeviceBucketCache.deleteWhere((id) => !isAllowed(id), owner);
+    setBuckets((prev) => {
+      const pruned = pruneDisallowedRemoteBuckets(prev, isAllowed);
+      let next: Record<string, RemoteDeviceBucket> | null = null;
+      for (const peer of peerDescriptors) {
+        if (peer.revoked || pruned[peer.deviceId]) continue;
+        const cached = remoteDeviceBucketCache.get(peer.deviceId, owner);
+        if (cached) {
+          if (!next) next = { ...pruned };
+          next[peer.deviceId] = cached;
+        }
+      }
+      return next ?? pruned;
+    });
+  }, [availableRemoteIds, deviceList, peerDescriptors, revokedSet]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -268,17 +305,18 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
 
   const fetchRemoteDevice = useCallback(async (deviceId: string, opts?: { silent?: boolean }) => {
     if (revokedDevicesStore.getSnapshot().has(deviceId)) return;
+    const owner = getDataOwnerGeneration();
     const nextSeq = (seqByDeviceRef.current.get(deviceId) ?? 0) + 1;
     seqByDeviceRef.current.set(deviceId, nextSeq);
 
     if (!opts?.silent) {
       setBuckets((prev) => {
-        const current = prev[deviceId] ?? EMPTY_BUCKET;
+        const current = prev[deviceId] ?? remoteDeviceBucketCache.get(deviceId, owner) ?? EMPTY_BUCKET;
         return {
           ...prev,
           [deviceId]: {
             ...current,
-            loading: true,
+            loading: !current.loadedOnce,
             error: current.loadedOnce ? current.error : null,
           },
         };
@@ -292,6 +330,7 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       ]);
       if (
         !mountedRef.current ||
+        !isDataOwnerGenerationCurrent(owner) ||
         seqByDeviceRef.current.get(deviceId) !== nextSeq ||
         revokedDevicesStore.getSnapshot().has(deviceId)
       ) {
@@ -300,20 +339,25 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       const filtered = rawList.filter((item) => item && item.source !== 'bot');
       const summaryOnly = filtered.some(isSummarySchedule);
       reconcileRemoteFullScheduleCache(fullCacheRef.current, deviceId, filtered);
-      setBuckets((prev) => ({
-        ...prev,
-        [deviceId]: {
+      setBuckets((prev) => {
+        const nextBucket: RemoteDeviceBucket = {
           schedules: filtered,
           summaryOnly,
           runtimeSnapshot: runtimeSnapshot ?? prev[deviceId]?.runtimeSnapshot ?? null,
           loading: false,
           loadedOnce: true,
           error: null,
-        },
-      }));
+        };
+        remoteDeviceBucketCache.set(deviceId, nextBucket, owner);
+        return {
+          ...prev,
+          [deviceId]: nextBucket,
+        };
+      });
     } catch (err) {
       if (
         !mountedRef.current ||
+        !isDataOwnerGenerationCurrent(owner) ||
         seqByDeviceRef.current.get(deviceId) !== nextSeq ||
         revokedDevicesStore.getSnapshot().has(deviceId)
       ) {
@@ -383,11 +427,16 @@ export function useMultiDeviceSchedules(scope: SchedulerDeviceScope): UseMultiDe
       const ev = push.payload as SchedulerEvent | undefined;
       if (!ev || typeof ev !== 'object') return;
       if (ev.type === 'runtime-state') {
+        const owner = getDataOwnerGeneration();
         setBuckets((prev) => {
-          const current = prev[push.deviceId] ?? EMPTY_BUCKET;
+          const current = prev[push.deviceId] ?? remoteDeviceBucketCache.get(push.deviceId, owner) ?? EMPTY_BUCKET;
+          const nextBucket: RemoteDeviceBucket = { ...current, runtimeSnapshot: ev.snapshot };
+          if (current.loadedOnce) {
+            remoteDeviceBucketCache.set(push.deviceId, nextBucket, owner);
+          }
           return {
             ...prev,
-            [push.deviceId]: { ...current, runtimeSnapshot: ev.snapshot },
+            [push.deviceId]: nextBucket,
           };
         });
         return;

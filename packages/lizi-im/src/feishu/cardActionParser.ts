@@ -45,6 +45,7 @@ export function parseCardAction(input: ParseCardActionInput): IMCardActionEvent 
 
   return {
     channelName: 'feishu',
+    actorIsOwner: inWhitelist(senderId),
     actorId: senderId,
     senderId,
     chatId,

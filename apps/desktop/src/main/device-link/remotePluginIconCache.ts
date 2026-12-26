@@ -7,6 +7,7 @@ export const REMOTE_PLUGIN_ICON_MAX_REFS = 256;
 export const REMOTE_PLUGIN_ICON_MAX_DATA_URL_CHARS = 160_000;
 export const REMOTE_PLUGIN_ICON_MAX_TOTAL_CHARS = 3 * 1024 * 1024;
 export const REMOTE_PLUGIN_ICON_MAX_DEVICES = 32;
+export const REMOTE_PLUGIN_ICON_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
 
 const ICON_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/;
 
@@ -103,19 +104,44 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
       if (!trimmed || trimmed.length > 200) return;
       const ts = now();
       const validRefs = [...new Set(refs.filter((ref) => COMPOSER_ICON_REF_RE.test(ref)))].slice(0, MAX_COMPOSER_KNOWN_ICONS);
-      await store.update((current) => {
+      const validNewEntries = Object.entries(newIcons).filter(
+        ([ref, dataUrl]) => COMPOSER_ICON_REF_RE.test(ref) && isValidRemotePluginIconDataUrl(dataUrl),
+      );
+
+      const computeNext = (current: RemotePluginIconCacheData): RemotePluginIconCacheData => {
+        let iconsChanged = false;
         const nextIcons: Record<string, StoredPluginIconEntry> = { ...current.icons };
-        for (const [ref, dataUrl] of Object.entries(newIcons)) {
-          if (COMPOSER_ICON_REF_RE.test(ref) && isValidRemotePluginIconDataUrl(dataUrl)) {
+        for (const [ref, dataUrl] of validNewEntries) {
+          const existing = nextIcons[ref];
+          if (!existing || existing.dataUrl !== dataUrl || ts - existing.lastUsedAt >= REMOTE_PLUGIN_ICON_TOUCH_INTERVAL_MS) {
             nextIcons[ref] = { dataUrl, lastUsedAt: ts };
+            iconsChanged = true;
           }
         }
         for (const ref of validRefs) {
-          if (nextIcons[ref]) nextIcons[ref] = { ...nextIcons[ref]!, lastUsedAt: ts };
+          const existing = nextIcons[ref];
+          if (existing && ts - existing.lastUsedAt >= REMOTE_PLUGIN_ICON_TOUCH_INTERVAL_MS) {
+            nextIcons[ref] = { ...existing, lastUsedAt: ts };
+            iconsChanged = true;
+          }
+        }
+        const prevRefs = current.deviceRefs[trimmed] ?? [];
+        const prevRefSet = new Set(prevRefs);
+        const existingValidRefs = validRefs.filter((ref) => Object.hasOwn(nextIcons, ref));
+        const allValidAlreadyHeld =
+          existingValidRefs.every((ref) => prevRefSet.has(ref)) &&
+          prevRefs.every((ref) => Object.hasOwn(nextIcons, ref));
+        if (
+          !iconsChanged &&
+          allValidAlreadyHeld &&
+          Object.keys(current.deviceRefs).length <= REMOTE_PLUGIN_ICON_MAX_DEVICES &&
+          Object.keys(current.icons).length <= REMOTE_PLUGIN_ICON_MAX_REFS
+        ) {
+          return current;
         }
         const pruned = prunePluginIcons(nextIcons);
         const nextDeviceRefs: Record<string, string[]> = { ...current.deviceRefs };
-        const heldRefs = [...new Set([...validRefs, ...(current.deviceRefs[trimmed] ?? [])])]
+        const heldRefs = [...new Set([...validRefs, ...prevRefs])]
           .filter((ref) => Object.hasOwn(pruned, ref))
           .slice(0, MAX_COMPOSER_KNOWN_ICONS);
         if (heldRefs.length > 0) nextDeviceRefs[trimmed] = heldRefs;
@@ -126,12 +152,24 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
             if (oldKey !== trimmed) delete nextDeviceRefs[oldKey];
           }
         }
+        const sameDeviceRefs =
+          !iconsChanged &&
+          Object.keys(pruned).length === Object.keys(current.icons).length &&
+          Object.keys(nextDeviceRefs).length === Object.keys(current.deviceRefs).length &&
+          heldRefs.length === prevRefs.length &&
+          heldRefs.every((ref, idx) => ref === prevRefs[idx]);
+        if (sameDeviceRefs) return current;
         return { icons: pruned, deviceRefs: nextDeviceRefs };
-      });
+      };
+
+      const snapshot = store.read();
+      if (computeNext(snapshot) === snapshot) return;
+      await store.update(computeNext);
     },
     async clearDevice(deviceId: string): Promise<void> {
       const trimmed = deviceId.trim();
       if (!trimmed) return;
+      if (!Object.hasOwn(store.read().deviceRefs, trimmed)) return;
       await store.update((current) => {
         if (!Object.hasOwn(current.deviceRefs, trimmed)) return current;
         const nextDeviceRefs = { ...current.deviceRefs };
@@ -148,7 +186,12 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
       });
     },
     async clearAll(): Promise<void> {
-      await store.update(() => ({ icons: {}, deviceRefs: {} }));
+      const snapshot = store.read();
+      if (Object.keys(snapshot.icons).length === 0 && Object.keys(snapshot.deviceRefs).length === 0) return;
+      await store.update((current) => {
+        if (Object.keys(current.icons).length === 0 && Object.keys(current.deviceRefs).length === 0) return current;
+        return { icons: {}, deviceRefs: {} };
+      });
     },
   };
 }
@@ -171,6 +214,9 @@ export const remotePluginIconCache = createRemotePluginIconCache({
     return fileStore.read();
   },
   update: async (mutator) => {
-    await fileStore.updateAtomic((current) => mutator(current.value));
+    await fileStore.updateAtomic((current) => {
+      const next = mutator(current.value);
+      return next === current.value ? null : next;
+    });
   },
 });

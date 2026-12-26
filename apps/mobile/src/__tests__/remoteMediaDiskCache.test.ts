@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  __testing,
   cacheKeyOf,
   createRemoteMediaDiskCache,
   imageMimeFromUrl,
+  retainProtectedRemoteMediaFile,
   type RemoteMediaDiskCacheIO,
 } from '@/session/remoteMediaDiskCache';
+
+async function settle() {
+  for (let i = 0; i < 50; i += 1) await Promise.resolve();
+}
 
 function memoryIO(overrides: Partial<RemoteMediaDiskCacheIO> = {}) {
   const files = new Map<string, number>();
@@ -35,6 +41,30 @@ const URL_B = 'xdt-image://cache/b.png';
 const URL_C = 'xdt-image://cache/c.png';
 
 describe('remoteMediaDiskCache', () => {
+  it('defers deletion of playing versions until their last consumer releases them', async () => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const store = (version: string) => cache.store(URL_A, 'file:///movie', 'video/mp4', 1000, version.repeat(64));
+    await store('a');
+    const old = (await cache.lookup(URL_A))!;
+    const release = cache.protect(URL_A, old.uri);
+    const releaseShare = cache.protect(URL_A, old.uri);
+    await store('b');
+    expect((await cache.lookup(URL_A))!.uri).not.toBe(old.uri);
+    expect(() => cache.protect(URL_A, old.uri)).toThrow('MEDIA_SOURCE_CHANGED');
+    expect(files.size).toBe(2);
+    release();
+    expect(files.size).toBe(2);
+    releaseShare();
+    expect(files.size).toBe(1);
+    const close = cache.protect(URL_A);
+    await cache.remove(URL_A);
+    expect(await cache.lookup(URL_A)).toBeNull();
+    expect(files.size).toBe(1);
+    close();
+    expect(files.size).toBe(0);
+  });
+
   it('reclaims only idle videos under pressure and protects mounted players across cache handles', async () => {
     const h = memoryIO();
     let capacity = 10_000;
@@ -94,6 +124,120 @@ describe('remoteMediaDiskCache', () => {
     await cache.store(URL_A, 'https://new', 'application/pdf', 1000, 'b'.repeat(64));
     expect(await cache.lookup(URL_A)).toMatchObject({ version: 'b'.repeat(64), size: 1000 });
   });
+  it.each(['download', 'inline'] as const)('rechecks the same revision after a concurrent %s write', async (write) => {
+    const { io, files } = memoryIO();
+    const version = 'a'.repeat(64);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const fileSize = vi.fn(async (name: string) => files.get(name) ?? -1);
+    io.fileSize = fileSize;
+    io.writeFileBase64 = (name, text) => {
+      const size = Buffer.from(text, 'base64').length;
+      files.set(name, size);
+      return size;
+    };
+    const cache = createRemoteMediaDiskCache(io);
+    await cache.store(URL_A, 'file:///first', 'image/png', 1000, version);
+    if (write === 'download') {
+      vi.spyOn(io, 'fileExists').mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        return true;
+      });
+    } else {
+      fileSize.mockImplementationOnce(async () => {
+        started.resolve();
+        await finish.promise;
+        return -1;
+      });
+    }
+    const retain = vi.fn();
+    const pending = cache.lookup(URL_A, version, retain);
+    await started.promise;
+    const stored = write === 'download'
+      ? await cache.store(URL_A, 'file:///second', 'image/png', 1000, version)
+      : await cache.storeBytes(URL_A, Buffer.alloc(1000).toString('base64'), 'image/png', version);
+    finish.resolve();
+    expect(stored).toBe(true);
+    const uri = io.fileUri(`${cacheKeyOf(URL_A)}-${version}.png`);
+    expect(await pending).toEqual({ uri, version, mimeType: 'image/png', size: 1000 });
+    expect(retain).toHaveBeenCalledExactlyOnceWith(uri, expect.any(Function));
+  });
+
+  it.each(['replace', 'remove'] as const)('never retains an obsolete file after a concurrent %s', async (action) => {
+    const { io } = memoryIO();
+    const version = 'a'.repeat(64);
+    const next = 'b'.repeat(64);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<number>();
+    io.fileSize = vi.fn(async () => 1000).mockImplementationOnce(() => {
+      started.resolve();
+      return finish.promise;
+    });
+    const cache = createRemoteMediaDiskCache(io);
+    await cache.store(URL_A, 'file:///first', 'image/png', 1000, version);
+    const retain = vi.fn();
+    const pending = cache.lookup(URL_A, version, retain);
+    await started.promise;
+    if (action === 'remove') await cache.remove(URL_A);
+    else await cache.store(URL_A, 'file:///second', 'image/png', 1000, next);
+    finish.resolve(1000);
+    expect(await pending).toBeNull();
+    expect(retain).not.toHaveBeenCalled();
+    if (action === 'replace') expect(await cache.lookup(URL_A, next)).toMatchObject({ version: next });
+  });
+
+  it('leaves a replaced revision readable for a file action after the chat lease ends', async () => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const oldVersion = 'a'.repeat(64);
+    await cache.store(URL_A, 'https://old', 'image/png', 1000, oldVersion);
+    const oldName = `${cacheKeyOf(URL_A)}-${oldVersion}.png`;
+    const oldUri = io.fileUri(oldName);
+    const releaseChat = cache.protect(URL_A);
+    const releaseAction = retainProtectedRemoteMediaFile(oldUri);
+    try {
+      expect(releaseAction).toBeTypeOf('function');
+      await cache.store(URL_A, 'https://new', 'image/png', 1000, 'b'.repeat(64));
+      releaseChat();
+      expect(files.has(oldName)).toBe(true);
+      releaseAction?.();
+      expect(files.has(oldName)).toBe(false);
+      expect(retainProtectedRemoteMediaFile(oldUri)).toBeUndefined();
+    } finally {
+      releaseChat();
+      releaseAction?.();
+    }
+  });
+  it.each([true, false])('safely releases a retired revision during a rewrite (success: %s)', async (success) => {
+    const { io, files } = memoryIO();
+    const cache = createRemoteMediaDiskCache(io);
+    const oldVersion = 'a'.repeat(64);
+    const newVersion = 'b'.repeat(64);
+    await cache.store(URL_A, 'https://old', 'image/png', 1000, oldVersion);
+    const release = cache.protect(URL_A);
+    try {
+      await cache.store(URL_A, 'https://new', 'image/png', 1000, newVersion);
+      const revise = Promise.withResolvers<() => void>();
+      const oldFileName = `${cacheKeyOf(URL_A)}-${oldVersion}.png`;
+      vi.mocked(io.download).mockImplementationOnce(async (_url, name) => {
+        await new Promise<void>((resolve) => revise.resolve(resolve));
+        if (!success) return null;
+        files.set(name, 1000);
+        return 1000;
+      });
+      const write = cache.store(URL_A, 'https://restored', 'image/png', 1000, oldVersion);
+      const finishWrite = await revise.promise;
+      release();
+      expect(files.has(oldFileName)).toBe(true);
+      finishWrite();
+      expect(await write).toBe(success);
+      expect(files.has(oldFileName)).toBe(success);
+      expect(await cache.lookup(URL_A)).toMatchObject({ version: success ? oldVersion : newVersion });
+    } finally {
+      release();
+    }
+  });
   it('protects the source of a pending copy while reclaiming other entries', async () => {
     const h = memoryIO();
     let capacity = 10_000;
@@ -145,16 +289,180 @@ describe('remoteMediaDiskCache', () => {
     const options = { now: () => time++, persistAccess: true, reserveBytes: 500,
       availableBytes: () => capacity - [...h.files.values()].reduce((sum, n) => sum + n, 0) };
     const cache = createRemoteMediaDiskCache(h.io, options);
-    await cache.store(URL_A, 'file:///a', 'text/html', 1000);
-    await cache.store(URL_B, 'file:///b', 'text/html', 1000);
-    await cache.lookup(URL_A);
-    const restarted = createRemoteMediaDiskCache(h.io, options);
-    expect(await restarted.prune()).toBe(true);
-    expect(h.io.deleteFile).not.toHaveBeenCalled();
-    capacity = 2500;
-    expect(await restarted.prune(1000)).toBe(true);
-    expect(await restarted.lookup(URL_B)).toBeNull();
-    expect(await restarted.lookup(URL_A)).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      await cache.lookup(URL_A);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const restarted = createRemoteMediaDiskCache(h.io, options);
+      expect(await restarted.prune()).toBe(true);
+      expect(h.io.deleteFile).not.toHaveBeenCalled();
+      capacity = 2500;
+      expect(await restarted.prune(1000)).toBe(true);
+      expect(await restarted.lookup(URL_B)).toBeNull();
+      expect(await restarted.lookup(URL_A)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('coalesces access-order writes across repeated hits and keeps them off the hit path', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      for (let i = 0; i < 5; i += 1) {
+        expect(await cache.lookup(i % 2 === 0 ? URL_A : URL_B)).not.toBeNull();
+      }
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      let persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBeGreaterThan(persisted[cacheKeyOf(URL_B)].lastUsedAt);
+      expect(await cache.lookup(URL_B)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+      persisted = __testing.parseIndex(h.getIndexText());
+      expect(persisted[cacheKeyOf(URL_B)].lastUsedAt).toBeGreaterThan(persisted[cacheKeyOf(URL_A)].lastUsedAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('flushes pending access bumps with the next structural write and drops the deferred one', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      const bumpedAt = time - 1;
+      await cache.remove(URL_B);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      let persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted)).toEqual([cacheKeyOf(URL_A)]);
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(bumpedAt);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      const rebumpedAt = time - 1;
+      await cache.store(URL_C, 'file:///c', 'text/html', 1000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+      persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_C)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(rebumpedAt);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps a budget eviction decided after a deferred hit durable across a restart', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const options = { maxBytes: 2500, now: () => time++, persistAccess: true };
+    const cache = createRemoteMediaDiskCache(h.io, options);
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      const writes = vi.mocked(h.io.writeIndexText).mock.calls.length;
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes);
+      expect(await cache.store(URL_C, 'file:///c', 'text/html', 1000)).toBe(true);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(writes + 1);
+      const restarted = createRemoteMediaDiskCache(h.io, options);
+      expect(Object.keys(__testing.parseIndex(h.getIndexText())).sort())
+        .toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_C)].sort());
+      expect(h.files.has(`${cacheKeyOf(URL_B)}.html`)).toBe(false);
+      expect(await restarted.lookup(URL_B)).toBeNull();
+      expect(await restarted.lookup(URL_A)).not.toBeNull();
+      expect(await restarted.lookup(URL_C)).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('returns a hit while its access flush is in flight and never starts a second index write beside it', async () => {
+    const h = memoryIO();
+    const inFlight: Array<{ text: string; land: () => void }> = [];
+    h.io.writeIndexText = vi.fn((text: string) => new Promise<void>((land) => {
+      inFlight.push({ text, land });
+    }));
+    const cache = createRemoteMediaDiskCache(h.io, { persistAccess: true });
+    const land = async () => {
+      const write = inFlight.shift()!;
+      h.setIndexText(write.text);
+      write.land();
+      await settle();
+    };
+    vi.useFakeTimers();
+    try {
+      const storingA = cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      await land();
+      await expect(storingA).resolves.toBe(true);
+      const hitting = cache.lookup(URL_A);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      let returned = false;
+      void hitting.then(() => { returned = true; }, () => undefined);
+      await settle();
+      expect(returned).toBe(true);
+      const storingB = cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      await settle();
+      expect(inFlight).toHaveLength(1);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(2);
+      await land();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      await land();
+      expect(inFlight).toHaveLength(0);
+      expect(await Promise.all([hitting, storingB])).toEqual([expect.objectContaining({ size: 1000 }), true]);
+      expect(Object.keys(__testing.parseIndex(h.getIndexText())).sort())
+        .toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps writing the index after a deferred access write fails', async () => {
+    const h = memoryIO();
+    let time = 1;
+    const cache = createRemoteMediaDiskCache(h.io, { now: () => time++, persistAccess: true });
+    vi.useFakeTimers();
+    try {
+      await cache.store(URL_A, 'file:///a', 'text/html', 1000);
+      const stored = h.getIndexText();
+      expect(await cache.lookup(URL_A)).not.toBeNull();
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(1);
+      const bumpedAt = time - 1;
+      vi.mocked(h.io.writeIndexText).mockRejectedValueOnce(new Error('disk full'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(2);
+      expect(h.getIndexText()).toBe(stored);
+      await cache.store(URL_B, 'file:///b', 'text/html', 1000);
+      expect(h.io.writeIndexText).toHaveBeenCalledTimes(3);
+      const persisted = __testing.parseIndex(h.getIndexText());
+      expect(Object.keys(persisted).sort()).toEqual([cacheKeyOf(URL_A), cacheKeyOf(URL_B)].sort());
+      expect(persisted[cacheKeyOf(URL_A)].lastUsedAt).toBe(bumpedAt);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('treats truncated bytes as a miss and cannot claim space freed when deletion fails', async () => {
     const h = memoryIO();

@@ -12,6 +12,7 @@ import {
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { fetchDeviceProvidersFresh, getCachedDeviceProviders, getDeviceFetchEpoch, markDeviceFetchEpoch } from '@/device-link/deviceProvidersCache';
+import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import { boundByokPickerEngines, findPluginEngine, isBoundByokRoute, isBoundByokSelectionAvailable } from './pluginEngines';
 import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
@@ -24,6 +25,7 @@ import {
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
+  resolveHostModelGroupLocationName,
   type HostModelGroupResult,
 } from './hostModelGroups';
 import { seedOutboxSessionHandoff } from './mobileOutboxSessionAdapter';
@@ -52,6 +54,8 @@ import {
   registerPendingPrecreatedWorktree,
 } from './precreatedWorktreeRecovery';
 import { remoteSessionStore } from './remoteSessionStore';
+import { beginSessionStart, cancelSessionStart } from './sessionStarting';
+import { withIsoSessionTimes } from './sessionTimestamps';
 
 type UpdateOutboxRecord = (patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
 
@@ -95,6 +99,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
   const createSessionId = deps.createSessionId ?? createOutboxClientId;
   const now = deps.now ?? Date.now;
+  const locationNameFor = (deviceId: string) => (agentDeviceId: string) =>
+    resolveHostModelGroupLocationName(agentDeviceId, {
+      cachedShares: getCachedProviderShareCatalogs(deviceId),
+      devices: sessionStore.getDeviceIdentity(),
+    }, i18n.t);
 
   const confirmBoundByokCreation = async (record: DurableOutboxRecord, host: MobileMakerTransport) => {
     const selection = record.creation?.draft.pluginEngine;
@@ -194,7 +203,8 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
         throw new OutboxCreationError(
           'model',
-          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id),
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),
+            i18n.resolvedLanguage ?? i18n.language),
         );
       }
       if (resolvedResult) {
@@ -460,6 +470,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       && !await confirmBoundByokCreation(currentRecord, host)) return false;
     if (!currentRecord.creation?.hostCreateStarted) await persistCreation({ hostCreateStarted: true });
     if (!deps.canRun(currentRecord) || deps.hidden(currentRecord)) return false;
+    beginSessionStart(currentRecord.item.sessionId, currentRecord.item.clientId);
     const result = normalizeCreateSessionResult(await host.createSession({
       ...buildRemoteCreateSessionOptions(effectiveDraft, projectDir),
       id: currentRecord.item.sessionId,
@@ -469,7 +480,10 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
     const latestRecord = deps.getRecords().find(
       (entry) => entry.item.clientId === currentRecord.item.clientId,
     );
-    if (!deps.isCurrent() || (latestRecord && (deps.hidden(latestRecord) || latestRecord.cancelRequested))) return false;
+    if (!deps.isCurrent() || (latestRecord && (deps.hidden(latestRecord) || latestRecord.cancelRequested))) {
+      cancelSessionStart(currentRecord.item.sessionId, currentRecord.item.clientId);
+      return false;
+    }
     const epochAfterCreate = deps.connectionEpochFor(currentRecord.deviceId);
     if (result.session) {
       sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
@@ -517,8 +531,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         modelRoute.keptModelName,
         i18n.t,
         i18n.resolvedLanguage ?? i18n.language,
-        (agentDeviceId) => sessionStore.getDeviceIdentity().find((device) => device.deviceId === agentDeviceId)?.name
-          ?? i18n.t('models.modelGroups.anotherDevice'),
+        locationNameFor(currentRecord.deviceId),
       );
       await applyModelGroupResult(
         deps.maker(currentRecord),
@@ -728,6 +741,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
 
     if (isBoundByokRoute(effectiveDraft.pluginEngine?.providerId)
       && !await confirmBoundByokCreation(record, deps.maker(record))) return { kind: 'paused' };
+    if (request.worktree && !request.modelRoute && !record.creation.hostCreateStarted
+      && !record.enqueueStarted && record.sendAtMs === undefined
+      && (request.agentDeviceId || request.agentKind === 'acp')) {
+      return { kind: 'unsupported' };
+    }
     let currentRecord = record;
     if (!currentRecord.creation?.hostCreateStarted) {
       currentRecord = await updateRecord({
@@ -781,16 +799,17 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
       rememberOrcaFailure(currentRecord.item.sessionId, response.orcaError);
     }
     const createdSession = response.session as RemoteSession | undefined;
+    const row = sessionStore.getSessions()
+      .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
     if (createdSession?.id === currentRecord.item.sessionId) {
+      const queuedAt = new Date(currentRecord.createdAt).toISOString();
       sessionStore.upsertDeviceSession(currentRecord.deviceId, currentRecord.creation?.deviceName ?? '', {
-        ...createdSession,
+        ...withIsoSessionTimes(createdSession, row ?? { userSendAt: null, createdAt: queuedAt, updatedAt: queuedAt }),
         ...(createdSession.source === undefined ? { source: null } : {}),
         pendingLocalCreation: false,
         creationPreviewOnly: false,
       });
     } else {
-      const row = sessionStore.getSessions()
-        .find((session) => session.id === currentRecord.item.sessionId && session.deviceLinkDeviceId === currentRecord.deviceId);
       sessionStore.applySessionPatch(currentRecord.deviceId, currentRecord.item.sessionId, {
         pendingLocalCreation: false,
         creationPreviewOnly: false,

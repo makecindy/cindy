@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
 
 const constructedDomains: unknown[] = [];
 
@@ -19,6 +20,7 @@ vi.doMock('@larksuiteoapi/node-sdk', () => ({
 let outbound: typeof import('../outbound.js');
 
 beforeAll(async () => {
+  await loadFeishuSdk();
   outbound = await import('../outbound.js');
 });
 

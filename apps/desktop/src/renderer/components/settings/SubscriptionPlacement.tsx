@@ -27,7 +27,8 @@ export interface PlacementTarget {
 }
 
 export function placementErrorKey(error: unknown): string {
-  return extractIpcError(error)?.code === 'INVALID_PARAMS'
+  const code = extractIpcError(error)?.code;
+  return code === 'UNSUPPORTED_CAPABILITY' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'
     ? 'subscriptionAccounts.placement.needsUpdate'
     : 'subscriptionAccounts.placement.failed';
 }

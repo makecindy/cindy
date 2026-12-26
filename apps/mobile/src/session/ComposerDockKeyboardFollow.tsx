@@ -69,7 +69,7 @@ function TrackingLift({
   keyboardGap: number;
   children?: ReactNode;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const lift = useAnimatedStyle(
     () => ({
       transform: [
@@ -119,7 +119,7 @@ function TrackingSpacer({
   restingBottom: number;
   keyboardGap: number;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
     () => ({
       height: active
@@ -136,13 +136,15 @@ function TrackingSpacer({
 }
 
 export function DockKeyboardBottomSpacer({
+  active,
   restingBottom,
   keyboardGap,
 }: {
+  active: boolean;
   restingBottom: number;
   keyboardGap: number;
 }) {
-  const keyboardHeight = useComposerDockKeyboardHeight();
+  const keyboardHeight = useComposerDockKeyboardHeight(active);
   const style = useAnimatedStyle(
     () => ({
       height: dockBottom(keyboardHeight.value, restingBottom, keyboardGap),

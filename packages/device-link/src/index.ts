@@ -19,6 +19,7 @@ export * from "./topics.js";
 export * from "./attachmentOssRef.js";
 export * from "./contactsSyncProtocol.js";
 export * from "./pluginSyncProtocol.js";
+export * from "./remotePluginCall.js";
 export * from "./discordSchedulerProtocol.js";
 export * from "./remoteResources.js";
 export * from "./remoteDesktop.js";
@@ -31,6 +32,7 @@ export * from "./remoteCredentials.js";
 export * from "./remoteDesktopIce.js";
 export * from "./remoteDesktopIceConfig.js";
 export * from "./remoteClipboard.js";
+export * from "./desktopFiles.js";
 export * from "./remoteCursor.js";
 export * from "./peerRecoveryScheduler.js";
 export * from "./invokePolicy.js";
@@ -107,7 +109,7 @@ export * from "./remoteTerminal.js";
 export * from "./composerDraft.js";
 export { remoteVoiceExitIntent } from "./voiceExitIntent.js";
 
-export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, shortDeviceRef } from './stallDiagnostics.js';
+export { StallDiagnostics, diagnosticChannel, diagnosticRef, diagnosticOperation, diagnosticResourceCollection, shortDeviceRef } from './stallDiagnostics.js';
 
 export * from "./viewPackageTransfer.js";
 export * from "./viewPackageCache.js";

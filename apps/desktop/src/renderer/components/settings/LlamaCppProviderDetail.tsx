@@ -40,6 +40,34 @@ function llamaCppProgress(operation: NonNullable<LlamaCppSnapshot['operation']>)
     : progress;
 }
 
+const DOWNLOAD_ERROR_KEYS = new Map([
+  ['DISK_SPACE', 'bots.import.diskFull'],
+  ['MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
+  ['DOWNLOAD_CHECKSUM', 'settings.providers.llamacpp.downloadError.checksum'],
+  ['MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+  ['DOWNLOAD_NETWORK', 'settings.providers.llamacpp.downloadError.network'],
+  ['DOWNLOAD_TIMEOUT', 'settings.providers.llamacpp.downloadError.timeout'],
+  ['DOWNLOAD_FORBIDDEN', 'settings.providers.llamacpp.downloadError.forbidden'],
+  ['DOWNLOAD_NOT_FOUND', 'settings.providers.llamacpp.downloadError.notFound'],
+  ['DOWNLOAD_BLOCKED', 'settings.providers.llamacpp.downloadError.blocked'],
+  ['DOWNLOAD_SIZE', 'settings.providers.llamacpp.downloadError.size'],
+]);
+
+function operationErrorKey(cause: unknown): string {
+  const parsed = extractIpcError(cause);
+  if (parsed?.message === 'RUNTIME_OWNED_ELSEWHERE')
+    return 'settings.providers.llamacpp.ownedElsewhere';
+  return parsed?.code === 'INVALID_PARAMS'
+    ? 'settings.providers.llamacpp.invalid'
+    : 'settings.providers.llamacpp.failed';
+}
+
+function downloadErrorKey(cause: unknown): string {
+  return (
+    DOWNLOAD_ERROR_KEYS.get(extractIpcError(cause)?.message ?? '') ?? operationErrorKey(cause)
+  );
+}
+
 export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void }) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
@@ -48,10 +76,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
   const [files, setFiles] = useState<LlamaCppFile[]>([]);
   const [file, setFile] = useState('');
   const [busy, setBusy] = useState<'install' | 'start' | 'files' | 'download' | 'stop'>();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState(false);
   const [pending, setPending] = useState<LlamaCppDownloadInput>();
-  const [failed, setFailed] = useState<LlamaCppDownloadInput>();
+  const [failed, setFailed] = useState<{ input: LlamaCppDownloadInput; errorKey: string }>();
   const alive = useRef(true);
   const inFlight = useRef(false);
   const revision = useRef(0);
@@ -88,25 +116,20 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(kind);
-    setError(false);
+    setError(null);
     try {
       await fn();
       await refresh();
       if (alive.current) onChanged();
     } catch (cause) {
-      const parsed = extractIpcError(cause);
-      if (parsed?.message === 'OPERATION_CANCELLED') return;
+      if (extractIpcError(cause)?.message === 'OPERATION_CANCELLED') return;
       if (alive.current) {
-        setError(true);
-        toast.error(
-          t(
-            parsed?.message === 'RUNTIME_OWNED_ELSEWHERE'
-              ? 'settings.providers.llamacpp.ownedElsewhere'
-              : parsed?.code === 'INVALID_PARAMS'
-                ? 'settings.providers.llamacpp.invalid'
-                : 'settings.providers.llamacpp.failed',
-          ),
-        );
+        const key =
+          kind === 'download' || kind === 'files'
+            ? downloadErrorKey(cause)
+            : operationErrorKey(cause);
+        setError(key);
+        toast.error(t(key));
       }
     } finally {
       inFlight.current = false;
@@ -123,7 +146,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
         if (alive.current) toast.success(t('settings.providers.local.added'));
       } catch (cause) {
         if (alive.current && extractIpcError(cause)?.message !== 'OPERATION_CANCELLED')
-          setFailed(input);
+          setFailed({ input, errorKey: downloadErrorKey(cause) });
         throw cause;
       } finally {
         if (alive.current) setPending(undefined);
@@ -134,7 +157,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
     void api
       .llamaCppCancel(action)
       .then(refresh)
-      .catch(() => setError(true));
+      .catch(() => setError('settings.providers.llamacpp.failed'));
   };
   const cancel = () => controlDownload('cancel');
   const operation = state?.operation;
@@ -149,10 +172,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
       }
     : failed
       ? {
-          input: failed,
+          input: failed.input,
           failed: true,
           progress: initialDownloadProgress('failed'),
-          error: t('settings.providers.llamacpp.failed'),
+          error: t(failed.errorKey),
         }
       : undefined;
   const locked = !!busy || !!operation || state?.canConfigure === false;
@@ -176,7 +199,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
         </p>
       )}
       {(error || pollError) && !failed && (
-        <ErrorNotice role="alert" message={t('settings.providers.llamacpp.failed')} />
+        <ErrorNotice
+          role="alert"
+          message={t(error ?? 'settings.providers.llamacpp.failed')}
+        />
       )}
       {(!state?.installed || installing) && (
         <LocalRuntimeInstallView
@@ -230,7 +256,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
             if (alive.current) {
               setFiles(found);
               setFile(found[0]?.name ?? '');
-              if (!found.length) setError(true);
+              if (!found.length) setError('settings.providers.llamacpp.failed');
             }
           })
         }

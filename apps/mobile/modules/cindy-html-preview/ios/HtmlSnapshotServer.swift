@@ -18,6 +18,8 @@ final class HtmlSnapshotServer {
   private var clientTimeouts: [UUID: DispatchWorkItem] = [:]
   private var completion: ((Result<String, Error>) -> Void)?
   private var stopped = false
+  private var paused = false
+  var onLost: (() -> Void)?
   private var origin: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
 
   init(root: String, entry: String, token: String, csp: String, files: [[String]], queue: DispatchQueue, onRequest: ((String, String) -> Void)? = nil, onClose: ((String) -> Void)? = nil) throws {
@@ -50,11 +52,11 @@ final class HtmlSnapshotServer {
   func start(_ completion: @escaping (Result<String, Error>) -> Void) {
     self.completion = completion
     listener.stateUpdateHandler = { [weak self] state in
-      guard let self else { return }
+      guard let self, !self.stopped else { return }
       switch state {
       case .ready: self.finish(.success(self.origin + "/__cindy/" + self.token))
-      case .failed(let error): self.finish(.failure(error)); self.stop()
-      case .cancelled: self.finish(.failure(Failure.stopped))
+      case .failed(let error): self.listenerLost(error)
+      case .cancelled: self.listenerLost(Failure.stopped)
       default: break
       }
     }
@@ -71,6 +73,22 @@ final class HtmlSnapshotServer {
     callback?(result)
   }
 
+  private func listenerLost(_ error: Error) {
+    finish(.failure(error))
+    stop()
+    if !paused { onLost?() }
+  }
+
+  func setPaused(_ value: Bool) {
+    guard paused != value else { return }
+    paused = value
+    if paused {
+      Array(clients.keys).forEach { close($0) }
+    } else if stopped {
+      onLost?()
+    }
+  }
+
   func stop() {
     guard !stopped else { return }
     stopped = true
@@ -80,7 +98,7 @@ final class HtmlSnapshotServer {
   }
 
   private func accept(_ connection: NWConnection) {
-    guard !stopped, clients.count < 16 else { connection.cancel(); return }
+    guard !stopped, !paused, clients.count < 16 else { connection.cancel(); return }
     let id = UUID()
     clients[id] = connection
     connection.start(queue: queue)
@@ -92,7 +110,9 @@ final class HtmlSnapshotServer {
 
   private func close(_ id: UUID) {
     clientTimeouts.removeValue(forKey: id)?.cancel()
-    clients.removeValue(forKey: id)?.cancel()
+    if let client = clients.removeValue(forKey: id) {
+      if paused { client.forceCancel() } else { client.cancel() }
+    }
     if requests.removeValue(forKey: id) != nil { onClose?(id.uuidString) }
     if let file = ownedFiles.removeValue(forKey: id), onRequest == nil {
       try? FileManager.default.removeItem(at: file)

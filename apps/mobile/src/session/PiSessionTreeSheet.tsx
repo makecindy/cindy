@@ -1,16 +1,28 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { Check, GitBranch, MessageSquare } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { Text } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import {
@@ -21,7 +33,91 @@ import {
 
 export { parseMobilePiSessionTree } from '@/session/piSessionTreeModel';
 
+const MAX_PI_TREE_CACHE = 32;
+const piSessionTreeCache = new Map<string, MobilePiSessionTreeSnapshot>();
+
+interface PiTreeCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+export function clearPiSessionTreeCache(): void {
+  piSessionTreeCache.clear();
+}
+
+function capturePiTreeScope(): PiTreeCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isPiTreeScopeCurrent(scope: PiTreeCacheScope | null): scope is PiTreeCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function isPiTreeCaptureStillValid(scope: PiTreeCacheScope | null): boolean {
+  return scope === null ? capturePiTreeScope() === null : isPiTreeScopeCurrent(scope);
+}
+
+function piTreeCacheKey(scope: PiTreeCacheScope, deviceId: string | undefined, sessionId: string): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    deviceId ?? '',
+    sessionId,
+  ]);
+}
+
+function getCachedPiSessionTree(deviceId: string | undefined, sessionId: string): MobilePiSessionTreeSnapshot | null {
+  const scope = capturePiTreeScope();
+  if (!scope || !sessionId) return null;
+  const key = piTreeCacheKey(scope, deviceId, sessionId);
+  const entry = piSessionTreeCache.get(key);
+  if (!entry) return null;
+  piSessionTreeCache.delete(key);
+  piSessionTreeCache.set(key, entry);
+  return entry;
+}
+
+function putCachedPiSessionTree(
+  scope: PiTreeCacheScope | null,
+  deviceId: string | undefined,
+  sessionId: string,
+  tree: MobilePiSessionTreeSnapshot,
+): void {
+  if (!isPiTreeScopeCurrent(scope) || !sessionId) return;
+  const key = piTreeCacheKey(scope, deviceId, sessionId);
+  piSessionTreeCache.delete(key);
+  piSessionTreeCache.set(key, tree);
+  while (piSessionTreeCache.size > MAX_PI_TREE_CACHE) {
+    const oldest = piSessionTreeCache.keys().next().value;
+    if (oldest === undefined) return;
+    piSessionTreeCache.delete(oldest);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearPiSessionTreeCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearPiSessionTreeCache();
+});
+
 export function PiSessionTreeSheet({
+  deviceId,
   disabledReason,
   maker,
   onClose,
@@ -29,6 +125,7 @@ export function PiSessionTreeSheet({
   sessionId,
   visible,
 }: {
+  deviceId?: string;
   disabledReason?: string | null;
   maker: Pick<MobileMakerTransport, 'getSessionTree' | 'navigateSessionTree'>;
   onClose(): void;
@@ -42,29 +139,52 @@ export function PiSessionTreeSheet({
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [snap, setSnap] = useState<ContextSheetSnap>('half');
-  const [tree, setTree] = useState<MobilePiSessionTreeSnapshot | null>(null);
+  const [tree, setTree] = useState<MobilePiSessionTreeSnapshot | null>(() =>
+    getCachedPiSessionTree(deviceId, sessionId),
+  );
   const [loading, setLoading] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const viewKeyRef = useRef('');
+  const treeEpochRef = useRef(0);
+  viewKeyRef.current = JSON.stringify([deviceId ?? '', sessionId]);
   const heights = useMemo(
     () => computeContextSheetSnapHeights({ safeAreaTopInset: insets.top, screenHeight: height }),
     [height, insets.top],
   );
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const cacheScope = capturePiTreeScope();
+    const viewKey = viewKeyRef.current;
+    const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
+    const epoch = treeEpochRef.current;
+    const isLatest = () => isCurrent() && treeEpochRef.current === epoch;
+    const cached = getCachedPiSessionTree(deviceId, sessionId);
+    if (cached) {
+      setTree(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const next = parseMobilePiSessionTree(await maker.getSessionTree(sessionId));
-      setTree(next);
-      if (!next) setError(t('session.menu.branchLoadFailed'));
+      if (!isLatest()) return;
+      if (next) {
+        putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
+        setTree(next);
+      } else {
+        if (!cached) setTree(null);
+        setError(t('session.menu.branchLoadFailed'));
+      }
     } catch {
-      setTree(null);
+      if (!isLatest()) return;
+      if (!cached) setTree(null);
       setError(t('session.menu.branchLoadFailed'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [maker, sessionId, t]);
+  }, [deviceId, maker, sessionId, t]);
 
   useEffect(() => {
     if (!visible) return;
@@ -75,20 +195,29 @@ export function PiSessionTreeSheet({
 
   const navigate = useCallback(async (node: MobilePiSessionTreeNode) => {
     if (disabledReason || switchingId || node.id === tree?.leafId) return;
+    const cacheScope = capturePiTreeScope();
+    const viewKey = viewKeyRef.current;
+    const isCurrent = () => viewKeyRef.current === viewKey && isPiTreeCaptureStillValid(cacheScope);
     setSwitchingId(node.id);
     setError(null);
+    treeEpochRef.current += 1;
     try {
       const result = await maker.navigateSessionTree(sessionId, node.id);
       if (!result || result.cancelled) return;
       const next = parseMobilePiSessionTree(result.tree);
-      if (next) setTree(next);
+      if (next) {
+        treeEpochRef.current += 1;
+        putCachedPiSessionTree(cacheScope, deviceId, sessionId, next);
+        if (isCurrent()) setTree(next);
+      }
+      if (!isCurrent()) return;
       await onNavigated(result.draftText);
     } catch {
-      setError(t('session.menu.branchSwitchFailed'));
+      if (isCurrent()) setError(t('session.menu.branchSwitchFailed'));
     } finally {
-      setSwitchingId(null);
+      if (isCurrent()) setSwitchingId(null);
     }
-  }, [disabledReason, maker, onNavigated, sessionId, switchingId, t, tree?.leafId]);
+  }, [deviceId, disabledReason, maker, onNavigated, sessionId, switchingId, t, tree?.leafId]);
 
   const renderNode = (node: MobilePiSessionTreeNode, branchDepth: number, justBranched: boolean): ReactNode => {
     const active = tree?.activePathIds.includes(node.id) === true;

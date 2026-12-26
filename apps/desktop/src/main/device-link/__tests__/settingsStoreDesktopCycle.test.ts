@@ -16,7 +16,7 @@ vi.mock('../providerShareAvailabilityPolicy.js', () => ({
   },
 }));
 vi.mock('../settings-store.js', () => ({
-  createDeviceLinkSettingsStore: (ports: NonNullable<typeof h.ports>) => {
+  createDesktopDeviceLinkSettingsStore: (ports: NonNullable<typeof h.ports>) => {
     h.ports = ports;
     return {};
   },

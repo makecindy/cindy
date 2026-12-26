@@ -15,6 +15,7 @@ export interface MixedPoolRequest {
   agent: AgentKind;
   remote: boolean;
   resuming: boolean;
+  allowExhaustion?: boolean;
   reservePercent?: number;
   exclude: ReadonlySet<string>;
 }
@@ -46,10 +47,20 @@ export async function reserveMixedAccount(input: MixedPoolRequest, acquire: Acqu
   const own = apiKeyMemberForConnection(providerId);
   if (!acquire || (own && own.providerId !== providerId) || resolveSubscriptionPoolProvider(providerId)?.kind !== 'openai'
     || (resuming && (!pinned || previous.some(id => id && id !== pinned)))) refused();
-  const account = await acquire(providerId, model, [...keys], false, {
+  const acquired = await acquire(providerId, model, [...keys], false, {
     includeApiKeys: true, remote, ownComputer: remote, agent, resuming, exclude: new Set(exclude), reservePercent,
     accountId: resuming ? pinned : undefined,
-  }, check) ?? refused();
+  }, check).catch(error => {
+    if (input.allowExhaustion && error instanceof Error && (error.message === 'No subscription account is available'
+      || error.message === '[SUBSCRIPTION_ACCOUNTS_FULL] every available subscription account has reached its concurrency limit')) return null;
+    throw error;
+  });
+  if (acquired === null) {
+    check();
+    if (!input.allowExhaustion || resuming || !readPool('openai') || bound().some((id, index) => id !== previous[index])) refused();
+    return null;
+  }
+  const account = acquired;
   const { accountId, apiConnectionId } = account;
   let released = false, running = false;
   function release() {
@@ -79,15 +90,18 @@ export async function reserveMixedAccount(input: MixedPoolRequest, acquire: Acqu
     beforeBind();
     await account.bind(keys, beforeBind);
     dispatch();
-    running = true;
     account.running(true);
+    running = true;
     return {
       accountId, apiConnectionId, dispatch, release,
       failure(error: unknown) { dispatch(); return account.observeFailure(error, model, 'start'); },
-      success() { dispatch(); account.observeSuccess?.(model); },
+      success() {
+        try { dispatch(); } catch { return; }
+        account.observeSuccess?.(model);
+      },
     };
   } catch (error) {
-    release();
+    try { release(); } catch {}
     throw error;
   }
 }

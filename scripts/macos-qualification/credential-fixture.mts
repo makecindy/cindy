@@ -70,7 +70,7 @@ export async function bundleCredentialFixture(outfile: string, omit?: Binding) {
           admit(); return fetch(url, init);
         } };` }));
       builder.onLoad({ filter: /.*/, namespace: 'no-exec' }, () => ({
-        contents: 'export function execFile(){throw new Error("Child process forbidden")}',
+        contents: 'export function execFile(){throw new Error("Child process forbidden")}\nexport function spawnSync(){throw new Error("Child process forbidden")}',
       }));
       builder.onLoad({ filter: /.*/, namespace: 'synthetic-probe' }, args => ({
         contents: bindings[args.path as Binding].map(key =>

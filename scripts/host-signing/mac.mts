@@ -40,7 +40,7 @@ export async function mac(config: Mac, { run, identity, notary }: Dependencies) 
   assert(desktopSigners[desktop.main] && desktopSigners[desktop.main].identifier === desktop.identifier);
   const { out, root, finish, electron } = await prepare(config, 'darwin');
   const before = await inventory(root);
-  for (const name of ['bin/node', electron, 'resources/native/vec0.dylib'])
+  for (const name of ['bin/node', electron, 'resources/native/vec0.dylib', 'resources/native/cindy-tree-observer'])
     assert(before.binaries.includes(name), 'Missing Mach-O: ' + name);
   const entitlement = path.join(out, 'jit.plist');
   await writeFile(entitlement, '<plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>');

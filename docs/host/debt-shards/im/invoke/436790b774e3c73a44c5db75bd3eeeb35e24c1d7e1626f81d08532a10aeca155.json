@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "botImConnection:remove",
+  "row": "| `botImConnection:remove` | invoke | contract | — | 0 | `im/shared/botImConnectionRuntime.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

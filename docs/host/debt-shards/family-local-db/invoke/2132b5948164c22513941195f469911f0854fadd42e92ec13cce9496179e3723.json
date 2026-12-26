@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "local-db:sessions:restore-if-archived",
+  "row": "| `local-db:sessions:restore-if-archived` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

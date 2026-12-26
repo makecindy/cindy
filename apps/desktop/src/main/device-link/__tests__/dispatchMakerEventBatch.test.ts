@@ -37,6 +37,19 @@ const deviceLinkSettings = vi.hoisted(() => ({
     revokedControllers: [] as string[],
   },
 }));
+const projectOwner = vi.hoisted(() => ({
+  current: undefined as { dataOwnerId: string; ownerGeneration: number } | undefined,
+}));
+vi.mock('../../appSessionState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../appSessionState')>();
+  return {
+    ...actual,
+    activeOwnerScopeKey: () => projectOwner.current
+      ? `${projectOwner.current.dataOwnerId}:${projectOwner.current.ownerGeneration}`
+      : actual.activeOwnerScopeKey(),
+    getActiveDataOwnerPushStamp: () => projectOwner.current ?? actual.getActiveDataOwnerPushStamp(),
+  };
+});
 vi.mock('../settings-store.desktop', () => ({
   readDeviceLinkSettings: () => deviceLinkSettings.value,
 }));
@@ -117,6 +130,7 @@ it('projects large tool results before batch admission, preserving ordering with
 beforeEach(() => {
   vi.useFakeTimers();
   deviceLinkSettings.value = { remoteControlEnabled: true, revokedControllers: [] };
+  projectOwner.current = undefined;
   logSpy.warn.mockClear();
   logSpy.debug.mockClear();
   __testing.reset();
@@ -1239,8 +1253,9 @@ describe('running session recovery on slow links', () => {
     }
     expect(h.sent.filter(p => p.dst === 'slow')).toHaveLength(0);
     expect(h.sent.filter(p => p.dst === 'healthy')).toHaveLength(10);
-    h.sendPush.mockImplementationOnce(() => { throw new DeviceLinkError('BACKPRESSURE', 'full'); });
     __testing.forwardPush('local-db:messages:created', { sessionId: 's1', message: { id: 'final' } });
+    expect(h.sent.filter(p => p.dst === 'slow')).toHaveLength(0);
+    expect(h.sent.filter(p => p.dst === 'healthy' && p.channel === 'local-db:messages:created')).toHaveLength(1);
     setSessionTextSnapshotReader(() => null);
     congested = false;
     vi.advanceTimersByTime(2_000);
@@ -1389,5 +1404,296 @@ describe('[6] 帧数削减度量', () => {
     vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 10);
     expect(subscriptions.hasRememberedTopics()).toBe(false);
     expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual([]);
+  });
+
+  it('coalesces PR and session usage pushes without cross-channel ownerStamp wipeout while paused', async () => {
+    let writable = false;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+    };
+    const stamp = { dataOwnerId: 'local', ownerGeneration: 1 };
+    projectOwner.current = stamp;
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone');
+    __testing.handleLinkOpen(client as never, 'phone', 'link-pr-1', {
+      controllerName: 'phone',
+      protocolVersion: 1,
+      appVersion: '1',
+    });
+    __testing.forwardPush('git-context:pr-status-changed', {
+      owner: 'makecindy', repo: 'cindy', prNumber: 42, state: 'open', title: 'old',
+    }, stamp);
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's1', totalTokens: 100 });
+    __testing.forwardPush('git-context:pr-status-changed', {
+      owner: 'makecindy', repo: 'cindy', prNumber: 42, state: 'merged', title: 'new',
+    }, stamp);
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's1', totalTokens: 250 });
+    __testing.forwardPush('usage:session-spend-changed', { sessionId: 's1', totalCostUsd: 1.5 });
+    __testing.forwardPush('git-context:pr-refs-changed', { sessionId: 's1' }, stamp);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.sent).toEqual([]);
+
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sent.filter((p) => p.channel === 'git-context:pr-status-changed').map((p) => p.payload)).toEqual([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 42, state: 'merged', title: 'new' },
+    ]);
+    expect(h.sent.filter((p) => p.channel === 'usage:session-tokens-changed').map((p) => p.payload)).toEqual([
+      { sessionId: 's1', totalTokens: 250 },
+    ]);
+    expect(h.sent.filter((p) => p.channel === 'usage:session-spend-changed').map((p) => p.payload)).toEqual([
+      { sessionId: 's1', totalCostUsd: 1.5 },
+    ]);
+    expect(h.sent.filter((p) => p.channel === 'git-context:pr-refs-changed').map((p) => p.payload)).toEqual([
+      { sessionId: 's1' },
+    ]);
+    __testing.forwardPush('git-context:pr-status-changed', { invalid: true }, stamp);
+    expect(h.sent.filter((p) => p.channel === 'git-context:pr-status-changed').map((p) => p.payload)).toEqual([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 42, state: 'merged', title: 'new' },
+      { invalid: true },
+    ]);
+  });
+
+  it('drops staged PR pushes when the inbound controller link is superseded while retaining unstamped usage pushes', async () => {
+    let writable = false;
+    let linkGeneration = 1;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+      getPeerLinkGeneration: vi.fn(() => linkGeneration),
+    };
+    const stamp = { dataOwnerId: 'local', ownerGeneration: 2 };
+    projectOwner.current = stamp;
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone');
+    __testing.handleLinkOpen(client as never, 'phone', 'link-pr-old', {
+      controllerName: 'phone',
+      protocolVersion: 1,
+      appVersion: '1',
+    });
+    __testing.forwardPush('git-context:pr-status-changed', {
+      owner: 'makecindy', repo: 'cindy', prNumber: 99, state: 'open',
+    }, stamp);
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's1', totalTokens: 500 });
+    linkGeneration = 2;
+    __testing.handleLinkOpen(client as never, 'phone', 'link-pr-new', {
+      controllerName: 'phone',
+      protocolVersion: 1,
+      appVersion: '1',
+    });
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sent.filter((p) => p.channel === 'git-context:pr-status-changed')).toEqual([]);
+    expect(h.sent.filter((p) => p.channel === 'usage:session-tokens-changed').map((p) => p.payload)).toEqual([
+      { sessionId: 's1', totalTokens: 500 },
+    ]);
+  });
+
+  it('recreates parked latest-state and list-message stages across an owner scope transition without dropping the new owner push', async () => {
+    let writable = false;
+    const h = mkClient();
+    let probeRecoverable: (() => boolean) | undefined;
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn((_dst: string, hasRecoverable?: () => boolean) => {
+        if (hasRecoverable) probeRecoverable = hasRecoverable;
+        return writable;
+      }),
+    };
+    const stampA = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const stampB = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+    projectOwner.current = stampA;
+    __testing.setActiveClient(client as never);
+    __testing.handleLinkOpen(client as never, 'phone', 'link-owner-a', {
+      controllerName: 'phone',
+      protocolVersion: 1,
+      appVersion: '1',
+      capabilities: [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1],
+    });
+    subscriptions.subscribe('phone', ['sessions'], 'phone', [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1]);
+
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's-old', totalTokens: 11 }, stampA);
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-old',
+      message: { id: 'm-old', role: 'assistant', content: 'old' },
+    }, stampA);
+    expect(probeRecoverable?.()).toBe(true);
+
+    projectOwner.current = stampB;
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's-stale', totalTokens: 99 }, stampA);
+    __testing.forwardPush('usage:session-tokens-changed', { sessionId: 's-new', totalTokens: 22 }, stampB);
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-new',
+      message: { id: 'm-new', role: 'assistant', content: 'new' },
+    }, stampB);
+    expect(h.sent).toEqual([]);
+
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sent.filter((p) => p.channel === 'usage:session-tokens-changed').map((p) => p.payload)).toEqual([
+      { sessionId: 's-new', totalTokens: 22 },
+    ]);
+    expect(h.sent.filter((p) => p.channel === 'local-db:messages:created').map((p) => p.payload)).toEqual([
+      expect.objectContaining({
+        sessionId: 's-new',
+        listMessage: true,
+        message: expect.objectContaining({ id: 'm-new', content: 'new' }),
+      }),
+    ]);
+  });
+
+  it('preserves barrier sessions:patched direct ordering below soft cap, repairs unexpected BACKPRESSURE on viewed messages, and evicts stale staged list messages', async () => {
+    let writable = true;
+    let queueDepth = 10;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+      getReliableSendQueueDepth: vi.fn(() => queueDepth),
+    };
+    __testing.setActiveClient(client as never);
+    const caps = [
+      CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+      CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    ];
+    subscriptions.subscribe('phone', ['sessions', 'session:s-view'], 'phone', caps);
+
+    __testing.forwardPush('local-db:sessions:patched', { sessionId: 's-barrier', patch: { status: 'archived' } });
+    expect(h.sent.filter((p) => p.channel === 'local-db:sessions:patched')).toHaveLength(1);
+
+    h.sendPush.mockImplementationOnce(() => { throw new DeviceLinkError('BACKPRESSURE', 'full'); });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-view',
+      message: { id: 'm-backpressure', role: 'assistant', content: 'dropped' },
+    });
+    queueDepth = 0;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.sent.filter((p) => p.channel === SESSION_SYNC_CHANNEL).map((p) => p.payload)).toEqual([
+      { sessionId: 's-view', resyncRequired: true },
+    ]);
+
+    h.sent.length = 0;
+    writable = false;
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-del',
+      message: { id: 'm-del', role: 'assistant', content: 'to-delete' },
+    });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-open',
+      message: { id: 'm-open', role: 'assistant', content: 'to-subscribe' },
+    });
+    for (let i = 0; i < 12; i++) {
+      __testing.forwardPush('local-db:messages:created', {
+        sessionId: `s-large-${i}`,
+        message: { id: `m-large-${i}`, role: 'assistant', content: 'x'.repeat(190_000) },
+      });
+    }
+    __testing.forwardPush('local-db:messages:deleted', { sessionId: 's-del', messageId: 'm-del' });
+    __testing.handleSubscriptionFrame('phone', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions', 'session:s-open'], capabilities: caps }],
+    });
+
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const deliveredIds = h.sent
+      .filter((p) => p.channel === 'local-db:messages:created')
+      .map((p) => (p.payload as { sessionId: string }).sessionId);
+    expect(deliveredIds).not.toContain('s-del');
+    expect(deliveredIds).not.toContain('s-open');
+    expect(deliveredIds).not.toContain('s-large-0');
+    expect(deliveredIds).toContain('s-large-11');
+    expect(deliveredIds.length).toBeLessThanOrEqual(11);
+  });
+
+  it('stages non-title sessions:patched and list messages:created while paused or saturated, and diverts viewed messages:created to session-sync', async () => {
+    let writable = false;
+    let queueDepth = 0;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+      getReliableSendQueueDepth: vi.fn(() => queueDepth),
+    };
+    __testing.setActiveClient(client as never);
+    const caps = [
+      CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
+      CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
+    ];
+    subscriptions.subscribe('phone', ['sessions', 'session:s-viewed'], 'phone', caps);
+
+    __testing.forwardPush('local-db:sessions:patched', { sessionId: 's-bg', patch: { updatedAt: '2026-12-23T00:00:01Z' } });
+    __testing.forwardPush('local-db:sessions:patched', { sessionId: 's-bg', patch: { status: 'archived', summary: 'done' } });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-list',
+      message: { id: 'm1', clientId: 'm1', role: 'assistant', content: 'first' },
+    });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-list',
+      message: { id: 'm2', clientId: 'm2', role: 'assistant', content: 'latest' },
+    });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-viewed',
+      message: { id: 'm3', clientId: 'm3', role: 'assistant', content: 'viewed' },
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sent).toEqual([]);
+
+    writable = true;
+    queueDepth = 0;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.sent.filter((p) => p.channel === 'local-db:sessions:patched').map((p) => p.payload)).toEqual([
+      { sessionId: 's-bg', patch: { updatedAt: '2026-12-23T00:00:01Z', status: 'archived', summary: 'done' } },
+    ]);
+    expect(h.sent.filter((p) => p.channel === 'local-db:messages:created').map((p) => p.payload)).toEqual([
+      expect.objectContaining({
+        sessionId: 's-list',
+        listMessage: true,
+        message: expect.objectContaining({ id: 'm2', content: 'latest' }),
+      }),
+    ]);
+    expect(h.sent.filter((p) => p.channel === SESSION_SYNC_CHANNEL).map((p) => p.payload)).toEqual([
+      expect.objectContaining({ sessionId: 's-viewed', resyncRequired: true }),
+    ]);
+  });
+  it('keeps a staged list preview when a different message of the same session is deleted', async () => {
+    let writable = false;
+    const h = mkClient();
+    const client = {
+      ...h.client,
+      canSendPush: vi.fn(() => writable),
+      getReliableSendQueueDepth: vi.fn(() => 0),
+    };
+    __testing.setActiveClient(client as never);
+    subscriptions.subscribe('phone', ['sessions'], 'phone', [CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1]);
+
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-keep',
+      message: { id: 'm-latest', clientId: 'c-latest', role: 'assistant', content: 'latest preview' },
+    });
+    __testing.forwardPush('local-db:messages:created', {
+      sessionId: 's-drop',
+      message: { id: 'm-gone', clientId: 'c-gone', role: 'assistant', content: 'deleted preview' },
+    });
+    __testing.forwardPush('local-db:messages:deleted', { sessionId: 's-keep', clientId: 'c-older', clientIds: ['c-older'] });
+    __testing.forwardPush('local-db:messages:deleted', { sessionId: 's-drop', clientId: 'c-gone', clientIds: ['c-gone'] });
+
+    writable = true;
+    __testing.wakePeerPushStages('phone');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.sent.filter((p) => p.channel === 'local-db:messages:created').map((p) => p.payload)).toEqual([
+      expect.objectContaining({
+        sessionId: 's-keep',
+        message: expect.objectContaining({ id: 'm-latest' }),
+      }),
+    ]);
   });
 });

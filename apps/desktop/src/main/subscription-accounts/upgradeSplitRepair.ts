@@ -1,3 +1,4 @@
+import { runDesktopProviderWork } from '../provider-group/writeBarrierCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -42,11 +43,11 @@ const file = createOverrideSettingsFile<RepairFile>({
 });
 
 async function updateRecord(owner: string, edit: (repaired: Record<string, RepairState>) => Record<string, RepairState> | null): Promise<void> {
-  await file.updateAtomic(({ value }) => {
+  await runDesktopProviderWork(() => file.updateAtomic(({ value }) => {
     if (owner !== activeOwnerScopeKey()) throw new Error('Subscription account owner changed');
     const next = edit(value.repaired);
     return next ? { repaired: next } : {};
-  });
+  }));
 }
 
 export function recordUpgradeSplitRepairStarted(providerId: string, owner: string): Promise<void> {

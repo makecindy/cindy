@@ -30,7 +30,7 @@ function withoutCloudOnlyPreferences<T extends { value?: Record<string, unknown>
 
 export const appSettingsSections: AppSettingsSection[] = [{
   id: 'task-management', title: '存储空间与自动归档',
-  description: '当前账号在本机的闲置任务自动归档；默认关闭，保留 1–365 天。读取含可归档与保留的任务数量；复用普通归档。', effective: 'immediate',
+  description: '当前账号在本机的闲置任务自动归档；默认开启（7 天），保留 1–365 天。读取含可归档与保留的任务数量；复用普通归档。', effective: 'immediate',
   schema: z.strictObject({ enabled: z.boolean().optional(), days: z.number().int().min(1).max(365).optional() }),
   read: async () => ({ value: taskManagementStore.read(), defaults: DEFAULT_TASK_ARCHIVE_SETTINGS, preview: await taskArchiveEngine.preview() }),
   update: async patch => { await updateTaskArchiveSettings(patch); },

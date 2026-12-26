@@ -1,5 +1,5 @@
 import type { DbClient } from '../localDb/client/DbClient.js';
-import { readPriorUserRoundCost } from '../localDb/ipc/messages.js';
+import { readPriorUserRoundCost } from '../localDb/ipc/localHistoryViewReader.js';
 import {
   userRoundCostProjection,
   asValueEstimateMoney,
@@ -37,6 +37,7 @@ export async function refreshMediaUserTurnCost(
   db: DbClient,
   sessionId: string,
   userClientId: string,
+  preSend?: () => void,
 ): Promise<MessageTurnCostPayload | null> {
   const row = await db.queryOne<{ clientId: string; agentMeta: string | null }>(
     `SELECT a.client_id AS clientId, a.agent_meta AS agentMeta FROM messages a
@@ -71,7 +72,7 @@ export async function refreshMediaUserTurnCost(
   if (!round && !prior.videoSettlements?.length) return null;
   const { money, isEstimate, userTurnAmounts } = round ?? { money: null, isEstimate: false, userTurnAmounts: undefined };
   const patch = {
-    turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(meta.turnUsageDetails),
+    turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(meta.turnUsageDetails, meta.turnCostIsEstimate === true),
       additionalCosts: prior.additionalCosts, userTurnAmounts, videoSettlements: prior.videoSettlements }),
     ...(money ? { userTurnCost: money, userTurnCostIsEstimate: isEstimate, userTurnCostUsd: money.currency === 'USD' ? money.amount : null } : {}),
   };
@@ -80,6 +81,7 @@ export async function refreshMediaUserTurnCost(
     CASE WHEN json_valid(agent_meta) THEN agent_meta ELSE '{}' END, ?)
     WHERE session_id = ? AND client_id = ? AND rewind_at IS NULL`,
     [JSON.stringify(patch), sessionId, row.clientId],
+    preSend,
   );
   return {
     sessionId,

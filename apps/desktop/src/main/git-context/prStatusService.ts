@@ -9,7 +9,7 @@ import {
   type PrStatusResult,
 } from '@cindy/maker-shared';
 import type { PrChecksSummary } from '@cindy/maker-shared';
-import type { GlabTokenResult } from './glabCliTokenSource';
+import type { GitlabAuthHeader, GlabTokenResult } from './glabCliTokenSource';
 export type { PrStatusResult, PrStatusFailureReason } from '@cindy/maker-shared';
 
 const log = createLogger('git-context/pr-status');
@@ -48,8 +48,11 @@ export function createPrStatusBroadcastGate(broadcast: (status: PrStatusResult) 
   const lastDigest = new Map<string, string>();
   return {
     observe(query, result) {
-      if (!result.ok && result.reason !== 'not-found') return;
       const key = prStatusKey(query);
+      if (!result.ok && result.reason !== 'not-found') {
+        if (query.provider === 'gitlab' && result.authExpired) lastDigest.delete(key);
+        return;
+      }
       const digest = prStatusBroadcastDigest(result);
       if (lastDigest.get(key) === digest) return;
       lastDigest.delete(key);
@@ -120,7 +123,7 @@ export interface PrStatusServiceDeps {
   >;
   invalidateGithubTokenCache?: () => void;
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
-  fetchGitlab?: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
+  fetchGitlab?: (token: string, q: PrStatusQuery, signal: AbortSignal, authHeader?: GitlabAuthHeader) => Promise<PrRemoteState>;
   rejectGitlabToken?: (host: string) => void;
   invalidateGitlabTokenFailures?: () => void;
   fetchPr: (token: string, q: PrStatusQuery, signal: AbortSignal) => Promise<PrRemoteState>;
@@ -564,6 +567,10 @@ export class PrStatusService {
       expiresAt: fetchedAt + baseTtl,
       staleUntil: fetchedAt + baseTtl + this.staleTtlMs,
     });
+    this.notifyObserved(q, result);
+  }
+
+  private notifyObserved(q: PrStatusQuery, result: PrStatusResult): void {
     try {
       this.deps.onObserved?.(q, result);
     } catch {
@@ -709,9 +716,10 @@ export class PrStatusService {
     const signal = shared.signal;
     const task = this.fetchOne(q, signal)
       .then(async ({ result, forbiddenBackoff }) => {
+        const gitlabAuthFailure = q.provider === 'gitlab' && !result.ok && result.authExpired === true;
         if (
           !signal.aborted && generation === this.generation &&
-          (result.ok || result.reason === 'not-found' || forbiddenBackoff)
+          (result.ok || result.reason === 'not-found' || forbiddenBackoff || gitlabAuthFailure)
         ) {
           if (this.deps.scope) {
             let currentScope: string | null = null;
@@ -739,7 +747,12 @@ export class PrStatusService {
             return result;
           }
           this.forbiddenBackoffUntil.delete(key);
-          this.commitCachedResult(key, q, result);
+          if (gitlabAuthFailure) {
+            this.cache.delete(key);
+            this.notifyObserved(q, result);
+          } else {
+            this.commitCachedResult(key, q, result);
+          }
         }
         return result;
       })
@@ -789,7 +802,9 @@ export class PrStatusService {
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
       if (!fetchPr) return { result: { ok: false, ...base, reason: 'unsupported' } };
-      const remote = await fetchPr(token, q, signal);
+      const remote = gitlab && 'authHeader' in read
+        ? await fetchPr(token, q, signal, read.authHeader)
+        : await fetchPr(token, q, signal);
       signal.throwIfAborted();
       return { result: this.buildOkResult(q, remote) };
     } catch (err) {

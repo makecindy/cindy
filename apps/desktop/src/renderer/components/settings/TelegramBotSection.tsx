@@ -625,7 +625,7 @@ export function TelegramBotSettings() {
       toCompanion={toCompanion}
       receive={<ImReplyTargetField target={replyTarget} setting="telegram" />}
       defaults={<ImBotDefaultsCard channel="telegram" appName={name} settingId={imBotSettings.telegram.id} />}
-      chats={<ImChatSettingsCard channel="telegram" />}
+      chats={<ImChatSettingsCard channel="telegram" companionId={replyTarget.companionBotId} />}
       more={(
         <>
           <SettingsRow title={t('settings.imBot.rows.groupReply')} hint={t('settings.imBot.rows.groupReplyHint')}

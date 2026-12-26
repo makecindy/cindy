@@ -27,17 +27,20 @@ import {
 } from '@/features/bots/botGroupSidebarSession';
 import { cachedBotGroupDetail, subscribeBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { botGroupApi } from '@/features/bots/botGroupStore';
-import { botGroupErrorKey } from '@/features/bots/botGroupPresentation';
+import { botGroupErrorKey, collectBotGroupSharedReplies } from '@/features/bots/botGroupPresentation';
 import { botGroupMemberDisplayName } from '@/features/bots/BotGroupTimelineModel';
 import type { BotGroupLiveSpeaker } from '@/features/bots/BotGroupLiveStatus';
 import { useBotGroupWorkTargets } from '@/features/bots/useBotGroupWorkTargets';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { GroupMaskProvider } from '@/features/bots/GroupMaskProvider';
 import { ChatThreadPanel, type BotGroupSharedReplies } from '@/features/bots/ChatThreadPanel';
+import { BotGroupViewSessionContext } from '@/features/bots/botGroupViewSessionContext';
 import { ChatThreadListPanel } from '@/features/bots/ChatThreadListPanel';
 import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from '../../../../../shared/botGroupChat';
 import { closeTab } from '../../store';
 import { openGroupThreadTab } from '../../lib/openTopicTab';
 import type { TabKindBodyProps } from '../../types';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 type GroupDetailListener = (group: BotGroupDetail | null) => void;
 
@@ -188,10 +191,7 @@ export function GroupThreadTabBody({
                 botId: speaker.botId,
               }
             : undefined);
-        const name = botGroupMemberDisplayName(member);
-        const displayName = speaker.requesterName
-          ? t('bots.groupChat.assistant.actingFor', { name, person: speaker.requesterName })
-          : name;
+        const displayName = botGroupMemberDisplayName(member);
         return [
           {
             ...speaker,
@@ -211,20 +211,12 @@ export function GroupThreadTabBody({
           },
         ];
       });
-  }, [group, memberById, remoteDevices, state.rootId, t, workTargets]);
+  }, [group, memberById, remoteDevices, state.rootId, workTargets]);
 
-  const sharedReplies = useMemo<BotGroupSharedReplies>(() => {
-    const map = new Map<string, { messageId: string; bySelf: boolean }>();
-    for (const message of group?.messages ?? []) {
-      if (message.threadShare?.threadRootId === state.rootId && message.threadShare.messageId) {
-        map.set(message.threadShare.messageId, {
-          messageId: message.id,
-          bySelf: message.isSelf !== false,
-        });
-      }
-    }
-    return map;
-  }, [group?.messages, state.rootId]);
+  const sharedReplies = useMemo<BotGroupSharedReplies>(
+    () => collectBotGroupSharedReplies(group?.messages ?? [], state.rootId),
+    [group?.messages, state.rootId],
+  );
 
   const handleStop = useCallback(
     async (scope?: 'all') => {
@@ -253,10 +245,18 @@ export function GroupThreadTabBody({
   }, [ctx.sessionId, ctx.tabId]);
 
   const handleRevealShare = useTopicTimelineReveal(groupId, ctx.tabId);
-  const handleViewSession = useCallback((sessionId: string, deviceId?: string) => {
-    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, { type: 'session', sessionId, deviceId })
-      .catch(() => undefined);
+  const handleViewSession = useCallback((sessionId: string, deviceId?: string, messageClientId?: string) => {
+    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, {
+      type: 'session', sessionId, deviceId, ...(messageClientId ? { messageClientId } : {}),
+    }).catch(() => undefined);
   }, [ctx.tabId]);
+
+  const selfDeviceId = useCompanionCloud().selfDeviceId;
+  const handleViewEntry = useCallback((sessionId: string, deviceId: string, messageClientId?: string) => {
+    if (speakers.some((speaker) => speaker.sessionId === sessionId && !speaker.target && speaker.executor && !speaker.executor.here)) return;
+    if (deviceId !== 'local' && !selfDeviceId) return;
+    handleViewSession(sessionId, deviceId === selfDeviceId ? 'local' : deviceId, messageClientId);
+  }, [handleViewSession, selfDeviceId, speakers]);
 
   const { confirm } = useConfirmDialog();
   const handleDeleteMessage = useCallback(
@@ -311,6 +311,30 @@ export function GroupThreadTabBody({
     [groupId, reload, t],
   );
 
+  const handleRenameTopic = useCallback(
+    async (message: BotGroupMessageView, title: string): Promise<boolean> => {
+      if (!groupId) return false;
+      const owner = getDataOwnerGeneration();
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'renameTopic', messageId: message.id, title },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+          return false;
+        }
+        void reload();
+        return true;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+        return false;
+      }
+    },
+    [groupId, reload, t],
+  );
+
   const [resolvedRoot, setResolvedRoot] = useState<BotGroupMessageView | null>(null);
   const handleRootResolved = useCallback((root: BotGroupMessageView) => {
     setResolvedRoot(root);
@@ -333,9 +357,9 @@ export function GroupThreadTabBody({
   const focus = useMemo(
     () =>
       state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce, readingIntent: state.focusReadingIntent }
+        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
         : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce, state.focusReadingIntent],
+    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
   );
 
   if (!groupId || !state.rootId) {
@@ -367,26 +391,30 @@ export function GroupThreadTabBody({
 
   const content = (
     <GroupMaskProvider key={`${group.id}:${ownerKey}`} groupId={group.id} visible={visible}>
-      <ChatThreadPanel
-        key={`${group.id}:${state.rootId}:${ownerKey}`}
-        embedded
-        visible={visible}
-        timelineDay={timelineDay}
-        group={group}
-        rootId={state.rootId}
-        speakers={speakers}
-        onStop={(scope) => void handleStop(scope)}
-        stopping={stopping}
-        quoteSources={group.messages}
-        focus={focus}
-        sharedReplies={sharedReplies}
-        onRevealShare={handleRevealShare}
-        onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
-        onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
-        onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
-        onClose={handleClose}
-        onRootResolved={handleRootResolved}
-      />
+      <BotGroupViewSessionContext.Provider value={isSidebarTabWindow() ? handleViewEntry : null}>
+        <ChatThreadPanel
+          key={`${group.id}:${state.rootId}:${ownerKey}`}
+          embedded
+          visible={visible}
+          sidebarSessionId={isSidebarTabWindow() ? undefined : ctx.sessionId}
+          timelineDay={timelineDay}
+          group={group}
+          rootId={state.rootId}
+          speakers={speakers}
+          onStop={(scope) => void handleStop(scope)}
+          stopping={stopping}
+          quoteSources={group.messages}
+          focus={focus}
+          sharedReplies={sharedReplies}
+          onRevealShare={handleRevealShare}
+          onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
+          onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
+          onRenameTopic={handleRenameTopic}
+          onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
+          onClose={handleClose}
+          onRootResolved={handleRootResolved}
+        />
+      </BotGroupViewSessionContext.Provider>
     </GroupMaskProvider>
   );
 
@@ -428,7 +456,7 @@ export function GroupThreadListTabBody({
         members: group?.members,
         t,
       });
-      void openGroupThreadTab({ groupId, rootId, focusMessageId, title });
+      void settleUserSidebarOpen(openGroupThreadTab({ groupId, rootId, focusMessageId, title }));
     },
     [group?.members, group?.threads, groupId, t],
   );

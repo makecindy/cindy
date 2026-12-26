@@ -25,6 +25,7 @@ export function testAssemblyContext(sources = {}) {
     },
     profileHoldGeneration: () => 0,
     groupMessageEditor: () => null,
+    peerInbox: () => null,
     byok: () => null,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
@@ -50,6 +51,9 @@ export function testAssemblyContext(sources = {}) {
       async insertMessage() { throw new Error('No companion message writer configured for this test'); },
       onChanged() {},
       log: { warn() {} },
+    },
+    botCreationDraft: {
+      capture: () => null,
     },
     sessionReads: {
       startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },

@@ -72,6 +72,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
 
   const localView = async (guard: () => void): Promise<CompanionView> => {
     const sources = await localSources(guard);
+    guard();
     const candidates = await ports.candidates(sources);
     guard();
     const view: CompanionView = { companions: [], sessions: {}, conversations: {} };
@@ -102,6 +103,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
   };
 
   async function* conversationRows(sessionId: string, clearedAt: number | null, guard: () => void): AsyncGenerator<CompanionMirrorRow> {
+    guard();
     let page = await readLatestMirrorRows(sessionId, MIRROR_PAGE_ROWS);
     for (;;) {
       guard();
@@ -110,6 +112,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
         yield row;
       }
       if (page.length < MIRROR_PAGE_ROWS) return;
+      guard();
       const last = page[page.length - 1]!;
       page = await readMirrorRowsBefore(sessionId, { createdAt: last.createdAt, id: last.id }, MIRROR_PAGE_ROWS);
     }
@@ -124,11 +127,13 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
     if (!companionHomes.isHomeHere(source.id)) unavailable();
     const db = getCurrentDbClientSnapshot()?.client.drizzle ?? notReady();
     const [session] = await db.select({ clearedAt: sessions.clearedAt }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+    guard();
     return conversationRows(sessionId, session?.clearedAt ?? null, guard);
   };
 
   const localReply = async (companionId: string, guard: () => void): Promise<PluginCompanionReply | null> => {
     for await (const row of await flushedConversation(companionId, guard)) {
+      guard();
       if (row.role !== 'assistant') continue;
       const replyText = mirrorMessageText(row, { placeholders: false });
       if (!replyText) continue;
@@ -142,6 +147,7 @@ export function createCompanionLiveLocalCore(ports: CompanionLiveLocalPorts) {
     const messages: PluginCompanionMessage[] = [];
     let more = false;
     for await (const row of await flushedConversation(companionId, guard)) {
+      guard();
       const text = mirrorMessageText(row);
       if (!text || (row.role !== 'user' && row.role !== 'assistant')) continue;
       if (messages.length === limit) { more = true; break; }

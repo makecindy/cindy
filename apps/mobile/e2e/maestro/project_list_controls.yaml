@@ -1,0 +1,185 @@
+appId: ${APP_ID}
+---
+- runFlow: open_visual_project.yaml
+- takeScreenshot:
+    path: visual-device-detail
+- scrollUntilVisible:
+    element:
+      id: 'deviceDetail[.]projectSessionRow[.]visual-automation-(running|unread)[.]automationGroupChevron'
+    direction: DOWN
+    timeout: 15000
+    centerElement: true
+- tapOn:
+    id: 'deviceDetail[.]projectSessionRow[.]visual-automation-(running|unread)[.]automationGroupChevron'
+- extendedWaitUntil:
+    visible:
+      id: 'deviceDetail[.]projectSessionRow[.]visual-automation-(running|unread)[.]automationGroupChildren'
+    timeout: 10000
+- assertVisible:
+    id: 'deviceDetail[.]projectSessionRow[.]visual-automation-(running|unread)[.]automationChild'
+- takeScreenshot:
+    path: visual-device-detail-automation-group
+- tapOn:
+    id: 'deviceDetail[.]projectSessionRow[.]visual-automation-(running|unread)[.]automationGroupChevron'
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSearchToggleButton"
+    direction: UP
+    timeout: 15000
+- tapOn:
+    id: "deviceDetail.projectSearchToggleButton"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSearchInput"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSearchInput"
+- inputText: "Visual Idle"
+- hideKeyboard
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    timeout: 10000
+- assertVisible: "Visual Idle Session"
+- assertNotVisible:
+    id: "deviceDetail.projectSessionRow.visual-running"
+- runFlow: project_search_filters.yaml
+- takeScreenshot:
+    path: visual-device-detail-filters
+- tapOn: "^(Active|活跃)$"
+- runFlow: project_filter_dismiss.yaml
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSearchCloseButton"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.visual-running"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSearchCloseButton"
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: DOWN
+    timeout: 15000
+    centerElement: true
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: RIGHT
+    duration: 500
+- tapOn:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.pinAction"
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: UP
+    timeout: 15000
+    centerElement: true
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: RIGHT
+    duration: 500
+- assertVisible:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.pinAction"
+    text: "^(Unpin|取消置顶)$"
+- tapOn:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.pinAction"
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: DOWN
+    timeout: 15000
+    centerElement: true
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: LEFT
+    duration: 500
+- assertVisible:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.archiveAction"
+- assertVisible:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.optionsAction"
+- takeScreenshot:
+    path: visual-device-detail-swipe
+- tapOn:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.optionsAction"
+- extendedWaitUntil:
+    visible:
+      id: "home.sessionActions.delete"
+    timeout: 5000
+- assertVisible:
+    id: "home.sessionActions.pin"
+- tapOn:
+    id: "home.sessionActions.cancel"
+- extendedWaitUntil:
+    notVisible:
+      id: "home.sessionActions.delete"
+    timeout: 5000
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: LEFT
+    duration: 500
+- tapOn:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.archiveAction"
+- extendedWaitUntil:
+    notVisible:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      id: "deviceDetail.projectSearchToggleButton"
+    direction: UP
+    timeout: 15000
+- tapOn:
+    id: "deviceDetail.projectSearchToggleButton"
+- tapOn:
+    id: "deviceDetail.projectSearchInput"
+- inputText: "Visual Idle"
+- hideKeyboard
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectEmpty"
+    timeout: 10000
+- runFlow: project_search_filters.yaml
+- tapOn: "^(Archived|已归档)$"
+- runFlow: project_filter_dismiss.yaml
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    timeout: 10000
+- assertVisible: "Visual Idle Session"
+- swipe:
+    from:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    direction: LEFT
+    duration: 500
+- assertVisible:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.archiveAction"
+    text: "^(Unarchive|取消归档)$"
+- tapOn:
+    id: "deviceDetail.projectSessionRow.mock-session-1.swipe.archiveAction"
+- runFlow: project_search_filters.yaml
+- tapOn: "^(Active|活跃)$"
+- runFlow: project_filter_dismiss.yaml
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.mock-session-1"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.projectSearchCloseButton"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionRow.visual-running"
+    timeout: 10000
+- tapOn:
+    id: "deviceDetail.backButton"
+- extendedWaitUntil:
+    visible:
+      id: "devices.list"
+    timeout: 15000

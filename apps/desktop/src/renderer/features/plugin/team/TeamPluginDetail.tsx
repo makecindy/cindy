@@ -34,7 +34,7 @@ import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { contributionErrorKey } from '../lib/useContributionPreview';
 import { PluginDetailHero } from '../PluginDetailHero';
 import { VersionStatusIcon } from '../PluginPublishVersions';
-import { teamLatestStateKey, teamListingActions, teamLocalBlocker, teamMarketState, teamPendingRelease, teamPluginIconUrl } from './teamPluginModel';
+import { forgetTeamPluginIconUrl, teamLatestStateKey, teamListingActions, teamLocalBlocker, teamMarketState, teamPendingRelease, teamPluginIconUrl } from './teamPluginModel';
 
 const copy = 'settings.ghosts.contribution';
 const teamCopy = 'settings.ghosts.contribution.team';
@@ -378,7 +378,10 @@ export function TeamPluginDetail({
   const page = (
     <>
       <header>
-        <PluginDetailHero id={detail.id} name={detail.name} iconDataUrl={teamPluginIconUrl(detail)}
+        <PluginDetailHero id={detail.id} name={detail.name}
+          iconDataUrl={teamPluginIconUrl(detail)}
+          placeholderIconDataUrl={localPlugin?.iconDataUrl}
+          onIconLoadError={() => forgetTeamPluginIconUrl(detail)}
           versionLabel="listed" version={market.state === 'available' ? market.version : null}
           status={market.state === 'available' ? undefined : t(`${copy}.market.${market.state}`)}
           usage={current ? { downloadCount: detail.downloadStatistics?.requestCount, usageCount: detail.usageStatistics?.usageCount } : undefined}

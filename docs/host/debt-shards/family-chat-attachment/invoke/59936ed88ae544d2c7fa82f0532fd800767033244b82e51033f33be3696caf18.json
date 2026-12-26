@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "chat-attachment:cleanup",
+  "row": "| `chat-attachment:cleanup` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": true
+}

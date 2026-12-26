@@ -13,6 +13,16 @@ const MAX_TARGETED_CHANGES = 32;
 interface RoomInterest { until: number; cursor: string; reset: boolean; execution?: symbol }
 export interface ChatChange { type: string; operationId?: unknown; entityId?: unknown; data?: unknown }
 
+export interface HostGroupHistoryFeed {
+  receive(actor: string, roomId: string, batch: { cursor: string; changes: ChatChange[] }, after: string): void;
+  lost(actor: string, roomId: string, departed: boolean): void;
+  reads(actor: string, roomId: string, value: unknown): void;
+  reconnected(actor: string): void;
+  receipt?(actor: string, frame: unknown, watched: (roomId: string) => boolean): string | null;
+}
+
+const DEPARTED_STATES = new Set(['left', 'removed', 'banned']);
+
 export interface HostGroupExecutionFeed {
   changes(roomId: string | null, batch: readonly ChatChange[]): void;
   reconcile(roomId: string | null): void;
@@ -27,6 +37,7 @@ export function createHostGroupChanges(ports: {
   hasDesktopViewer?(): boolean;
   changed(groupId: string): void;
   identityDenied?(): void;
+  history?: HostGroupHistoryFeed;
 }) {
   let disposed = false;
   let actorId: string | null = null;
@@ -271,6 +282,7 @@ export function createHostGroupChanges(ports: {
             authorized = true; ready = true;
             lifetime = new AbortController();
             if (reconnecting) {
+              ports.history?.reconnected(startingActorId);
               queueChange();
               executor?.listener.reconcile(null);
             }
@@ -295,6 +307,7 @@ export function createHostGroupChanges(ports: {
             const next = code === 'CURSOR_AHEAD' ? '0'
               : code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head) ? head : undefined;
             if (roomId) {
+              ports.history?.lost(startingActorId, roomId, code !== 'RESET_REQUIRED' && code !== 'CURSOR_AHEAD');
               subscribedRooms.delete(roomId);
               const interest = rooms.get(roomId);
               if (next !== undefined && interest && !interest.reset) {
@@ -315,10 +328,17 @@ export function createHostGroupChanges(ports: {
             } else terminate();
             return;
           }
+          if (event.type === 'ephemeral') {
+            const advanced = event.scope === scope ? ports.history?.receipt?.(startingActorId, event, id => subscribedRooms.has(id)) : null;
+            if (advanced) queueChange(advanced);
+            return;
+          }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { terminate(); return; }
           invalidate(roomId, event.changes);
+          const followed = roomId ? rooms.get(roomId) : undefined;
+          if (roomId && followed) ports.history?.receive(startingActorId, roomId, { cursor: event.cursor, changes: event.changes }, followed.cursor);
           if (!roomId || rooms.has(roomId)) executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
@@ -334,6 +354,10 @@ export function createHostGroupChanges(ports: {
             actorReset = false;
             cursor = event.cursor;
             for (const row of event.changes as ChatChange[]) {
+              const member = row.type === 'membership.changed' ? row.data as { actorId?: unknown; state?: unknown; action?: unknown } | null : null;
+              if (member && typeof row.entityId === 'string' && member.actorId === startingActorId
+                && DEPARTED_STATES.has(String(member.state ?? member.action ?? ''))) ports.history?.lost(startingActorId, row.entityId, true);
+              if (row.type === 'read.changed' && typeof row.entityId === 'string') ports.history?.reads(startingActorId, row.entityId, row.data);
               if (row.type === 'conversation.list.changed' || row.type === 'membership.changed'
                 || (row.type === 'actor.changed' && desktopViewing())) queueChange();
               else if (row.type === 'conversation.updated' || row.type === 'read.changed') {

@@ -367,6 +367,20 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it.each([undefined, 'Worked'])('refreshes loaded details in place (teammate process: %s)', (journalTitle) => {
+    const props = (loading: boolean, awaitingDetails: boolean) => ({ pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      blockId: 'work:refresh', durationMs: 1000, journalTitle, childItems: [tools('tools', [mkTool('t1')])],
+      deferred: { owner: 'host' as unknown as object, key: 'range', expanded: true, loading, awaitingDetails, failed: false,
+        toggle: vi.fn(), retry: vi.fn(), setVisible: () => () => undefined } });
+    const { container, rerender } = render(createElement(WorkGroupBlock, props(true, true)));
+    fireEvent.click(container.querySelector('button')!);
+    expect(container.querySelector('.animate-spinner')).not.toBeNull();
+    rerender(createElement(WorkGroupBlock, props(false, false)));
+    const settled = container.innerHTML;
+    rerender(createElement(WorkGroupBlock, props(true, false)));
+    expect(container.innerHTML).toBe(settled);
+  });
+
   it('rebinds visible detail interest when the Host changes without changing the group key', () => {
     const firstRelease = vi.fn();
     const secondRelease = vi.fn();

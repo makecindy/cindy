@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Alert } from 'react-native';
 import { resolveRemoteText, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import { invokeRemoteResourceAction } from '@/device-link/remoteResources';
@@ -14,6 +15,7 @@ export function useCompanionAutomations(input: {
   botRef: RemoteResourceRef | null; resourceId?: string; online: boolean; visible: boolean; binding: string; locale: string;
 }) {
   const { invoke, openLink, deviceId, deviceName, botRef, resourceId, online, visible, binding, locale } = input;
+  const { t } = useTranslation();
   const [data, setData] = useState<CompanionProfileData | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -37,6 +39,9 @@ export function useCompanionAutomations(input: {
       ? [{ id: entry.id, title: entry.title, ...(entry.subtitle ? { subtitle: entry.subtitle } : {}), on: panel.values[entry.id] === true }]
       : []) : null;
 
+  const emptyText = data && !rows?.length
+    ? data.panels.find(item => item.id === 'automations')?.text || t('devices.companionProfile.emptyEditor') : null;
+
   const apply = async (id: string, on: boolean) => {
     if (!panel?.action || !data || pending) return;
     const started = binding;
@@ -56,12 +61,13 @@ export function useCompanionAutomations(input: {
     if (!on && confirmation) {
       const text = (value?: RemoteText) => value === undefined ? undefined : resolveRemoteText(value, locale);
       Alert.alert(text(confirmation.title) ?? '', text(confirmation.body), [
-        { text: resolveRemoteText({ fallback: 'Cancel', translations: { 'zh-CN': '取消', 'zh-TW': '取消', ja: 'キャンセル', ko: '취소', es: 'Cancelar', fr: 'Annuler', de: 'Abbrechen', 'pt-PT': 'Cancelar', 'pt-BR': 'Cancelar', 'zh-Hant-x-lzh': '罷', 'zh-Hans-x-lzh': '罢' } }, locale), style: 'cancel' },
-        { text: text(confirmation.confirmLabel) ?? 'OK', style: 'destructive', onPress: () => void apply(id, on) },
+        { text: t('devices.common.cancel'), style: 'cancel' },
+        { text: text(confirmation.confirmLabel) ?? t('devices.companionProfile.confirmToggleOff'), style: 'destructive', onPress: () => void apply(id, on) },
       ]);
       return;
     }
     void apply(id, on);
   };
-  return { title: panel?.title, rows, pending, error, toggle };
+  const retry = () => { if (!online) return; setError(false); void load(); };
+  return { title: panel?.title, rows, emptyText, pending, error, toggle, retry };
 }

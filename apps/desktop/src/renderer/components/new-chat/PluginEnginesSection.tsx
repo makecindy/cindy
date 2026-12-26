@@ -14,6 +14,7 @@ import {
   type PluginEngineQuotaOverview,
   type PluginEngineQuotaPool,
 } from '@cindy/maker-shared/plugin-engine-quota';
+import { buildPluginEngineUsagePresentation } from '@cindy/maker-shared/plugin-engine-usage';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { SlidersHorizontal, Star } from 'lucide-react';
@@ -33,7 +34,8 @@ import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProv
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { ModelPickerAccountProvider, useAccountPoolPreview, usePluginAccountPreview } from './ModelPickerAccount';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { toast } from '@/lib/toast';
@@ -98,6 +100,9 @@ export interface PluginEngineSessionPickerProps {
   engine: PluginEngineChoice | null;
   engineName: string;
   modelId: string;
+  modelName?: string | null;
+  iconDataUrl?: string | null;
+  resolvedEffort?: PluginEngineEffort | null;
   effort?: string | null;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
@@ -197,6 +202,8 @@ interface EngineBlockProps {
   overlayClassName?: string;
   usageScope?: ProviderUsageScope | null;
   showsSourceRow?: boolean;
+  previewAccounts?: boolean;
+  sharedAccount?: ReturnType<typeof usePluginAccountPreview>;
 }
 
 function pluginUsageClockKey(
@@ -216,6 +223,27 @@ function pluginUsageClockKey(
     .join('|');
 }
 
+function pickerQuotaUsage(engine: PluginEngineChoice, usage: GhostHarnessUsage | null) {
+  if (!usage?.windows?.some((row) => row.models?.length)) return usage;
+  if (engine.defaultModelAllowed === false && !engine.disabledModels?.length) return usage;
+  const catalog = new Map<string, string | null>();
+  for (const { id } of engine.models) {
+    const key = id.toLowerCase();
+    if (!catalog.has(key)) catalog.set(key, id);
+    else if (catalog.get(key) !== id) catalog.set(key, null);
+  }
+  for (const { id } of engine.disabledModels ?? []) catalog.set(id.toLowerCase(), null);
+  let changed = false;
+  const windows = usage.windows.map((row) => {
+    if (!row.models?.length) return row;
+    const models = row.models.map((id) => catalog.get(id.toLowerCase()) ?? id);
+    if (models.every((id, index) => id === row.models?.[index])) return row;
+    changed = true;
+    return { ...row, models };
+  });
+  return changed ? { ...usage, windows } : usage;
+}
+
 function usePluginEngineUsage(
   engine: PluginEngineChoice,
   usageScope: ProviderUsageScope | null | undefined,
@@ -232,8 +260,13 @@ function usePluginEngineUsage(
     !!engine.reportsUsage &&
     usageScope !== null &&
     !isProviderShareAgentDeviceId(targetDeviceId);
-  const targetKey = enabled ? `${targetDeviceId ?? ''}:${engine.key}` : '';
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    if (!enabled) return null;
+    const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
   const [localNow, setLocalNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
@@ -246,7 +279,11 @@ function usePluginEngineUsage(
     });
     return () => { active = false; };
   }, [enabled, engine.key, targetDeviceId, targetKey]);
-  const usage = enabled && reading?.targetKey === targetKey ? reading.usage : null;
+  const usage = enabled
+    ? (reading?.targetKey === targetKey
+        ? reading.usage
+        : peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key))
+    : null;
   const now = contextNow || localNow;
   const hasTimedWindow = !!usage?.windows?.some(
     (row) => typeof row.resetsAt === 'number' && row.resetsAt > now,
@@ -339,7 +376,14 @@ function PluginEngineGroupQuota({
       />
     );
   }
-  const overview = pickPluginEngineWeeklyQuota(usage, now);
+  const modelId = activeModelId?.trim();
+  const focusedUsage = modelId && modelId !== 'default' && usage.windows?.some((window) => window.models?.length)
+    ? {
+        ...usage,
+        windows: selectPluginWindowsForModel(usage.windows, { id: modelId }, now, { strictModelMatch: true }).windows,
+      }
+    : usage;
+  const overview = pickPluginEngineWeeklyQuota(focusedUsage, now);
   const balances = pluginEngineUsageBalances(usage, i18n.language, t);
   if (!overview.primary && !balances.length) return null;
   const liveWindows = overview.liveWindows;
@@ -401,11 +445,12 @@ function PluginEngineGroupQuota({
       )}
     </div>
   );
+  const group = buildPluginEngineUsagePresentation(focusedUsage, now).groups[0];
   const ariaLabel = exhaustedLine
     ? [exhaustedLine, cycleRemainingNote].filter(Boolean).join(' · ')
     : usableRemaining !== null
       ? [
-          overview.primary?.label,
+          group?.rawName ? group.shortLabel || group.rawName : overview.primary?.label,
           `${usableRemaining}%`,
           cycleRemainingNote,
           shortLowLabel,
@@ -723,7 +768,23 @@ function PluginEngineModelSourceDetails({
   );
 }
 
-function EngineBlock({
+function EngineBlock(props: EngineBlockProps) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const deviceId = props.engine.deviceId ?? props.usageScope?.deviceId ?? null;
+  const target = deviceId === selfDeviceId ? null : deviceId;
+  const preview = !!props.previewAccounts && !!props.engine.accounts && !!props.engine.reportsUsage &&
+    isPluginEngineSelectable(props.engine) && props.usageScope !== null && !isProviderShareAgentDeviceId(target);
+  const shared = usePluginAccountPreview(props.engine.providerId, target);
+  if (!preview) return <EngineBlockContent {...props} previewAccounts={false} sharedAccount={undefined} />;
+  if (shared !== undefined) return <EngineBlockContent {...props} previewAccounts sharedAccount={shared} />;
+  return (
+    <ModelPickerAccountProvider enabled deviceId={target} providerIds={[props.engine.providerId]}>
+      <EngineBlockContent {...props} previewAccounts />
+    </ModelPickerAccountProvider>
+  );
+}
+
+function EngineBlockContent({
   engine,
   rows,
   activeModelId,
@@ -737,6 +798,8 @@ function EngineBlock({
   overlayClassName,
   usageScope,
   showsSourceRow = true,
+  previewAccounts = false,
+  sharedAccount,
 }: EngineBlockProps) {
   const { t } = useTranslation();
   const labelOf = usePluginEngineModelLabel();
@@ -746,7 +809,14 @@ function EngineBlock({
   const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
   const showHarness = harnessName !== engine.name;
   const mixed = useMixedBalanceLookup()(engine.providerId);
-  const { usage, now } = usePluginEngineUsage(engine, usageScope);
+  const localAccount = useAccountPoolPreview(engine.providerId, engine.deviceId ?? usageScope?.deviceId);
+  const account = sharedAccount === undefined ? localAccount : sharedAccount;
+  const { usage: defaultUsage, now } = usePluginEngineUsage(engine, usageScope, previewAccounts && !!account);
+  const members = account?.members;
+  const rawUsage = previewAccounts && account
+    ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
+    : defaultUsage;
+  const usage = pickerQuotaUsage(engine, rawUsage);
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const quickMenu = useEffortQuickMenuState<string>((a, b) => a === b, {
@@ -1254,7 +1324,18 @@ export function PluginEngineFavoriteRow({
   const labelOf = usePluginEngineModelLabel();
   const effortLabel = usePluginEngineEffortLabel();
   const engineLabel = usePluginEngineChoiceLabel()(resolved.engine);
-  const { usage, now } = usePluginEngineUsage(resolved.engine, usageScope, measurementOnly);
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const scopedDevice = resolved.engine.deviceId ?? usageScope?.deviceId ?? null;
+  const targetDevice = scopedDevice === selfDeviceId ? null : scopedDevice;
+  const account = usePluginAccountPreview(resolved.engine.providerId, targetDevice);
+  const pooled = !!resolved.engine.accounts;
+  const { usage: defaultUsage, now } = usePluginEngineUsage(resolved.engine, usageScope,
+    measurementOnly || (pooled && account !== null));
+  const members = account?.members;
+  const rawUsage = pooled && account
+    ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
+    : defaultUsage;
+  const usage = pickerQuotaUsage(resolved.engine, rawUsage);
   const label = labelOf(resolved.row);
   const adjustable = configurationEnabled && resolved.row.efforts.length > 1;
   const rootProps = measurementOnly
@@ -1517,6 +1598,7 @@ export function PluginEnginesSection({
           panelElement={panelElement ?? null}
           {...(overlayClassName !== undefined ? { overlayClassName } : {})}
           usageScope={usageScope}
+          previewAccounts
           showsSourceRow={showsSourceRow}
         />
       ))}

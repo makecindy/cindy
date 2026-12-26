@@ -98,3 +98,22 @@ describe('didUserCloseDetachedSidebarWindow', () => {
     ).toBe(false);
   });
 });
+
+it('keeps a pinned plugin task through minimize and restore, and persists only an actual detached close', () => {
+  const hostSessionId = detachedHostAfterOpen({
+    currentSessionId: 'active-task', targetSessionId: 'plugin-task', previousHostSessionId: null,
+  });
+  const visible = { loaded: true, detached: true, open: true, hostSessionId };
+  const minimized = { ...visible, open: false, userClose: false };
+  const merged = { ...visible, detached: false, open: false };
+  const closed = { ...visible, open: false };
+  const nextFocus = nextDetachedHostAfterFocus(hostSessionId, 'third-task');
+  const transitions = [
+    [visible, minimized], [minimized, visible], [visible, merged], [visible, closed],
+  ];
+  expect(transitions.flatMap(([previous, next]) =>
+    didUserCloseDetachedSidebarWindow(previous, next)
+      ? [sessionIdForDetachedSidebarClose(nextFocus, 'third-task')]
+      : []
+  )).toEqual(['plugin-task']);
+});

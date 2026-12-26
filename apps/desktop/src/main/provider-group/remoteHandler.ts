@@ -31,7 +31,8 @@ export interface ProviderGroupRemoteHandlerDeps {
   readGroup(providerId: string): ProviderGroupConfig | null;
   isRemoteAllowed(providerId: string): boolean;
   now(): number;
-  replaceReportedUsage(controller: string, sinceDay: string | null, rows: ProviderGroupRemoteUsageRow[]): void;
+  replaceReportedUsage?(controller: string, sinceDay: string | null, rows: ProviderGroupRemoteUsageRow[]): void;
+  acceptReportedUsage?(controller: string, report: { seq: number; sinceDay: string | null; rows: ProviderGroupRemoteUsageRow[] }): Promise<boolean>;
   sessionGroup(sessionId: string): Promise<ProviderGroupSessionGroup>;
   rebalanceSuggestion?(sessionId: string): Promise<ProviderGroupRebalanceSuggestion>;
   rebalanceDecision?(sessionId: string, memberKey: string, remember: boolean, clientId?: string): Promise<boolean>;
@@ -143,7 +144,13 @@ export async function handleProviderGroupRemote(
         if (pick.kind === 'unavailable')
           return {
             kind: 'unavailable',
-            ...(pick.full ? { full: true as const } : pick.usageLimit ? { usageLimit: pick.usageLimit } : {}),
+            ...(pick.full
+              ? { full: true as const }
+              : pick.usageLimit
+                ? { usageLimit: pick.usageLimit }
+                : pick.cooling
+                  ? { cooling: pick.cooling }
+                  : {}),
             ...(request.reservePercent ? { reserveApplied: true as const } : {}),
           };
         const { key, kind, agentDeviceId, providerId: memberProviderId } = pick.member;
@@ -261,8 +268,10 @@ export async function handleProviderGroupRemote(
         }
       }
       const rows = incoming.filter((row) => row.memberKey !== PROVIDER_GROUP_LOCAL_MEMBER_KEY);
-      deps.replaceReportedUsage(controller, request.sinceDay, rows);
-      seqs.set(controller, request.seq);
+      if (deps.acceptReportedUsage) await deps.acceptReportedUsage(controller, { seq: request.seq, sinceDay: request.sinceDay, rows });
+      else if (deps.replaceReportedUsage) deps.replaceReportedUsage(controller, request.sinceDay, rows);
+      else throwIpcError('UNSUPPORTED_CAPABILITY', 'Usage reports are not accepted on this computer');
+      seqs.set(controller, Math.max(seqs.get(controller) ?? -1, request.seq));
       if ((pending?.get(controller)?.seq ?? Infinity) <= request.seq) pending?.delete(controller);
       return ack(true);
     }

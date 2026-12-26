@@ -6,7 +6,7 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { isSshAccessDeviceId } from './sshAccessRecord.js';
 
 export const SSH_DEVICE_ACCESS_MAX_TARGETS = 64;
-const MAX_RECORD_BYTES = 512 * 1024;
+export const SSH_DEVICE_ACCESS_MAX_BYTES = 512 * 1024;
 const ALIAS = /^cindy-[a-z0-9][a-z0-9-]{0,79}$/;
 const USER = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const HOST_KEY = /^(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]{16,1400}={0,2}$/;
@@ -139,7 +139,7 @@ export async function readSshDeviceAccessRecord(file: string): Promise<SshDevice
   let bytes: Buffer;
   try {
     const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return { status: 'unreadable', record: null };
+    if (!stat.isFile() || stat.size > SSH_DEVICE_ACCESS_MAX_BYTES) return { status: 'unreadable', record: null };
     bytes = await fs.readFile(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'ready', record: emptySshDeviceAccessRecord() };

@@ -78,6 +78,10 @@ export function getSharedVoiceInputAudio(): SharedAudioState | null {
   return sharedState;
 }
 
+export function invalidateSharedVoiceInputAudio(context: AudioContext): void {
+  if (sharedState?.context === context) sharedState = null;
+}
+
 export function disposeSharedVoiceInputAudio(): Promise<void> {
   const current = sharedState;
   sharedState = null;

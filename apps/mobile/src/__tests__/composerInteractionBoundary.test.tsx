@@ -2,11 +2,14 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { useComposerResize, type UseComposerResizeInput } from '@/session/useComposerResize';
 import { useContextSheetDrag, type UseContextSheetDragInput } from '@/session/useContextSheetDrag';
+import { collectGarbage, treesThatReplaceAClosedPage } from './fixtures/collectGarbage';
 
 const runtime = vi.hoisted(() => ({
   js: [] as Array<() => void>,
+  keptByNative: [] as unknown[],
   ui: [] as Array<() => void>,
   deferUI: false,
   reduceMotion: false,
@@ -74,6 +77,7 @@ vi.mock('react-native-reanimated', async () => {
       }
     },
     runOnJS: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
+      runtime.keptByNative.push(fn);
       runtime.js.push(() => fn(...args));
     },
     runOnUI: (fn: (...args: unknown[]) => void) => (...args: unknown[]) => {
@@ -126,6 +130,22 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
+it('keeps the iOS composer frame mounted when motion preferences change during a hold', () => {
+  let pill!: ReturnType<typeof useComposerPillOpen>;
+  function Harness() {
+    pill = useComposerPillOpen(true, vi.fn());
+    return null;
+  }
+  act(() => root.render(createElement(Harness)));
+  const token = pill.expandToken;
+  expect(token).toBeDefined();
+  expect(pill.onCollapsedPress).toBeDefined();
+  runtime.reduceMotion = true;
+  act(() => root.render(createElement(Harness)));
+  expect(pill.expandToken).toBe(token);
+  expect(pill.onCollapsedPress).toBeUndefined();
+});
+
 const composerInput = (): UseComposerResizeInput => ({
   contentHeight: 60, autoMaxContentHeight: 120, windowHeight: 900,
   keyboardHeight: 250, singleLineContentHeight: 20, composerChromeHeight: 80,
@@ -141,6 +161,27 @@ function mountComposer(input: UseComposerResizeInput) {
 }
 
 describe('composer resize interaction boundary', () => {
+  it('leaves nothing of a closed task page behind in the drag callbacks native code still keeps', async () => {
+    const usePage = () => {
+      const page = { events: [] as boolean[] };
+      const harness = mountComposer({ ...composerInput(), onGrabberTouchActiveChange: (active) => { page.events.push(active); } });
+      const gesture = gestureOf(harness.result.gesture);
+      gesture.begin({ translationY: 0 });
+      gesture.update({ translationY: -100 });
+      gesture.finalize({ translationY: -100 }, true);
+      flushJS();
+      expect(page.events).toEqual([true, false]);
+      return new WeakRef(page);
+    };
+    runtime.keptByNative = [];
+    const page = usePage();
+    for (const tree of treesThatReplaceAClosedPage) act(() => root.render(tree));
+    runtime.reactions.clear();
+    await collectGarbage();
+    expect(runtime.keptByNative.length).toBeGreaterThan(0);
+    expect(page.deref()).toBeUndefined();
+  });
+
   it('clears a collapsed native height when reopening and lets content grow and shrink', () => {
     const input = { ...composerInput(), collapsed: true };
     const harness = mountComposer(input);

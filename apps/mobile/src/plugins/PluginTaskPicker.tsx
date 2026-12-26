@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useEffect, useState } from "react";
 import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
@@ -53,7 +54,7 @@ export function PluginTaskPicker({
                     typeof row.id === "string" &&
                     typeof row.title === "string" &&
                     row.status === "active" &&
-                    row.orcaRole !== "worker",
+                    isTaskListSession(row),
                 )
               : [],
           );

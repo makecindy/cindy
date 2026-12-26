@@ -22,4 +22,5 @@ export const {
   remoteAgentFailureNotice,
   terminalErrorNotice,
   terminalErrorText,
+  actionRequiredNotice,
 } = createTurnRetryNotices((...args) => imText(...args), () => getImLocale());

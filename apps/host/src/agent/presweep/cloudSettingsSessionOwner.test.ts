@@ -126,6 +126,17 @@ async function fixture(t: TestContext, legacy = false) {
     beforeReply: async () => {},
     afterPower: () => {},
     afterPolicy: () => {},
+    beforeUpgrade: async () => {},
+    afterUpgrade: () => {},
+    loseUpgradeReply: false,
+    runningForUpgrade: false,
+    upgradeStatus: {
+      instanceId,
+      latestReleaseTag: '0.1.109',
+      updateAvailable: true,
+      manualUpgrade: true,
+      operation: null as { operationId: string; phase: string; active: boolean; updatedAtMs: number } | null,
+    },
     beforeReceipt: async () => {},
     beforePower: async () => {},
     loseReply: false,
@@ -188,7 +199,22 @@ async function fixture(t: TestContext, legacy = false) {
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
     const send = (result: unknown) => { res.end(JSON.stringify(result)); };
     history.push(req.method + ' ' + path);
-    if (path === '/instance-login/api/manage/instances') return send({ instances: [target] });
+    if (path === '/instance-login/api/manage/instances') {
+      return send({ instances: [state.runningForUpgrade ? {
+        ...target,
+        status: { ...target.status, desiredState: 'running', runtimeState: 'running', readiness: { ready: true }, updateAvailable: true },
+      } : target] });
+    }
+    if (path.endsWith('/maintenance/upgrade')) {
+      if (req.method === 'GET') return send(state.upgradeStatus);
+      assert.equal(req.method, 'POST');
+      assert.equal(typeof body.requestId, 'string');
+      await state.beforeUpgrade();
+      state.afterUpgrade();
+      if (state.loseUpgradeReply) return res.destroy();
+      const operation = { operationId: 'upg-' + body.requestId, phase: 'updating', active: true, updatedAtMs: 200 };
+      return send({ operation });
+    }
     if (path.endsWith('/wake')) {
       assert.equal(body.instanceId, instanceId);
       await state.beforePower();
@@ -474,16 +500,84 @@ test('power and policy share an instance lock across windows and deliver after h
   f.errors();
 });
 
-test('no admission, wrong profile, unsupported upgrade and malformed input cannot dispatch', async t => {
+test('no admission, wrong profile, unsupported channel and malformed input cannot dispatch', async t => {
   const f = await fixture(t);
   assert.throws(() => createCloudSettingsSessionOwner({ ...f.ports, lease: null }), scopeError);
   assert.throws(() => createCloudSettingsSessionOwner({ ...f.ports, profileDir: tmpdir() }), /PROFILE_MISMATCH/);
   await assert.rejects(f.open({ ...document(), ownerKey: 'foreign' }), scopeError);
   await assert.rejects(f.open({ ...document(), ownerGeneration: 16 }), scopeError);
-  assert.equal(cloudSettingsSessionChannels.length, 9);
-  await assert.rejects(f.invoke(document(), c.instanceUpgrade as typeof c.instancePower, wake), /UNSUPPORTED/);
+  assert.equal(cloudSettingsSessionChannels.length, 10);
+  await assert.rejects(f.invoke(document(), c.instanceClaim as typeof c.instancePower, wake), /UNSUPPORTED/);
   await assert.rejects(f.invoke(document(), c.open, { deviceId, owner: 'other' }), /INVALID_PARAMS/);
+  await assert.rejects(f.invoke(document(), c.instanceUpgrade, { deviceId, requestId: 'not-a-uuid' }), /INVALID_PARAMS/);
   assert.deepEqual(f.history, []);
+});
+
+test('instance upgrade enforces running preconditions, shares instance lock, survives hold-only delivery, and blocks unconfirmed replays', async t => {
+  const f = await fixture(t);
+  const a = document(), b = document();
+  const req1 = randomUUID();
+  await assert.rejects(f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req1 }), /CLOUD_SETTINGS_CONFLICT/);
+  assert.equal(f.history.filter(v => v.startsWith('POST ') && v.endsWith('/maintenance/upgrade')).length, 0);
+
+  f.state.runningForUpgrade = true;
+  f.state.upgradeStatus.manualUpgrade = false;
+  await assert.rejects(f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req1 }), /CLOUD_SETTINGS_UNSUPPORTED/);
+  f.state.upgradeStatus.manualUpgrade = true;
+
+  const started = barrier(), gate = barrier();
+  f.state.beforeUpgrade = async () => {
+    started.release();
+    await gate.wait;
+  };
+  f.state.afterUpgrade = () => { f.state.held = true; };
+  const upgrade = f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req1 });
+  await Promise.race([started.wait, upgrade]);
+  try {
+    await assert.rejects(f.invoke(b, c.instancePolicy, edit), /BUSY/);
+  } finally {
+    gate.release();
+  }
+  const op = await upgrade;
+  assert.deepEqual(op, { operationId: 'upg-' + req1, phase: 'updating', active: true, updatedAtMs: 200 });
+  assert.equal(f.state.held, true);
+  await assert.rejects(f.invoke(b, c.instanceUpgrade, { deviceId, requestId: randomUUID() }), scopeError);
+
+  f.state.held = false;
+  f.state.beforeUpgrade = async () => {};
+  f.state.afterUpgrade = () => {};
+  f.state.loseUpgradeReply = true;
+  const req2 = randomUUID();
+  await assert.rejects(f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req2 }), /CLOUD_SETTINGS_SAVE_UNCONFIRMED/);
+  f.state.loseUpgradeReply = false;
+  await assert.rejects(f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req2 }), /CLOUD_SETTINGS_SAVE_UNCONFIRMED/);
+  await assert.rejects(f.invoke(a, c.instanceUpgrade, { deviceId, requestId: randomUUID() }), /CLOUD_SETTINGS_SAVE_UNCONFIRMED/);
+  assert.equal(f.history.filter(v => v.startsWith('POST ') && v.endsWith('/maintenance/upgrade')).length, 2);
+
+  f.state.upgradeStatus.latestReleaseTag = '0.1.110';
+  const req3 = randomUUID();
+  const nextOp = await f.invoke(a, c.instanceUpgrade, { deviceId, requestId: req3 });
+  assert.deepEqual(nextOp, { operationId: 'upg-' + req3, phase: 'updating', active: true, updatedAtMs: 200 });
+  assert.equal(f.history.filter(v => v.startsWith('POST ') && v.endsWith('/maintenance/upgrade')).length, 3);
+  f.errors();
+});
+
+test('instance upgrade stops before POST when hold arrives at dispatch and withholds delivery under legacy strict lease', async t => {
+  const f = await fixture(t);
+  f.state.runningForUpgrade = true;
+  f.state.beforeDispatch = (pathname, method) => {
+    if (method === 'POST' && pathname.endsWith('/maintenance/upgrade')) f.state.held = true;
+  };
+  await assert.rejects(f.invoke(document(), c.instanceUpgrade, { deviceId, requestId: randomUUID() }), scopeError);
+  assert.equal(f.history.filter(v => v.startsWith('POST ') && v.endsWith('/maintenance/upgrade')).length, 0);
+
+  const legacy = await fixture(t, true);
+  legacy.state.runningForUpgrade = true;
+  legacy.state.afterUpgrade = () => { legacy.state.held = true; };
+  await assert.rejects(legacy.invoke(document(), c.instanceUpgrade, { deviceId, requestId: randomUUID() }), scopeError);
+  assert.equal(legacy.history.filter(v => v.startsWith('POST ') && v.endsWith('/maintenance/upgrade')).length, 1);
+  f.errors();
+  legacy.errors();
 });
 
 for (const lost of [false, true]) {

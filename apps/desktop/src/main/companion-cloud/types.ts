@@ -1,6 +1,25 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isMissingBotModelError } from '../../shared/ipc-errors.js';
 
 export type CompanionApi = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
+
+const companionRequestGuards = new AsyncLocalStorage<(() => void) | undefined>();
+
+export function currentCompanionRequestGuard(): (() => void) | undefined {
+  return companionRequestGuards.getStore();
+}
+
+export function withoutCompanionRequestGuard<T>(run: () => T): T {
+  return companionRequestGuards.run(undefined, run);
+}
+
+export function withCompanionRequestGuard<T>(assertCurrent: (() => void) | undefined, run: () => Promise<T>): Promise<T> {
+  if (!assertCurrent) return run();
+  const outer = companionRequestGuards.getStore();
+  const combined = outer && outer !== assertCurrent ? () => { outer(); assertCurrent(); } : assertCurrent;
+  combined();
+  return companionRequestGuards.run(combined, run);
+}
 
 export const companionAutomationRestoreIssues = ['agent-location', 'bound-model-selection', 'configuration'] as const;
 export type CompanionAutomationRestoreIssue = typeof companionAutomationRestoreIssues[number];

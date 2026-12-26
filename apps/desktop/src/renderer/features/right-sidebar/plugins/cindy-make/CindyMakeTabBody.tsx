@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { MessageStream } from '@/components/chat/MessageStream';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { CindyMakePreflightDialog } from '@/components/cindy-make/CindyMakePreflightDialog';
+import { isPlanTurnWorking } from '@/features/cc-agent/lib/planTurnActivity';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
@@ -96,10 +97,12 @@ export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: Ta
           workingDir={ctx.workdir}
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
+          agentKind={chat.agentKind === 'acp' ? undefined : chat.agentKind === 'claude-code' ? 'cc' : chat.agentKind}
           messages={chat.messages}
           historyLoaded={chat.historyLoaded}
           historyReadSource={chat.historyReadSource}
           isSessionStreaming={chat.isStreaming}
+          isPlanTurnWorking={isPlanTurnWorking(chat)}
           onLoadMore={(automatic) => makerChatStore.loadOlderMessages(ctx.sessionId, automatic)}
           isLoadingMore={chat.isLoadingMore}
           hasMoreMessages={chat.hasMoreMessages}

@@ -311,8 +311,383 @@ static napi_value profile_window(napi_env env, napi_callback_info info) {
   return result;
 }
 
+#include <atomic>
+#include <cstring>
+
+namespace shutdown_watch {
+enum class Kind { query, cancel, confirm, loss };
+enum class Vote { pending, allow, refuse, invalid };
+
+struct Event {
+  HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  ~Event() { if (handle) CloseHandle(handle); }
+  void signal() { SetEvent(handle); }
+  bool set() const { return WaitForSingleObject(handle, 0) != WAIT_TIMEOUT; }
+};
+
+struct Request {
+  Kind kind;
+  std::string id;
+  bool force;
+  ULONGLONG deadline;
+  Event done;
+  std::atomic<Vote> vote{Vote::pending};
+  Request(Kind type, uint64_t serial, bool critical, DWORD timeout)
+      : kind(type), id(std::to_string(serial)), force(critical), deadline(GetTickCount64() + timeout) {}
+  void settle(Vote next) {
+    Vote expected = Vote::pending;
+    if (vote.compare_exchange_strong(expected, next)) done.signal();
+  }
+};
+
+using Ticket = std::shared_ptr<Request>;
+
+static bool flag(napi_env env, napi_value value, const char* name, bool expected) {
+  napi_value field;
+  bool actual;
+  return napi_get_named_property(env, value, name, &field) == napi_ok &&
+    napi_get_value_bool(env, field, &actual) == napi_ok && actual == expected;
+}
+
+static Vote parse(napi_env env, napi_value value, Kind kind) {
+  napi_value phase, failure;
+  napi_valuetype type;
+  char text[32];
+  size_t size;
+  if (!flag(env, value, "accepted", true) ||
+      napi_get_named_property(env, value, "failureReason", &failure) != napi_ok ||
+      napi_typeof(env, failure, &type) != napi_ok || type != napi_null ||
+      napi_get_named_property(env, value, "phase", &phase) != napi_ok ||
+      napi_get_value_string_utf8(env, phase, text, sizeof(text), &size) != napi_ok ||
+      size >= sizeof(text) - 1) return Vote::invalid;
+  const std::string state(text, size);
+  const bool allow = kind == Kind::confirm || (kind == Kind::query && state == "querying");
+  if (!flag(env, value, "allowShutdown", allow) ||
+      !flag(env, value, "blockReasonRequired", kind == Kind::query && allow) ||
+      !flag(env, value, "cleanExitRecorded", kind == Kind::confirm)) return Vote::invalid;
+  if (kind == Kind::query && state == "refused") return Vote::refuse;
+  return state == (kind == Kind::query ? "querying" : kind == Kind::confirm ? "drained" : "running")
+    ? Vote::allow : Vote::invalid;
+}
+
+static void discard_exception(napi_env env) {
+  bool pending;
+  napi_value ignored;
+  if (napi_is_exception_pending(env, &pending) == napi_ok && pending)
+    napi_get_and_clear_last_exception(env, &ignored);
+}
+
+struct Resolver {
+  std::weak_ptr<Request> request;
+  bool success;
+};
+
+static napi_value settle(napi_env env, napi_callback_info info) {
+  size_t count = 1;
+  napi_value value;
+  void* data;
+  if (napi_get_cb_info(env, info, &count, &value, nullptr, &data) == napi_ok) {
+    auto* resolver = static_cast<Resolver*>(data);
+    if (auto req = resolver->request.lock()) {
+      if (req->vote == Vote::pending && GetTickCount64() < req->deadline)
+        req->settle(resolver->success && count ? parse(env, value, req->kind) : Vote::invalid);
+    }
+    discard_exception(env);
+  }
+  return nullptr;
+}
+
+static bool resolver(napi_env env, const Ticket& request, bool success, napi_value* out) {
+  auto* data = new Resolver{request, success};
+  if (napi_create_function(env, "settle", NAPI_AUTO_LENGTH, settle, data, out) == napi_ok &&
+      napi_add_finalizer(env, *out, data, [](napi_env, void* ptr, void*) {
+        delete static_cast<Resolver*>(ptr);
+      }, nullptr, nullptr) == napi_ok) return true;
+  delete data;
+  return false;
+}
+
+static bool notify(napi_env env, napi_value callback, const Ticket& req) {
+  napi_value raw, receiver, result;
+  if (napi_create_object(env, &raw) != napi_ok || napi_get_undefined(env, &receiver) != napi_ok) return false;
+  auto text = [&](const char* key, const char* string) {
+    napi_value v;
+    return napi_create_string_utf8(env, string, NAPI_AUTO_LENGTH, &v) == napi_ok &&
+      napi_set_named_property(env, raw, key, v) == napi_ok;
+  };
+  auto boolean = [&](const char* key, bool b) {
+    napi_value v;
+    return napi_get_boolean(env, b, &v) == napi_ok && napi_set_named_property(env, raw, key, v) == napi_ok;
+  };
+  const auto kind = req->kind;
+  if (kind == Kind::loss) {
+    if (!text("type", "source-error") || !text("code", "shutdown-watcher-lost")) return false;
+  } else {
+    if (!text("type", kind == Kind::query ? "query" : kind == Kind::cancel ? "cancel" : "confirm") ||
+        !text("queryId", req->id.c_str()) ||
+        (kind == Kind::query && !boolean("endsSession", false)) ||
+        (kind != Kind::cancel && !boolean("force", req->force))) return false;
+  }
+  bool promise;
+  if (napi_call_function(env, receiver, callback, 1, &raw, &result) != napi_ok ||
+      napi_is_promise(env, result, &promise) != napi_ok) return false;
+  if (!promise) {
+    req->settle(parse(env, result, kind));
+    return true;
+  }
+  napi_value then, args[2], ignored;
+  return resolver(env, req, true, &args[0]) && resolver(env, req, false, &args[1]) &&
+    napi_get_named_property(env, result, "then", &then) == napi_ok &&
+    napi_call_function(env, result, then, 2, args, &ignored) == napi_ok;
+}
+
+struct Watch {
+  Event ready, stop, teardown;
+  std::wstring reason;
+  napi_threadsafe_function channel = nullptr;
+  HANDLE thread = nullptr;
+  std::atomic<bool> started{false};
+  bool hooked = false;
+  HWND window = nullptr;
+  std::atomic<bool> broken{false};
+  bool busy = false, closing = false, blocked = false, terminal = false, released = false;
+  uint64_t serial = 0;
+  Vote active = Vote::pending;
+  DWORD flags = 0;
+
+  ~Watch() { if (thread) CloseHandle(thread); }
+
+  bool send(const Ticket& req) {
+    if (released) return false;
+    auto* queued = new Ticket(req);
+    const auto status = napi_call_threadsafe_function(channel, queued, napi_tsfn_nonblocking);
+    if (status == napi_ok) return true;
+    if (status == napi_closing) released = true;
+    delete queued;
+    return false;
+  }
+
+  Vote ask(Kind kind, LPARAM bits) {
+    const DWORD budget = kind == Kind::confirm ? 4500 : 1200;
+    auto req = std::make_shared<Request>(kind, serial, (bits & ENDSESSION_CRITICAL) != 0, budget);
+    if (!req->done.handle || stop.set() || !send(req)) return Vote::invalid;
+    HANDLE signals[] = {teardown.handle, req->done.handle, stop.handle};
+    const DWORD count = kind == Kind::confirm ? 2 : 3;
+    DWORD result;
+    busy = true;
+    for (;;) {
+      const auto now = GetTickCount64();
+      if (now >= req->deadline || broken) { result = WAIT_TIMEOUT; break; }
+      result = MsgWaitForMultipleObjectsEx(count, signals, static_cast<DWORD>(req->deadline - now),
+        QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+      if (result != WAIT_OBJECT_0 + count) break;
+      MSG message;
+      PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+    busy = false;
+    if (broken || result != WAIT_OBJECT_0 + 1 || GetTickCount64() >= req->deadline ||
+        (kind != Kind::confirm && stop.set())) return Vote::invalid;
+    return req->vote.load();
+  }
+
+  void lose() {
+    if (broken.exchange(true)) return;
+    if (!stop.set()) send(std::make_shared<Request>(Kind::loss, serial, false, 0));
+  }
+
+  void unblock() {
+    if (blocked && !ShutdownBlockReasonDestroy(window)) lose();
+    blocked = false;
+  }
+
+  LRESULT session(UINT message, WPARAM end, LPARAM bits) {
+    if (stop.set() || broken || terminal) return FALSE;
+    if (busy) { lose(); return FALSE; }
+    const DWORD scope = static_cast<DWORD>(bits) & (ENDSESSION_LOGOFF | ENDSESSION_CLOSEAPP);
+    if (message == WM_QUERYENDSESSION) {
+      if (active != Vote::pending) {
+        lose();
+        unblock();
+        return FALSE;
+      }
+      if (!ShutdownBlockReasonCreate(window, reason.c_str())) {
+        lose();
+        return FALSE;
+      }
+      blocked = true;
+      flags = scope;
+      ++serial;
+      active = ask(Kind::query, bits);
+      if (active == Vote::allow) return TRUE;
+      if (active != Vote::refuse) lose();
+      unblock();
+      return FALSE;
+    }
+    if (active == Vote::pending || flags != scope ||
+        (end && (end != TRUE || active != Vote::allow || !GetSystemMetrics(SM_SHUTTINGDOWN)))) {
+      lose();
+    } else {
+      terminal = end != FALSE;
+      active = Vote::pending;
+      if (ask(terminal ? Kind::confirm : Kind::cancel, bits) != Vote::allow) lose();
+    }
+    unblock();
+    return 0;
+  }
+};
+
+static thread_local Watch* current = nullptr;
+
+static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
+  auto* watch = current;
+  if (watch && watch->window == hwnd) {
+    if (message == WM_QUERYENDSESSION || message == WM_ENDSESSION)
+      return watch->session(message, w, l);
+    if (message == WM_CLOSE) return 0;
+    if (message == WM_DESTROY && !watch->closing) {
+      watch->window = nullptr;
+      watch->blocked = false;
+      watch->lose();
+      watch->stop.signal();
+    }
+  }
+  if (message == WM_QUERYENDSESSION) return FALSE;
+  return DefWindowProcW(hwnd, message, w, l);
+}
+
+static DWORD WINAPI monitor(void* data) {
+  auto& watch = *static_cast<Watch*>(data);
+  std::wstring name = L"Cindy.Host.Shutdown." + std::to_wstring(GetCurrentThreadId());
+  WNDCLASSW cls{};
+  cls.lpfnWndProc = procedure;
+  cls.hInstance = GetModuleHandleW(nullptr);
+  cls.lpszClassName = name.c_str();
+  const ATOM atom = RegisterClassW(&cls);
+  if (atom) {
+    current = &watch;
+    watch.window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name.c_str(), L"", WS_POPUP,
+      0, 0, 0, 0, nullptr, nullptr, cls.hInstance, nullptr);
+  }
+  watch.started = watch.window != nullptr;
+  watch.ready.signal();
+  if (watch.window) {
+    while (!watch.stop.set()) {
+      const auto result = MsgWaitForMultipleObjectsEx(1, &watch.stop.handle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      if (result == WAIT_OBJECT_0) break;
+      if (result != WAIT_OBJECT_0 + 1) { watch.lose(); break; }
+      MSG msg;
+      while (!watch.stop.set() && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+          watch.lose();
+          watch.stop.signal();
+          break;
+        }
+        if (msg.message != WM_QUERYENDSESSION && msg.message != WM_ENDSESSION) DispatchMessageW(&msg);
+      }
+    }
+    watch.closing = true;
+    watch.unblock();
+    if (watch.window) DestroyWindow(watch.window);
+  }
+  if (atom) UnregisterClassW(name.c_str(), cls.hInstance);
+  current = nullptr;
+  if (!watch.released) napi_release_threadsafe_function(watch.channel, napi_tsfn_release);
+  return 0;
+}
+
+static void dispatch(napi_env env, napi_value callback, void* context, void* data) {
+  std::unique_ptr<Ticket> item(static_cast<Ticket*>(data));
+  if (!env || !callback) return;
+  auto& req = *item;
+  auto* watch = static_cast<Watch*>(context);
+  if (req->kind != Kind::loss && (watch->broken || watch->stop.set() || GetTickCount64() >= req->deadline)) {
+    req->settle(Vote::invalid);
+    return;
+  }
+  if (!notify(env, callback, req)) req->settle(Vote::invalid);
+  discard_exception(env);
+}
+
+using Owner = std::shared_ptr<Watch>;
+using Link = std::weak_ptr<Watch>;
+
+static void shutdown(void* data) {
+  auto* watch = static_cast<Watch*>(data);
+  watch->hooked = false;
+  watch->teardown.signal();
+  watch->stop.signal();
+  if (watch->thread) WaitForSingleObject(watch->thread, INFINITE);
+}
+
+static void finalize(napi_env env, void* data, void*) {
+  std::unique_ptr<Owner> owner(static_cast<Owner*>(data));
+  auto* watch = owner->get();
+  if (watch->hooked) napi_remove_env_cleanup_hook(env, shutdown, watch);
+  shutdown(watch);
+}
+
+static napi_value close(napi_env env, napi_callback_info info) {
+  void* data;
+  if (napi_get_cb_info(env, info, nullptr, nullptr, nullptr, &data) == napi_ok)
+    if (auto watch = static_cast<Link*>(data)->lock()) watch->stop.signal();
+  return nullptr;
+}
+
+static void drop(napi_env, void* data, void*) {
+  std::unique_ptr<Link> link(static_cast<Link*>(data));
+  if (auto watch = link->lock()) watch->stop.signal();
+}
+
+static napi_value create(napi_env env, napi_callback_info info) {
+  auto watch = std::make_shared<Watch>();
+  size_t count = 1;
+  napi_value options, reason, callback, label, object, method;
+  napi_valuetype type;
+  if (napi_get_cb_info(env, info, &count, &options, nullptr, nullptr) != napi_ok || count != 1 ||
+      napi_get_named_property(env, options, "blockReason", &reason) != napi_ok ||
+      !wide_string(env, reason, watch->reason) || watch->reason.size() > 255 ||
+      watch->reason.find_first_not_of(L" \t\r\n") == std::wstring::npos ||
+      napi_get_named_property(env, options, "onEvent", &callback) != napi_ok ||
+      napi_typeof(env, callback, &type) != napi_ok || type != napi_function) {
+    napi_throw_type_error(env, nullptr, "Expected shutdown blockReason and onEvent");
+    return nullptr;
+  }
+  auto unavailable = [&]() -> napi_value {
+    napi_throw_error(env, "SHUTDOWN_WATCHER_UNAVAILABLE", "Cannot start shutdown watcher");
+    return nullptr;
+  };
+  if (!watch->ready.handle || !watch->stop.handle || !watch->teardown.handle ||
+      napi_create_string_utf8(env, "shutdown", NAPI_AUTO_LENGTH, &label) != napi_ok ||
+      napi_create_object(env, &object) != napi_ok) return unavailable();
+  auto link = std::make_unique<Link>(watch);
+  if (napi_create_function(env, "close", NAPI_AUTO_LENGTH, close, link.get(), &method) != napi_ok ||
+      napi_add_finalizer(env, method, link.get(), drop, nullptr, nullptr) != napi_ok) return unavailable();
+  link.release();
+  if (napi_set_named_property(env, object, "close", method) != napi_ok) return unavailable();
+  auto owner = std::make_unique<Owner>(watch);
+  if (napi_create_threadsafe_function(env, callback, nullptr, label, 4, 1, owner.get(), finalize,
+      watch.get(), dispatch, &watch->channel) != napi_ok) return unavailable();
+  owner.release();
+  if (napi_unref_threadsafe_function(env, watch->channel) == napi_ok &&
+      napi_add_env_cleanup_hook(env, shutdown, watch.get()) == napi_ok) {
+    watch->hooked = true;
+    watch->thread = CreateThread(nullptr, 0, monitor, watch.get(), 0, nullptr);
+  }
+  if (!watch->thread) {
+    napi_release_threadsafe_function(watch->channel, napi_tsfn_abort);
+    return unavailable();
+  }
+  if (WaitForSingleObject(watch->ready.handle, 1500) != WAIT_OBJECT_0 || !watch->started) {
+    watch->stop.signal();
+    return unavailable();
+  }
+  return object;
+}
+}
+
 NAPI_MODULE_INIT() {
   const napi_property_descriptor properties[] = {
+    {"createShutdownWatcher", nullptr, shutdown_watch::create, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"profileWindow", nullptr, profile_window, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"open", nullptr, open_directory, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"verify", nullptr, verify_directory, nullptr, nullptr, nullptr, napi_default, nullptr},

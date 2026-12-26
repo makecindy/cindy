@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
+import { sharedTaskHostPeer } from '@cindy/device-link';
+import { OwnedSharedTasksContext } from '@/features/device-link/ownedSharedTasks';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -344,6 +346,56 @@ describe('AskUserQuestionPrompt action labels', () => {
     );
   });
 
+  it('shows the saved answer without a host badge in a personal session', () => {
+    const view = render(
+      <AskUserQuestionBubble
+        sessionId="personal"
+        ownerDeviceId={null}
+        message={{
+          clientId: 'saved-answer', role: 'ask_user', content: '', askUserStatus: 'answered',
+          askUserQuestions: [{ id: 'q', question: 'Continue?' }], askUserAnswers: { q: 'Yes' },
+          askUserAnsweredBy: { kind: 'owner' },
+        }}
+      />,
+    );
+    expect(view.getByText('Yes')).toBeTruthy();
+    expect(view.queryByTestId('ask-user-collaborator-badge')).toBeNull();
+  });
+
+  it('tracks hosted tasks by both session and computer as sharing starts and stops', () => {
+    const task = {
+      sessionId: 's', hostDeviceId: 'pc', ownerAccountId: 'me', sharedTaskId: 'share',
+      title: 'Hosted', revision: 1, local: true,
+    };
+    const card = (device: string | null, tasks: typeof task[]) => (
+      <OwnedSharedTasksContext.Provider value={tasks}>
+        <AskUserQuestionBubble
+          sessionId="s"
+          ownerDeviceId={device}
+          message={{
+            clientId: 'owner', role: 'ask_user', content: '', askUserStatus: 'answered',
+            askUserQuestions: [{ id: 'q', question: 'Continue?' }], askUserAnswers: { q: 'Yes' },
+            askUserAnsweredBy: { kind: 'owner' },
+          }}
+        />
+      </OwnedSharedTasksContext.Provider>
+    );
+    const view = render(card(null, []));
+    const badge = () => view.queryByTestId('ask-user-collaborator-badge');
+    expect(badge()).toBeNull();
+    view.rerender(card(null, [task]));
+    expect(badge()?.textContent).toBe('Answered by owner');
+    view.rerender(card('other-pc', [task]));
+    expect(badge()).toBeNull();
+    view.rerender(card('pc', [{ ...task, local: false }]));
+    expect(badge()?.textContent).toBe('Answered by owner');
+    view.rerender(card('pc', [{ ...task, local: false, sessionId: 'other' }]));
+    expect(badge()).toBeNull();
+    view.rerender(card(null, []));
+    expect(badge()).toBeNull();
+    expect(view.getByText('Yes')).toBeTruthy();
+  });
+
   it('renders partial 1-of-4 history accurately with collaborator attribution and safe inline follow-up', async () => {
     const onFollowUp = vi.fn(async () => true);
     const keep = '[Recommended] Keep';
@@ -534,6 +586,7 @@ describe('AskUserQuestionPrompt action labels', () => {
     const ownerView = render(
       createElement(AskUserQuestionBubble, {
         sessionId: 'shared-1',
+        ownerDeviceId: sharedTaskHostPeer('share', 'pc'),
         message: {
           clientId: 'msg-owner',
           role: 'ask_user',

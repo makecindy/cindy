@@ -8,6 +8,7 @@ import { currentOfficialAgentNetClient } from '../device-link/agentNetOfficial.j
 import { officialDeviceLinkApiBase } from '../device-link/deviceLinkApi.desktop.js';
 import { getAccessToken, getCurrentUserId, getDeviceId } from '../authManager.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
+import { ServerApiError } from '../serverApiClient.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 
 const requestOptions = {
@@ -74,10 +75,36 @@ export function createDesktopTurnProvisioner(profile: string) {
         if (!authorized()) return config;
         fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
         fs.writeFileSync(file, grantId, { mode: 0o600 });
-        const { grantId: id, expiresIn } = await serverApiFetch<{ grantId: string; expiresIn: number }>(DESKTOP_TURN_PATH, {
-          ...requestOptions, method: 'PUT', baseUrl, token, body: enableTurnProof(client, token), timeoutMs: 8000,
-          beforeDispatch: () => { if (!authorized()) throw new Error('TURN_GRANT_CANCELLED'); },
-        });
+        const clockOffsets = client.clockOffsetStore();
+        const deadlineAt = performance.now() + 8000;
+        let result: { grantId: string; expiresIn: number } | undefined;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const remainingMs = deadlineAt - performance.now();
+          if (remainingMs <= 0) throw new Error('TURN_GRANT_TIMEOUT');
+          const signedOffset = clockOffsets.offsetMs(baseUrl);
+          let clockAdjusted = false;
+          let responseStatus: number | undefined;
+          try {
+            result = await serverApiFetch<{ grantId: string; expiresIn: number }>(DESKTOP_TURN_PATH, {
+              ...requestOptions, method: 'PUT', baseUrl, token,
+              body: enableTurnProof(client, token, Date.now() + signedOffset),
+              timeoutMs: remainingMs,
+              onResponseDate: (rawDate, statusCode) => {
+                responseStatus = statusCode;
+                clockAdjusted = clockOffsets.syncFromDateHeader(baseUrl, rawDate, signedOffset);
+              },
+              beforeDispatch: () => { if (!authorized()) throw new Error('TURN_GRANT_CANCELLED'); },
+            });
+            break;
+          } catch (error) {
+            const status = responseStatus ?? (error instanceof ServerApiError ? error.statusCode : undefined);
+            const diverged = clockAdjusted || clockOffsets.hasDiverged(baseUrl, signedOffset);
+            if (attempt === 0 && (status === 401 || status === 403) && diverged && authorized()) continue;
+            throw error;
+          }
+        }
+        if (!result) return config;
+        const { grantId: id, expiresIn } = result;
         if (!Number.isSafeInteger(expiresIn) || expiresIn <= 0) return config;
         const grant = validateTurnGrant({ grantId: id, baseUrl, expiresAt: Date.now() + expiresIn * 1000 });
         if (!authorized()) {

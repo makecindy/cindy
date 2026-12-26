@@ -4,6 +4,9 @@
 my-ghost/
 ├── ghost.json    ← 身份卡(必须,zip 根部)
 ├── main.js       ← 电子脑:后台逻辑入口(声明了 tools/cindy 时必须)
+├── intro/        ← 可选:详情页介绍，文件名和目录由 readme 指定（§2.0）
+│   ├── en.md
+│   └── zh-CN.md
 ├── assets/
 │   └── icon.png  ← 插件图标(用户提供或同意后生成；scaffold 不生成占位图，声明 icon 字段时文件必须存在)
 ├── locales/      ← 可选:宿主驱动的清单文案翻译(声明 locales 时英文必须存在)

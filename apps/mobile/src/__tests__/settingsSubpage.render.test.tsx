@@ -17,7 +17,8 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (styles: unknown) => styles },
     View: ({ children, testID, style, ...events }: any) => {
       if (testID === 'settings.wallpaper.visibility') h.slider = events as SliderEvents;
-      return el('div', { 'data-testid': testID, 'data-fill': Object.assign({}, ...[style].flat()).backgroundColor }, children);
+      const flat = Object.assign({}, ...[style].flat());
+      return el('div', { 'data-testid': testID, 'data-fill': flat.backgroundColor, 'data-padding-left': flat.paddingLeft }, children);
     },
     ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   };
@@ -146,6 +147,16 @@ describe('SettingsSubpage', () => {
       expect(native.querySelector('[data-fill]')).toBeNull();
       expect(Boolean(byTestID('settings.headerBlur'))).toBe(selected !== 'none');
     }
+  });
+
+  it('starts only the requested pane header after the window controls', () => {
+    h.os = 'ios';
+    act(() => root.render(<>
+      <SettingsPaneHeader leadingInset={134} title="Settings" titleTestID="settings.title" onBack={() => {}} />
+      <SettingsPaneProvider value>{React.cloneElement(page)}</SettingsPaneProvider>
+    </>));
+    expect(byTestID('settings.title')!.parentElement!.getAttribute('data-padding-left')).toBe('134');
+    expect(byTestID('settings.voice.title')!.parentElement!.hasAttribute('data-padding-left')).toBe(false);
   });
 
   it('uses the current wallpaper picker preview for the Android back button and title', async () => {

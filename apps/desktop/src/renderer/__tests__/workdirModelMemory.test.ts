@@ -155,6 +155,39 @@ describe('workdirModelMemory · 存储、路径归一化与跨窗口安全', () 
     expect(m.getWorkdirModelChoice('/Users/dev/repo')).toBeNull();
   });
 
+  it('SSH 记忆按账号、主机和大小写敏感的远端路径隔离，且与同路径本机记忆分开', () => {
+    const path = '/root/develop/ai-agent-stats';
+    const localChoice: WorkdirModelChoice = {
+      kind: 'builtin', vendor: 'cc', model: 'claude-sonnet-4-6', providerId: 'anthropic',
+    };
+    const hostAChoice: WorkdirModelChoice = {
+      kind: 'builtin', vendor: 'pi', model: 'gpt-6.1-sol', providerId: 'gl-codex',
+    };
+    const hostBChoice: WorkdirModelChoice = {
+      kind: 'builtin', vendor: 'cc', model: 'claude-opus-5-5', providerId: 'gl-claude',
+    };
+
+    m.setWorkdirModelMemoryOwner('account-a');
+    m.setWorkdirModelChoice(path, localChoice, { ownerId: 'account-a' });
+    m.setWorkdirModelChoice(path, hostAChoice, { ownerId: 'account-a', remoteHostId: 'ssh-a' });
+    m.setWorkdirModelChoice(path, hostBChoice, { ownerId: 'account-a', remoteHostId: 'ssh-b' });
+    m.setWorkdirModelChoice(path.toUpperCase(), hostBChoice, { ownerId: 'account-a', remoteHostId: 'ssh-a' });
+
+    expect(m.getWorkdirModelChoice(path)).toEqual(localChoice);
+    expect(m.getWorkdirModelChoice(path, { remoteHostId: 'ssh-a' })).toEqual(hostAChoice);
+    expect(m.getWorkdirModelChoice(path, { remoteHostId: 'ssh-b' })).toEqual(hostBChoice);
+    expect(m.getWorkdirModelChoice(path.toUpperCase(), { remoteHostId: 'ssh-a' })).toEqual(hostBChoice);
+    expect(m.getWorkdirModelChoice(path.toUpperCase(), { remoteHostId: 'ssh-a' })).not.toEqual(
+      m.getWorkdirModelChoice(path, { remoteHostId: 'ssh-a' }),
+    );
+
+    m.setWorkdirModelMemoryOwner('account-b');
+    expect(m.getWorkdirModelChoice(path, { remoteHostId: 'ssh-a' })).toBeNull();
+    m.setWorkdirModelChoice(path, hostBChoice, { ownerId: 'account-b', remoteHostId: 'ssh-a' });
+    m.setWorkdirModelMemoryOwner('account-a');
+    expect(m.getWorkdirModelChoice(path, { remoteHostId: 'ssh-a' })).toEqual(hostAChoice);
+  });
+
   it('双窗口交错写入不同目录时互不覆盖（独立目录记录，即使未派发 storage 事件也不丢更新）', () => {
     m.setWorkdirModelChoice('/work/base', {
       kind: 'builtin',
@@ -578,6 +611,7 @@ describe('workdirModelMemory · 三态目录可用性校验与提示签名', () 
     const builtinOverlay = {
       ownerGeneration: 2,
       workdirKey: '/work/repo-b',
+      remoteHostId: null,
       kind: 'builtin' as const,
       builtin: {
         vendor: 'codex' as const,

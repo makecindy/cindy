@@ -3,7 +3,7 @@
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
 原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
-复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
+复杂页面继续使用官方 `@modelcontextprotocol/ext-apps` SDK 的 `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
 
 ### 打开任务和设置链接
@@ -204,9 +204,9 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
 | `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
-| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
+| `statusbar.trailing` | 已有任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
-| `message.actions` | 消息操作栏 |
+| `message.actions` | 消息操作栏末尾，可声明[手动读取和扩展单条回复](#手动读取和扩展单条回复) |
 | `message.menu` | 消息「更多」菜单内部 |
 | `turn.footer` | 已结束的 AI 消息末尾 |
 | `message.body` | 消息正文的可选展示 |
@@ -223,6 +223,10 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
 空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
 在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
+
+本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
+`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -259,6 +263,53 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
+
+## 单条回复、输入框与插件设置
+
+### 手动读取和扩展单条回复
+
+在已核实支持 `messageAccess` 的桌面版本上，可为本机任务的 AI 回复增加一个纯图标工具按钮。把已核实的最低客户端版本写入 `minCindyVersion`。作者声明版本 v3.15.0 和客户端版本号各自独立。旧客户端会忽略新字段，工具缺少 `cindy_ui.message` 时应直接结束，不能改为查找最新消息。
+
+```json
+{
+  "tools": [{ "name": "explain", "description": "为这条回复添加术语注解" }],
+  "mcpApps": {
+    "ui": { "resources": [], "tools": { "explain": { "visibility": ["app"] } } },
+    "host": {
+      "contributions": [{
+        "id": "notes", "position": "message.actions", "title": "术语注解",
+        "icon": "languages", "iconOnly": true, "tool": "explain", "messageAccess": "append"
+      }]
+    }
+  }
+}
+```
+
+`iconOnly` 只改变按钮外观。`title` 提供悬停和无障碍名称，`icon` 支持导航图标、`languages` 和 `sparkles`。不声明 `messageAccess` 时，按钮沿用原有参数。声明后仅支持对 `app` 可见的工具按钮，跟随已结束的 AI 回复操作栏显示。可省略 `match.roles` 或填 `["assistant"]`。远程、共享访客、输出中和插件卡片不提供这项操作。
+
+安装或更新时会列出所申请的最高权限。仅申请 `read` 可读取所点回复，`append` 还可在原文旁添加内容，`transform` 还可临时替换展示。旧安装凭据不能自动获得正文权限。联网、模型、文件、自动处理和访问其他会话均不随该权限开放。
+
+用户点击后，工具参数 `cindy_ui` 包含 `sessionId` 和 `message:{clientId,role:"assistant",version,blocks}`。每个块有不透明的 `id`、`kind` 和可读的 `text`。类型包括 `paragraph`、`heading`、`quote`、`listItem`、`tableCell`、`code` 和 `math`。单元格另有从零开始的 `table/row/column`，表头为第 0 行。行内 `spans` 中的 `code/math/link/image` 用 UTF-16 的 `[start,end)` 标记。链接只取显示文字，明文网址仍属于正文。图片取替代文字。交互卡片内部、文件内容、链接隐藏目标及其他插件的附加内容均不传入。最多 8192 块、32768 个标记、1048576 个 UTF-16 码元。
+
+用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)向精确目标发布整份当前展示。例如在工具处理函数里给第一段追加一句注解。
+
+```js
+async function showNote({ cindy_ui }, text) {
+  const message = cindy_ui?.message;
+  const paragraph = message?.blocks.find(block => block.kind === 'paragraph');
+  if (!paragraph) return;
+  await cindy.ui.updateContribution('notes', () => ({
+    title: '收起注解',
+    message: { version: message.version, items: [{ block: paragraph.id, position: 'after', text }] }
+  }), { sessionId: cindy_ui.sessionId, clientId: message.clientId });
+}
+```
+
+- `version` 由 Cindy 绑定到本机账号、已授权入口、任务、原回复及内容。照传原值。重新生成或来源变化时丢弃旧结果。每批携带当前所有附加项，收起时发空的 `items`。可用 `busy:true` 表示正在准备，已有结果时允许继续点按钮。长操作应先结束按钮调用，后续按批更新。
+- `block` 使用这次收到的块 ID。`position` 支持 `before`、`after` 或文字内的 UTF-16 偏移。偏移只插入有明显区分的行内文字，不能切开链接、代码、公式和图片。`text` 按纯文本显示。需要交互时，块级项可指定已声明的任务页面 `view`，页面接收 `{clientId,block,text}`，运行在原有页面沙箱中。每条状态最多 8192 项、4 个页面、524288 个 UTF-16 码元，普通文字请直接用 `text`。
+- 获准的 `transform` 工具可在用户本次点击后对一组文字块指定 `replace`，用空文字折叠或用自定义任务页面重排展示。含原生交互卡片的回复保留原文，代码块和公式块只允许相邻注解。Cindy 标明插件来源，提供恢复原文操作。添加和替换均不修改聊天记录、整条复制、朗读、分支或后续 AI 上下文。手选复制按实际所选文字处理。
+- 轮播卡片的 Markdown 源码不属于可读正文。正文内的交互页面由 Cindy 显示来源，可调用已授权的插件工具。此处不提供任务草稿、选区、输入框附件或窗口控制，也不允许页面通过 `ui/message` 发消息或通过 `ui/update-model-context` 写入后续上下文。
+- 离屏时可以缓存结果。重新出现时，仅向曾经点开且仍需展示的原目标回放已缓存的附加项。视口订阅只含标识，不授予取文权限，也不应触发新的模型调用。
 
 ### 输入补全
 
@@ -365,7 +416,7 @@ Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定�
 - `hitArea` 用 3–24 个整数坐标按顺序围成可点击的多边形。原点在画布左上角，x 在 0 到 width 之间，y 在 0 到 height − overhang 之间。请按角色轮廓设置，让透明留白处的聊天操作可用。省略时使用上沿以上的画布矩形。
 - `menu` 可声明 1–8 个右键菜单项。id 在菜单内唯一，沿用视图 id 的命名规则。title 为不超过 48 个字符的单行文字。宿主在画布外展示菜单和插件名，页面根据选中项决定动作。
 
-本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时保留已有节日角色并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
+本机任务显示授权、提问或计划确认卡时，宠物继续运行并停留在卡片上沿。输入框恢复后会重新计算位置。加载失败时显示提示并提供重试。企业默认安装随安装批准开启宠物权限，普通远程安装需要两端都支持宠物授权，旧批准记录不自动获得新权限。
 
 在调用 App.connect 前监听 window 的 message 事件，检查来源为 window.parent，data.type 为 `cindy:composer-pet` 且 data.version 为 1。收到首个 layout 后再开始互动。在其他位置打开同一资源时不要假设存在此通道。data.event.kind 决定可用字段。
 

@@ -42,7 +42,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean } = {}) {
+function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; cachedPreferences?: NewSessionStoredPreferences } = {}) {
   let resolveRead!: (value: NewSessionStoredPreferences) => void;
   const pendingRead = new Promise<NewSessionStoredPreferences>((resolve) => { resolveRead = resolve; });
   const deviceOptions = [{ deviceId: 'a', name: 'A' }, { deviceId: 'b', name: 'B' }];
@@ -76,7 +76,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
   function Harness() {
     const [selectedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
     const [, setSelectedDeviceName] = useState(bindings.routeDeviceName);
-    const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+    const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(options.cachedPreferences ?? null);
     const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
     const [draft, setDraft] = useState(() => createInitialNewSessionDraft({
       initialWorkingDir, visualInitialDraft: null, routeDraft: options.routeDraft,
@@ -278,6 +278,26 @@ describe('new session workspace page effects', () => {
       expect.objectContaining({ workingDirForDevice: expect.anything() }),
     );
     expect(page.bindings.loadBrowsePath).not.toHaveBeenCalled();
+  });
+
+  it('waits for fresh preferences before applying a cached workspace directory', async () => {
+    const page = mountWorkspace({
+      cachedPreferences: {
+        workspaceKind: 'project',
+        device: { deviceId: 'a', name: 'A' },
+        agentKind: null,
+        permissionModeByAgent: {},
+        workingDirByDevice: { a: '/projects/old-a' },
+        workspaceKindByDevice: { a: 'project' },
+        remoteAgentByDevice: {},
+      },
+    });
+    expect(page.current.newSessionPreferencesLoaded).toBe(false);
+    expect(page.current.draft.workingDir).toBe('');
+
+    await page.resolvePreferences('project', 'a', { a: '/projects/new-a' }, { a: 'project' });
+
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/new-a' });
   });
 
   it('uses the directory chosen in this session after switching devices and back, not the stale stored one (#4103 Codex P2)', async () => {

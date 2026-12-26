@@ -39,7 +39,7 @@ void mountPage({
     return (
       <AppFrame>
         <div className="p-4">
-          <McpAppCard sessionId="fixture-task" clientId="fixture-card" title="MCP App"
+          <McpAppCard sessionId="fixture-task" clientId="fixture-card" title="Interactive view"
             fallbackText="Saved result: the form response remains available after the App closes." />
         </div>
       </AppFrame>

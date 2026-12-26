@@ -26,6 +26,20 @@ function fixture(kind: 'rich-card' | 'chunked-text', name: string) {
 }
 
 describe('shared IM ordinary questions', () => {
+  it.each([true, false])('uses the final submitter receipt after a selection (owner: %s)', async isOwner => {
+    const f = fixture('rich-card', 'telegram');
+    await f.open(false, [{ id: 'formats', question: 'Formats?', multiSelect: true, options: [{ label: 'PDF' }, { label: 'Text' }] }]);
+    const press = (buttonId: string, actorIsOwner: boolean) => f.click({ channelName: 'telegram', senderId: 'group',
+      chatId: 'group', actorId: 'alice', actorIsOwner, messageId: 'm1', buttonId, payload: {} });
+    press(f.frames[0]!.buttons![0]!.id, true);
+    await vi.waitFor(() => expect(f.frames).toHaveLength(2));
+    expect(f.controls.answer).not.toHaveBeenCalled();
+    press(f.frames[1]!.buttons!.find(button => button.id.endsWith(':submit'))!.id, isOwner);
+    await vi.waitFor(() => expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question',
+      answers: { formats: '["PDF"]' }, answeredBy: { kind: isOwner ? 'owner' : 'im_guest' } }));
+    f.finish(f.controls.answer.mock.calls[0][0]);
+  });
+
   it('submits quoted multi-select replies through the same path as numbered replies', async () => {
     const f = fixture('rich-card', 'telegram');
     await f.open(false, [{ id: 'formats', question: 'Formats?', multiSelect: true, options: [{ label: 'PDF' }, { label: 'Text' }] }]);
@@ -46,7 +60,7 @@ describe('shared IM ordinary questions', () => {
     expect(await f.reply(`${f.code()} wrong`, 'alice', 'other-group')!()).toBe(false);
     expect(f.controls.answer).not.toHaveBeenCalled();
     expect(await f.reply(`${f.code()} OK`)!()).toBe(true);
-    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: 'OK' } });
+    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: 'OK' }, answeredBy: { kind: 'im_guest' } });
     f.finish(f.controls.answer.mock.calls[0][0]);
     await vi.waitFor(() => expect(f.reply(`${f.code()} late`)).toBeUndefined());
   });
@@ -57,7 +71,7 @@ describe('shared IM ordinary questions', () => {
     expect(await f.reply(`${f.code()} OK`)!()).toBe(false);
     await f.reply(`${f.code()} 1: first`)!();
     await f.reply(`${f.code()} OK`)!();
-    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: 'first', b: 'second' } });
+    expect(f.controls.answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: 'first', b: 'second' }, answeredBy: { kind: 'im_guest' } });
     f.finish(f.controls.answer.mock.calls[0][0]);
   });
   it.each(['feishu', 'discord'])('%s keeps the card in the source lane and accepts a quoted answer only from its requester', async name => {

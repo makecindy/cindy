@@ -5,9 +5,11 @@ import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNoti
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
+import { isIpcError } from '../../shared/ipc-errors';
 import { beginScheduledGroupOutput, beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
@@ -17,10 +19,15 @@ import {
 } from '../device-link/broadcast-tap.js';
 import {
   assertScheduledHarnessSupported,
+  formatScheduledModelSelectionFailure,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
+import { ScheduledOwnerChangedError } from '../maker-ipc/scheduledSessionBootstrap.js';
+import type { PiModelSelectionOptions } from '../maker-ipc/sessionRuntimeSelectionApply.js';
+import { getSessionRuntimeControlSnapshot } from '../maker-ipc/sessionRuntimeControl.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
@@ -28,6 +35,7 @@ import { withScheduleLock } from './scheduleLock';
 import { BOT_GROUP_NO_REPLY_SENTINEL } from '../../shared/botGroupChat.js';
 import { deliverScheduleRunNotification } from './forcedFailureRun';
 import {
+  beforeQueuedSwitchPermissions,
   routinePermissionSnapshot,
   settledRoutinePermissionMismatch,
   type SettledRoutinePermissionMismatch,
@@ -40,6 +48,7 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 
 import {
   isTerminalAgentErrorEvent,
+  NotSupportedError,
   safeTurnContinuationCancellationReason,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
@@ -54,6 +63,7 @@ import {
 } from '../maker-ipc/autoReviewUserIntent.js';
 import type {
   Maker,
+  CreateSessionOptions,
   AgentEvent,
   AgentKind,
   Effort,
@@ -102,10 +112,17 @@ import {
 } from '../maker-host/codex-credential-switch.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
 import { PluginEngineUnsupportedError } from '../maker-host/engineKind.js';
-import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerEngineKind, isPluginEngineKind, makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
+import {
+  isConnectionUnreachableError,
+  isRemoteLocationUnavailableError,
+  modelGroupFailureScope,
+} from '../maker-ipc/botCandidateRecovery.js';
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
-import { schedulerFailureDetail } from '../maker-ipc/schedulerQueueBridge.js';
+import { DeviceLinkError } from '@cindy/device-link';
+import { schedulerFailureDetail, type QueuedRoutinePermissions } from '../maker-ipc/schedulerQueueBridge.js';
 import { taskMoveBlockFromRejection, type TaskMoveBlock } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { SnapshotDispatchIntentDeadlineError } from '../utils/operationBudget.js';
 
@@ -257,6 +274,15 @@ function hasScheduledRouteOverride(schedule: Schedule): boolean {
   return !!(schedule.model?.trim() || schedule.providerId?.trim());
 }
 
+function scheduledPiModelSelectionOptions(schedule: Schedule): PiModelSelectionOptions {
+  return {
+    refreshPiConfiguration: true,
+    source: 'agent',
+    applyingUnattendedSelection: hasScheduledRouteOverride(schedule),
+    routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+  };
+}
+
 function legacyCrossHarnessModelAgentKind(
   schedule: Schedule,
   currentAgentKind: AgentKind | undefined,
@@ -283,14 +309,11 @@ export interface SchedulerQueueDeps {
     explicitModelRoute?: boolean;
     inheritTargetPlanMode?: boolean;
     origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
+    onQueuedPermissions?: (permissions: QueuedRoutinePermissions) => void;
     onPreparing?: (reason?: 'model-switched') => Promise<void>;
     onPreparationFailed?: (error: unknown) => void;
     onPersistedFailure?: (message: string, recovering: boolean) => void;
-    onAccepted: (queuedPermissions?: {
-      permissionMode?: string;
-      planMode?: boolean;
-      recovered?: boolean;
-    }) => void | Promise<void>;
+    onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
   }): Promise<{ clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true }>;
@@ -309,7 +332,7 @@ export interface SchedulerQueueDeps {
 export interface MakerScheduleRunnerDeps {
   replyRequest?: (schedule: Schedule, isActiveStandaloneRun?: () => boolean) => Promise<ChannelReplyRequest | undefined>;
   projectForNewTask?: ScheduleProjectLookup;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'> & Partial<Pick<ModelGroupSessionStart, 'retryNext' | 'isBound' | 'settleOnlyWhileBound'>>;
   resolveBoundModelGroup?: (
     request: BoundScheduleModelGroupRequest,
   ) => Promise<BoundScheduleModelGroupResolution>;
@@ -356,7 +379,7 @@ export interface MakerScheduleRunnerDeps {
     model: string,
     providerId: string | null,
     previousRoute: { model: string; providerId: string | null },
-    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+    options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   onSessionCreated?: (sessionId: string) => void;
   schedulerQueue?: SchedulerQueueDeps;
@@ -386,16 +409,19 @@ export interface MakerScheduleRunnerDeps {
     modelId?: string,
   ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   admitPluginEngine?: (route: {
+    boundSession?: true;
+    permissionMode?: PermissionMode;
     providerId: string | null;
     model: string;
     effort?: string | null;
     agentDeviceId?: string | null;
   }) =>
-    | { model: string; effort: string }
-    | Promise<{ model: string; effort: string }>;
+    | { model: string; effort: string; permissionMode?: string }
+    | Promise<{ model: string; effort: string; permissionMode?: string }>;
 }
 
 class QueuedRouteDisabledError extends Error {}
+class RemoteCatalogBeforeDispatchTimeout extends QueuedRouteDisabledError {}
 
 export class ScheduledFireDeferredError extends Error {}
 class ScheduledBillingWaitError extends QueuedRouteDisabledError {
@@ -413,6 +439,72 @@ function queuedRouteMismatch(reason: string): QueuedRouteDisabledError {
   return new QueuedRouteDisabledError(`Scheduled model route changed before queued dispatch (${reason})`);
 }
 
+class QueuedRouteDeviceMismatchError extends QueuedRouteDisabledError {
+  constructor(readonly requiredDevice: string, readonly actualDevice: string) {
+    super(`Scheduled model route changed before queued dispatch (device): required ${requiredDevice}, actual ${actualDevice}`);
+  }
+}
+
+type QueuedRouteLocation = { agentDeviceId?: string | null; remoteHostId?: string | null };
+type DescribeAgentDevice = SchedulerRunnerRuntime['describeAgentDevice'];
+
+function describeQueuedRouteLocation(location: QueuedRouteLocation, describeDevice: DescribeAgentDevice): string {
+  if (location.remoteHostId) return 'an SSH host';
+  const deviceId = location.agentDeviceId ?? null;
+  const name = describeDevice(deviceId)?.trim();
+  if (!deviceId) return name ? `${name} (this computer)` : 'this computer';
+  const shortId = deviceId.replace(/[0-9a-f]{8}[0-9a-f-]{8,}/gi, id => id.slice(0, 8));
+  return `${name || (isProviderShareAgentDeviceId(deviceId) ? 'a shared computer' : 'another computer')} (${shortId})`;
+}
+
+function queuedDeviceMismatch(
+  requiredDeviceId: string | null | undefined,
+  actual: QueuedRouteLocation,
+  describeDevice: DescribeAgentDevice,
+): QueuedRouteDeviceMismatchError {
+  return new QueuedRouteDeviceMismatchError(
+    describeQueuedRouteLocation({ agentDeviceId: requiredDeviceId }, describeDevice),
+    describeQueuedRouteLocation(actual, describeDevice),
+  );
+}
+
+function assertQueuedDevice(
+  target: QueuedRouteLocation,
+  requiredDeviceId: string | null | undefined,
+  describeDevice: DescribeAgentDevice,
+): void {
+  if ((target.agentDeviceId ?? null) !== (requiredDeviceId ?? null)) {
+    throw queuedDeviceMismatch(requiredDeviceId, target, describeDevice);
+  }
+}
+
+function queuedPluginModel(
+  live: { model?: string | null; agentDeviceId?: string | null },
+  providerId: string | null,
+  baseline: { agentKind?: EngineKind; model?: string; agentDeviceId?: string | null; providerId: string | null },
+): string | undefined {
+  if (live.model?.trim()) return live.model;
+  if (baseline.agentKind !== 'acp' || !providerId || providerId !== baseline.providerId
+    || (live.agentDeviceId ?? null) !== (baseline.agentDeviceId ?? null)) {
+    throw queuedRouteMismatch('plugin engine');
+  }
+  return baseline.model;
+}
+
+function matchingSessionRuntimeOverride(
+  sessionId: string,
+  agentKind: EngineKind | undefined,
+  agentDeviceId: string | null | undefined,
+  providerId: string | null | undefined,
+) {
+  const override = getSessionRuntimeControlSnapshot(sessionId).effectiveOverride;
+  if (!override) return null;
+  if (agentKind && override.agentKind !== agentKind) return null;
+  if ((override.agentDeviceId ?? null) !== (agentDeviceId ?? null)) return null;
+  if (override.providerId !== null && override.providerId !== (providerId ?? null)) return null;
+  return override;
+}
+
 type QueuedRouteFence = {
   resolvedSelection?: ScheduledModelSelection;
   explicitRoute?: { agentKind: EngineKind };
@@ -423,15 +515,16 @@ function assertQueuedRoute(
   { resolvedSelection, explicitRoute }: QueuedRouteFence,
   providerId: string | null,
   requireLocalHost: boolean,
+  describeDevice: DescribeAgentDevice,
   allowModelDeferral = false,
 ): void {
   const expected = resolvedSelection ?? explicitRoute;
   if (!expected) return;
   if (!target) throw queuedRouteMismatch('session unavailable');
   if (target.agentKind !== expected.agentKind) throw queuedRouteMismatch('engine');
-  if ((target.agentDeviceId ?? null) !== (resolvedSelection?.agentDeviceId ?? null) ||
-      ((requireLocalHost || explicitRoute) && target.remoteHostId)) {
-    throw queuedRouteMismatch('device');
+  assertQueuedDevice(target, resolvedSelection?.agentDeviceId, describeDevice);
+  if ((requireLocalHost || explicitRoute) && target.remoteHostId) {
+    throw queuedDeviceMismatch(resolvedSelection?.agentDeviceId, target, describeDevice);
   }
   if (resolvedSelection && providerId !== resolvedSelection.providerId) throw queuedRouteMismatch('provider');
   if (resolvedSelection && target.model !== resolvedSelection.model && !(resolvedSelection.agentKind === 'acp' && resolvedSelection.model === 'default')) throw allowModelDeferral ? new QueuedModelChangedError('Scheduled model route changed before queued dispatch (model)') : queuedRouteMismatch('model');
@@ -493,6 +586,11 @@ function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string
 }
 
 class ScheduledDispatchStoppedError extends Error {}
+class ScheduledModelDispatchStaleError extends Error {
+  constructor() {
+    super('Scheduled model selection is no longer current');
+  }
+}
 
 interface TurnCompletionWaiter {
   turnFinished: Promise<void>;
@@ -518,6 +616,8 @@ interface SchedulerRunContextOwner {
   runId: string;
 }
 
+type LocalCodexRuntime = Partial<Pick<CreateSessionOptions, 'model' | 'providerId' | 'effort' | 'fastMode'>>;
+
 export interface SchedulerRunnerRuntime {
   feishuDeliveryUnavailable?(): string;
   scheduledFeishuTarget?(schedule: Schedule, row: SessionRowSnapshot | null): 'official' | 'personal' | undefined;
@@ -529,10 +629,11 @@ export interface SchedulerRunnerRuntime {
     Promise<{
       hasTarget: boolean;
       finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
-      advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
+      advanceHostScheduleUpdate?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   didSystemSuspendSince?(sinceMs: number): boolean | undefined;
   remotePiNotFoundHint(): string;
+  describeAgentDevice(deviceId: string | null): string | null;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
   withReplySource?<T>(sessionId: string, request: ChannelReplyRequest | undefined, send: () => Promise<T>): Promise<T>;
@@ -540,6 +641,7 @@ export interface SchedulerRunnerRuntime {
   createMessage: typeof import('../localDb/ipc/messages.js').createMessage;
   rewindPersistedUserMessageAfterClear: typeof import('../localDb/ipc/messages.js').rewindPersistedUserMessageAfterClear;
   getSessionRowSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionRowSnapshot;
+  getLocalCodexRuntime(sessionId: string): LocalCodexRuntime;
   getSessionFsSnapshot: typeof import('../localDb/ipc/sessions.js').getSessionFsSnapshot;
   touchUserSendInDb: typeof import('../localDb/ipc/sessions.js').touchUserSendInDb;
   wireSessionToIpc: typeof import('../maker-ipc/register.js').wireSessionToIpc;
@@ -565,6 +667,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     string,
     { signature: string; count: number }
   >();
+  private readonly savedFireDefinitions = new WeakMap<FireContext, Schedule>();
 
   constructor(
     private readonly deps: MakerScheduleRunnerDeps,
@@ -585,7 +688,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return live.setModel(model, { assertScheduledModelCurrent: () => {
       assertModelFireCurrent(ctx);
       if (this.deps.maker.getSession(live.id) !== live) {
-        throw new Error('Scheduled model selection is no longer current');
+        throw new ScheduledModelDispatchStaleError();
       }
     } });
   }
@@ -601,6 +704,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   attachScheduler(scheduler: Scheduler): void {
     this.scheduler = scheduler;
+  }
+
+  private notificationSchedule(schedule: Schedule, ctx: FireContext): Schedule {
+    const savedDefinition = this.savedFireDefinitions.get(ctx);
+    return ctx.resumeSessionId && savedDefinition && !savedDefinition.targetSessionId
+      ? savedDefinition : schedule;
   }
 
   private readReplyRequest(schedule: Schedule, ctx: FireContext, sessionId: string) {
@@ -620,10 +729,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   private readPreRunHook(schedule: Schedule, expectedWorkingDir?: string) {
     const rawPreRunCommand = schedule.preRunHook?.command?.trim() ? schedule.preRunHook.command : undefined;
+    const projection = rawPreRunCommand ? this.deps.resolvePluginSkillProjection?.() : undefined;
     const effectiveHookCommand = rawPreRunCommand
-      ? (this.deps.resolvePluginSkillProjection
-        ? remapMissingPluginSkillProjection(rawPreRunCommand, this.deps.resolvePluginSkillProjection())
-        : rawPreRunCommand)
+      ? remapMissingPluginSkillProjection(rawPreRunCommand, projection)
       : undefined;
     const hookEnv = effectiveHookCommand ? this.deps.hookEnv?.() : undefined;
     const decoupledPrHook = Boolean(
@@ -749,30 +857,42 @@ export class MakerScheduleRunner implements ScheduleRunner {
         ...(resolvedDeviceId ? { agentDeviceId: resolvedDeviceId } : {}),
       });
     } catch (error) {
+      if (!resolvedDeviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
   private async admitBoundPluginEngine(route: {
+    permissionMode?: PermissionMode;
     providerId: string | null;
     model?: string;
     effort?: string | null;
     agentDeviceId?: string | null;
-  }): Promise<void> {
+  }): Promise<string | undefined> {
     if (!this.deps.admitPluginEngine) throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
     const deviceId = route.agentDeviceId?.trim() || null;
     if (isDisallowedPluginEngineDeviceId(deviceId)) {
       throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
     }
     try {
-      await this.deps.admitPluginEngine({
+      const admitted = await this.deps.admitPluginEngine({
+        boundSession: true,
+        ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
         providerId: route.providerId,
         model: route.model?.trim() || 'default',
         effort: route.effort ?? null,
         ...(deviceId ? { agentDeviceId: deviceId } : {}),
       });
+      return admitted.permissionMode;
     } catch (error) {
-      throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      if (!deviceId && isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') throw error;
+      const message = `schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`;
+      if (deviceId && error instanceof DeviceLinkError && error.inFlight !== true && error.code === 'BACKPRESSURE'
+        && (error.message === 'remote invoke expired before dispatch'
+          || /^request expired before socket write within [0-9]+ms$/.test(error.message))) {
+        throw new RemoteCatalogBeforeDispatchTimeout(message, { cause: error });
+      }
+      throw new Error(message);
     }
   }
 
@@ -1158,8 +1278,113 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return null;
     });
     throwIfFireAborted(ctx.signal, 'runner entry');
-    if (prepared) holder.modelGroupStart = prepared.token;
+    if (prepared) {
+      holder.modelGroupStart = prepared.token;
+      holder.modelGroupRoute = prepared.route;
+    }
     return prepared?.route ? this.applyResolvedModelGroupRoute(schedule, prepared.route) : schedule;
+  }
+
+  private async tryRetryModelGroupStart(
+    schedule: Schedule,
+    ctx: FireContext,
+    holder: EphemeralSessionHolder,
+    attemptedKeys: Set<string>,
+    currentRoute: ModelGroupStartRoute | undefined,
+    error: unknown,
+    options: { forceRecoverable?: boolean } = {},
+  ): Promise<Schedule | null> {
+    if (!holder.modelGroupStart || !this.deps.modelGroupStart?.retryNext) return null;
+    if (ctx.signal.aborted || error instanceof CredentialModeSwitchBusyError) return null;
+    const message = error instanceof Error ? error.message : String(error);
+    const signals = { reason: 'LAZY_CREATE_FAILED', message };
+    const scope = modelGroupFailureScope(signals);
+    if (!options.forceRecoverable && scope === null) return null;
+    const failed = holder.modelGroupRoute ?? currentRoute;
+    if (failed) {
+      attemptedKeys.add(modelGroupCandidateKey({
+        agentKind: failed.agentKind,
+        model: failed.model,
+        providerId: failed.providerId,
+        agentDeviceId: failed.agentDeviceId ?? undefined,
+        accountId: failed.accountId,
+      }));
+    }
+    const unreachable = isConnectionUnreachableError(signals);
+    const next = await this.deps.modelGroupStart.retryNext(holder.modelGroupStart, attemptedKeys, {
+      failedCandidate: failed,
+      accountUnavailable: scope === 'connection' || unreachable,
+      connectionUnreachable: unreachable,
+      unavailableDeviceId: isRemoteLocationUnavailableError(signals)
+        ? (failed?.agentDeviceId ?? undefined)
+        : undefined,
+    }).catch((retryError) => {
+      if (!ctx.signal.aborted) {
+        this.deps.logger.warn?.('[runner] model group startup retry resolution failed', {
+          scheduleId: schedule.id,
+          runId: ctx.runId,
+          stage: 'retryNext',
+          failedProviderId: failed?.providerId ?? null,
+          failedModel: failed?.model ?? null,
+          failedDeviceId: failed?.agentDeviceId ?? null,
+          error: retryError instanceof Error ? retryError.message : String(retryError),
+        });
+      }
+      return null;
+    });
+    throwIfFireAborted(ctx.signal, 'session creation');
+    if (!next) return null;
+    holder.modelGroupRoute = next.route;
+    return this.applyResolvedModelGroupRoute(schedule, next.route);
+  }
+
+  private allowsSmartRouteQueuedChange(
+    schedule: Schedule,
+    sessionId: string,
+    liveAgentDeviceId: string | null,
+    expectedGroupId?: string,
+  ): boolean {
+    if (schedule.primaryHostKey?.trim() && liveAgentDeviceId !== null) return false;
+    if (expectedGroupId) {
+      return this.deps.modelGroupStart?.isBound?.(sessionId, expectedGroupId) === true;
+    }
+    return Boolean(schedule.modelGroup?.trim())
+      || this.deps.modelGroupStart?.isBound?.(sessionId) === true;
+  }
+
+  private async readNewTaskModelGroupSwitch(
+    schedule: Schedule,
+    sessionId: string,
+    groupId: string | undefined,
+    baseline: { agentKind?: EngineKind; agentDeviceId?: string | null; model?: string; providerId: string | null },
+  ): Promise<ScheduledModelSelection | null> {
+    if (!groupId) return null;
+    const live = this.deps.maker.getSession(sessionId);
+    const liveProviderId = getSessionProvider(sessionId);
+    const changed = (route: { agentKind: EngineKind; agentDeviceId: string | null; model?: string | null; providerId: string | null }) =>
+      route.agentKind !== baseline.agentKind || route.agentDeviceId !== (baseline.agentDeviceId ?? null)
+      || route.model !== baseline.model || route.providerId !== baseline.providerId;
+    if (live && !changed({
+      agentKind: live.agentKind, agentDeviceId: live.agentDeviceId ?? null, model: live.model, providerId: liveProviderId,
+    })) return null;
+    const row = await this.runtime.getSessionRowSnapshot(sessionId);
+    if (row?.status !== 'active' || row.remoteHostId || live?.remoteHostId || !row.model) return null;
+    const route = {
+      agentKind: dbToMakerEngineKind(row.agentKind),
+      agentDeviceId: row.agentDeviceId ?? null,
+      model: row.model,
+      providerId: liveProviderId ?? row.providerId,
+    };
+    if (!changed(route)) return null;
+    if (live && (live.agentKind !== route.agentKind || (live.agentDeviceId ?? null) !== route.agentDeviceId
+      || live.model !== route.model)) return null;
+    if (schedule.primaryHostKey?.trim() && route.agentDeviceId !== null) return null;
+    if (this.deps.modelGroupStart?.isBound?.(sessionId, groupId, route) !== true) return null;
+    return {
+      ...route,
+      effort: (row.effort as Effort | null | undefined) || null,
+      fastMode: route.agentKind === 'acp' ? false : (row.fastMode ?? false),
+    };
   }
 
   private commitBoundModelGroupDecision(holder: EphemeralSessionHolder): void {
@@ -1178,6 +1403,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
 
   async fire(schedule: Schedule, ctx: FireContext, enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt']): Promise<FireResult> {
     const savedDefinition = schedule;
+    this.savedFireDefinitions.set(ctx, savedDefinition);
     if (ctx.resumeSessionId) {
       schedule = {
         ...schedule, targetSessionId: ctx.resumeSessionId,
@@ -1207,6 +1433,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
     } catch (error) {
       holder.completedTurn = undefined;
+      if (error instanceof ScheduledModelSelectionApplyError) {
+        this.deps.logger.warn?.(`[runner] ${error.message}`, { scheduleId: schedule.id, runId: ctx.runId });
+      }
       throw error;
     } finally {
       holder.feishuDelivery?.release();
@@ -1656,13 +1885,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let sessionId = schedule.targetSessionId ?? randomUUID();
     let resumeSessionId: string | undefined;
     let heartbeatWorkingDir: string | undefined;
+    let heartbeatWorkspace: Pick<CreateSessionOptions, 'workspaceKind' | 'projectDir'> | undefined;
     let heartbeatModel: string | undefined;
+    let heartbeatRuntime: LocalCodexRuntime | undefined;
     let heartbeatEffort: string | undefined;
     let heartbeatAgentKind: EngineKind | undefined;
     let heartbeatFastMode: boolean | 'ultrafast' | undefined;
     let heartbeatPermissions: { permissionMode: PermissionMode; planMode: boolean } | undefined;
     let heartbeatProviderId: string | null = null;
     let heartbeatAgentDeviceId: string | undefined;
+    let inheritedHeartbeatRuntimeOverride = false;
     let resolvedSelection: ScheduledModelSelection | undefined;
 
     if (isHeartbeat) {
@@ -1758,7 +1990,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             `[runner] persistent session ${sessionId} unavailable; auto-rebinding`,
           );
           try {
-            await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
+            const rebound = await this.updatePersistentBinding(schedule.id, holder, sessionId, undefined);
+            if (rebound) schedule = { ...schedule, workspaceKind: rebound.workspaceKind };
           } catch (err) {
             this.deps.logger.warn?.('[runner] persistent rebind clear failed', err);
           }
@@ -1799,6 +2032,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
         confirmedBoundSessionId = sessionId;
         let meta = initialMeta;
         let row = initialRow;
+        const runtimeOverride = !schedule.model?.trim()
+          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId, row.providerId)
+          : null;
+        inheritedHeartbeatRuntimeOverride = runtimeOverride !== null;
+        heartbeatModel = runtimeOverride?.model ?? meta?.model;
+        heartbeatEffort = runtimeOverride?.effort ?? meta?.effort;
+        heartbeatAgentKind = runtimeOverride?.agentKind ?? meta?.agentKind;
+        heartbeatFastMode = runtimeOverride?.fastMode ?? meta?.fastMode;
+        heartbeatProviderId = runtimeOverride ? runtimeOverride.providerId : (row?.providerId ?? null);
+        heartbeatAgentDeviceId = !row.remoteHostId
+          ? (runtimeOverride ? runtimeOverride.agentDeviceId : row.agentDeviceId) ?? undefined
+          : undefined;
         const pluginEngineTarget = meta?.agentKind === 'acp' || isPluginEngineKind(row.agentKind);
         if (pluginEngineTarget || schedule.modelAgentKind === 'acp') {
           const refusal = boundPluginEngineRefusal(schedule, { ...row, agentKind: pluginEngineTarget ? 'acp' : row.agentKind })
@@ -1845,7 +2090,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             agentDeviceId: activeSelection?.agentDeviceId !== undefined
               ? activeSelection.agentDeviceId
               : (currentRow.agentDeviceId ?? null),
-            model: activeSelection?.model ?? currentMeta?.model,
+            model: activeSelection?.model ?? (currentMeta?.model?.trim()
+              || (isPluginEngineKind(currentRow.agentKind) ? currentRow.model?.trim() : undefined)),
             effort: activeSelection?.effort ?? currentMeta?.effort,
           });
           let route = readRoute();
@@ -1955,7 +2201,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentCodexProxyActive: liveSession.codexProxyActive,
               currentCodexThreadModelProviderId: liveSession.codexThreadModelProviderId,
               nextProviderId: schedule.providerId?.trim() || row?.providerId || null,
-              nextModel: schedule.model?.trim() || meta?.model || liveSession.model,
+              nextModel: schedule.model?.trim() ||
+                this.followedCodexRuntime(schedule, liveSession, row?.providerId ?? null)?.model ||
+                meta?.model || liveSession.model,
             })
           ) {
             holder.releaseAgentSwitchLock?.();
@@ -1970,11 +2218,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           holder.releaseAgentSwitchLock?.();
           holder.releaseAgentSwitchLock = undefined;
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
-            agentKind: meta?.agentKind,
-            model: meta?.model,
-            effort: meta?.effort,
-            fastMode: meta?.fastMode,
-            providerId: row?.providerId ?? null,
+            agentKind: heartbeatAgentKind ?? meta?.agentKind,
+            model: heartbeatModel ?? meta?.model,
+            effort: heartbeatEffort ?? meta?.effort,
+            fastMode: heartbeatFastMode ?? meta?.fastMode,
+            providerId: heartbeatProviderId,
           }, { enqueuePrompt });
         }
         if (selection && !resolvedSelection) {
@@ -2031,12 +2279,24 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
-        heartbeatModel = meta?.model;
-        heartbeatEffort = meta?.effort;
-        heartbeatAgentKind = meta?.agentKind;
-        heartbeatFastMode = meta?.fastMode;
-        heartbeatProviderId = row?.providerId ?? null;
-        heartbeatAgentDeviceId = !row.remoteHostId ? row.agentDeviceId || undefined : undefined;
+        if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
+        const refreshedRuntimeOverride = !schedule.model?.trim()
+          ? matchingSessionRuntimeOverride(sessionId, meta?.agentKind, row.agentDeviceId, row.providerId)
+          : null;
+        inheritedHeartbeatRuntimeOverride = refreshedRuntimeOverride !== null;
+        heartbeatRuntime = this.followedCodexRuntime(schedule, row, row.providerId ?? null);
+        heartbeatModel = refreshedRuntimeOverride?.model ?? heartbeatRuntime?.model ?? meta?.model;
+        heartbeatEffort = refreshedRuntimeOverride?.effort
+          ?? (heartbeatRuntime ? heartbeatRuntime.effort : meta?.effort);
+        heartbeatAgentKind = refreshedRuntimeOverride?.agentKind ?? meta?.agentKind;
+        heartbeatFastMode = refreshedRuntimeOverride?.fastMode
+          ?? (heartbeatRuntime ? heartbeatRuntime.fastMode : meta?.fastMode);
+        heartbeatProviderId = refreshedRuntimeOverride
+          ? refreshedRuntimeOverride.providerId
+          : (heartbeatRuntime?.providerId ?? row?.providerId ?? null);
+        heartbeatAgentDeviceId = !row.remoteHostId
+          ? (refreshedRuntimeOverride?.agentDeviceId ?? row.agentDeviceId) || undefined
+          : undefined;
         heartbeatPermissions = routinePermissionSnapshot(undefined, {
           permissionMode: row.permissionMode,
           planModeEnabled: row.planModeEnabled,
@@ -2062,7 +2322,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       });
       if (schedule.workspaceKind !== 'dialogue' && this.scheduler) {
         try {
-          await this.scheduler.update(schedule.id, { workspaceKind: 'dialogue' });
+          await this.persistDialogueWorkspaceKind(savedDefinition, holder);
         } catch (err) {
           this.deps.logger.warn?.('[runner] persist dialogue workspaceKind failed', err);
         }
@@ -2085,13 +2345,33 @@ export class MakerScheduleRunner implements ScheduleRunner {
       throw new Error(errMsg);
     }
 
-    const effectiveAgentKind: EngineKind =
+    const canRetryNewModelGroupStart = !isHeartbeat && !!holder.modelGroupStart && !!this.deps.modelGroupStart?.retryNext;
+    const maxModelGroupStartAttempts = 6;
+    const attemptedModelGroupKeys = new Set<string>();
+    let effectiveAgentKind!: EngineKind;
+    let pluginEngineRun = false;
+    const builtinKind = (): AgentKind => scheduledBuiltinAgentKind(effectiveAgentKind);
+    let model = '';
+    let explicitProviderId: string | null = null;
+    let materializedDefaultProviderId: string | null = null;
+    let routinePermissions: Awaited<ReturnType<MakerScheduleRunner['readRoutinePermissions']>> = null;
+    let fastMode: boolean | 'ultrafast' | undefined;
+    let createProviderId: string | null = null;
+    let agentDeviceId: string | null = null;
+    let reroutedProviderId: string | null = null;
+    let reconciledEffort: Effort | undefined;
+    let reusedLiveSession = false;
+    let preflightProviderId: string | null = null;
+    let createSessionOpts!: Parameters<Maker['createSession']>[0];
+    let session!: Awaited<ReturnType<Maker['createSession']>>;
+
+    for (let startAttempt = 0; ; startAttempt++) {
+    effectiveAgentKind =
       resolvedSelection?.agentKind ??
       (isHeartbeat
         ? (heartbeatAgentKind ?? schedule.agentKind)
         : (schedule.modelAgentKind ?? schedule.agentKind));
-    const pluginEngineRun = effectiveAgentKind === 'acp';
-    const builtinKind = (): AgentKind => scheduledBuiltinAgentKind(effectiveAgentKind);
+    pluginEngineRun = effectiveAgentKind === 'acp';
     const freshAgentDeviceId = isHeartbeat ? null
       : (schedule.modelAgentDeviceId ?? schedule.agentDeviceId)?.trim() || null;
     const pluginEngineDeviceId = isHeartbeat
@@ -2101,6 +2381,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
               ? (schedule.modelAgentDeviceId.trim() || null)
               : (heartbeatAgentDeviceId ?? null)))
       : freshAgentDeviceId;
+    const currentStartRoute = (
+      routeModel = schedule.model?.trim() || '',
+      routeProvider = schedule.providerId?.trim() || '',
+      routeDevice = freshAgentDeviceId,
+    ): ModelGroupStartRoute | undefined =>
+      routeModel && routeProvider
+        ? {
+            agentKind: makerToDbEngineKind(effectiveAgentKind),
+            model: routeModel,
+            providerId: routeProvider,
+            agentDeviceId: routeDevice,
+          }
+        : undefined;
     let pluginEngineRoute: Awaited<ReturnType<MakerScheduleRunner['admitScheduledPluginEngine']>> | null = null;
     if (pluginEngineRun) {
       try {
@@ -2112,6 +2405,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
           effort: schedule.effort ?? heartbeatEffort,
         }, pluginEngineDeviceId);
       } catch (error) {
+        if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+          const nextSchedule = await this.tryRetryModelGroupStart(
+            schedule, ctx, holder, attemptedModelGroupKeys, currentStartRoute(), error, { forceRecoverable: true },
+          );
+          if (nextSchedule) {
+            schedule = nextSchedule;
+            resolvedSelection = undefined;
+            continue;
+          }
+        }
         await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, confirmedBoundSessionId);
         throw error;
       }
@@ -2121,11 +2424,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : isHeartbeat
         ? heartbeatModel
         : undefined;
-    const explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
+    explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
     const defaultRouteProviderId = explicitProviderId ?? (isHeartbeat ? heartbeatProviderId : null);
     const followsNewTaskDefault = !pluginEngineRun && !rawModel?.trim();
     if (freshAgentDeviceId && followsNewTaskDefault) {
       const err = new Error('schedule route unavailable: a remote agent location requires an explicit model');
+      if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+        const nextSchedule = await this.tryRetryModelGroupStart(
+          schedule, ctx, holder, attemptedModelGroupKeys, currentStartRoute(), err, { forceRecoverable: true },
+        );
+        if (nextSchedule) {
+          schedule = nextSchedule;
+          resolvedSelection = undefined;
+          continue;
+        }
+      }
       await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err);
       throw err;
     }
@@ -2148,11 +2461,21 @@ export class MakerScheduleRunner implements ScheduleRunner {
           rawModel,
         )) ?? null;
     }
-    const model = pluginEngineRoute
+    model = pluginEngineRoute
       ? pluginEngineRoute.model
       : followsNewTaskDefault ? (dynamicDefaultRoute?.model ?? '') : rawModel!;
     if (!model) {
       const err = new Error(`schedule route unavailable: ${effectiveAgentKind} has no connected model source`);
+      if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+        const nextSchedule = await this.tryRetryModelGroupStart(
+          schedule, ctx, holder, attemptedModelGroupKeys, currentStartRoute(), err, { forceRecoverable: true },
+        );
+        if (nextSchedule) {
+          schedule = nextSchedule;
+          resolvedSelection = undefined;
+          continue;
+        }
+      }
       await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
       throw err;
     }
@@ -2163,39 +2486,65 @@ export class MakerScheduleRunner implements ScheduleRunner {
         (dynamicDefaultRoute.providerId === null && dynamicDefaultRoute.catalogKnown !== false))
     ) {
       const err = new Error(`schedule route unavailable: Claude Code has no connected source for model "${model}"`);
+      if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+        const nextSchedule = await this.tryRetryModelGroupStart(
+          schedule, ctx, holder, attemptedModelGroupKeys, currentStartRoute(model), err, { forceRecoverable: true },
+        );
+        if (nextSchedule) {
+          schedule = nextSchedule;
+          resolvedSelection = undefined;
+          continue;
+        }
+      }
       await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err);
       throw err;
     }
-    const materializedDefaultProviderId =
+    materializedDefaultProviderId =
       shouldMaterializeFreshClaudeProvider ||
       (followsNewTaskDefault && !explicitProviderId && effectiveAgentKind !== 'pi')
         ? (dynamicDefaultRoute?.providerId ?? null)
         : null;
-    let routinePermissions =
+    routinePermissions =
       schedule.source === 'bot' ? await this.readRoutinePermissions(sessionId) : null;
     if (schedule.source === 'bot' && !routinePermissions)
       return this.deferFire(schedule, sessionId, 'routine-permission-unavailable');
-    let fastMode =
+    fastMode =
       effectiveAgentKind === 'codex' || effectiveAgentKind === 'pi'
         ? isHeartbeat && !schedule.modelAgentKind
-          ? heartbeatFastMode
+          ? (schedule.fastMode || heartbeatFastMode)
           : schedule.fastMode
         : undefined;
-    let createProviderId =
+    createProviderId =
       explicitProviderId ??
       (isHeartbeat ? heartbeatProviderId : null) ??
       dynamicDefaultRoute?.providerId ??
       null;
-    let agentDeviceId = resolvedSelection?.agentDeviceId !== undefined
+    agentDeviceId = resolvedSelection?.agentDeviceId !== undefined
       ? resolvedSelection.agentDeviceId
       : (isHeartbeat ? heartbeatAgentDeviceId : freshAgentDeviceId) || null;
-    let reroutedProviderId: string | null = null;
+    reroutedProviderId = null;
     if (this.deps.checkModelRoute && !agentDeviceId && !pluginEngineRun) {
       const verdict = await this.checkRouteFor(isHeartbeat ? sessionId : undefined, builtinKind(), model, createProviderId);
       if (verdict.kind === 'reject') {
         const err = new Error(
           `schedule route unavailable: ${describeModelRouteRejection(verdict.reason, model, createProviderId)} (${verdict.reason})`,
         );
+        if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+          const nextSchedule = await this.tryRetryModelGroupStart(
+            schedule,
+            ctx,
+            holder,
+            attemptedModelGroupKeys,
+            currentStartRoute(model, createProviderId ?? '', agentDeviceId),
+            err,
+            { forceRecoverable: true },
+          );
+          if (nextSchedule) {
+            schedule = nextSchedule;
+            resolvedSelection = undefined;
+            continue;
+          }
+        }
         await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
         throw err;
       }
@@ -2223,6 +2572,22 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ? await this.deps.resolveModelSelection(selection, { agentDeviceId: freshAgentDeviceId })
           : await this.deps.resolveModelSelection(selection);
       } catch (error) {
+        if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+          const nextSchedule = await this.tryRetryModelGroupStart(
+            schedule,
+            ctx,
+            holder,
+            attemptedModelGroupKeys,
+            currentStartRoute(model, createProviderId ?? '', agentDeviceId),
+            error,
+            { forceRecoverable: true },
+          );
+          if (nextSchedule) {
+            schedule = nextSchedule;
+            resolvedSelection = undefined;
+            continue;
+          }
+        }
         await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error);
         throw error;
       }
@@ -2242,7 +2607,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, confirmedBoundSessionId);
       throw err;
     }
-    let reconciledEffort = resolvedSelection
+    reconciledEffort = resolvedSelection
       ? (resolvedSelection.effort ?? undefined)
       : pluginEngineRoute
         ? ((pluginEngineRoute.effort || undefined) as Effort | undefined)
@@ -2271,8 +2636,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         this.deps.logger.warn?.('[runner] rerouted copy capability lookup failed (non-fatal)', err);
       }
     }
-    let reusedLiveSession = this.deps.maker.isSessionAlive(sessionId);
-    let preflightProviderId: string | null = null;
+    reusedLiveSession = this.deps.maker.isSessionAlive(sessionId);
+    preflightProviderId = null;
     if (reusedLiveSession) {
       const liveSession = this.deps.maker.getSession(sessionId);
       const currentProviderId = getSessionProvider(sessionId) ?? heartbeatProviderId;
@@ -2467,7 +2832,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const applied = await this.deps.applyPiModelSelectionUnderLock(
         sessionId, model, createProviderId,
         { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+        scheduledPiModelSelectionOptions(schedule),
       );
       if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
       resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
@@ -2479,12 +2844,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'routine-permission-unavailable');
       throwIfFireAborted(ctx.signal, 'session creation');
     }
-    const membership = isHeartbeat ? undefined : isDialogueTarget
+    const membership = isHeartbeat ? heartbeatWorkspace : isDialogueTarget
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
-    const createSessionOpts = {
+    const newUserProject = schedule.source === 'user' && !isHeartbeat && !resumeSessionId
+      && membership?.workspaceKind === 'project' && !!membership.projectDir?.trim();
+    const assertProjectOwner = () => {
+      ctx.signal.throwIfAborted();
+      holder.assertOwner?.();
+      if (!holder.ownerScope || !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) {
+        throw new Error('Scheduled session owner changed');
+      }
+    };
+    createSessionOpts = {
       ...membership,
+      ...(newUserProject ? {
+        isNewMakerTask: async () => {
+          assertProjectOwner();
+          const fresh = await this.deps.maker.getSessionMeta(sessionId).then(row => row === null, () => false);
+          assertProjectOwner();
+          return fresh;
+        },
+      } : {}),
       id: sessionId,
       agentKind: effectiveAgentKind,
       ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -2505,23 +2887,43 @@ export class MakerScheduleRunner implements ScheduleRunner {
       vendorOptions: { source: 'scheduler' as const },
       ...(holder.modelGroupStart ? { modelGroupStart: holder.modelGroupStart } : {}),
     };
-    let session: Awaited<ReturnType<Maker['createSession']>>;
     try {
       session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner,
         schedule.source === 'user' && !isHeartbeat && !schedule.targetSessionId && !schedule.persistentSession && !resumeSessionId);
       if (this.deps.bootstrapSession) {
         agentDeviceId = createSessionOpts.agentDeviceId ?? null;
         createProviderId = createSessionOpts.providerId ?? null;
-        if (!isHeartbeat && resolvedSelection) {
+        const boundTaskMoved = isHeartbeat && !!resolvedSelection
+          && agentDeviceId !== (resolvedSelection.agentDeviceId ?? null)
+          && !primaryHostTargetIsRemote(schedule, { agentDeviceId });
+        if (resolvedSelection && (!isHeartbeat || boundTaskMoved)) {
           resolvedSelection = { ...resolvedSelection, agentDeviceId, providerId: createProviderId };
           schedule = { ...schedule, providerId: createProviderId ?? undefined };
+          explicitProviderId = createProviderId;
         }
       }
+      break;
     } catch (err) {
       if (err instanceof CredentialModeSwitchBusyError) {
         return this.failOrDeferSessionRunning(schedule, ctx, sessionId, true);
       }
+      if (canRetryNewModelGroupStart && startAttempt + 1 < maxModelGroupStartAttempts) {
+        const nextSchedule = await this.tryRetryModelGroupStart(
+          schedule,
+          ctx,
+          holder,
+          attemptedModelGroupKeys,
+          currentStartRoute(model, createProviderId ?? '', agentDeviceId),
+          err,
+        );
+        if (nextSchedule) {
+          schedule = nextSchedule;
+          resolvedSelection = undefined;
+          continue;
+        }
+      }
       throw err;
+    }
     }
     holder.sessionId = session.id;
     holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
@@ -2549,7 +2951,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const applied = await this.deps.applyPiModelSelectionUnderLock(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
-            { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+            scheduledPiModelSelectionOptions(schedule),
           );
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           if (this.deps.maker.getSession(session.id) !== session) {
@@ -2688,6 +3090,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       hydrateSessionProvider(session.id, heartbeatProviderId);
     }
 
+    const heartbeatFastOverride = isHeartbeat && !resolvedSelection && schedule.fastMode ? fastMode : undefined;
+    if (heartbeatFastOverride !== undefined && reusedLiveSession && effectiveAgentKind === 'codex') {
+      await session.setFastMode(heartbeatFastOverride);
+    }
     if (effectiveAgentKind === 'pi') {
       setSessionFastMode(session.id, fastMode ?? false);
     }
@@ -2699,8 +3105,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       session.id,
       {
         ...(schedule.source === 'bot' || isHeartbeat ? { permissionMode: null } : {}),
-        effort: effortSwitchApplied ? runtimeReconciledEffort : undefined,
-        fastMode: resolvedSelection?.fastMode,
+        effort: effortSwitchApplied && (!isHeartbeat || (!inheritedHeartbeatRuntimeOverride && !heartbeatRuntime))
+          ? runtimeReconciledEffort
+          : undefined,
+        fastMode: resolvedSelection?.fastMode ?? heartbeatFastOverride,
         model: heartbeatModelChanged && modelSwitchApplied ? model : undefined,
         providerId:
           this.deps.bootstrapSession && !isHeartbeat
@@ -2751,6 +3159,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           sessionAlreadyBound: true,
           enqueuePrompt,
           holdSlotUntilDispatch: !isHeartbeat,
+          newTaskModelGroupId: !isHeartbeat && holder.modelGroupStart ? schedule.modelGroup?.trim() : undefined,
           onAccepted: !isHeartbeat
             ? () => {
                 try {
@@ -2786,7 +3195,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const applied = await this.deps.applyPiModelSelectionUnderLock(
           session.id, runtimeModel, verdict.providerId,
           { model: session.model, providerId: currentProviderId },
-          { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+          scheduledPiModelSelectionOptions(schedule),
         );
         if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
         if (this.deps.maker.getSession(session.id) !== session) {
@@ -3150,12 +3559,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.releaseAgentSwitchLock = undefined;
     }
 
-    let runError: string | undefined = sendError;
+    let runError: string | Error | undefined = sendError;
     if (!sendError) {
       try {
         await turnFinished;
       } catch (err) {
-        runError = err instanceof Error ? err.message : String(err);
+        runError = err instanceof Error ? err : String(err);
         if (ctx.signal.aborted && turnAccepted && !isHeartbeat && !schedule.persistentSession) {
           holder.closeOnAbort = true;
         }
@@ -3190,6 +3599,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
     );
     await this.notifyFailureSilent(schedule, ctx, errMsg);
     throw new Error(errMsg);
+  }
+
+  private hasQueuedDiagnosticModel(agentKind: AgentKind, model: string): boolean {
+    if (!model.includes('/')) return false;
+    try {
+      return this.deps.maker.getCapabilities(agentKind).availableModels.some(candidate => candidate.id === model);
+    } catch {
+      return false;
+    }
   }
 
   private reconcileEffortForModel(
@@ -3348,6 +3766,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       onAccepted?: () => void;
       enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
       holdSlotUntilDispatch?: boolean;
+      newTaskModelGroupId?: string;
     },
   ): Promise<FireResult> {
     const headlessTurn = {
@@ -3407,6 +3826,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       onAccepted?: () => void;
       enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt'];
       holdSlotUntilDispatch?: boolean;
+      newTaskModelGroupId?: string;
     },
   ): Promise<FireResult> {
     const sq = this.deps.schedulerQueue;
@@ -3423,9 +3843,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     } as const;
     let preparingLocalCodexRebuild = false;
     let preparedPiRoute: { model: string; providerId: string | null } | null = null;
+    const switchSource = routingBaseline.deferredSelection ? this.deps.maker.getSession(sessionId) : undefined;
+    let enqueuedPermissions: QueuedRoutinePermissions | undefined;
     let deferredSwitchPermissions: {
-      pre: { permissionMode: PermissionMode; planMode: boolean } | null;
+      pre: { permissionMode: PermissionMode; planMode: boolean };
       post: { permissionMode: PermissionMode; planMode: boolean } | null;
+      target: Session | undefined;
+      requireTarget: boolean;
     } | null = null;
 
     if (!options?.sessionAlreadyBound) {
@@ -3465,7 +3889,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let failDispatch!: (err: Error) => void;
     const dispatchGate = new Promise<void>((resolve, reject) => {
       settleDispatch = resolve;
-      failDispatch = reject;
+      failDispatch = error => {
+        if (error instanceof QueuedRouteDeviceMismatchError) {
+          this.deps.logger.warn?.('[runner] queued run stopped: the task is on a different computer than required', {
+            scheduleId: schedule.id,
+            runId: ctx.runId,
+            sessionId,
+            requiredDevice: error.requiredDevice,
+            actualDevice: error.actualDevice,
+          });
+        }
+        reject(error);
+      };
     });
     void dispatchGate.catch(() => undefined);
     let failAfterAccept!: (err: Error) => void;
@@ -3489,6 +3924,48 @@ export class MakerScheduleRunner implements ScheduleRunner {
       );
     };
 
+    let syncedNewTaskRoute: ScheduledModelSelection | undefined;
+    const syncNewTaskModelGroupSwitch = async (): Promise<boolean> => {
+      const switched = await this.readNewTaskModelGroupSwitch(
+        schedule, sessionId, options?.newTaskModelGroupId, routingBaseline,
+      );
+      if (!switched) return false;
+      syncedNewTaskRoute = switched;
+      schedule = {
+        ...schedule,
+        agentKind: switched.agentKind,
+        modelAgentKind: switched.agentKind,
+        modelAgentDeviceId: switched.agentDeviceId ?? '',
+        model: switched.model,
+        providerId: switched.providerId ?? undefined,
+        effort: switched.effort ?? undefined,
+        fastMode: switched.fastMode,
+      };
+      routingBaseline = {
+        ...routingBaseline,
+        resolvedSelection: switched,
+        agentKind: switched.agentKind,
+        agentDeviceId: switched.agentDeviceId,
+        model: switched.model,
+        effort: switched.effort ?? undefined,
+        fastMode: switched.fastMode,
+        providerId: switched.providerId,
+      };
+      return true;
+    };
+    const assertSyncedNewTaskRouteBound = (): void => {
+      if (!syncedNewTaskRoute) return;
+      let bound = false;
+      try {
+        bound = this.deps.modelGroupStart?.isBound?.(sessionId, options?.newTaskModelGroupId, syncedNewTaskRoute) === true;
+      } catch {
+        bound = false;
+      }
+      if (!bound) throw queuedRouteMismatch('smart route binding changed');
+    };
+    if (options?.newTaskModelGroupId && holder.modelGroupStart) {
+      this.deps.modelGroupStart?.settleOnlyWhileBound?.(sessionId, holder.modelGroupStart);
+    }
     const enqueuePrompt = options?.enqueuePrompt ?? sq.enqueuePrompt.bind(sq);
     const replyRequest = await this.readReplyRequest(schedule, ctx, sessionId);
     const enqueueMoveBlock = this.readTaskMoveBlock(schedule);
@@ -3506,6 +3983,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ? `${UI_ACTION_TRIGGER_PREFIX}${schedule.prompt}`
           : schedule.prompt,
       origin: { ...origin, ...(replyRequest ? { replyRequest } : {}) },
+      onQueuedPermissions: ({ permissionMode, planMode }) => { enqueuedPermissions = { permissionMode, planMode }; },
       onPreparing: async reason => {
         const preparingMoveBlock = this.readTaskMoveBlock(schedule);
         if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
@@ -3525,7 +4003,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           const preSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
           const preSwitchLive = this.deps.maker.getSession(sessionId);
-          const prePermissions = routinePermissionSnapshot(preSwitchLive, preSwitchStored);
+          const prePermissions = beforeQueuedSwitchPermissions(
+            preSwitchLive, preSwitchStored, routingBaseline.deferredSelection.agentKind,
+          );
+          if (
+            (switchSource && switchSource !== preSwitchLive) ||
+            !prePermissions ||
+            enqueuedPermissions?.permissionMode !== prePermissions.permissionMode ||
+            enqueuedPermissions.planMode !== prePermissions.planMode
+          ) {
+            throw new RoutineDispatchDeferredError('Queued heartbeat permissions changed before model selection');
+          }
           let applied: ScheduledModelSelection;
           try {
             applied = await this.deps.applyQueuedModelSelection!(
@@ -3544,12 +4032,24 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
             throw error;
           }
-          const postSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
           const postSwitchLive = this.deps.maker.getSession(sessionId);
-          deferredSwitchPermissions = {
+          const switched = {
             pre: prePermissions,
-            post: routinePermissionSnapshot(postSwitchLive, postSwitchStored),
+            post: null as ReturnType<typeof routinePermissionSnapshot>,
+            target: postSwitchLive,
+            requireTarget: applied.agentKind === 'acp',
           };
+          if (switched.requireTarget && !switched.target) {
+            const stop = this.deps.maker.on(event => {
+              if (event.type === 'session:created' && event.session.id === sessionId) {
+                switched.target ??= event.session;
+              }
+            });
+            void dispatchGate.then(stop, stop);
+          }
+          const postSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
+          switched.post = routinePermissionSnapshot(switched.target, postSwitchStored);
+          deferredSwitchPermissions = switched;
           appliedDeferredSelection = true;
           schedule = {
             ...schedule,
@@ -3572,34 +4072,73 @@ export class MakerScheduleRunner implements ScheduleRunner {
             providerId: applied.providerId,
           };
           if (applied.agentKind === 'acp') {
+            let admittedMode: string | undefined;
             try {
-              await this.admitBoundPluginEngine({
+              admittedMode = await this.admitBoundPluginEngine({
+                permissionMode: prePermissions.permissionMode,
                 agentDeviceId: applied.agentDeviceId ?? null,
                 providerId: applied.providerId,
                 model: applied.model,
                 effort: applied.effort ?? undefined,
               });
             } catch (error) {
-              await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              if (!(error instanceof RemoteCatalogBeforeDispatchTimeout)) {
+                await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
+              }
               throw error;
+            }
+            if (!switched.post || switched.post.permissionMode !== (admittedMode ?? prePermissions.permissionMode)
+              || (preSwitchLive?.agentKind === 'pi' && switched.post.planMode)) {
+              throw new RoutineDispatchDeferredError('Queued heartbeat permissions changed during plugin engine selection');
             }
           }
         }
+        await syncNewTaskModelGroupSwitch();
         const live = this.deps.maker.getSession(sessionId);
-        const selection = routingBaseline.resolvedSelection;
+        let selection = routingBaseline.resolvedSelection;
+        if (
+          selection?.modelGroupId
+          && this.allowsSmartRouteQueuedChange(schedule, sessionId, live?.agentDeviceId ?? null, selection.modelGroupId)
+        ) {
+          const row = live ? null : await this.runtime.getSessionRowSnapshot(sessionId);
+          if (!live && row?.status !== 'active') throw queuedRouteMismatch('saved session unavailable');
+          const syncedDeviceId = (live ? live.agentDeviceId : row?.agentDeviceId) ?? null;
+          if (!schedule.primaryHostKey?.trim() || syncedDeviceId === null) {
+            const syncedAgentKind = live ? live.agentKind : dbToMakerEngineKind(row!.agentKind);
+            const syncedProviderId = getSessionProvider(sessionId)
+              ?? (row ? (row.providerId ?? null) : ((await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? selection.providerId));
+            const syncedModel = (live ? live.model : row?.model) || selection.model;
+            selection = {
+              ...selection,
+              agentKind: syncedAgentKind,
+              agentDeviceId: syncedDeviceId,
+              providerId: syncedProviderId,
+              model: syncedModel,
+            };
+            routingBaseline = {
+              ...routingBaseline,
+              resolvedSelection: selection,
+              agentKind: syncedAgentKind,
+              agentDeviceId: syncedDeviceId,
+              providerId: syncedProviderId,
+              model: syncedModel,
+            };
+          }
+        }
         preparingLocalCodexRebuild = !live && schedule.targetSessionId === sessionId &&
           (selection ?? routingBaseline.explicitRoute)?.agentKind === 'codex' && !selection?.agentDeviceId;
         if (preparingLocalCodexRebuild) {
           const row = await this.runtime.getSessionRowSnapshot(sessionId);
           if (row?.status !== 'active') throw queuedRouteMismatch('saved session unavailable');
-          assertQueuedRoute(row, routingBaseline, row.providerId, true, true);
+          assertQueuedRoute(row, routingBaseline, row.providerId, true, this.runtime.describeAgentDevice, true);
         } else if (selection?.agentKind === 'acp') {
           await this.assertQueuedModelSelectionForPreparing(sessionId, selection);
         } else if (live) {
-          assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
+          assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false,
+            this.runtime.describeAgentDevice, true);
         }
         if (!appliedDeferredSelection && schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup || reason === 'model-switched')) {
-          const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
+          const hasOverride = hasScheduledModelOverride(schedule);
           if (hasOverride && holder.boundModelGroupId) {
             await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
           } else {
@@ -3612,21 +4151,65 @@ export class MakerScheduleRunner implements ScheduleRunner {
             : null;
           const refreshedProviderId = getSessionProvider(sessionId)
             ?? (rowSnapshot ? (rowSnapshot.providerId ?? null) : (meta ? null : routingBaseline.providerId));
+          const runtimeOverride = !schedule.model?.trim()
+            ? matchingSessionRuntimeOverride(
+              sessionId,
+              meta?.agentKind ?? routingBaseline.agentKind,
+              rowSnapshot?.agentDeviceId ?? routingBaseline.agentDeviceId,
+              refreshedProviderId,
+            )
+            : null;
+          const refreshedAgentKind = runtimeOverride?.agentKind
+            ?? (meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind));
+          const refreshedAgentDeviceId = rowSnapshot
+            ? (runtimeOverride?.agentDeviceId ?? rowSnapshot.agentDeviceId ?? null)
+            : routingBaseline.agentDeviceId;
+          const refreshedEffort = runtimeOverride?.effort ?? (meta ? meta.effort : routingBaseline.effort);
+          const refreshedFastMode = runtimeOverride?.fastMode
+            ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode));
+          const nextProviderId = runtimeOverride ? runtimeOverride.providerId : refreshedProviderId;
+          const refreshedModel = refreshedAgentKind === 'acp'
+            ? queuedPluginModel({
+              agentDeviceId: refreshedAgentDeviceId,
+              model: runtimeOverride?.model ?? (meta?.model?.trim()
+                || (rowSnapshot?.providerId === nextProviderId && isPluginEngineKind(rowSnapshot?.agentKind) ? rowSnapshot.model : undefined)),
+            }, nextProviderId, routingBaseline)
+            : runtimeOverride?.model ?? (meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model));
+          const syncedResolvedSelection = routingBaseline.resolvedSelection?.modelGroupId
+            && refreshedAgentKind
+            && refreshedModel
+            && this.allowsSmartRouteQueuedChange(
+              schedule,
+              sessionId,
+              refreshedAgentDeviceId ?? null,
+              routingBaseline.resolvedSelection.modelGroupId,
+            )
+            ? {
+                ...routingBaseline.resolvedSelection,
+                agentKind: refreshedAgentKind,
+                agentDeviceId: refreshedAgentDeviceId ?? null,
+                providerId: nextProviderId,
+                model: refreshedModel,
+                effort: (refreshedEffort as Effort | undefined) ?? null,
+                fastMode: refreshedAgentKind === 'acp' ? false : (refreshedFastMode ?? false),
+              }
+            : routingBaseline.resolvedSelection;
           routingBaseline = {
             ...routingBaseline,
-            model: meta ? meta.model : (rowSnapshot?.model ?? routingBaseline.model),
-            agentKind: meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind),
-            ...(rowSnapshot ? { agentDeviceId: rowSnapshot.agentDeviceId ?? null } : {}),
-            effort: meta ? meta.effort : routingBaseline.effort,
-            fastMode: schedule.fastMode ?? (meta ? meta.fastMode : routingBaseline.fastMode),
-            providerId: refreshedProviderId,
+            resolvedSelection: syncedResolvedSelection,
+            model: refreshedModel,
+            agentKind: refreshedAgentKind,
+            ...(rowSnapshot ? { agentDeviceId: refreshedAgentDeviceId ?? null } : {}),
+            effort: refreshedEffort,
+            fastMode: refreshedFastMode,
+            providerId: nextProviderId,
           };
         }
         if (preparingLocalCodexRebuild) return;
         const preparingLive = this.deps.maker.getSession(sessionId);
         if ((preparingLive?.agentKind ?? routingBaseline.agentKind ?? schedule.agentKind) !== 'pi') return;
         preparedPiRoute = await this.prepareQueuedPiRouting(
-          schedule, sessionId, preparingLive, routingBaseline,
+          schedule, sessionId, preparingLive, routingBaseline, ctx.signal,
         );
       },
       onPreparationFailed: (error) => {
@@ -3686,6 +4269,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             throw new RoutineDispatchDeferredError('Teammate project changed before queued route preparation');
           }
           if (acceptingRecoveredRoute) {
+            if (!acceptingReplacement && syncedNewTaskRoute) {
+              await syncNewTaskModelGroupSwitch();
+              assertSyncedNewTaskRouteBound();
+            }
             if (schedule.targetSessionId && live.agentKind === 'acp') {
               const refusal = boundPluginEngineRefusal(schedule, live);
               if (refusal) throw new QueuedRouteDisabledError(refusal.message);
@@ -3695,36 +4282,77 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 await this.admitBoundPluginEngine({
                   agentDeviceId: live.agentDeviceId ?? null,
                   providerId,
-                  model: live.model ?? routingBaseline.model,
+                  model: queuedPluginModel(live, providerId, routingBaseline),
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
+                if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
                 throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
               }
             }
           } else {
-            const acceptedProviderId = routingBaseline.resolvedSelection
+            try {
+              if (await syncNewTaskModelGroupSwitch() && live.agentKind === 'pi') {
+                preparedPiRoute = await this.prepareQueuedPiRouting(
+                  schedule, sessionId, live, routingBaseline, ctx.signal,
+                );
+              }
+            } catch (error) {
+              if (error instanceof QueuedRouteDisabledError || isQueuedRouteControlError(error, ctx.signal)) throw error;
+              throw queuedRouteMismatch('smart route unavailable');
+            }
+            assertSyncedNewTaskRouteBound();
+            let acceptedProviderId = routingBaseline.resolvedSelection
               ? (getSessionProvider(sessionId)
                 ?? (routingBaseline.resolvedSelection.agentKind === 'acp'
                   ? ((await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? null)
                   : null))
               : null;
+            if (
+              routingBaseline.resolvedSelection?.modelGroupId
+              && this.allowsSmartRouteQueuedChange(
+                schedule,
+                sessionId,
+                live.agentDeviceId ?? null,
+                routingBaseline.resolvedSelection.modelGroupId,
+              )
+            ) {
+              acceptedProviderId = getSessionProvider(sessionId)
+                ?? ((await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? acceptedProviderId);
+              const syncedModel = live.model || routingBaseline.resolvedSelection.model;
+              routingBaseline = {
+                ...routingBaseline,
+                agentKind: live.agentKind,
+                agentDeviceId: live.agentDeviceId ?? null,
+                providerId: acceptedProviderId,
+                model: syncedModel,
+                resolvedSelection: {
+                  ...routingBaseline.resolvedSelection,
+                  agentKind: live.agentKind,
+                  agentDeviceId: live.agentDeviceId ?? null,
+                  providerId: acceptedProviderId,
+                  model: syncedModel,
+                },
+              };
+            }
             assertQueuedRoute(live, routingBaseline,
-              acceptedProviderId, preparingLocalCodexRebuild, !preparingLocalCodexRebuild);
+              acceptedProviderId, preparingLocalCodexRebuild, this.runtime.describeAgentDevice, !preparingLocalCodexRebuild);
             await this.applyQueuedHeartbeatRouting(schedule, live, routingBaseline, ctx, preparedPiRoute);
           }
           assertScheduledBillingAvailable(live, this.runtime.billingWaitMessage);
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
           if (
-            routeDeferred ||
+            isQueuedRouteControlError(err, ctx.signal) ||
+            err instanceof ScheduledModelSelectionApplyError ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            failAfterAccept(err);
-            failDispatch(err);
+            const failure = err instanceof Error ? err : new Error(String(err));
+            failAfterAccept(failure);
+            failDispatch(failure);
             blockAcceptedDispatch(
               live,
               routeDeferred
@@ -3747,7 +4375,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const sameInstance = this.deps.maker.getSession(sessionId) === live;
           const permissionsMatchQueued = deferredSwitchPermissions && !queuedPermissions?.recovered
             ? Boolean(
-              deferredSwitchPermissions.pre &&
+              (deferredSwitchPermissions.target === live ||
+                (!deferredSwitchPermissions.requireTarget && !deferredSwitchPermissions.target)) &&
               deferredSwitchPermissions.post &&
               queuedPermissions?.permissionMode === deferredSwitchPermissions.pre.permissionMode &&
               queuedPermissions?.planMode === deferredSwitchPermissions.pre.planMode &&
@@ -3811,6 +4440,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
           failDispatch(error);
           blockAcceptedDispatch(live, 'routine revision changed');
           return;
+        }
+        if (!acceptingReplacement) {
+          try {
+            assertSyncedNewTaskRouteBound();
+          } catch (error) {
+            const failure = error instanceof Error ? error : new Error(String(error));
+            failAfterAccept(failure);
+            failDispatch(failure);
+            blockAcceptedDispatch(live, 'smart route binding changed');
+            return;
+          }
         }
         const acceptingMoveBlock = this.readTaskMoveBlock(schedule);
         if (acceptingMoveBlock) {
@@ -3945,21 +4585,18 @@ export class MakerScheduleRunner implements ScheduleRunner {
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
-          ? 'event-loop-stall'
-          : 'system-suspend';
+        const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
+        const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
-          scheduleId: schedule.id,
-          runId: ctx.runId,
-          sessionId,
-          clientId,
-          suspendGapMs: suspendGap,
-          cause,
+          stage: 'queued-dispatch-wait',
+          reason: cause,
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
-        } else {
+        } else if (cause === 'system-suspend') {
           this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed unobserved gap into queued dispatch wait', gapMeta);
         }
       }
       if (dispatched) return;
@@ -4029,7 +4666,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'queued-model-changed');
       }
       if (err instanceof QueuedRouteDisabledError) {
-        if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
+        if (err instanceof RemoteCatalogBeforeDispatchTimeout) {
+          await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, err, sessionId);
+        } else if (!(err instanceof ScheduledBillingWaitError) || claimScheduledBillingNotice(err.providerId)) {
           await this.notifyFailureSilent(schedule, ctx, err.message, holder.preRunHookResult, sessionId);
         }
         throw err;
@@ -4055,7 +4694,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sq.releasePrompt?.(sessionId, clientId);
     this.commitBoundModelGroupDecision(holder);
 
-    let runError: string | undefined;
+    let runError: string | Error | undefined;
     let assistantText = '';
     const activeWaiter = waiterSlot.current;
     if (!activeWaiter) {
@@ -4072,7 +4711,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ctx.signal.removeEventListener('abort', onAbort);
           return this.settleInvalidatedDispatch(schedule, ctx, sessionId);
         }
-        runError = err instanceof Error ? err.message : String(err);
+        runError = err instanceof Error ? err : String(err);
       } finally {
         activeWaiter.stopListening();
       }
@@ -4114,8 +4753,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (live) {
       const providerId = getSessionProvider(live.id)
         ?? (await this.runtime.getSessionRowSnapshot(sessionId))?.providerId ?? null;
+      assertQueuedDevice(live, selection.agentDeviceId, this.runtime.describeAgentDevice);
       if (live.agentKind !== 'acp' || live.remoteHostId
-        || (live.agentDeviceId ?? null) !== (selection.agentDeviceId ?? null)
         || providerId !== selection.providerId
         || (selection.model !== 'default' && live.model !== selection.model)) {
         throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
@@ -4124,8 +4763,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
     }
     const row = await this.runtime.getSessionRowSnapshot(sessionId);
     const providerId = getSessionProvider(sessionId) ?? row?.providerId ?? null;
+    if (row?.status === 'active') {
+      assertQueuedDevice(row, selection.agentDeviceId, this.runtime.describeAgentDevice);
+    }
     if (row?.status !== 'active' || !isPluginEngineKind(row.agentKind) || row.remoteHostId
-      || (row.agentDeviceId ?? null) !== (selection.agentDeviceId ?? null)
       || providerId !== selection.providerId
       || (selection.model !== 'default' && row.model !== selection.model)) {
       throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
@@ -4138,8 +4779,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     allowRebuildingSession = false,
   ): void {
     if (!selection) return;
+    if (live) assertQueuedDevice(live, selection.agentDeviceId, this.runtime.describeAgentDevice);
     if ((!live && !allowRebuildingSession) || (live && (live.agentKind !== selection.agentKind ||
-      (live.agentDeviceId ?? null) !== (selection.agentDeviceId ?? null) ||
       !live.model || getSessionProvider(live.id) !== selection.providerId))) {
       throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
     }
@@ -4169,6 +4810,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    signal: AbortSignal,
   ): Promise<{ model: string; providerId: string | null }> {
     const model = schedule.model?.trim() || baseline.model?.trim() || live?.model || '';
     const currentProviderId = getSessionProvider(sessionId) ?? baseline.providerId;
@@ -4197,12 +4839,31 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
-    );
+      { ...scheduledPiModelSelectionOptions(schedule), scheduledQueuePreparation: true },
+    ).catch((error: unknown) => {
+      if (error instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(error, signal)) throw error;
+      throw new ScheduledModelSelectionApplyError(
+        { model, providerId },
+        error instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+        this.hasQueuedDiagnosticModel('pi', model),
+      );
+    });
     if (applied.status !== 'applied') {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection was deferred');
     }
     return { model, providerId };
+  }
+
+  private followedCodexRuntime(
+    schedule: Schedule,
+    target: Pick<SessionRowSnapshot, 'agentKind' | 'agentDeviceId' | 'remoteHostId'>,
+    providerId: string | null,
+  ): LocalCodexRuntime | undefined {
+    if (!schedule.targetSessionId || target.agentKind !== 'codex' || target.agentDeviceId || target.remoteHostId ||
+      hasScheduledModelOverride(schedule) || schedule.modelGroup?.trim() || schedule.modelAgentKind ||
+      schedule.modelAgentDeviceId !== undefined) return undefined;
+    const active = this.runtime.getLocalCodexRuntime(schedule.targetSessionId);
+    return active.model && active.providerId === providerId ? active : undefined;
   }
 
   private async applyQueuedHeartbeatRouting(
@@ -4237,25 +4898,31 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const providerId = getSessionProvider(live.id)
         ?? (await this.runtime.getSessionRowSnapshot(live.id))?.providerId ?? baseline.providerId;
       const liveAgentDeviceId = live.agentDeviceId ?? null;
+      const model = queuedPluginModel(live, providerId, baseline);
       if (baseline.resolvedSelection) {
         const expected = baseline.resolvedSelection;
+        assertQueuedDevice(live, expected.agentDeviceId, this.runtime.describeAgentDevice);
         if (expected.agentKind !== 'acp' || live.agentKind !== 'acp' || live.remoteHostId
-          || liveAgentDeviceId !== (expected.agentDeviceId ?? null)
           || providerId !== expected.providerId
-          || (expected.model !== 'default' && expected.model !== (live.model ?? baseline.model))) {
+          || (expected.model !== 'default' && expected.model !== model)) {
           throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
         }
-      } else if (baseline.agentDeviceId !== undefined && liveAgentDeviceId !== (baseline.agentDeviceId ?? null)) {
-        throw new QueuedRouteDisabledError('Scheduled model route changed before queued dispatch');
+      } else if (
+        baseline.agentDeviceId !== undefined
+        && liveAgentDeviceId !== (baseline.agentDeviceId ?? null)
+        && !this.allowsSmartRouteQueuedChange(schedule, live.id, liveAgentDeviceId)
+      ) {
+        throw queuedDeviceMismatch(baseline.agentDeviceId, live, this.runtime.describeAgentDevice);
       }
       try {
         await this.admitBoundPluginEngine({
           agentDeviceId: liveAgentDeviceId,
           providerId,
-          model: live.model ?? baseline.model,
+          model,
           effort: baseline.effort,
         });
       } catch (error) {
+        if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
         throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
       }
       return;
@@ -4281,12 +4948,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const explicitRoute = baseline.explicitRoute;
     const explicitModel = schedule.model?.trim() ? schedule.model : undefined;
     const sameEngineBaseline = !baseline.agentKind || baseline.agentKind === live.agentKind;
+    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     const targetModel =
       explicitModel ??
+      (sameEngineBaseline ? this.followedCodexRuntime(schedule, live, currentProviderId)?.model : undefined) ??
       (sameEngineBaseline && baseline.model?.trim() ? baseline.model : undefined) ??
       live.model;
     const explicitProviderId = schedule.providerId?.trim() ? schedule.providerId.trim() : null;
-    const currentProviderId = getSessionProvider(live.id) ?? (sameEngineBaseline ? baseline.providerId : null);
     let applyProviderId = explicitProviderId;
     if (!live.agentDeviceId && this.deps.checkModelRoute) {
       const routeProviderId = explicitProviderId ?? currentProviderId;
@@ -4399,6 +5067,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
+        if (err instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(err, ctx.signal)) throw err;
         modelApplied = false;
         if (isModelSwitchRebuildRequiredError(err)) {
           throw new QueuedModelSwitchRebuildRequiredError(
@@ -4413,9 +5082,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           );
         }
         if (explicitRoute) {
-          throw new QueuedRouteDisabledError('Scheduled model selection could not be applied', {
-            cause: err,
-          });
+          const message = formatScheduledModelSelectionFailure(
+            targetModel, nextProviderId, err instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+            this.hasQueuedDiagnosticModel(live.agentKind, targetModel),
+          );
+          this.deps.logger.warn?.(`[runner] ${message}`, { scheduleId: schedule.id, runId: ctx.runId });
+          throw new QueuedRouteDisabledError(message);
         }
         this.deps.logger.warn?.('[runner] queued heartbeat setModel failed (non-fatal)', err);
       }
@@ -4464,7 +5136,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (resolvedSelection && effortApplied) {
       setSessionEffort(live.id, resolvedSelection.effort);
     }
-    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode : baseline.explicitFastMode;
+    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode
+      : baseline.explicitFastMode ?? (schedule.fastMode || undefined);
     let fastModeApplied = true;
     if (queuedFastMode !== undefined && live.agentKind === 'codex') {
       try {
@@ -4480,12 +5153,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
       setSessionProvider(live.id, applyProviderId);
     }
     if (live.agentKind === 'pi') {
-      setSessionFastMode(live.id, baseline.explicitFastMode ?? baseline.fastMode ?? false);
+      setSessionFastMode(live.id, queuedFastMode ?? baseline.fastMode ?? false);
     }
+    const inheritedRuntimeOverride = !schedule.model?.trim() && !resolvedSelection
+      ? matchingSessionRuntimeOverride(live.id, live.agentKind, live.agentDeviceId, nextProviderId)
+      : null;
+    const persistEffort = effortChanged && effortApplied && !inheritedRuntimeOverride;
     if (
       resolvedSelection ||
       (modelChanged && modelApplied) ||
-      (effortChanged && effortApplied) ||
+      persistEffort ||
+      (queuedFastMode !== undefined && fastModeApplied) ||
       applyProviderId
     ) {
       await backfillSessionMeta(
@@ -4494,8 +5172,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         {
           permissionMode: null,
           model: modelChanged && modelApplied ? targetModel : undefined,
-          effort: effortChanged && effortApplied ? reconciledEffort : undefined,
-          fastMode: resolvedSelection?.fastMode ?? (fastModeApplied ? baseline.explicitFastMode : undefined),
+          effort: persistEffort ? reconciledEffort : undefined,
+          fastMode: fastModeApplied ? queuedFastMode : undefined,
           providerId: applyProviderId ?? undefined,
         },
         this.deps.logger,
@@ -4519,36 +5197,73 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
   }
 
+  private async persistDialogueWorkspaceKind(
+    savedDefinition: Schedule,
+    holder: EphemeralSessionHolder,
+  ): Promise<void> {
+    if (!this.scheduler) return;
+    if (typeof this.scheduler.updateFromCurrent === 'function') {
+      let previous: Schedule | undefined;
+      const next = await this.scheduler.updateFromCurrent(savedDefinition.id, async current => {
+        if (
+          current.workspaceKind === 'dialogue' ||
+          current.targetSessionId ||
+          current.useWorktree ||
+          (current.workingDir ?? '').trim() !== '' ||
+          (current.executionMode ?? 'agent') === 'script'
+        ) {
+          return null;
+        }
+        previous = current;
+        return { workspaceKind: 'dialogue' };
+      });
+      if (previous) {
+        await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      }
+      return;
+    }
+    const next = await this.scheduler.update(savedDefinition.id, { workspaceKind: 'dialogue' });
+    if (next) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(savedDefinition, next);
+    }
+  }
+
   private async updatePersistentBinding(
     scheduleId: string,
     holder: EphemeralSessionHolder,
     oldTarget: string | undefined,
     newTarget: string | undefined,
-  ): Promise<void> {
+  ): Promise<Schedule | undefined> {
     let previous: Schedule | undefined;
     const next = await this.scheduler!.updateFromCurrent(scheduleId, async current => {
-      if (!current.persistentSession || current.targetSessionId !== oldTarget) return {};
+      if (!current.persistentSession || current.targetSessionId !== oldTarget) return null;
       previous = current;
       return { targetSessionId: newTarget };
     });
-    if (previous) await holder.cindyGroupDelivery?.advancePersistentBinding?.(previous, next);
+    if (previous) {
+      await holder.cindyGroupDelivery?.advanceHostScheduleUpdate?.(previous, next);
+      return next;
+    }
+    return undefined;
   }
 
   private async finalizeRun(
     schedule: Schedule,
     ctx: FireContext,
     sessionId: string,
-    runError: string | undefined,
+    runError: string | Error | undefined,
     assistantText: string,
     finalTextMatchesStream: boolean,
     holder: EphemeralSessionHolder,
     silentCompletion = false,
   ): Promise<FireResult> {
+    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
+    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
+    if (runError instanceof ScheduleQueueInterruptedError) throw runError;
+    if (runError instanceof Error) runError = runError.message;
     const noReply = !runError && holder.cindyGroupDelivery?.hasTarget === true
       && assistantText.trim() === BOT_GROUP_NO_REPLY_SENTINEL;
     const finalText = noReply ? '' : assistantText;
-    const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
-    const blockedPermissions = takeUnattendedPermissionBlocks(sessionId);
     const permissionBlocked = blockedPermissions.count > 0 ? blockedPermissions : undefined;
     const silent = !runError && !permissionBlocked && (noReply || silentCompletion || !!this.scheduler?.isRunSilenced(ctx.runId));
     const deliveryText = runError || silent ? '' : finalText;
@@ -4660,7 +5375,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         !(finalRun.status === 'success' && ctx.signal.aborted)
       ) {
         await deliverScheduleRunNotification({
-          schedule,
+          schedule: this.notificationSchedule(schedule, ctx),
           run: finalRun,
           notifier: this.deps.notifier,
           touchUserSendInDb: this.runtime.touchUserSendInDb,
@@ -4701,6 +5416,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       let off: () => void = () => undefined;
       let offStatus: () => void = () => undefined;
       let currentSession: Session | null = null;
+      let stoppedGeneration: number | undefined;
       let settled = false;
       let quotaWaiting = false;
       let lastTerminalError: string | undefined;
@@ -4724,6 +5440,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         offStatus();
         offStatus = () => undefined;
         currentSession = null;
+        stoppedGeneration = undefined;
       };
       const cleanup = (): void => {
         options.onTurnSettled?.();
@@ -4756,6 +5473,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const failContinuation = (continuationId: number | undefined, rawReason: unknown): void => {
         if (settled) return;
         const reason = safeTurnContinuationCancellationReason(rawReason) ?? 'unknown';
+        if (reason === 'user_stop') {
+          fail(new ScheduleQueueInterruptedError());
+          return;
+        }
         const id = typeof continuationId === 'number' && Number.isSafeInteger(continuationId) && continuationId > 0
           ? continuationId : 'unknown';
         this.deps.logger.warn?.('[runner] turn continuation cancelled', {
@@ -4769,6 +5490,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         status: 'active' | 'aborting' | 'closed' | 'error',
       ): void => {
         if (owner !== currentSession) return;
+        if (status === 'aborting') stoppedGeneration = owner.getTurnGeneration();
         if (status !== 'closed' && status !== 'error') return;
         if (isCurrentAutoResumePending() || isSharedReconnectPending()) {
           clearSessionListeners();
@@ -4841,6 +5563,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           if (isCurrentAutoResumePending(owner, ev)) return;
           const terminalOutcome = ev.data as { status?: unknown; cancelled?: boolean } | null;
           const terminalStatus = terminalOutcome?.cancelled === true ? 'cancelled' : terminalOutcome?.status;
+          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
+          if (stoppedGeneration !== undefined && stoppedGeneration === generation &&
+            (terminalStatus === 'cancelled' || terminalStatus === 'aborted' || terminalStatus === 'interrupted')) {
+            fail(new ScheduleQueueInterruptedError());
+            return;
+          }
           if (['cancelled', 'aborted', 'interrupted', 'failed'].includes(String(terminalStatus))) {
             fail(new Error(`Scheduled turn ended with status: ${terminalStatus}`));
             return;
@@ -4878,7 +5606,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
             );
             return;
           }
-          const generation = ev.sessionTurnGeneration ?? owner.getTurnGeneration?.();
           if (generation !== undefined) options.onCompletedTurn(owner, generation);
           silentCompletion = isSilencedTurnEvent(sessionId, ev);
           if (isSilentStopDone) {
@@ -5048,6 +5775,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const resolvedSessionId = typeof sessionId === 'function' ? await sessionId() : sessionId;
       if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       const errMsg = error instanceof Error ? error.message : String(error);
+      if (holder.preRunHookResult?.recheckPending === true && error instanceof RemoteCatalogBeforeDispatchTimeout && resolvedSessionId
+        && await ctx.tryQuietRecheckDispatchFailure?.(resolvedSessionId, errMsg)) return;
+      if (ctx.signal.aborted || !this.isFireOwnerStillCurrent(ctx, holder)) return;
       await this.notifyFailureSilent(
         schedule,
         ctx,
@@ -5084,7 +5814,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
     ctx.onRunnerNotified?.('failure');
     await deliverScheduleRunNotification({
-      schedule,
+      schedule: this.notificationSchedule(schedule, ctx),
       run: fauxRun,
       notifier: this.deps.notifier,
       touchUserSendInDb: this.runtime.touchUserSendInDb,
@@ -5115,7 +5845,7 @@ export function buildScheduledRunPrompt(
       }`
     : '';
   return `${schedule.prompt}${checkOutput}${webhook}${buildScheduledRunContextInstruction(schedule, ctx)}${routineWait}${
-    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot') : ''
+    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot', options?.cindyGroupDelivery) : ''
   }${groupDeliveryNote}`;
 }
 
@@ -5162,11 +5892,12 @@ function buildScheduleRefLine(schedule: Pick<Schedule, 'id' | 'name'>): string[]
   return ref ? [`schedule: ${ref}`] : [];
 }
 
-export function buildSilentRunInstruction(teammate = false): string {
+export function buildSilentRunInstruction(teammate = false, cindyGroupDelivery = false): string {
   if (!teammate) {
     return [
       '\n\n---\n[Silent scheduled run]',
       'Successful runs do not notify by default. Chat instructions, progress, tool activity and results remain visible in the task. If this run needs user attention, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }).',
+      cindyGroupDelivery ? '' : ` If a check succeeds with nothing to flag, briefly state what you checked and what you found unless the task specifies another output. ${BOT_GROUP_NO_REPLY_SENTINEL} would appear in chat. Do not use it to suppress notifications.`,
     ].join('');
   }
   return [
@@ -5189,6 +5920,16 @@ type FireAbortStage =
   | 'model switch rebuild'
   | 'credential mode switch';
 
+function isQueuedRouteControlError(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || isAbortError(error) ||
+    error instanceof ScheduledFireDeferredError ||
+    error instanceof ScheduledDispatchStoppedError ||
+    error instanceof ScheduledOwnerChangedError ||
+    error instanceof ScheduledModelDispatchStaleError ||
+    error instanceof ScheduledModelSelectionBusyError ||
+    error instanceof AcceptedCallbackDispatchCancelled;
+}
+
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
 }
@@ -5196,7 +5937,7 @@ function isAbortError(error: unknown): boolean {
 function assertModelFireCurrent(ctx: FireContext): void {
   ctx.signal.throwIfAborted();
   ctx.assertFireContext?.();
-  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
+  if (ctx.canDispatch?.() === false) throw new ScheduledModelDispatchStaleError();
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
@@ -5229,6 +5970,7 @@ interface EphemeralSessionHolder {
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   modelGroupStart?: string;
+  modelGroupRoute?: ModelGroupStartRoute;
   resolvedBoundModelGroupRoute?: true;
   boundModelGroupId?: string;
   boundModelGroupDecisionId?: string;
