@@ -102,7 +102,7 @@ function RemoteBotSessionGate() {
   const windowShown = useWindowShown();
   const homeUnresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
-    () => (deviceId ? unresponsiveDevicesStore.getSnapshot().has(deviceId) : false),
+    () => (cloudActor && deviceId ? unresponsiveDevicesStore.getSnapshot().has(deviceId) : false),
   );
   const [unreachableDeviceId, setUnreachableDeviceId] = useState<string | null>(() => (
     !requestedSessionId
@@ -116,7 +116,7 @@ function RemoteBotSessionGate() {
   ));
   const [readInFlight, setReadInFlight] = useState(false);
   const readInFlightRef = useRef(false);
-  const homeUnreachable = !!bot?.online && !!deviceId && unreachableDeviceId === deviceId;
+  const homeUnreachable = !!cloudActor && !!bot?.online && !!deviceId && unreachableDeviceId === deviceId;
   const homeUnavailable = !!cloudActor && (homeUnresponsive || homeUnreachable);
   const firstConnectionPending = useDeviceLinkFirstConnectionPending();
   const openedConnecting = useRef(firstConnectionPending);

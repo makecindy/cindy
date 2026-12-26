@@ -1335,3 +1335,34 @@ it('keeps store-driven cloud recovery mounted until validation completes after t
     vi.useRealTimers();
   }
 });
+
+it.each([undefined, 'new-canonical'])('ignores unresponsive changes for an open non-cloud companion route (requestedSessionId=%s)', async requestedSessionId => {
+  h.online = true;
+  h.rosterSessionId = 'new-canonical';
+  h.requestedSessionId = requestedSessionId;
+  render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+  const initialInvokeCount = h.invoke.mock.calls.length;
+  h.invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device home is unresponsive'));
+  vi.useFakeTimers();
+  try {
+    act(() => { unresponsiveDevicesStore.apply('home', true); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+    expect(h.invoke).toHaveBeenCalledTimes(initialInvokeCount);
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.cloudView).not.toHaveBeenCalled();
+
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+    expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
+    expect(h.invoke).toHaveBeenCalledTimes(initialInvokeCount);
+    expect(h.navigate).not.toHaveBeenCalled();
+    expect(h.cloudView).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
