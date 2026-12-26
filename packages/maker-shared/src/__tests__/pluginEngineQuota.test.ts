@@ -528,6 +528,25 @@ describe('pluginEngineQuota', () => {
     expect(mixedResolved.windows).toEqual([]);
   });
 
+  it('isolates unnamed model pools when selecting the tightest default quota', () => {
+    const gemini = [
+      { label: '5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, models: ['pro', 'flash'] },
+      { label: 'weekly', remainingPercent: 40, resetsAt: SEVEN_DAYS_LATER - 1000, models: ['flash', 'pro'] },
+    ];
+    const claude = [
+      { label: 'Claude · 5h', remainingPercent: 70, resetsAt: FIVE_HOURS_LATER, models: ['claude'] },
+      { label: 'Claude · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, models: ['claude'] },
+    ];
+    const rows = [...gemini, ...claude];
+    expect(selectPluginWindowsForModel(rows, { id: 'default' }, NOW, { knownMultiPool: true }))
+      .toMatchObject({ windows: claude, groupName: 'Claude', singleGroup: false });
+    expect(selectPluginWindowsForModel(rows, null, NOW).windows).toEqual(claude);
+
+    const other = { label: '5h', remainingPercent: 60, models: ['other'] };
+    expect(selectPluginWindowsForModel([...gemini, other], null, NOW))
+      .toMatchObject({ windows: gemini, groupName: null, singleGroup: false });
+  });
+
   it('keeps non-empty ungrouped scopes and excludes resolved empty scopes on default status fallback', () => {
     const ungroupedResolved: PluginQuotaWindow[] = [
       { label: '5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: ['gemini-4-neon'] },
