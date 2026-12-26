@@ -242,7 +242,6 @@ export function useFileContent(
       && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
     const retainOfflinePdf = () => {
       if (!(remoteHostId || deviceId) || retainedPreview?.kind !== 'cached' || !isPdfPath(relPath)) return false;
-      // Keep the last verified size and mtime so PdfPreview doesn't reopen the same copy.
       setState({ workdir, relPath, content: { ...retainedPreview, stale: true } });
       return true;
     };
