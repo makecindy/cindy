@@ -45,6 +45,15 @@ describe('composer render gate', () => {
     ).toBe(true);
   });
 
+  it('refreshes when a slash at the same position switches between commands and inline skills', () => {
+    const slash = { kind: 'slash', sigil: '/', query: '', from: 4 } as const;
+    const ordinary = composerRenderSnapshot(slash, true);
+    const inline = composerRenderSnapshot({ ...slash, inlineSkill: true }, true);
+    expect(shouldRefreshComposerRender(ordinary, inline)).toBe(true);
+    expect(shouldRefreshComposerRender(inline, ordinary)).toBe(true);
+    expect(shouldRefreshComposerRender(inline, inline)).toBe(false);
+  });
+
   it('refreshes when the trigger kind itself changes', () => {
     expect(
       shouldRefreshComposerRender(
