@@ -30501,6 +30501,99 @@ describe('AgentInputCoordinator manual queue merge', () => {
     h.coordinator.clearSession(sid);
   });
 
+  describe('plugin rewrites of a manually merged message with attachments', () => {
+    const setup = async (sid: string) => {
+      const h = createHarness();
+      h.setRunning(true);
+      await h.coordinator.ensureQueueRestored(sid);
+      for (const id of ['a', 'b']) {
+        const file = { id, name: id, path: `/${id}`, ext: 'txt', mimeType: 'text/plain', size: 1, category: 'file' as const };
+        h.coordinator.enqueue(sid, makeItem(id, `text ${id}`, { files: [file] }));
+      }
+      const merged = h.coordinator.mergeManualQueue(sid, ['a', 'b']).pendingQueue[0]!;
+      h.coordinator.enqueue(sid, makeItem('later', 'later'));
+      const finishTurn = async () => {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'done');
+        await flush();
+      };
+      return { h, merged, finishTurn };
+    };
+    const rewriteTo = (text: string) => async (_sid: string, _text: string, item: AgentInputQueuedMessage) =>
+      item.clientId === 'a' ? { action: 'rewrite', ghostId: 'g', ghostName: 'g', text } as const : { action: 'allow' } as const;
+    const rewritten = (text: string) => ({ type: 'user', content: [
+      { type: 'text', text },
+      { type: 'file', path: '/a', mimeType: 'text/plain' },
+      { type: 'file', path: '/b', mimeType: 'text/plain' },
+    ] });
+
+    it.each(['one line', 'first\n\nsecond'])('steers the rewritten text once with every attachment and keeps the queue moving: %j', async (text) => {
+      const sid = 'rewrite-merged-steer';
+      const { h, merged, finishTurn } = await setup(sid);
+      h.setScreenUserMessage(rewriteTo(text));
+      await expect(h.coordinator.steer(sid, merged, { removeFromQueue: true })).resolves.toBe(true);
+      expect(h.steerToAgent.mock.calls.map(call => call[1])).toEqual([rewritten(text)]);
+      await finishTurn();
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([{ type: 'user', content: 'later' }]);
+      h.coordinator.clearSession(sid);
+    });
+
+    it('keeps each attachment with its own message when the rewrite stays within one of them', async () => {
+      const sid = 'rewrite-merged-section';
+      const { h, merged } = await setup(sid);
+      h.setScreenUserMessage(rewriteTo('text a!\n\ntext b'));
+      await expect(h.coordinator.steer(sid, merged, { removeFromQueue: true })).resolves.toBe(true);
+      expect(h.steerToAgent).toHaveBeenCalledOnce();
+      expect(JSON.stringify(h.steerToAgent.mock.calls[0]?.[1])).toMatch(/text a!.*\/a.*text b.*\/b/);
+      h.coordinator.clearSession(sid);
+    });
+
+    it('sends the rewritten text with every attachment when its turn comes', async () => {
+      const sid = 'rewrite-merged-turn';
+      const { h, finishTurn } = await setup(sid);
+      h.setScreenUserMessage(rewriteTo('one line'));
+      await finishTurn();
+      await finishTurn();
+      expect(h.sendToAgent.mock.calls.map(call => call[1])).toEqual([rewritten('one line'), { type: 'user', content: 'later' }]);
+      h.coordinator.clearSession(sid);
+    });
+
+    it('forgets a message steered straight from the composer when its screening fails', async () => {
+      const sid = 'screening-fails-direct-steer';
+      const h = createHarness();
+      await h.coordinator.ensureQueueRestored(sid);
+      h.coordinator.enqueue(sid, makeItem('active', 'active text'));
+      await flush();
+      h.setRunning(true);
+      expect(h.coordinator.getActiveInputClientId(sid)).toBe('active');
+      h.setScreenUserMessage(async () => { throw new Error('screening failed'); });
+      await expect(h.coordinator.steer(sid, makeItem('direct', 'direct text'))).rejects.toThrow('screening failed');
+      expect(h.coordinator.getActiveInputClientId(sid)).toBe('active');
+      expect(h.coordinator.collectQueuedPayloadTexts().join()).not.toContain('direct text');
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      h.coordinator.clearSession(sid);
+    });
+
+    it('keeps the message queued and sends it once after screening fails during a steer', async () => {
+      const sid = 'screening-fails-steer';
+      const { h, merged, finishTurn } = await setup(sid);
+      h.setScreenUserMessage(async () => { throw new Error('screening failed'); });
+      await expect(h.coordinator.steer(sid, merged, { removeFromQueue: true })).rejects.toThrow('screening failed');
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        steeringQueueClientIds: [],
+        pendingQueue: [{ clientId: 'a', text: 'text a\n\ntext b', files: [{ id: 'a' }, { id: 'b' }] }, { clientId: 'later' }],
+      });
+      h.setScreenUserMessage(async () => ({ action: 'allow' }) as const);
+      await finishTurn();
+      await finishTurn();
+      expect(h.steerToAgent).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toMatch(/text a.*\/a.*text b.*\/b/);
+      expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'later' });
+      h.coordinator.clearSession(sid);
+    });
+  });
+
   it('rejects a full-queue gap, mixed origins and changed dispatch settings without partial edits', async () => {
     vi.useFakeTimers();
     const h = createHarness();
@@ -30519,6 +30612,19 @@ describe('AgentInputCoordinator manual queue merge', () => {
     }
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual(before);
     h.coordinator.clearSession(sid);
+  });
+
+  it('cancels terminal usage waits without retaining absent or idle closed sessions', () => {
+    const { coordinator } = createHarness();
+    const states = (coordinator as unknown as { states: Map<string, unknown> }).states;
+    coordinator.cancelUsageLimitWait('absent');
+    coordinator.onSessionClosed('closed');
+    coordinator.cancelUsageLimitWait('closed');
+    for (let i = 0; i < 256; i += 1) {
+      coordinator.onSessionClosed(`idle-${i}`);
+    }
+    expect(states.has('absent')).toBe(false);
+    expect(states.has('closed')).toBe(false);
   });
 
   it('does not retain states on read-only probes and evicts idle closed sessions past the LRU cap', () => {
