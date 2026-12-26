@@ -14,6 +14,8 @@ export function buildForcedFailureRun(input: {
     return {
       ...run,
       id: `${run.id}:auto-paused`,
+      completionNotificationRequested: true,
+      errorMsg,
       resultText: [run.resultText?.trim(), errorMsg].filter(Boolean).join('\n\n'),
     };
   }

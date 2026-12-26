@@ -7,6 +7,7 @@ import { showDesktopSessionEvent } from '../../notificationService';
 import { getMobileNotifyGeneration, sendMobileSessionNotify } from '../../device-link';
 import { buildSessionNotifyPayload } from '../../device-link/mobileNotify';
 import { DesktopNotifier } from '../notifier.desktop';
+import { deliverForcedFailureNotification } from '../forcedFailureRun';
 import { getResolvedMainLocale, t } from '../../i18n.desktop';
 
 vi.mock('../../notificationService', () => ({
@@ -513,4 +514,43 @@ it('forwards companion identity and avatar for companion-owned schedule runs and
   vi.mocked(getMobileNotifyGeneration).mockReturnValueOnce(7).mockReturnValueOnce(7).mockReturnValueOnce(8);
   await notifier.notify(schedule, run('success'));
   expect(sendMobileSessionNotify).not.toHaveBeenCalled();
+});
+
+it('delivers auto-pause reason on desktop and bypasses project mute even when the run succeeded', async () => {
+  vi.clearAllMocks();
+  isSessionProjectMutedSync.mockReturnValue(true);
+  const { notifier, sendMarkdownText } = createNotifier();
+  const reason = 'Auto-paused after 2 consecutive runs blocked by unattended permission approval (Shell).';
+  const projectSchedule = {
+    ...schedule,
+    workingDir: '/repo/muted',
+    notify: { desktop: true, feishu: true },
+  } as Schedule;
+
+  await deliverForcedFailureNotification({
+    schedule: projectSchedule,
+    runId: 'run-2',
+    errorMsg: reason,
+    run: {
+      ...run('success'),
+      id: 'run-2',
+      resultText: 'Could not run Shell.',
+    },
+    now: 3,
+    autoPaused: true,
+    notifier,
+  });
+
+  expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), {
+    sessionId: 'session-1',
+    title: '每日检查',
+    kind: 'done',
+    body: reason,
+  });
+  expect(sendMarkdownText).toHaveBeenCalledOnce();
+  expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: 'session-1',
+    eventId: 'schedule-run:run-2:auto-paused',
+    detail: `Could not run Shell.\n\n${reason}`,
+  }));
 });
