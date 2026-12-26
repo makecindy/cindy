@@ -116,7 +116,8 @@ function RemoteBotSessionGate() {
   ));
   const [readInFlight, setReadInFlight] = useState(false);
   const readInFlightRef = useRef(false);
-  const homeUnreachable = !!deviceId && unreachableDeviceId === deviceId;
+  // Only an online roster entry can start validation. Otherwise let the roster timeout offer retry.
+  const homeUnreachable = !!bot?.online && !!deviceId && unreachableDeviceId === deviceId;
   const homeUnavailable = !!cloudActor && (homeUnresponsive || homeUnreachable);
   const firstConnectionPending = useDeviceLinkFirstConnectionPending();
   const openedConnecting = useRef(firstConnectionPending);

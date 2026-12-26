@@ -680,6 +680,35 @@ it('shows preparation instead of offline recovery for an online home with a stal
   await screen.findByText('cloud-offline-view');
 });
 
+it.each(['missing', 'cached', 'disappears'])('allows roster retry after the home responds with a %s roster row', async scenario => {
+  h.listed = scenario !== 'missing';
+  h.online = scenario === 'disappears';
+  h.connectionKnown = false;
+  h.devices = [{ deviceId: 'home', online: true, remoteControlEnabled: true, controlEnabled: true }];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: [], actors: [
+    { id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }] };
+  unresponsiveDevicesStore.apply('home', true);
+  vi.useFakeTimers();
+  try {
+    const view = render(<RemoteBotSessionView />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText('cloud-offline-view')).toBeTruthy();
+    if (scenario === 'disappears') {
+      h.listed = h.online = false;
+      view.rerender(<RemoteBotSessionView />);
+    }
+    act(() => { unresponsiveDevicesStore.apply('home', false); });
+    expect(screen.getByText('bots.remote.preparing')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(screen.getByText('bots.sessionLoadFailedDescription')).toBeTruthy();
+    act(() => screen.getByRole('button', { name: 'bots.retry' }).click());
+    expect(h.retryRoster.mock.calls).toEqual([['home']]);
+    expect(h.invoke).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(['online-listed', 'online-missing', 'unknown-listed'] as const)('recovers from a roster timeout: %s', async scenario => {
   h.listed = scenario !== 'online-missing';
   h.online = false;
