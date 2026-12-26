@@ -2068,6 +2068,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
     pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts, pipeInteractions: interactions,
+    deviceLink: () => deviceLink,
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),

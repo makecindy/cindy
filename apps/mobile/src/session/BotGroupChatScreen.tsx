@@ -12,6 +12,7 @@ import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BotGroupProcess, BotGroupProcessCacheProvider } from './BotGroupProcess';
 import { useGroupPersonalMask } from './useGroupPersonalMask';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
+import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { createGroupMentionDismissals, groupMentionRevealDelta, hasReadableGroupMention, GROUP_MENTION_HINT_MS, GROUP_MENTION_READ_MS } from '@cindy/maker-shared/botGroupMentions';
@@ -48,6 +49,7 @@ import { AtSign, ChevronDown, ChevronRight, ChevronUp, Lock, MessageSquare, Mess
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
 import { Stack, useRouter, useNavigation, useFocusEffect } from 'expo-router';
+import { HEADER_HIDDEN_OPTIONS, stackGestureOptions } from '@/platform/stackScreenOptions';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { useSessionPaneLayout, useSessionSidebarToggleControl } from './ResidentHomeList';
@@ -249,6 +251,8 @@ export function BotGroupChatScreen(props: BotGroupChatScreenProps) {
     : <BotGroupChatContent {...props} />;
 }
 
+const UNSUPPORTED_THREAD_OPTIONS = { headerShown: false, gestureEnabled: false } as const;
+
 function UnsupportedRemoteThread({ deviceId, deviceName, groupId, sessionEntry }: BotGroupChatScreenProps) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -259,7 +263,7 @@ function UnsupportedRemoteThread({ deviceId, deviceName, groupId, sessionEntry }
     return () => subscription.remove();
   }, [back]));
   return <SafeAreaView style={styles.screen}>
-    <Stack.Screen options={{ headerShown: false, gestureEnabled: false }} />
+    <Stack.Screen options={UNSUPPORTED_THREAD_OPTIONS} />
     <View style={styles.unavailableHeader}>
       <NativeChromeBackButton label={t('shared.back')} onPress={back} testID="botGroup.back" />
     </View>
@@ -1545,11 +1549,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     stickToBottom.current = true;
     try {
       await chat.act('send', { text, clientId: randomUUID(),
-        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
+        mentions: botGroupRichAnswerMentions({ direct, assistantEnabled: group.assistantEnabled, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
         skipRootAuthorInference: true });
       return true;
     } catch { return false; }
-  }, [group?.archived, group?.dissolvedAt, group?.members, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
+  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
 
   const stop = async (scope?: 'all') => {
     if (stopOwnerRef.current !== stopOwner || stopPendingRef.current?.owner === stopOwner) return;
@@ -1667,7 +1671,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     />
     : undefined;
   const header = imageSelectionActive ? <View style={styles.shareHeader}>
-    <Stack.Screen options={{ headerShown: false }} />
+    <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />
     <ShareSelectAllButton busy={imageShareBusy} shareableIds={shareableIds} />
   </View> : systemBack ? <>
     <SystemNavigationBack label={t('shared.back')} onPress={leave} sidebarToggle={sidebarToggle} />
@@ -2047,6 +2051,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             >
               <MessageListVisibilityContext.Provider value={latestPreviewVisibility}>
               <GroupTimelineScrollContext.Provider value={latestTimelineScroll}>
+                <RenderDiagnosticBoundary name="group-latest">
                 <BotGroupTimeline
                   key={viewportOwner + '/' + (latestEntryMessageId ? 'entry/' + latestEntryMessageId + '/' + (visit.threadEntryRevision ?? 0) : 'latest')}
                   {...commonTimelineProps}
@@ -2060,6 +2065,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                   loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder}
                   loadingOlder={chat.loadingOlder}
                 />
+                </RenderDiagnosticBoundary>
               </GroupTimelineScrollContext.Provider>
               </MessageListVisibilityContext.Provider>
             </View>
@@ -2077,6 +2083,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                   : (separate && !page.loaded || waitingForEntryPosition) ? <ActivityIndicator color={colors.textSecondary} />
                   : <MessageListVisibilityContext.Provider value={readingPreviewVisibility}>
                   <GroupTimelineScrollContext.Provider value={readingTimelineScroll}>
+                    <RenderDiagnosticBoundary name="group-reading">
                     <BotGroupTimeline
                       key={viewportOwner + '/reading/' + (visit.entryMessageId ?? '')}
                       {...commonTimelineProps}
@@ -2090,6 +2097,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                       loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
                       loadingOlder={page.loadingBefore || chat.loadingOlder}
                     />
+                    </RenderDiagnosticBoundary>
                   </GroupTimelineScrollContext.Provider>
                   </MessageListVisibilityContext.Provider>}
               </FrozenPane>
@@ -2226,8 +2234,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     paddingRight: panePersistent ? 0 : insets.right,
   };
   return <RichContentContext.Provider value={richContent}><View style={[styles.flex, screenInsets]} testID="botGroup.screen">
-    {threadRootId ? <Stack.Screen options={{ gestureEnabled: previousIsGroup }} /> : null}
-    {nativeHeader || systemBack ? null : <Stack.Screen options={{ headerShown: false }} />}
+    {threadRootId ? <Stack.Screen options={stackGestureOptions(previousIsGroup)} /> : null}
+    {nativeHeader || systemBack ? null : <Stack.Screen options={HEADER_HIDDEN_OPTIONS} />}
     {floatingHeader ? <>
       <View style={[styles.flex, group ? null : { paddingTop: headerHeight }]}>{body}</View>
       {headerBlurHeight > 0 ? <SessionHeaderNativeBlur height={headerBlurHeight} fadeInside={CHAT_HEADER_BLUR_FADE_INSIDE} /> : null}

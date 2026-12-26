@@ -42,6 +42,8 @@
 - 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
 - 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
 
+`JS_RENDER_ERROR` 与 `JS_UNCAUGHT_ERROR` 的 `stack` 只含打包后的行列号，不含函数名、文件名和报错原文。默认保留 3 帧；`meta.reason` 为 `react_error_185`（更新层数超限）时保留 16 帧，因为前几帧通常是 React 和列表库内部，发起更新的调用方在更后面。`meta.component` 是错误冒出处最内层的页面边界，不等于循环起点；群聊页的 `group-latest` 是最新消息列表，`group-reading` 是从未读处开始的列表。布局回调、定时器里抛出的错误不经过页面边界，所以缺少这个字段不能排除列表。
+
 #### 通话为什么以麦克风错误结束
 
 `MOBILE_VOICE_CALL_DROPPED` 的 `action=microphone` 时，先看 `stage` 是哪条路径结束了通话：

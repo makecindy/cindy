@@ -858,7 +858,25 @@ export function createProviderShareOwnerInboundCore(
         void host.abortAll(reason);
       },
       abortControllers: match => host.abortControllers(match),
-      purgeControllers: (match, requireComplete) => host.purgeControllers(match, requireComplete),
+      purgeControllers: async (match, requireComplete) => {
+        normal.refuseWhileHeld();
+        normal.assertCurrent();
+        const pinned = resolveActiveSession();
+        if (!pinned) unavailable();
+        const writable = pinned.session.captureWritable();
+        writable();
+        const guard = () => {
+          normal.refuseWhileHeld();
+          normal.assertCurrent();
+          if (isHeld() || !isPinnedCurrent(pinned) || !ready(writable)) expired();
+        };
+        const guardedMatch = (controller: string) => {
+          guard();
+          return match(controller);
+        };
+        await host.purgeControllers(guardedMatch, requireComplete, guard);
+        guard();
+      },
       abortReshare: (match, reshareKey) => host.abortReshare(match, reshareKey),
       revalidateModelAccess: () => host.revalidateModelAccess(),
       activeControllers: () => host.activeControllers(),

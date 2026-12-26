@@ -6046,6 +6046,10 @@
         "reset": "Standard wiederherstellen",
         "unavailable": "Das ausgewählte Verzeichnis ist nicht verfügbar. Für neue Unterhaltungen wird vorübergehend ein von Cindy verwaltetes Verzeichnis verwendet."
       },
+      "syncDesktopReplies": {
+        "title": "Desktop-Antworten mit WeChat synchronisieren",
+        "hint": "Wenn aktiviert, werden abschließende Antworten auf Desktop-Runden in einer gebundenen persönlichen WeChat-Unterhaltung zusätzlich an den zugehörigen WeChat-Kontakt gesendet. Fortschritt, Tool-Aufrufe und Fehler werden nicht synchronisiert."
+      },
       "unbind": {
         "title": "Verknüpfung mit persönlichem WeChat aufheben?",
         "description": "Beim Aufheben der Verknüpfung wird die Nachrichtenübermittlung gestoppt, lokale WeChat-Anmeldeinformationen werden entfernt und nicht abgeschlossene Aufgaben gelöscht. Vorhandene Cindy-Aufgaben, der Verlauf und gespeicherte Anhänge bleiben erhalten.",
@@ -6059,7 +6063,8 @@
         "unbindFailed": "Die Verknüpfung konnte nicht aufgehoben werden. Versuche es später erneut.",
         "workingDirSaved": "Arbeitsverzeichnis für neue WeChat-Unterhaltungen aktualisiert",
         "workingDirReset": "Neue WeChat-Unterhaltungen verwenden jetzt das Standardverzeichnis",
-        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus."
+        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus.",
+        "syncDesktopRepliesFailed": "Die Synchronisierung der Desktop-Antworten konnte nicht aktualisiert werden. Versuche es erneut."
       },
       "companion": {
         "assigned": "Antworten kommen vom verknüpften Freund",
@@ -7283,7 +7288,7 @@
         "description": "Agents erlauben, ein verbundenes Android-Gerät über ADB zu untersuchen und zu bedienen",
         "toggleAria": "Android-Automatisierung umschalten",
         "refresh": "Erneut prüfen",
-        "toggleHint": "Gilt systemweit nur für neue Agent-Sitzungen.",
+        "toggleHint": "Gilt für diesen gesamten Computer. Neue Agent-Sitzungen verwenden die aktuelle Einstellung, und unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde.",
         "status": {
           "checking": "ADB-Status wird geprüft…",
           "disabled": "Die Android-Automatisierung ist deaktiviert. Aktiviere sie, um ADB und Geräte zu erkennen.",
@@ -7421,7 +7426,7 @@
           "windowsHint": "Windows benötigt keine zusätzlichen Systemberechtigungen. Lass die Ziel-App auf dem aktiven Desktop sichtbar, während der Agent arbeitet.",
           "linuxHint": "Linux verwendet keine macOS-TCC-Berechtigungen. Stelle sicher, dass die aktuelle Desktop-Sitzung das Untersuchen von Fenstern und die Automatisierung von Eingaben erlaubt."
         },
-        "toggleHint": "Dieser Schalter gilt nur für danach gestartete Agent-Sitzungen. Eine bereits laufende Sitzung ist davon nicht betroffen.",
+        "toggleHint": "Neue Agent-Sitzungen verwenden die aktuelle Einstellung; unterstützte laufende Sitzungen synchronisieren Änderungen im Leerlauf oder in der nächsten Runde. Sitzungen ohne automatische Aktualisierung brauchen eine neue Sitzung.",
         "noProjectHint": "Öffne die Einstellungen aus einer Projektaufgabe, um die direkte Computersteuerung für dieses Projekt umzuschalten.",
         "update": {
           "available": "Neue Version v{{version}} verfügbar. Nach dem Update musst du möglicherweise die Systemberechtigungen erneut erteilen.",
@@ -10758,7 +10763,6 @@
         "debugTitle": "Cindy-Debug-Identität bestätigen",
         "debugDescription": "Nach der Installation hängt diese Entwicklungskopie an Anfragen an die unten aufgeführten Domains ein Debug-Token an, das mit deiner aktuellen persönlichen Identität ausgestellt wird. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast. Ohne Bestätigung wird das Plugin trotzdem installiert, nur ohne Debug-Identität.",
         "debugHostsLabel": "Domains, die das Debug-Token erhalten",
-        "typedIdLabel": "Zur Bestätigung die Plugin-ID <strong>{{id}}</strong> eingeben",
         "confirm": "Installieren und Tests erlauben",
         "cancel": "Abbrechen",
         "debugConfirm": "Installieren und Debug-Identität verwenden",
@@ -14490,6 +14494,7 @@
       "doneCount_one": "{{count}} erledigt",
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
+      "silentTasks": "Stille Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
@@ -15212,7 +15217,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell kann nicht ohne Tools antworten. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen oder die Berechtigungen für Gruppenmitglieder ändern."
         }
       },
       "settings": {
@@ -20698,6 +20704,11 @@
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
     },
+    "draftFrame": {
+      "defaultTitle": "Entwurf",
+      "copy": "Kopieren",
+      "copied": "Kopiert"
+    },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",
       "legend": "Hervorgehoben = aus dem Plugin-Manifest eingefügt · der Rest ist die feste Systemvorlage",
@@ -25601,6 +25612,8 @@
         "saveChanges": "Änderungen speichern",
         "saving": "Wird gespeichert…",
         "saved": "Gespeichert",
+        "openSession": "Zur Aufgabe",
+        "openSessionAria": "Zur Aufgabe von {{name}}",
         "saveAndContinue": "Speichern und fortfahren",
         "editingMember": "{{name}} wird bearbeitet",
         "remainingChanges": "Einige Änderungen wurden gespeichert. Versuche es mit den übrigen erneut.",
@@ -28183,6 +28196,7 @@
       "SETUP_TRANSFER_BUSY": "Der andere Computer bearbeitet gerade eine andere Anfrage. Versuche es gleich noch einmal",
       "SETUP_TRANSFER_INVALID": "Die Antwort des anderen Computers konnte nicht gelesen werden",
       "SETUP_SOURCE_OUTDATED": "Aktualisiere Cindy auf dem anderen Computer, um dies zu kopieren",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Dieser Computer konnte keine Verbindung herstellen. Prüfe die Verbindung dieses Computers und versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Der andere Computer antwortet nicht",
       "SSH_AUTHORIZE_FAILED": "Der andere Computer konnte den neuen Schlüssel nicht zu diesem Server hinzufügen",
       "SSH_KEYGEN_FAILED": "Dieser Computer konnte keinen SSH-Schlüssel erstellen (ssh-keygen wird benötigt)",
