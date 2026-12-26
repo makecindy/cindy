@@ -118,13 +118,23 @@ interface Element {
   props: Record<string, unknown> & { children?: unknown };
 }
 
+function callableComponent(type: unknown): ((p: unknown) => unknown) | null {
+  if (typeof type === 'function') return type as (p: unknown) => unknown;
+  if (typeof type === 'object' && type !== null && 'type' in type && typeof (type as { type: unknown }).type === 'function') {
+    return (type as { type: (p: unknown) => unknown }).type;
+  }
+  return null;
+}
+
 function renderTree(element: unknown): unknown {
   let current = element;
-  while (isElement(current) && typeof current.type === 'function') {
+  while (isElement(current)) {
+    const fn = callableComponent(current.type);
+    if (!fn) break;
     const element = current;
     renderToStaticMarkup(
       createElement(function Capture() {
-        current = (element.type as (p: unknown) => unknown)(element.props);
+        current = fn(element.props);
         return null;
       }),
     );

@@ -4,7 +4,7 @@ import {
   NATIVE_SHEET_DISMISS_FALLBACK_MS,
 } from './nativeModalPresentation';
 import { UnifiedModelPickerSheet, type UnifiedMobilePickerOptions } from './UnifiedModelPickerSheet';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, Search, X } from 'lucide-react-native';
 import { Animated, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
@@ -102,10 +102,10 @@ export interface ModelPickerSheetProps {
 
 const CLOSED_UNMOUNT_FALLBACK_MS = NATIVE_SHEET_DISMISS_FALLBACK_MS + 100;
 
-export function ModelPickerSheet(props: ModelPickerSheetProps) {
+export const ModelPickerSheet = memo(function ModelPickerSheet(props: ModelPickerSheetProps) {
   if (props.unified && !props.providersUnsupported) return <UnifiedModelPickerSheet {...props} unified={props.unified} />;
   return <LegacyModelPickerSheet {...props} />;
-}
+});
 
 function LegacyModelPickerSheet(props: ModelPickerSheetProps) {
   const [mounted, setMounted] = useState(props.visible);

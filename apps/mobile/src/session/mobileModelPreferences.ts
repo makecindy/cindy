@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -228,14 +228,18 @@ export function useMobileModelPreferences(scope: string, visible = true, transie
       : null;
   const ready = transient || effectiveState !== null;
   const engines = effectiveState ? effectiveState.value.engines : EMPTY_PREFERENCES.engines;
+  const value = useMemo<MobileModelPreferences>(
+    () => (transient && draft?.scope === effectiveScope
+      ? draft.value
+      : { favorites: remote.items, engines }),
+    [transient, draft, effectiveScope, remote.items, engines],
+  );
   return {
     ready,
     favoritesReady: remote.ready,
     error: localError ?? remote.error,
     storageError: localError,
-    value: transient && draft?.scope === effectiveScope
-      ? draft.value
-      : { favorites: remote.items, engines } as MobileModelPreferences,
+    value,
     save: async (value: MobileModelPreferences, options?: { removeEngineKey?: string }) => {
       if (transient) {
         if (scopeRef.current === effectiveScope) setDraft({ scope: effectiveScope, value });

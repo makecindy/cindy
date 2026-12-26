@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 import {
   MODEL_FAVORITES_GET,
@@ -34,6 +34,7 @@ import {
 import type { MobileModelFavorite } from "./unifiedMobileModels";
 
 const lastFavorites = new Map<string, RemoteModelFavorite[]>();
+const EMPTY_REMOTE_FAVORITES: RemoteModelFavorite[] = [];
 export function clearRemoteMobileFavoritesCache(): void {
   lastFavorites.clear();
 }
@@ -220,11 +221,12 @@ export function useRemoteMobileFavorites(scope: string, visible: boolean) {
     ? (getColdStartValue("favorites", deviceId, { allowRetainedDisplay: true }) ?? undefined)
     : undefined;
   const loaded = state?.binding === binding || cached !== undefined;
-  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? []);
+  const items = state?.binding === binding ? state.items : (cached ?? diskCached ?? EMPTY_REMOTE_FAVORITES);
+  const mappedItems = useMemo(() => items.map(mobileFavorite), [items]);
   const error = errorState?.binding === binding ? errorState.error : null;
   return {
     ready: !!deviceId && loaded && status === "online" && !unavailable,
-    items: items.map(mobileFavorite),
+    items: mappedItems,
     error,
     save: async (next: MobileModelFavorite[]) => {
       const mutation = mobileFavoriteMutation(items, next);
