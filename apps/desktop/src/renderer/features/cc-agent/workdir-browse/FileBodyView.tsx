@@ -681,7 +681,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }, [barVisible, closeSearch, ownsDocumentFind]);
 
   useEffect(() => {
-    if (!relPath || content.kind !== 'text' || !jumpQuery) return;
+    if (!jumpQuery) {
+      lastJumpKeyRef.current = null;
+      return;
+    }
+    if (!relPath || content.kind !== 'text') return;
     const jumpKey = `${relPath}|${jumpQuery}|${jumpLine ?? ''}`;
     if (lastJumpKeyRef.current === jumpKey) return;
     setSvgSource(true);
