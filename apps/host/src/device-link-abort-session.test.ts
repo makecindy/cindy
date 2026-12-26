@@ -25,6 +25,7 @@ import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
+import { createHostWriteAdmission } from './agent/profile-hold.ts';
 import { createEventHub } from './events.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { lifoCleanup } from './test-support/cleanup.mjs';
@@ -118,7 +119,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     categories: [], totalTokens: 7, maxTokens: 10, rawMaxTokens: 10, percentage: 70, gridRows: [],
     model: 'test', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
   }) };
-  const profileState = { generation: 0, committed: 0 };
+  const profileState = { generation: 0, committed: 0, beforeCommit: async () => {} };
   const host = createHostDeviceLink({
     profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
@@ -134,6 +135,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
       await access.recheck();
       access.assert();
+      await profileState.beforeCommit();
       profileState.committed++;
       return { sessionId: sid, clientId: cid, clientIds: [cid] };
     },
@@ -404,6 +406,25 @@ test('a hold and release during the first visibility query invalidates a linked 
     queueMicrotask(() => { h.profileState.generation++; });
     return select(...args);
   }, { times: 1 });
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  const denied = await h.desktop.invoke('host', request);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error.message, /Profile ownership changed/);
+  assert.equal(h.profileState.committed, 0);
+  assert.equal((await h.desktop.invoke('host', request)).ok, true);
+  assert.equal(h.profileState.committed, 1);
+});
+
+test('a linked write that waited across a hold is refused and the next one goes through', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const admission = createHostWriteAdmission(h.queue.profileHoldReason, () => false);
+  h.profileState.beforeCommit = async () => {
+    h.profileState.beforeCommit = async () => { admission.assertWritable(); };
+    h.queue.holdForDesktop('desktop owns the profile');
+    assert.equal(await h.queue.releaseDesktopHold(), true);
+    admission.assertWritable();
+  };
   const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
   const denied = await h.desktop.invoke('host', request);
   assert.equal(denied.ok, false);
