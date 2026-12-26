@@ -924,10 +924,14 @@ import { pickSessionShareDirectory } from './session-share/sessionShareWindowCor
 import {
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
-  issueWritableDirectoryRecentGrant,
   WritableDirectoryPickerGrantError,
 } from './maker-ipc/writableDirectoryPickerGrant.js';
-import { captureClientWritablePick, recordClientWritablePick, type ClientPickerWindow } from './maker-ipc/clientWritableDirectoryPickCore.js';
+import {
+  authorizeRecentWritablePick,
+  captureClientWritablePick,
+  recordClientWritablePick,
+  type ClientPickerWindow,
+} from './maker-ipc/clientWritableDirectoryPickCore.js';
 import { inspectProjectFolder } from './projectCreation.js';
 import { projectDirectoryGrantScope } from './projectInfoAuthorization.js';
 import { abortAllProjectImports, hasActiveProjectImports } from './projectImportCore.js';
@@ -9388,6 +9392,11 @@ const registerIpcHandlers = () => {
   });
   rebindChatEmbeddingSettingsWatcher();
   pluginMarketSyncScheduler.startPeriodic();
+  const clientPickerWindow = (event: Electron.IpcMainInvokeEvent): ClientPickerWindow => ({
+    document: event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
+    owner: projectWindowOwnerStamp(), instance: localModeHost?.instance(),
+    boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
+  });
   ipcMain.handle(
     'dialog:show-open-directory',
     async (
@@ -9419,11 +9428,7 @@ const registerIpcHandlers = () => {
           throw new Error('invalid writable directory grant scope');
         }
       }
-      const clientPicker = (): ClientPickerWindow => ({
-        document: event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
-        owner: projectWindowOwnerStamp(), instance: localModeHost?.instance(),
-        boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
-      });
+      const clientPicker = (): ClientPickerWindow => clientPickerWindow(event);
       const clientPick = hostClientMode && writableGrantScope !== undefined
         ? captureClientWritablePick(clientPicker(), writableGrantScope) : undefined;
       const targetWin = projectScope !== undefined || clientPick ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
@@ -9494,14 +9499,28 @@ const registerIpcHandlers = () => {
       throwIpcError('INVALID_PARAMS', 'invalid writable directory grant scope');
     }
     try {
-      await issueWritableDirectoryRecentGrant({
+      await authorizeRecentWritablePick({
         scopeId: writableGrantScope,
         senderId: event.sender.id,
         directory,
         isRecentProject: (candidate) => hasRecentWorkdir(candidate),
+        ...(hostClientMode ? {
+          client: {
+            current: () => clientPickerWindow(event),
+            async listRecentProjects(signal: AbortSignal) {
+              const client = localModeHost?.authClient();
+              if (!client) throwIpcError('PRECONDITION_FAILED', 'Host unavailable');
+              const rows = await client.request('/api/recent-workdirs/list', null, signal);
+              if (!Array.isArray(rows)) throw new Error('Recent project list unavailable');
+              return rows.flatMap(row => row && typeof row === 'object'
+                && typeof (row as { path?: unknown }).path === 'string' ? [(row as { path: string }).path] : []);
+            },
+          },
+        } : {}),
       });
     } catch (error) {
       if (error instanceof WritableDirectoryPickerGrantError) throwIpcError(error.code, error.message);
+      if (isIpcError(error)) throw error;
       recentWritableDirectoryLog.warn('recent writable directory authorization failed', {
         error: String(error),
       });

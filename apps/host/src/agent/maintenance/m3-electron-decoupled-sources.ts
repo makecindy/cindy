@@ -6,7 +6,12 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import { noteSessionHidden } from '../../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { teammateWorkspaceDir } from '../../../../desktop/src/main/maker-ipc/botProjectMemory.js';
-import { isMemoryTidyCadence, selectLocalTidyRoute } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
+import {
+  isMemoryTidyCadence,
+  resolveLocalTidyRoutes,
+  type LocalTidyInspection,
+  type TidyModelAvailabilityReader,
+} from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { createGlobalMemoryTidyRuntime } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidyRuntimeCore.js';
 import type { TidyTurnResources } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -22,7 +27,8 @@ interface MaintenanceGrant {
 
 interface MaintenancePorts {
   getMaker: TidyTurnResources['getMaker'];
-  inspectModel?(): Promise<Parameters<typeof selectLocalTidyRoute>[0]>;
+  inspectModel?(): Promise<LocalTidyInspection | null>;
+  readSubscriptionPoolModelAvailability: TidyModelAvailabilityReader;
   demotedBotIds(): readonly string[];
   policyChanged(): void;
   sessionPatched(id: string, patch: { hiddenAt?: string; status?: 'archived'; updatedAt?: string }): void;
@@ -30,6 +36,8 @@ interface MaintenancePorts {
 }
 
 export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
+  if (typeof ports.readSubscriptionPoolModelAvailability !== 'function')
+    throwIpcError('PRECONDITION_FAILED', 'Tidy quota availability reader unavailable');
   const db = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
   const profile = getUserDataDir();
@@ -98,10 +106,15 @@ export function createHostMaintenanceLeafCommands(ports: MaintenancePorts) {
     },
     turn: {
       getMaker: ports.getMaker,
-      async resolveRoute() {
+      async resolveRoutes() {
         const inspected = await inspectModel()();
         writable();
-        return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(owner));
+        return resolveLocalTidyRoutes(
+          inspected,
+          getSelectedNewMakerRoute(owner),
+          (providerId, model) => ports.readSubscriptionPoolModelAvailability(providerId, model),
+          writable,
+        );
       },
       async hide(id) {
         const now = Date.now();
