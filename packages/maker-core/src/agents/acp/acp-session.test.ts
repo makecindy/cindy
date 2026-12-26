@@ -9948,6 +9948,44 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(withoutScheduler).not.toContain('cindy_scheduler');
   });
 
+  it.each(['none', 'completed', 'failed'] as const)(
+    'excludes calls carried over from an earlier turn when reporting idle waits (current tool: %s)',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent);
+      try {
+        await session.send({ type: 'user', content: 'Start the preview server' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        agent.update({ sessionUpdate: 'tool_call', toolCallId: 'server', title: 'Preview', status: 'in_progress' });
+        agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+        await session.send({ type: 'user', content: 'Check the changes' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+        const status = () => events.filter((event) => event.type === 'status').at(-1)?.data;
+        if (outcome !== 'none') {
+          agent.update({ sessionUpdate: 'tool_call', toolCallId: 'lint', title: 'Lint', status: 'in_progress' });
+        }
+        agent.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Summary ready.' } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        if (outcome !== 'none') {
+          expect(status()).toMatchObject({ status: 'Waiting for background tool: Lint' });
+          agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'lint', status: outcome });
+        }
+        await vi.waitFor(() => expect(status()).toMatchObject({ status: 'running' }));
+        agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+        expect(session.hasActiveBackgroundWork()).toBe(true);
+        agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'server', status: 'completed' });
+        await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'tool_result', turnScope: 'background' }));
+      } finally {
+        await session.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('reports waiting-for-background-tool status after idle text flush and resets when tools settle or model resumes', async () => {
     vi.useFakeTimers();
     try {
