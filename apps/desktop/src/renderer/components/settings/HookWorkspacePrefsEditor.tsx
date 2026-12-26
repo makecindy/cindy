@@ -1,3 +1,4 @@
+import type { ImProjectTarget } from './ImBotPageParts';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -259,16 +260,18 @@ export function useHookWorkspacePrefs(): HookWorkspacePrefsState {
 }
 
 function PrefsField({
+  linked,
   label,
   className,
   children,
 }: {
+  linked?: boolean;
   label: string;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className={cn('flex min-w-0 flex-col', className)}>
+    <div id={linked ? 'im-project-linked-field' : undefined} className={cn('flex min-w-0 flex-col', className)}>
       <span className="sr-only">{label}</span>
       {children}
     </div>
@@ -283,12 +286,15 @@ export function WorkspacePrefsEditor({
   alias,
   state,
   modelOnly = false,
+  target,
 }: {
+  target?: ImProjectTarget;
   alias: string;
   state: HookWorkspacePrefsState;
   modelOnly?: boolean;
 }) {
   const { t } = useTranslation();
+  const linkedField = target?.alias === alias ? target.field : undefined;
   const projectsSetting = useSettingDefinition(imBotSettings.projects, t);
   const { deviceId: targetDeviceId } = useSettingsTarget();
   const prefs = state.prefsFor(alias);
@@ -395,7 +401,7 @@ export function WorkspacePrefsEditor({
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <PrefsField label={t('settings.tina.prefs.modelLabel')} className="flex-1 basis-[200px]">
+      <PrefsField linked={linkedField === 'model'} label={t('settings.tina.prefs.modelLabel')} className="flex-1 basis-[200px]">
         <ModelSelector
           purpose="im-config"
           {...(targetDeviceId
@@ -518,7 +524,7 @@ export function WorkspacePrefsEditor({
           }}
         />
       </PrefsField>
-      {modelOnly ? null : <PrefsField label={t('settings.tina.prefs.permissionLabel')} className="basis-[148px]">
+      {modelOnly ? null : <PrefsField linked={linkedField === 'permission'} label={t('settings.tina.prefs.permissionLabel')} className="basis-[148px]">
         <PermissionSelector
           permissionMode={eff.permissionMode.id ?? HOOK_DEFAULT_PERMISSION_MODE}
           vendorKey={vendorKey}

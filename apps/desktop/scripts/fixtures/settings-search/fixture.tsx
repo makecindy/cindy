@@ -1,3 +1,5 @@
+import { DeviceStatusModal } from '../../../src/renderer/features/remote-device/DeviceStatusModal';
+import { openDeviceStatusModal } from '../../../src/renderer/features/remote-device/deviceStatusModalStore';
 import { SETTINGS_SEARCH_ENTRIES } from '../../../src/renderer/components/settings/settingsSearchCatalog';
 import { SettingsView } from '../../../src/renderer/components/settings/SettingsView';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
@@ -10,6 +12,8 @@ import { DEFAULT_APPEARANCE_SETTINGS } from '../../../src/shared/appearanceSetti
 const read = <T,>(value: T) => async () => value;
 const state = <T extends object>(defaults: T) => ({ ...defaults, defaults, isCustomized: false, customizedKeys: [] });
 const voiceSettings = getDefaultVoiceInputSettings(ctx.platform);
+const remoteControlEnabled = Boolean(ctx.data.cloud) && !ctx.data.permissionLink;
+if (ctx.case === 'pair-control') openDeviceStatusModal();
 Object.assign(window, { settingsFixtureEntries: SETTINGS_SEARCH_ENTRIES });
 const zeroMoney = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' };
 const creditPool = { remaining: '0', used: '0', total: '0' };
@@ -25,6 +29,36 @@ const analyticsState = {
 const emptyDirectory = { bytes: 0, fileCount: 0 };
 const visibilityWrites: unknown[] = [];
 Object.assign(window, { visibilityWrites });
+if (ctx.data.tab === 'im-bot') {
+  const idle = { kind: 'idle' };
+  registerHost({
+    telegramBot: { getStatus: read({ status: idle }), onStatusChange: subscription('telegram-status') },
+    discordBot: { getStatus: read({ status: idle }), onStatusChange: subscription('discord-status') },
+    wechatBot: {
+      getState: read({ phase: 'idle', bound: false, queuedTasks: 0 }),
+      getChannelSettings: read({ version: 1, workingDir: null, workingDirAvailable: true }),
+      onStateChange: subscription('wechat-state'),
+      onChannelSettingsChange: subscription('wechat-settings'),
+    },
+    dingtalkBot: {
+      getState: read({ status: idle, appKey: null, hasSecret: false, ownerUserId: null }),
+      onStatusChange: subscription('dingtalk-status'),
+      onOwnerChange: subscription('dingtalk-owner'),
+    },
+    feishuBot: {
+      getState: read({ status: 'idle', appId: null, hasSecret: false, ownerOpenId: null }),
+      onStatusChange: subscription('feishu-status'),
+      onRegistrationStatus: subscription('feishu-registration'),
+    },
+    wecomBot: {
+      getStatus: read({ status: idle, botId: null, ownerUserId: null }),
+      onStatusChange: subscription('wecom-status'),
+      onRegistrationStatus: subscription('wecom-registration'),
+    },
+    wecomGroupNotification: { getState: read({ configured: false, enabled: false }) },
+  });
+}
+
 
 if (ctx.data.customAuxiliary) {
   const refresh = beginProvidersRefresh();
@@ -43,7 +77,7 @@ if (ctx.data.customAuxiliary) {
 }
 
 void mountPage({
-  route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}`,
+  route: `/settings?tab=${ctx.data.routeTab ?? ctx.data.tab}${ctx.data.section ? '&section=' + ctx.data.section : ''}`,
   host: {
     ...(ctx.data.tab === 'voice-input' ? { voiceConversation: {
       globalPreference: read({ mode: ctx.data.voiceMode ? 'realtime' : 'speech', modeCustomized: true, realtimeTier: 'standard', speechSelection: { modelId: 'fixture-tts', voice: 'alloy' }, realtimeSelection: ctx.data.voiceMode === 'custom' ? { mode: 'realtime', modelId: 'fixture-realtime', providerId: 'xd', protocol: 'openai-realtime', voice: 'alloy' } : null, sentencePlayback: true, sentencePlaybackCustomized: false, customized: true }),
@@ -61,6 +95,11 @@ void mountPage({
           ? async (patch: unknown) => { visibilityWrites.push(patch); }
           : forbid('appearance.setPatch'),
       },
+    } : {}),
+    ...(ctx.data.permissionLink ? {
+      authGetContactChangeAvailability: read({ available: true, type: 'phone' }),
+      clientEndpoints: { websiteUrl: 'https://cindy.example' },
+      authQrHandoffCreate: read({ success: false }),
     } : {}),
     platform: ctx.data.tab === 'agent-island' ? 'darwin' : ctx.platform, osRelease: ctx.data.osRelease ?? '24.0.0',
     agentIsland: { getDisplayOptions: read([]) },
@@ -109,7 +148,15 @@ void mountPage({
       codexCompactionGet: read({ enabled: true, isCustomized: false }),
       codexCompactionSet: forbid('codexCompactionSet'),
       listCustomMcpServers: read({ servers: [] }), onMcpChanged: subscription('mcp'),
-      plugins: { list: read([]), getState: read({ effectiveEnabled: true }) },
+      plugins: { list: read([]), getState: read({ effectiveEnabled: ctx.data.tab !== 'computer-use' }) },
+      computer: {
+        status: read({ installed: false, executablePath: null, version: null, daemonRunning: false }),
+        checkUpdate: read({ updateAvailable: false, updating: false }),
+        onPermissionGuideStatusChanged: subscription('permissionStatus'),
+        onPermissionGuideCancelled: subscription('permissionCancelled'),
+        onUpdateProgress: subscription('updateProgress'),
+      },
+      android: { getConfig: read({ value: { defaultDeviceSerial: null, adbPathOverride: null } }) },
     },
     billing: {
       getCatalog: read({ products: [] }), getCurrentSubscription: read({ subscription: null }), listOrders: read({ orders: [], nextCursor: null }),
@@ -119,14 +166,17 @@ void mountPage({
     sharedTask: { account: read([]) },
     ghosts: { listSync: () => ({ ghosts: [] }), recentUsageSync: () => ({ ids: [] }), onChanged: subscription('ghosts'), onRecentUsageChanged: subscription('ghost-usage') },
     pluginMarket: { snapshot: read({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] }), onUpdateConsentHoldsChanged: subscription('plugin-consent') },
-    deviceLink: { getState: read({ remoteControlEnabled: Boolean(ctx.data.cloud), linkStatus: ctx.data.cloud ? 'online' : 'disconnected', controlledBy: [] }), onControlTargetChanged: subscription('control-target'), onOwnershipChanged: subscription('ownership'), onControlledState: subscription('controlled'), onConnectionIssue: subscription('connection-issue'), getSettings: read({}), getStatus: read({ connected: false }), listDevices: read({ devices: ctx.data.cloud ? [{ deviceId: 'fixture-pc', name: 'Preview PC', isSelf: true, online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true }] : [] }), onPresenceChanged: subscription('presence'), onStatusChanged: subscription('device-status') },
+    deviceLink: { getState: read({ remoteControlEnabled, linkStatus: remoteControlEnabled ? 'online' : 'stopped', controlledBy: [] }), onControlTargetChanged: subscription('control-target'), onOwnershipChanged: subscription('ownership'), onControlledState: subscription('controlled'), onConnectionIssue: subscription('connection-issue'), getSettings: read({}), getStatus: read({ connected: false }), listDevices: read({ devices: ctx.data.cloud ? [{ deviceId: 'fixture-pc', name: 'Preview PC', isSelf: true, online: remoteControlEnabled, platform: 'win32', remoteControlEnabled, controlEnabled: remoteControlEnabled }] : [] }), onPresenceChanged: subscription('presence'), onStatusChanged: subscription('device-status') },
     remoteDesktop: { state: read({ enabled: false }) },
     remoteSsh: { list: read({ hosts: [] }), onStatusChanged: subscription('ssh') },
     sidebarSettings: { loadSnapshot: () => ({ hiddenMainViewGhostIds: [], dataOwnerId: null, ownerGeneration: 0 }), onHiddenMainViewGhostIdsChanged: subscription('sidebar') },
     selfHostedRelay: { command: read({ state: relayState }), getState: read(relayState), onChanged: subscription('relay') },
     localAgent: { connections: read([]), developerConnection: read({ state: 'stopped' }), onConnectionsChanged: subscription('local-agent') },
     terminal: { listAvailableShells: read([]), getDefaultShellPref: read('auto') },
-    worktreeRecycle: { list: read([]) },
+    projectsRoot: { get: read({ path: '/example/Projects', source: 'default' }), choose: forbid('projectsRoot.choose'), reset: forbid('projectsRoot.reset') },
+    worktreeRecycle: { list: read(ctx.case === 'recycle-link' ? [
+      { id: 'resource', generation: 'g1', name: 'Example', path: '/example', state: 'paused', reason: 'integrity', failures: 3 },
+    ] : []) },
     cindyMediaStorage: { stats: read({ success: true, blobs: { totalCount: 0, totalBytes: 0, cacheCount: 0, cacheBytes: 0 }, legacy: emptyDirectory, fixedCaches: { legacyImages: emptyDirectory, chatAttachments: emptyDirectory }, deadDirs: [] }) },
     voiceInput: {
       onEvent: () => () => {},
@@ -143,5 +193,5 @@ void mountPage({
     },
     openExternal: forbid('openExternal'),
   },
-  render: () => <WallpaperSettingsProvider><div className="h-screen"><SettingsView /></div></WallpaperSettingsProvider>,
+  render: () => <WallpaperSettingsProvider><div className="h-screen"><SettingsView />{ctx.case === 'pair-control' && <DeviceStatusModal />}</div></WallpaperSettingsProvider>,
 });

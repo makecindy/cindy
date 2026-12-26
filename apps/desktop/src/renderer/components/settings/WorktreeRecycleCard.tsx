@@ -1,3 +1,4 @@
+import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { worktreeRecycleCardSettings } from './WorktreeRecycleCard.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -73,6 +74,10 @@ export function WorktreeRecycleCard() {
   const [knownDevices, setKnownDevices] = useState<readonly DeviceNameSource[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const { entry, activation } = useSettingsSearchNavigation();
+  useEffect(() => {
+    if (entry?.id === worktreeRecycleCardSettings.worktreeRecycleTitle.id) setDetailsOpen(true);
+  }, [entry, activation]);
   const loading = useRef(false);
   const refreshQueued = useRef(false);
   const controlBusy = useRef(false);

@@ -1,3 +1,4 @@
+import { WORKTREE_RECYCLE_SETTINGS_PATH } from './sidebar/environmentHealth';
 import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -6850,7 +6851,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
-                onClick: () => navigate('/settings?tab=storage'),
+                onClick: () => navigate(WORKTREE_RECYCLE_SETTINGS_PATH),
               },
             });
           } else {
@@ -8732,7 +8733,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             toast.error(getRemoteWorktreeCleanupPendingMessage(err, t), {
               action: {
                 label: t('ccAgent.draft.remoteWorktreeCleanupOpenSettings'),
-                onClick: () => navigate('/settings?tab=storage'),
+                onClick: () => navigate(WORKTREE_RECYCLE_SETTINGS_PATH),
               },
             });
           } else {

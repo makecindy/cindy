@@ -40,7 +40,7 @@ import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePref
 import { ImExistingTasksNote, useImExistingTasks } from './ImExistingTasksNote';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
-import { ImProjectModelLinkRow } from './ImBotPageParts';
+import { ImProjectModelLinkRow, type ImProjectTarget } from './ImBotPageParts';
 import { useImEntrancePlugins } from './ImPluginEntrances';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines';
 import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
@@ -179,7 +179,8 @@ function DefaultWorkspaceRadio({
   );
 }
 
-export function HookConnectionsSection({ companion, projectsOnly = false, show, onSummary }: {
+export function HookConnectionsSection({ companion, projectsOnly = false, projectTarget, show, onSummary }: {
+  projectTarget?: ImProjectTarget;
   companion?: { id: string; name: string };
   projectsOnly?: boolean;
   show?: HookConnectionsShow;
@@ -884,7 +885,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
           trailing={<Select data-setting-id={imBotSettings.cindy.id} label={label} value={current} options={options} width="sm"
             onValueChange={(value) => setSharedDefaultWorkspace(value === HOOK_CHAT_WORKSPACE_ALIAS ? null : value)} />}
         />
-        <ImProjectModelLinkRow summary={modelSummary} settingId={imBotSettings.cindy.id} />
+        <ImProjectModelLinkRow alias={current} summary={modelSummary} settingId={imBotSettings.cindy.id} />
       </>
     );
   };
@@ -942,7 +943,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       }
       trailing={
         <div className="min-w-0 max-w-[560px] flex-[2_1_440px]">
-          <WorkspacePrefsEditor alias={alias} state={projectPrefsState} />
+          <WorkspacePrefsEditor alias={alias} state={projectPrefsState} target={projectTarget} />
         </div>
       }
     />

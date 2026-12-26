@@ -19,6 +19,15 @@ export const remoteControlSettings = defineSettings({
       '连接线路',
     ],
   },
+  allowControl: {
+    id: 'remoteControl.allowControl',
+    isVisible: ({ mode }) => mode === 'cloud',
+    tab: 'remote-control',
+    targetId: 'settings-remote-allow-control',
+    titleKey: 'settings.devices.allowControl',
+    descriptionKey: 'settings.devices.allowControlHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
+  },
   devices: {
     id: 'remoteControl.devices',
     isVisible: ({ mode }) => mode === 'cloud',
@@ -48,6 +57,16 @@ export const remoteControlSettings = defineSettings({
       'settings.remoteControl.cloudComputer.actions.manageCloud',
     ],
     aliases: ['cloud computer', 'cloud desktop', 'cloud host', '云主机', '云电脑'],
+  },
+  desktop: {
+    id: 'remoteControl.desktop',
+    isVisible: ({ mode, unattendedService }) => mode === 'cloud' && unattendedService !== 'active',
+    tab: 'remote-control',
+    targetId: 'settings-remote-desktop',
+    fallbackTargetId: 'settings-remote-allow-control',
+    titleKey: 'remoteDesktop.allow',
+    descriptionKey: 'remoteDesktop.allowHint',
+    sectionKey: 'settings.remoteControl.sections.myDevices',
   },
   remoteTerminal: {
     id: 'remoteControl.remoteTerminal',

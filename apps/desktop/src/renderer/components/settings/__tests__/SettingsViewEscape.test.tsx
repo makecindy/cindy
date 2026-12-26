@@ -422,7 +422,7 @@ describe('SettingsView Escape', () => {
     expect(screen.getByText(cannotRefine)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'settings.voiceInput.serviceSource.refiner.openAuxiliary' }));
-    await waitFor(() => expect(location()).toContain('tab=personalization'));
+    await waitFor(() => expect(location()).toContain('tab=model-groups&section=personalization.auxiliaryModels'));
     snapshot.selection.refinerProviderChain = ['configured-refiner'];
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.voiceInput' }));
     await waitFor(() => expect(screen.queryByText(cannotRefine)).toBeNull());

@@ -3,7 +3,6 @@ import {
   AUTOMATIONS_PAGE_PATH,
   GITLAB_PLUGIN_SETTINGS_PATH,
   PROVIDERS_SETTINGS_PATH,
-  STORAGE_SETTINGS_PATH,
   buildEnvironmentHealthAlerts,
   filterDismissedEnvironmentHealthAlerts,
   shouldDismissEnvironmentHealthAlertOnAction,
@@ -595,7 +594,7 @@ describe('buildEnvironmentHealthAlerts', () => {
       titleParams: { name: 'clever-turing' },
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleConflictDesc',
       actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.openWorktreeCleanup',
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      action: { type: 'navigate', path: '/settings?tab=storage&section=settings.worktreeRecycle.title' },
     });
     expect(shouldDismissEnvironmentHealthAlertOnAction(singleConflict[0])).toBe(false);
 
@@ -643,7 +642,7 @@ describe('buildEnvironmentHealthAlerts', () => {
       titleParams: { count: 2 },
       descriptionKey: 'ccAgent.sidebar.inbox.health.worktreeRecycleMultiDesc',
       descriptionParams: { names: 'clever-turing、brave-curie' },
-      action: { type: 'navigate', path: STORAGE_SETTINGS_PATH },
+      action: { type: 'navigate', path: '/settings?tab=storage&section=settings.worktreeRecycle.title' },
     });
 
     const dismissed = new Set([singleConflict[0].fingerprint]);

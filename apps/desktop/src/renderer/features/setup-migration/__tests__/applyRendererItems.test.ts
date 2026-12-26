@@ -249,7 +249,17 @@ describe('checklistRoute deep links', () => {
     expect(checklistRoute({ id: 'provider-key:or', kind: 'provider-key', label: 'OpenRouter', ref: 'or' }))
       .toBe('/settings?tab=providers&connect=or');
     expect(checklistRoute({ id: 'android-automation', kind: 'android-automation', label: 'android', ref: 'android' }))
-      .toBe('/settings?tab=computer-use');
+      .toBe('/settings?tab=computer-use&section=settings.computerUse.android.title');
+    expect(checklistRoute({ id: 'computer-use', kind: 'computer-use', label: 'computer' }))
+      .toBe('/settings?tab=computer-use&section=settings.computerUse.directControl.title');
+    expect(checklistRoute({ id: 'remote-desktop', kind: 'remote-desktop', label: 'desktop' }))
+      .toBe('/settings?tab=remote-control&section=remoteControl.desktop');
+    expect(checklistRoute({ id: 'builtin-key:voice-asr', kind: 'builtin-key', label: 'Voice', ref: 'voice-asr' }))
+      .toBe('/settings?tab=voice-input&section=voiceInput.serviceSource');
+    expect(checklistRoute({ id: 'im-channel:telegram', kind: 'im-channel', label: 'Telegram', ref: 'telegram' }))
+      .toBe('/settings?tab=im-bot&imApp=telegram');
+    expect(checklistRoute({ id: 'im-channel:slack', kind: 'im-channel', label: 'Slack', ref: 'slack' }))
+      .toBe('/settings?tab=im-bot&imApp=slack');
     expect(checklistRoute({ id: 'builtin-key:brave', kind: 'builtin-key', label: 'brave', ref: 'brave' }))
       .toBe('/settings?tab=ghosts');
     expect(checklistRoute({ id: 'builtin-key:gemini', kind: 'builtin-key', label: 'gemini', ref: 'gemini' }))

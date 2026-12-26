@@ -1,5 +1,6 @@
 import { MemoryRouter } from 'react-router-dom';
 import { mountPage } from '../../ui-page/harness';
+import { SettingsSearchNavigationContext } from '../../../src/renderer/components/settings/SettingsSearchNavigation';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
 import { CommandPaletteDialog } from '../../../src/renderer/components/shortcuts/CommandPaletteDialog';
 import { ShortcutCheatSheetDialog } from '../../../src/renderer/components/shortcuts/ShortcutCheatSheetDialog';
@@ -66,19 +67,13 @@ mountPage({
         </MemoryRouter>
       );
     }
-    if (ctx.case === 'privacy-screen') {
-      return (
-        <MemoryRouter>
-          <div className="mx-auto max-w-[740px] p-6">
-            <KeyboardShortcutsSection onSelectTab={noop} />
-          </div>
-        </MemoryRouter>
-      );
-    }
-    return (
-      <div className="mx-auto max-w-[740px] p-6">
-        <KeyboardShortcutsSection onSelectTab={noop} />
-      </div>
+    const shortcuts = (
+      <SettingsSearchNavigationContext.Provider value={{ entry: null, activation: 0, openSetting: noop }}>
+        <div className="mx-auto h-screen max-w-[740px] overflow-y-auto p-6">
+          <KeyboardShortcutsSection />
+        </div>
+      </SettingsSearchNavigationContext.Provider>
     );
+    return ctx.case === 'privacy-screen' ? <MemoryRouter>{shortcuts}</MemoryRouter> : shortcuts;
   },
 });

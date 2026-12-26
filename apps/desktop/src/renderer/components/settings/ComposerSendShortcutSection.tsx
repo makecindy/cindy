@@ -60,6 +60,7 @@ export function ComposerSendShortcutSection() {
     <SettingsSection title={t('settings.composer.title')}>
       <SettingsCard>
         <SettingsRow
+          id={personalizationDetailsSettings.composerSendShortcutLabel.targetId}
           className="cindy-segmented-row"
           title={t(sendShortcutSetting.titleKey, { shortcut })}
           hint={t(hintKey, { shortcut })}

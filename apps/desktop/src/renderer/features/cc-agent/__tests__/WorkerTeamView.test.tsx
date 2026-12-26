@@ -267,7 +267,7 @@ it('explains the hard limit on both disabled team actions and offers collaborati
   expect(status.classList.contains('text-[var(--text-secondary)]')).toBe(true);
   expect(status.querySelector('svg')?.classList.contains('text-[var(--warning-fg)]')).toBe(true);
   await user.click(settings);
-  expect(onOpenLimitSettings).toHaveBeenCalledOnce();
+  expect(onOpenLimitSettings).toHaveBeenCalledExactlyOnceWith('hard');
   expect(onSubmit).not.toHaveBeenCalled();
 });
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -11,6 +11,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     t: (key: string, options?: Record<string, string>) => (options?.engine ? `${key}:${options.engine}` : key),
   }),
 }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'cloud' }) }));
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/toast', () => ({ toast: { error: toastError } }));
 
@@ -35,6 +36,11 @@ function Cards({ ghostId, onManageShare }: { ghostId: string; onManageShare?: (e
   return <PluginEngineRemoteUseCards engines={usePluginRemoteUseEngines(ghostId)} onManageShare={onManageShare} surfaceClassName="" />;
 }
 
+function Location() {
+  const { pathname, search } = useLocation();
+  return <output>{pathname + search}</output>;
+}
+
 async function renderCards(input: {
   ghostId?: string;
   engines: PluginEngineView[];
@@ -52,7 +58,7 @@ async function renderCards(input: {
     },
     deviceLink: { getState: vi.fn(async () => ({ remoteControlEnabled: input.remoteControlEnabled ?? true })) },
   });
-  render(<MemoryRouter><Cards ghostId={input.ghostId ?? 'dsh-plugin'} onManageShare={input.onManageShare} /></MemoryRouter>);
+  render(<MemoryRouter><Cards ghostId={input.ghostId ?? 'dsh-plugin'} onManageShare={input.onManageShare} /><Location /></MemoryRouter>);
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   return { setPluginEngineRemoteUse };
 }
@@ -98,6 +104,15 @@ describe('remote use of a plugin’s task engines', () => {
     expect(setPluginEngineRemoteUse).not.toHaveBeenCalled();
   });
 
+  it('links a blocked plugin to the local control permission', async () => {
+    await renderCards({
+      engines: [engine('dsh-plugin:dsh', 'DeepSeek Harness', { supported: true, enabled: false })],
+      remoteControlEnabled: false,
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'providerShare.entry.openRemoteControl' }));
+    expect(screen.getByRole('status').textContent).toBe('/settings?tab=remote-control&section=remoteControl.allowControl');
+  });
+
   it('shows the stored switch but locks it while the provider is turned off in the provider settings', async () => {
     const { setPluginEngineRemoteUse } = await renderCards({
       engines: [{
@@ -113,7 +128,8 @@ describe('remote use of a plugin’s task engines', () => {
     expect(screen.queryByText('settings.ghosts.detail.engineRemoteUse.description')).toBeNull();
     fireEvent.click(toggle);
     expect(setPluginEngineRemoteUse).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'settings.ghosts.detail.engineRemoteUse.openProviders' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.detail.engineRemoteUse.openProviders' }));
+    expect(screen.getByRole('status').textContent).toBe('/settings?tab=providers&pluginEngine=dsh-plugin%3Adsh');
   });
 
   it('restores the switch and says why when the plugin turned out not to support it', async () => {

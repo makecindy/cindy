@@ -35,7 +35,6 @@ export function GlobalDropImportListener({
     (ghostId: string) => navigate(`/plugins?panel=${encodeURIComponent(ghostId)}`),
     [navigate],
   );
-  const openThemes = useCallback(() => navigate('/settings?tab=appearance'), [navigate]);
 
   useEffect(() => {
     if (isSecondaryWindow()) return;
@@ -47,7 +46,7 @@ export function GlobalDropImportListener({
         await importCindyFile(pending, {
           t,
           openPluginPanel,
-          openThemes,
+          openThemes: navigate,
         });
       }
     };
@@ -62,7 +61,7 @@ export function GlobalDropImportListener({
       unsubscribeOwner();
       unsubscribeInstall();
     };
-  }, [openPluginPanel, openThemes, t]);
+  }, [navigate, openPluginPanel, t]);
 
   useEffect(() => {
     const hintForDrag = (dt: DataTransfer | null): DragHint | null => {
@@ -133,7 +132,7 @@ export function GlobalDropImportListener({
         void importCindyFile(path, {
           t,
           openPluginPanel,
-          openThemes,
+          openThemes: navigate,
         });
         return;
       }
@@ -186,7 +185,7 @@ export function GlobalDropImportListener({
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, [confirm, navigate, onOpenShareImport, openPluginPanel, openThemes, t]);
+  }, [confirm, navigate, onOpenShareImport, openPluginPanel, t]);
 
   return (
     <>

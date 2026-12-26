@@ -1,3 +1,7 @@
+import { imBotSettings } from '@/components/settings/ImBotSection.settings-search';
+import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
+import { computerUseSettings } from '@/components/settings/ComputerUseSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -788,11 +792,15 @@ export function BotSettings({
                 void canLeave().then(ok => {
                   if (!ok) return;
                   const toolSettings: Record<string, string> = {
-                    browser: 'computer-use', computer: 'computer-use', android: 'computer-use',
-                    ssh: 'remote-control&section=remoteControl.ssh',
-                    slack: 'im-bot&section=imBot.cindy.slack', feishu_bot: 'im-bot', wechat: 'im-bot',
+                    browser: settingPath(computerUseSettings.browserTitle),
+                    computer: settingPath(computerUseSettings.directControlTitle),
+                    android: settingPath(computerUseSettings.androidTitle),
+                    ssh: settingPath(remoteControlSettings.ssh),
+                    slack: settingPath(imBotSettings.cindySlack),
+                    feishu_bot: settingPath(imBotSettings.feishu),
+                    wechat: settingPath(imBotSettings.wechat),
                   };
-                  navigate(kind === 'skill' ? '/skillhub/local' : `/settings?tab=${toolSettings[id ?? ''] ?? 'builtin-tools'}`);
+                  navigate(kind === 'skill' ? '/skillhub/local' : toolSettings[id ?? ''] ?? '/settings?tab=builtin-tools');
                 });
               }}
               expanded={page === 'capabilities'}

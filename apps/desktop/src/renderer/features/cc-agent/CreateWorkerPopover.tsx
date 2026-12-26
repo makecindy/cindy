@@ -1,3 +1,5 @@
+import { collaborationSettings } from '@/components/settings/CollaborationSection.settings-search';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { rememberWorkerSubmission, workerSubmittedTask } from './workerSubmissionMemory';
 import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
@@ -2839,7 +2841,8 @@ function CreateWorkerPopoverForm({
           companions={eligibleCompanions}
           progress={teamProgress}
           limits={appendTeamLimits === undefined ? teamLimits : appendTeamLimits}
-          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : (runId) => {
+          onOpenLimitSettings={leadDeviceId || isSidebarWindow() ? undefined : (limit, runId) => {
+            const path = settingPath(limit === 'hard' ? collaborationSettings.workerHardLimit : collaborationSettings.workerSoftLimit);
             const returnOwner = getDataOwnerGeneration();
             let restoreTeam: OrcaTeamRestoreTarget | undefined;
             if (teamProgress) {
@@ -2852,13 +2855,13 @@ function CreateWorkerPopoverForm({
             }
             handleClose();
             if (!location) {
-              navigate('/settings?section=collaboration');
+              navigate(path);
               return;
             }
             const returnState = restoreTeam
               ? { ...location.state, restoreOrcaTeam: { ...restoreTeam, owner: returnOwner } }
               : location.state ?? undefined;
-            navigate('/settings?section=collaboration', {
+            navigate(path, {
               state: { returnTo: location.pathname + location.search, returnState, returnOwner },
             });
           }}

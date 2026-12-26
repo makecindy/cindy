@@ -1,3 +1,5 @@
+import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
+import { remoteControlSettings } from './RemoteControlSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -51,6 +53,7 @@ export function UserProfileCard() {
   const [qrDialogMounted, setQrDialogMounted] = useState(false);
   const [qrDialogOpen, setQrDialogOpen] = useState(false);
   const qrButtonRef = useRef<HTMLButtonElement>(null);
+  const { openSetting } = useSettingsSearchNavigation();
   const myQrCodeSetting = useSettingDefinition(generalSettings.myQrCode);
   const { t } = useTranslation();
   const userIdDescriptionId = useId();
@@ -310,7 +313,7 @@ export function UserProfileCard() {
           remoteAvailable
           onOpenRemoteSettings={() => {
             setQrDialogOpen(false);
-            navigate('/settings?tab=remote-control');
+            openSetting?.(remoteControlSettings.allowControl);
           }}
           onOpenDevices={() => {
             setQrDialogOpen(false);

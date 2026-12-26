@@ -18,6 +18,15 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: TAB_LABEL_KEY['storage'],
     sectionKey: 'settings.about.storage.title',
   },
+  projectsRoot: {
+    id: 'storage.projectsRoot',
+    tab: 'storage',
+    targetId: 'settings-projects-root',
+    fallbackTargetId: 'settings-search-settings-about-storage-locationsSectionTitle',
+    titleKey: 'settings.about.storage.projectsRootTitle',
+    descriptionKey: 'settings.about.storage.projectsRootDescription',
+    sectionKey: 'settings.tabs.storage',
+  },
   taskExportDirectory: {
     id: 'storage.taskExportDirectory',
     tab: 'storage',

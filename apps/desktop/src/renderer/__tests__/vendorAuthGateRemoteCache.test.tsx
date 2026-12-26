@@ -446,7 +446,9 @@ describe('useVendorAuthGate voice input recovery', () => {
         cancelText: 'logic.confirm.cancel',
         autoFocusConfirm: true,
       });
-      expect(navigate).toHaveBeenCalledExactlyOnceWith(`/settings?tab=${settingsTab}`);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(settingsTab === 'voice-input'
+        ? '/settings?tab=voice-input&section=voiceInput.serviceSource'
+        : '/settings?tab=providers');
     },
   );
 

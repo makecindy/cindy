@@ -41,7 +41,7 @@ import { SettingsSidebar } from './SettingsSidebar';
 import { SettingsSidebarNav } from './SettingsSidebarNav';
 import { buildPluginSettingsPages, buildPluginSettingsSearchDocuments, type PluginSettingsPage } from './pluginSettingsNavigation';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
-import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
+import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry, type SettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
 import {
@@ -428,7 +428,7 @@ function SettingsViewContent() {
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'imConn', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'imApp', 'imConn', 'connect', 'wizard', 'intent', 'route', 'buddyDevice', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
@@ -573,8 +573,13 @@ function SettingsViewContent() {
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
   const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
-  const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
-  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollEl, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
+  const searchNavigation = useMemo(() => ({
+    entry: searchEntry,
+    activation: searchActivation,
+    scrollContainer: contentScrollEl,
+    openSetting: ({ tab, id }: SettingsSearchEntry) => handleSelectSearchResult({ tab, sectionId: id }),
+  }), [searchEntry, searchActivation, contentScrollEl, handleSelectSearchResult]);
+  useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollEl, location.key + ':' + searchActivation, searchEntry?.fallbackTargetId);
 
   if (shouldRedirectLegacyPluginTabs) {
     return <Navigate to="/settings?tab=ghosts" replace />;
@@ -851,10 +856,7 @@ function SettingsViewContent() {
                 aria-labelledby="settings-tab-shortcuts"
               >
                 <section aria-label={t(keyboardShortcutsSettings.shortcuts.sectionKey)}>
-                  <KeyboardShortcutsSection
-                    scrollRef={contentScrollRef}
-                    onSelectTab={(tab) => navigateToTab(tab)}
-                  />
+                  <KeyboardShortcutsSection scrollRef={contentScrollRef} />
                 </section>
               </div>
             )}

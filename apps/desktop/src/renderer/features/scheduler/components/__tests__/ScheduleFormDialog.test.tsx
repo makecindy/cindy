@@ -46,7 +46,8 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
 }));
 vi.mock('@/lib/sessionService', () => ({ list: async () => state.sessions }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: state.warning, success: vi.fn(), error: state.error } }));
 vi.mock('@/hooks/useAgentCapabilities', () => ({
@@ -146,6 +147,15 @@ function mount(initial: Schedule) {
   return { onSubmit, refresh: () => view.rerender(element()),
     save: () => fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' })) };
 }
+
+it.each([
+  ['configFeishu', 'imBot.feishu'],
+  ['configWecomGroup', 'imBot.wecom.groupNotify'],
+])('opens the notification settings for %s', (action, section) => {
+  mount(schedule());
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.fields.' + action }));
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=im-bot&section=' + section);
+});
 
 it('keeps localized switch guidance and redacted diagnostics after a rejected save', async () => {
   const h = mount(schedule());

@@ -1,3 +1,4 @@
+import { OpenRemoteControlButton } from '@/components/settings/OpenRemoteControlButton';
 import { MonitorSmartphone } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +14,7 @@ import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
-import { isPureHostRoutedPluginEngine, type PluginEngineView } from '../../../shared/pluginEngines';
+import { isPureHostRoutedPluginEngine, pluginEngineSettingsPath, type PluginEngineView } from '../../../shared/pluginEngines';
 
 export function usePluginRemoteUseEngines(ghostId: string | null | undefined, enabled = true): readonly PluginEngineView[] {
   const engines = usePluginEngines(enabled && !!ghostId);
@@ -102,7 +103,7 @@ function EngineRemoteUseCard({
               {t('settings.ghosts.detail.engineRemoteUse.providerDisabled')}{' '}
               <button
                 type="button"
-                onClick={() => navigate('/settings?tab=providers')}
+                onClick={() => navigate(pluginEngineSettingsPath(engine.key))}
                 className="rounded-sm text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {t('settings.ghosts.detail.engineRemoteUse.openProviders')}
@@ -111,13 +112,7 @@ function EngineRemoteUseCard({
           ) : !remoteControlEnabled ? (
             <>
               {t('settings.ghosts.detail.engineRemoteUse.remoteControlOff')}{' '}
-              <button
-                type="button"
-                onClick={() => navigate('/settings?tab=remote-control')}
-                className="rounded-sm text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-              >
-                {t('providerShare.entry.openRemoteControl')}
-              </button>
+              <OpenRemoteControlButton />
             </>
           ) : !supported ? (
             t('settings.ghosts.detail.engineRemoteUse.unsupported')

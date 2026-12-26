@@ -1,3 +1,6 @@
+import { billingSettings } from '@/components/settings/BillingSettings.settings-search';
+import { OpenRemoteControlButton } from '@/components/settings/OpenRemoteControlButton';
+import { settingPath } from '@/components/settings/settingsSearchTypes';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
@@ -241,7 +244,6 @@ function RemoteProviderAccessRow({
 }) {
   const { api: pageApi, hooks: pageHooks } = useProvidersPageSource();
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const localGroups = pageHooks.useLocalProviderGroupsState();
   const [enabled, setEnabled] = useState(provider.remoteInvocationEnabled === true);
   const [busy, setBusy] = useState(false);
@@ -269,13 +271,7 @@ function RemoteProviderAccessRow({
           ) : gate === 'remote-off' ? (
             <>
               {t('providerShare.entry.remoteControlOff')}{' '}
-              <button data-setting-id={providersSettings.sharing.id}
-                type="button"
-                onClick={() => navigate('/settings?tab=remote-control')}
-                className="text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-              >
-                {t('providerShare.entry.openRemoteControl')}
-              </button>
+              <OpenRemoteControlButton />
             </>
           ) : gate === 'invocation-off' ? (
             t('providerShare.entry.descriptionOff')
@@ -1966,7 +1962,7 @@ function XdGatewayHeader({
 
   const goToBilling = useCallback(
     (intent?: 'topup' | 'subscribe' | 'plan-change') => {
-      navigate(intent ? `/settings?tab=billing&intent=${intent}` : '/settings?tab=billing');
+      navigate(intent ? `/settings?tab=billing&intent=${intent}` : settingPath(billingSettings.usage));
     },
     [navigate],
   );

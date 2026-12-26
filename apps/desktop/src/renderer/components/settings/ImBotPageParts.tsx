@@ -18,10 +18,12 @@ import { useBotProfiles } from '@/features/bots/botStore';
 import { botImConnectionApi } from '@/features/bots/botImConnectionClient';
 import type { BotImChannel, BotImConnectionListPayload, BotImConnectionView } from '../../../shared/botImConnection';
 
+export type ImProjectTarget = { alias: string; field: 'model' | 'permission' };
+
 export interface ImBotNav {
   page: string | null;
   open(page: string): void;
-  openProjects(): void;
+  openProjects(target: ImProjectTarget): void;
   back(): void;
   appName?: string;
   companionConnections: readonly BotImConnectionView[];
@@ -176,9 +178,11 @@ export function ImBotBlockCard({ children }: { children: ReactNode }) {
 }
 
 export function ImProjectModelLinkRow({
+  alias,
   summary,
   settingId,
 }: {
+  alias: string;
   summary?: ReactNode;
   settingId?: string;
 }) {
@@ -191,7 +195,7 @@ export function ImProjectModelLinkRow({
       hint={t('settings.imBot.rows.projectModelHint')}
       value={summary}
       chevron
-      onClick={() => nav.openProjects()}
+      onClick={() => nav.openProjects({ alias, field: 'model' })}
     />
   );
 }

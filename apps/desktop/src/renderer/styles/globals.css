@@ -3135,6 +3135,12 @@ mark.doc-search-mark [class] {
     box-shadow var(--motion-fast) var(--motion-ease-move);
 }
 
+.overflow-hidden > .settings-search-target-highlight {
+  background-color: hsl(var(--search-match-active-bg) / 0.14);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
 @layer utilities {
   .text-sidebar-item-active-foreground {
     color: var(--sidebar-item-active-foreground);
