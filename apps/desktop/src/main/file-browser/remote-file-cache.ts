@@ -422,6 +422,15 @@ async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Pro
   }
 }
 
+let videoTrim: NodeJS.Timeout | undefined;
+export function scheduleVideoCacheTrim(): void {
+  if (videoTrim) return;
+  videoTrim = setTimeout(() => {
+    void evictLru().catch(() => {}).finally(() => { videoTrim = undefined; });
+  }, 10_000);
+  videoTrim.unref();
+}
+
 export async function sweepCacheOnStartup(): Promise<void> {
   const names = await fs.readdir(cacheDir()).catch(() => [] as string[]);
   for (const n of names) {

@@ -20,13 +20,20 @@ export default {
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
     single: { about: 'One phase so far: no outer fold, the running group keeps its own header' },
     focus: { about: 'Locating folded narration in a running turn expands the summary and highlights the exact message' },
-    delivery: { about: 'Five downloaded PDFs remain visible once after a folded delivery', viewport: { width: 760, height: 344 } },
+    'delivery-video': { about: 'Delivered videos outside the worktree show their titles, formats and sizes without a filesystem probe', viewport: { width: 552, height: 420 } },
+    delivery: { about: 'Five downloaded PDFs remain visible once after a folded delivery', viewport: { width: 760, height: 570 } },
     'generated-image': { about: 'A plugin engine generate_image picture sits beside the folded work like other generated images; the expanded step does not repeat it' },
     'todo-activity': { about: 'Conversation todo motion stops for actionable prompts and resumes while their terminal feedback is still visible' },
     'composer-todo-activity': { about: 'Composer plan flyout stays steady while waiting, then breathes again without dismissing the feedback' },
     'cindy-make-todo-activity': { about: 'Cindy Make follows foreground todo activity even when interaction feedback is retained' },
   },
   async check(page, ui) {
+    if (ui.case === 'delivery-video') {
+      for (const label of ['游戏预告片 · 完整版', '游戏预告片 · 预览版', 'MP4 · 71.1 MB', 'MP4 · 16.4 MB']) {
+        await page.getByText(label, { exact: true }).waitFor({ state: 'visible' });
+      }
+      return;
+    }
     if (ui.case === 'delivery') {
       const answer = page.getByText('5 份 PDF 都在这里。', { exact: false }).first();
       const first = page.getByText('项目概览.pdf', { exact: true });

@@ -9,6 +9,10 @@ import {
 } from "expo-crypto";
 import {
   FILE_INLINE_MAX_BYTES,
+  FILE_PEER_RANGE_BYTES,
+  isScopedPeer,
+  originalFileCacheUrl,
+  type FilePeerRange,
   validFileVersion,
   type DeviceFileResult,
   type NormalizedFilePeerPreview,
@@ -31,6 +35,8 @@ function imagePreviewCacheKey(
 ): string {
   return `file-preview:${JSON.stringify([device, url, preview.format, preview.maxWidth])}`;
 }
+const originalSource = (device: string, url: string) =>
+  JSON.stringify([device, isScopedPeer(device) ? url : originalFileCacheUrl(url)]);
 const caches = new Map<string, ReturnType<typeof openPeerFileCache>>();
 export function createPeerFileCache(owner: string) {
   let cache = caches.get(owner);
@@ -53,26 +59,59 @@ async function openPeerFileCache(owner: string) {
       persistAccess: true,
     },
   );
-  const videoSource = (device: string, url: string) => JSON.stringify([namespace, device, url]);
+  async function lookupOriginal(device: string, url: string, version?: string) {
+    const source = originalSource(device, url);
+    const legacy = JSON.stringify([device, url]);
+    const hit = await cache.lookup(source, version);
+    if (hit) return { ...hit, source };
+    if (source === legacy) return null;
+    const previous = await cache.lookup(legacy, version);
+    return previous && { ...previous, source: legacy };
+  }
+  const videoSource = (device: string, url: string) => JSON.stringify([namespace, device, originalFileCacheUrl(url)]);
+  async function stageCopy(source: string, uri: string, metadata: Metadata, active: () => boolean) {
+    if (!(await cache.prune(metadata.size, source)) || !active()) return null;
+    const directory = new Directory(
+      Paths.cache,
+      "remote-media-share",
+      "file-peer",
+    );
+    directory.create({ intermediates: true, idempotent: true });
+    const copy = new File(directory, randomUUID());
+    const dispose = () => {
+      if (copy.exists) copy.delete();
+    };
+    try {
+      await new File(uri).copy(copy);
+      if (!active() || copy.size !== metadata.size) {
+        dispose();
+        return null;
+      }
+      const result = { ossKey: "", ...metadata };
+      if (recordPeerMedia(result, copy.uri, dispose)) return result;
+    } catch {
+    }
+    dispose();
+    return null;
+  }
   const api = {
     async lookupVideo(device: string, url: string) {
-      const source = JSON.stringify([device, url]);
-      const hit = await cache.lookup(source);
+      const hit = await lookupOriginal(device, url);
       if (!hit || !validFileVersion(hit.version) || !hit.mimeType.startsWith('video/')) return;
       const file = new File(hit.uri);
       const isOpen = () => file.exists && file.size === hit.size;
       return { ...hit, url: hit.uri, isOpen, close: async () => {},
         retain() {
           if (!isOpen()) throw new Error('FILE_PEER_UNAVAILABLE');
-          return cache.protect(source, hit.uri);
+          return cache.protect(hit.source, hit.uri);
         },
       };
     },
     lookupVideoStart(device: string, url: string) {
       return lookupVideoStart(videoSource(device, url), peerDownloadResumes.peekVideo(owner, device, url));
     },
-    videoRanges(device: string, url: string, metadata: Metadata) {
-      const source = JSON.stringify([device, url]);
+    videoRanges(device: string, url: string, metadata: Metadata, existingOnly = false) {
+      const source = originalSource(device, url);
       const partial = () => {
         const download = peerDownloadResumes.peekVideo(owner, device, url);
         return download && download.version === metadata.version && download.totalSize === metadata.size
@@ -82,7 +121,7 @@ async function openPeerFileCache(owner: string) {
         const saved = await cache.store(source, uri, metadata.mimeType, metadata.size, metadata.version);
         if (saved && partial()) peerDownloadResumes.discard(owner, device, url);
         return saved;
-      }, partial);
+      }, partial, existingOnly);
     },
     lookupAvatar: (identity: string) => cache.lookup(`companion-avatar:${identity}`),
     storeAvatar: async (identity: string, uri: string, mime: string, active: () => boolean) => {
@@ -100,7 +139,8 @@ async function openPeerFileCache(owner: string) {
       new AbortController().signal);
     },
     async readLatest(device: string, url: string, active: () => boolean): Promise<DeviceFileResult | null> {
-      const hit = await cache.lookup(JSON.stringify([device, url]));
+      const hit = /[?&](?:baseDir|maxBytes)=/.test(url)
+        ? await cache.lookup(JSON.stringify([device, url])) : await lookupOriginal(device, url);
       if (!active() || !hit || !validFileVersion(hit.version)) return null;
       const metadata = { size: hit.size, mimeType: hit.mimeType, version: hit.version };
       return hit.size <= FILE_INLINE_MAX_BYTES
@@ -124,7 +164,7 @@ async function openPeerFileCache(owner: string) {
     },
     async readInline(device: string, url: string, metadata: Metadata, active: () => boolean) {
       if (!validFileVersion(metadata.version) || metadata.size > FILE_INLINE_MAX_BYTES) return null;
-      const hit = await cache.lookup(JSON.stringify([device, url]), metadata.version);
+      const hit = await lookupOriginal(device, url, metadata.version);
       if (!active() || !hit || hit.size !== metadata.size) return null;
       const inlineBase64 = await new File(hit.uri).base64();
       if (!active()) return null;
@@ -133,17 +173,21 @@ async function openPeerFileCache(owner: string) {
     async storeInline(device: string, url: string, result: DeviceFileResult) {
       if (!validFileVersion(result.version) || typeof result.inlineBase64 !== 'string'
         || result.size > FILE_INLINE_MAX_BYTES) return;
-      await cache.store(JSON.stringify([device, url]),
+      await cache.store(originalSource(device, url),
         `data:${result.mimeType};base64,${result.inlineBase64}`, result.mimeType, result.size, result.version);
     },
-    prune: (device: string, url: string, size: number) => cache.prune(2 * size, JSON.stringify([device, url])),
+    prune: (device: string, url: string, size: number) => cache.prune(2 * size, originalSource(device, url)),
     lookupPreview: async (identity: string, previousTransfer?: { device: string; url: string }) =>
       await cache.lookup(`html-preview:${identity}`) ?? (previousTransfer
-        ? cache.lookup(JSON.stringify([previousTransfer.device, previousTransfer.url])) : null),
+        ? lookupOriginal(previousTransfer.device, previousTransfer.url) : null),
     storePreview: (identity: string, uri: string, mime: string, size: number) =>
       cache.store(`html-preview:${identity}`, uri, mime, size),
-    invalidate: (device: string, url: string) =>
-      cache.remove(JSON.stringify([device, url])),
+    async invalidate(device: string, url: string) {
+      const legacy = JSON.stringify([device, url]);
+      const source = originalSource(device, url);
+      await cache.remove(source);
+      if (legacy !== source) await cache.remove(legacy);
+    },
     invalidateImagePreview: (
       device: string,
       url: string,
@@ -220,32 +264,32 @@ async function openPeerFileCache(owner: string) {
       active: () => boolean,
     ) {
       if (!metadata || !validFileVersion(metadata.version)) return null;
-      const source = JSON.stringify([device, url]);
-      const hit = await cache.lookup(source, metadata.version);
+      const hit = await lookupOriginal(device, url, metadata.version);
       if (!active() || !hit || hit.size !== metadata.size) return null;
-      if (!(await cache.prune(metadata.size, source)) || !active()) return null;
-      const directory = new Directory(
-        Paths.cache,
-        "remote-media-share",
-        "file-peer",
-      );
-      directory.create({ intermediates: true, idempotent: true });
-      const copy = new File(directory, randomUUID());
-      const dispose = () => {
-        if (copy.exists) copy.delete();
-      };
+      return stageCopy(hit.source, hit.uri, metadata, active);
+    },
+    async resumeVideo(device: string, url: string, metadata: Metadata, active: () => boolean,
+      fetch: (range: FilePeerRange) => Promise<Uint8Array | null>, progress?: (bytes: number, total: number) => void) {
+      const { version, size } = metadata;
+      if (!active() || isScopedPeer(device) || !metadata.mimeType.startsWith('video/') || !validFileVersion(version)) return null;
+      const ranges = await api.videoRanges(device, url, metadata, true);
+      if (!ranges) return null;
       try {
-        await new File(hit.uri).copy(copy);
-        if (!active() || copy.size !== metadata.size) {
-          dispose();
-          return null;
+        let previous = 0;
+        while (active()) {
+          const state = ranges.snapshot();
+          if (!state || state.bytes <= previous) return null;
+          try { progress?.(state.bytes, size); } catch {}
+          if (state.uri) return await stageCopy(originalSource(device, url), state.uri, metadata, active);
+          previous = state.bytes;
+          const start = state.start;
+          const end = Math.min(state.limit, start + FILE_PEER_RANGE_BYTES) - 1;
+          const data = await fetch({ start, end, version });
+          if (!active() || !data || data.length !== end - start + 1) return null;
+          ranges.write(start, data);
         }
-        const result = { ossKey: "", ...metadata };
-        if (recordPeerMedia(result, copy.uri, dispose)) return result;
-      } catch {
-      }
-      dispose();
-      return null;
+        return null;
+      } finally { ranges.close(); }
     },
     async store(
       device: string,
@@ -264,7 +308,7 @@ async function openPeerFileCache(owner: string) {
       const uri = peerMediaUri(result);
       if (!uri || !(await api.prune(device, url, result.size))) return;
       await cache.store(
-        JSON.stringify([device, url]),
+        originalSource(device, url),
         uri,
         result.mimeType,
         result.size,
