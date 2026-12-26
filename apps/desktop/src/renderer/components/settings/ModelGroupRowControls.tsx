@@ -351,10 +351,7 @@ export function RouteNoteRow({ value, label, hint, placeholder, onCommit }: {
     if (nextValue === sent.current) return;
     sent.current = nextValue;
     void onCommit(next).then((ok) => {
-      if (!ok && sent.current === nextValue) {
-        sent.current = null;
-        setDraft(value);
-      }
+      if (!ok && sent.current === nextValue) sent.current = null;
     });
   };
   return (
