@@ -3,6 +3,7 @@ import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list
 import type { ChatActor } from '@/chat/chatServerClient';
 import { selectCarPlayCompanion } from '@/carplay/companion';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { formatCompactTokens as formatSharedCompactTokens } from '@cindy/maker-shared/usage-format';
 import {
   defaultPermissionModeForNewSessionAgent,
   hostDraftRuntimeFromDefaults,
@@ -80,10 +81,8 @@ function deviceLabel(device: DeviceView): string {
 
 function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(1)}B`;
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
-  return String(Math.round(tokens));
+  if (tokens < 1_000) return String(Math.round(tokens));
+  return formatSharedCompactTokens(tokens).replace(/k$/, 'K');
 }
 
 function notYetConnected(error: unknown): boolean {

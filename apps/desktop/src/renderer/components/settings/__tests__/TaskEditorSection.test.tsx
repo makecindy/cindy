@@ -39,6 +39,13 @@ describe('TaskEditorSection', () => {
     expect(getTaskEditor('owner-b')).toBeNull();
   });
 
+  it('marks the off option as selected while no editor is chosen', async () => {
+    render(<TaskEditorSection ownerId="owner-a" />);
+    const select = screen.getByRole('combobox', { name: 'settings.taskEditor.label' });
+    fireEvent.click(select);
+    expect((await screen.findByRole('option', { name: 'settings.taskEditor.off' })).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('can clear a saved editor by selecting the off option', async () => {
     localStorage.setItem('cindy:taskEditor:v1:owner-a', 'vscode');
     render(<TaskEditorSection ownerId="owner-a" />);

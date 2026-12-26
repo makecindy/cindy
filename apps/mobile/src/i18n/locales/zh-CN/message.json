@@ -434,6 +434,7 @@
     "attachmentMessage": "附件消息",
     "steeringLabel": "插话发送中：{{text}}",
     "queuedMessageLabel": "排队消息 {{index}}：{{text}}",
+    "letterSending": "正在发送…",
     "editingInComposer": "正在下方输入框编辑…",
     "cancel": "取消",
     "edit": "编辑",

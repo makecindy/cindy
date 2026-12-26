@@ -154,7 +154,9 @@ function diagnosticFromInitializeFailure(
   recordedStatus: number | undefined,
   recordedHasAuthChallenge: boolean,
   networkFailed: boolean,
+  authorizationFailed: boolean,
 ): McpAppInitializeDiagnostic | undefined {
+  if (authorizationFailed) return { category: 'unauthorized', hasAuthChallenge: false };
   const errorCode =
     error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
   if (errorCode !== undefined && Number.isInteger(errorCode)) {
@@ -360,6 +362,7 @@ export class AppConnection {
     let initializeHttpStatus: number | undefined;
     let initializeHasAuthChallenge = false;
     let initializeNetworkFailed = false;
+    let initializeAuthorizationFailed = false;
     let initializePending = true;
     let bearerChallenge = false;
     const trackedFetch: FetchLike = async (input, init) => {
@@ -376,10 +379,11 @@ export class AppConnection {
             initializeHttpStatus = response.status;
             const challenge = response.headers.get('www-authenticate');
             initializeHasAuthChallenge = challenge !== null;
-            bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
+            bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '') && Boolean(oauth);
           } else {
             initializeHttpStatus = undefined;
             initializeHasAuthChallenge = false;
+            initializeAuthorizationFailed = false;
             bearerChallenge = false;
           }
           initializeNetworkFailed = false;
@@ -390,7 +394,10 @@ export class AppConnection {
           initializeHttpStatus = undefined;
           initializeHasAuthChallenge = false;
           bearerChallenge = false;
-          initializeNetworkFailed = true;
+          initializeAuthorizationFailed =
+            error instanceof Error &&
+            (error.message === 'MCP_OAUTH_REQUIRED' || error.message === 'MCP_OAUTH_INVALID');
+          initializeNetworkFailed = !initializeAuthorizationFailed;
         }
         throw error;
       }
@@ -477,6 +484,7 @@ export class AppConnection {
           initializeHttpStatus,
           initializeHasAuthChallenge,
           initializeNetworkFailed,
+          initializeAuthorizationFailed,
         );
         if (diagnostic) initializeDiagnostics.set(error, diagnostic);
         if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)
