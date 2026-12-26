@@ -4,11 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { MarketSourceManager } from '../../../desktop/src/main/plugin-market/sources/index.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { customMarketPluginId, customMarketReleaseId } from '../../../desktop/src/shared/pluginMarket.js';
 import { hostSetupTransferPlugins } from './setup-transfer-plugins.js';
 
-function hostPorts(root: string) {
+function hostPorts(root: string, warnings: Array<{ message: string; data: unknown }> = []) {
   const owner: HostIpcOwnerStamp = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
   const runtime = {
     current: () => true,
@@ -25,7 +26,7 @@ function hostPorts(root: string) {
     account: { realm: 'global', authenticated: false } as never,
     accountUser: { orgSlug: null } as never,
     serverApi: {} as never,
-    hostLog: { warn() {} } as never,
+    hostLog: { warn(message: string, data: unknown) { warnings.push({ message, data }); } } as never,
     taskWriteAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
       profileHoldGeneration: () => 0, assertWritable() {} },
     setupPluginLifecycle: () => ({
@@ -92,6 +93,53 @@ test('setup transfer plugin ports accept a v2 custom market plugin that declares
     assert.equal(detail.releaseId, customMarketReleaseId('team-market', 'agent-v2', '1.0.0'));
     assert.equal(detail.manifest.id, 'agent-v2');
     assert.deepEqual(detail.manifest.agent, {});
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('setup transfer plugin ports discard custom market results when post-discovery validation fails', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'cindy-setup-transfer-plugins-'));
+  try {
+    const marketDir = writeMarket(root, 'team-market', {
+      schemaVersion: 2, id: 'alpha', name: 'Alpha', version: '1.0.0', entry: 'main.js', slots: ['notify'],
+    });
+    const healthyDir = writeMarket(root, 'healthy-market', {
+      schemaVersion: 2, id: 'beta', name: 'Beta', version: '1.0.0', entry: 'main.js', slots: ['notify'],
+    });
+    const warnings: Array<{ message: string; data: unknown }> = [];
+    const ports = hostPorts(root, warnings);
+    assert.ok(ports);
+    const pluginId = customMarketPluginId('team-market', 'alpha');
+    const healthyId = customMarketPluginId('healthy-market', 'beta');
+    const original = MarketSourceManager.prototype.withDiscoveredSource;
+    t.mock.method(MarketSourceManager.prototype, 'withDiscoveredSource', function (
+      this: MarketSourceManager,
+      name: string,
+      fn: Parameters<MarketSourceManager['withDiscoveredSource']>[1],
+      options?: Parameters<MarketSourceManager['withDiscoveredSource']>[2],
+    ) {
+      return original.call(this, name, async (discovered) => {
+        const value = await fn(discovered);
+        if (name === 'team-market') {
+          writeSources(root, [{ name: 'healthy-market', path: healthyDir }]);
+        }
+        return value;
+      }, options);
+    });
+
+    writeSources(root, [
+      { name: 'team-market', path: marketDir },
+      { name: 'healthy-market', path: healthyDir },
+    ]);
+    assert.deepEqual(await ports.visible([pluginId, healthyId]), [healthyId]);
+    assert.deepEqual(warnings, [{
+      message: 'setup plugin custom source unavailable',
+      data: { market: 'team-market', code: 'PRECONDITION_FAILED' },
+    }]);
+
+    writeSources(root, [{ name: 'team-market', path: marketDir }]);
+    await assert.rejects(() => ports.detail(pluginId), (error: { code?: string }) => error.code === 'NOT_FOUND');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

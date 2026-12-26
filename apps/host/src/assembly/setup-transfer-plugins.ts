@@ -70,19 +70,23 @@ export function hostSetupTransferPlugins(s: SetupTransferPluginServices, assertC
       live();
       try {
         if (!sources.getConfig(marketName)) continue;
-        await sources.withDiscoveredSource(marketName, async ({ result }) => {
+        const matched = await sources.withDiscoveredSource(marketName, async ({ result }) => {
           live();
-          if (!result.ok) {
-            hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: result.code });
-            return;
-          }
+          if (!result.ok) return { ok: false as const, code: result.code };
+          const plugins: SetupTransferCustomPlugin[] = [];
           for (const entry of entries) {
             const plugin = result.marketplace.plugins.find(candidate => candidate.ghostId === entry.ghostId);
             if (!plugin) continue;
-            found.push({ pluginId: entry.pluginId, releaseId: customMarketReleaseId(marketName, plugin.ghostId, plugin.version),
+            plugins.push({ pluginId: entry.pluginId, releaseId: customMarketReleaseId(marketName, plugin.ghostId, plugin.version),
               version: plugin.version, manifest: plugin.manifest });
           }
+          return { ok: true as const, plugins };
         });
+        if (!matched.ok) {
+          hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: matched.code });
+          continue;
+        }
+        found.push(...matched.plugins);
       } catch (error) {
         live();
         hostLog.warn('setup plugin custom source unavailable', { market: marketName, code: isIpcError(error) ? error.code : 'INTERNAL' });
