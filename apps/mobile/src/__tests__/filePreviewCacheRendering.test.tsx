@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
   readFile: vi.fn(),
+  readTextFilePreview: vi.fn(),
   exportFile: vi.fn(),
   download: vi.fn(),
   scroll: vi.fn(),
@@ -18,7 +19,7 @@ const state = vi.hoisted(() => ({
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
-  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
+  params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' } as { sessionId: string; deviceId: string; relPath?: string; absPath?: string },
 }));
 vi.mock('react-native', async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import('react');
@@ -74,6 +75,7 @@ vi.mock('@/device-link/remoteRetry', () => ({ withTransientRemoteRetry: (read: (
 vi.mock('@/device-link/useMobileMakerTransport', () => {
   const maker = {
     getSession: () => new Promise(() => {}),
+    fs: { readTextFilePreview: state.readTextFilePreview },
     fileBrowser: {
       get cacheScope() { return state.scope; },
       listDir: state.listDir,
@@ -97,7 +99,6 @@ vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
 vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
@@ -253,6 +254,21 @@ describe('cached file preview presentation', () => {
       entries: entries.map(entry => (entry.relPath === 'a.txt' ? { ...entry, size, mtimeMs } : entry)),
     }));
     expect(host.querySelector('[data-source]')?.textContent).toBe('Fresh');
+  });
+
+  it('shows cached absolute-path text while reopening without a directory listing', async () => {
+    state.renderCurrent = true;
+    state.params = { sessionId: 'task', deviceId: 'device', absPath: '/tmp/a.txt' };
+    state.readTextFilePreview
+      .mockResolvedValueOnce({ success: true, data: 'Outside repo', size: 12 })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    await open(false);
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Outside repo');
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(false);
+    expect(state.readTextFilePreview).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Outside repo');
   });
 
   it('passes the parent-capped lines and full joined text to the text viewer', async () => {
