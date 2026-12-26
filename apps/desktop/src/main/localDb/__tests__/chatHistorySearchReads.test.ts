@@ -177,6 +177,32 @@ describeWithDb.each(['none', 'collected'] as const)('history search reads (plann
     expect(result.poolCapped).toBe(true);
   });
 
+  it('leaves out messages edited or removed after the ranking was read', async () => {
+    const client = h.client as DbClient;
+    const args = { ...defaults, fromMs: NEWEST };
+    const [edited, removed, ...kept] = rankedReference(args, '"common"', 52);
+    const change = sqlite.transaction(() => {
+      sqlite.prepare('UPDATE messages SET content = ? WHERE id = ?').run('"replaced"', edited);
+      sqlite.prepare('UPDATE messages SET rewind_at = 1 WHERE id = ?').run(removed);
+    });
+    sqlite.exec('SAVEPOINT edits');
+    try {
+      h.client = {
+        ...client,
+        query: async (sql: string, params: unknown[] = []) => {
+          const rows = await client.query(sql, params);
+          if (sql.includes('AS rowids') && params[0] === '"common"') change();
+          return rows;
+        },
+      };
+      const result = await searchChatHistoryHybrid(args);
+      expect(result.hits.map((hit) => hit.messageId)).toEqual(kept);
+    } finally {
+      h.client = client;
+      sqlite.exec('ROLLBACK TO edits; RELEASE edits');
+    }
+  });
+
   it.each([
     ['default roles', DEFAULT_ROLES, 'needle', 'long-reply-1'],
     ['default roles around a question', DEFAULT_ROLES, 'pivot', 'long-ask-1'],

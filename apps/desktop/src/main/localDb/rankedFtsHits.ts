@@ -28,7 +28,9 @@ export function createRankedFtsReader<Row>(
       CROSS JOIN messages_fts ranked ON ranked.rowid = hit.value
       CROSS JOIN sessions s ON s.id = ranked.session_id
       CROSS JOIN messages m ON m.id = ranked.message_id AND m.session_id = s.id
+      CROSS JOIN messages_fts live ON live.rowid = hit.value
      WHERE ${query.where}
+       AND live.messages_fts MATCH ?
      ORDER BY hit.key
      LIMIT ?`;
   const accepted: Row[] = [];
@@ -49,6 +51,7 @@ export function createRankedFtsReader<Row>(
         ...query.selectParams,
         JSON.stringify(batch),
         ...query.whereParams,
+        query.match,
         wanted,
       ]);
       accepted.push(...rows);

@@ -468,7 +468,7 @@ describe('history FTS ranking through production search', () => {
       const busyClient: DbClient = {
         ...baseClient,
         query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-          if (sql.includes('messages_fts MATCH')) {
+          if (sql.includes(' AS rowids')) {
             ftsCalls += 1;
             if (ftsCalls === 2) {
               throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
@@ -591,7 +591,7 @@ describe('history FTS ranking through production search', () => {
     const failingOwnerClient: DbClient = {
       ...baseClient,
       query: async <T,>(sql: string, params: unknown[] = []): Promise<T[]> => {
-        if (sql.includes('messages_fts MATCH')) {
+        if (sql.includes(' AS rowids')) {
           ftsCalls += 1;
           if (ftsCalls === 2) throw new Error('database handle closed by owner switch');
         }
