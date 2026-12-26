@@ -1888,6 +1888,108 @@ describe('composerDraftSyncBridge', () => {
     mediaUrl: 'cindy-media://blobs/' + 'e'.repeat(64) + '.png', addedAt: Date.now(),
   });
 
+  it('protects an untouched legacy-only fallback from older Host records while applying attachments and newer Host text', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const sessionKey = 'legacy-newer-than-host';
+    const now = Date.now();
+    const legacyDoc = plainTextToComposerDocument('newer legacy');
+    expect(writePersistedComposerDraft(ownerPrefix + sessionKey, legacyDoc, now)).toBe(true);
+    const firstFile = hostImage();
+    const secondFile = { ...hostImage(), id: 'image-2', name: 'image-2.png' };
+    localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+    localList.mockResolvedValueOnce({
+      revision: 2,
+      drafts: [{ sessionKey, revision: 2, text: 'older host', attachments: [firstFile], updatedAt: now - 1000 }],
+    });
+    const bridge = createBridge({ isKnownLocalSession: () => true });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeText.get(sessionKey)).toEqual(legacyDoc);
+    expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([firstFile.id]);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toMatchObject([{ sessionId: sessionKey, text: legacyDoc }]);
+    localPushCb?.({
+      sessionKey,
+      op: 'setText',
+      revision: 3,
+      updatedAt: now - 500,
+      draft: { sessionKey, revision: 3, text: 'still older host', attachments: [firstFile, secondFile], updatedAt: now - 500 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toEqual(legacyDoc);
+    expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([firstFile.id, secondFile.id]);
+    localPushCb?.({
+      sessionKey,
+      op: 'setText',
+      revision: 4,
+      updatedAt: now + 1000,
+      draft: { sessionKey, revision: 4, text: 'newer host', attachments: [secondFile], updatedAt: now + 1000 },
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(activeText.get(sessionKey)).toEqual(plainTextToComposerDocument('newer host'));
+    expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([secondFile.id]);
+    expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+  });
+
+  it.each(['replay-older-push', 'legacy-older-push', 'legacy-newer-push', 'edited-over-host-push'] as const)(
+    'reconciles recoverable fallbacks with startup Host projections: %s',
+    async mode => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `startup-host-push-${mode}`;
+      const now = Date.now();
+      const savedDoc = plainTextToComposerDocument('saved fallback');
+      const hostDoc = plainTextToComposerDocument('host push text');
+      const editedDoc = plainTextToComposerDocument('user edited');
+      const file = hostImage();
+      if (mode.startsWith('legacy')) {
+        expect(writePersistedComposerDraft(ownerPrefix + sessionKey, savedDoc, now)).toBe(true);
+        localMutate.mockRejectedValueOnce(new Error('No handler registered'));
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+          v: 1, text: savedDoc, updatedAt: now, missingHostHandler: true,
+        })).toBe(true);
+      }
+      const list = Promise.withResolvers<unknown>();
+      localList.mockReturnValueOnce(list.promise);
+      const bridge = createBridge({ isKnownLocalSession: () => true });
+      const hydration = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await Promise.resolve();
+      const pushUpdatedAt = mode === 'legacy-newer-push' ? now + 1000 : now - 1000;
+      const pushedRecord = {
+        sessionKey,
+        revision: 3,
+        text: 'host push text',
+        attachments: [file],
+        updatedAt: pushUpdatedAt,
+      };
+      localPushCb?.({
+        sessionKey,
+        op: 'setText',
+        revision: 3,
+        updatedAt: pushUpdatedAt,
+        draft: pushedRecord,
+      }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+      expect(activeText.get(sessionKey)).toEqual(hostDoc);
+      if (mode === 'edited-over-host-push') {
+        activeText.set(sessionKey, editedDoc);
+        bridge.stageLocalTextEdit(sessionKey, editedDoc);
+      }
+      if (mode === 'legacy-newer-push') {
+        list.reject(new Error('No handler registered'));
+      } else {
+        list.resolve({ revision: 3, drafts: [pushedRecord] });
+      }
+      await hydration;
+      if (mode === 'edited-over-host-push') {
+        expect(activeText.get(sessionKey)).toEqual(editedDoc);
+      } else if (mode === 'legacy-newer-push') {
+        expect(activeText.get(sessionKey)).toEqual(hostDoc);
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      } else {
+        expect(activeText.get(sessionKey)).toEqual(savedDoc);
+        expect(activeAttachments.get(sessionKey)?.map(item => item.id)).toEqual([file.id]);
+      }
+    },
+  );
+
   it.each(['clear', 'setText', 'reconnect'] as const)('withdraws synced attachments with a fallback on %s', async mode => {
     const sessionKey = 'fallback-files';
     const text = await seedMissingHandlerDraft(sessionKey);

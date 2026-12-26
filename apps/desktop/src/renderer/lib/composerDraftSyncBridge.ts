@@ -361,6 +361,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     revision: number;
     plain: string;
     richKey: string;
+    updatedAt?: number;
+    fromHost?: boolean;
     retained?: { richKey: string; edit: number };
   }>();
   const observedLocalSpills = new Map<string, Map<string, () => void>>();
@@ -518,10 +520,39 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return revision >= (lastRevisionByKey.get(revKey) ?? 0);
   }
 
-  function rememberSyncedText(revKey: string, revision: number, plain: string, richKey: string, retained?: { richKey: string; edit: number }): void {
+  function rememberSyncedText(
+    revKey: string,
+    revision: number,
+    plain: string,
+    richKey: string,
+    retained?: { richKey: string; edit: number },
+    hostProjection?: { updatedAt: number; applied: boolean },
+  ): void {
     if (revision >= (syncedTextByHostKey.get(revKey)?.revision ?? 0)) {
-      syncedTextByHostKey.set(revKey, { revision, plain, richKey, retained });
+      syncedTextByHostKey.set(revKey, {
+        revision,
+        plain,
+        richKey,
+        retained,
+        ...(hostProjection ? { updatedAt: hostProjection.updatedAt, fromHost: hostProjection.applied } : {}),
+      });
     }
+  }
+
+  function isUntouchedHostText(
+    key: string,
+    synced: { richKey: string; fromHost?: boolean; retained?: { richKey: string; edit: number } } | undefined,
+    richKey: string,
+  ): boolean {
+    return Boolean(
+      synced?.fromHost &&
+      !synced.retained &&
+      !localEdits.has(key) &&
+      !inFlightTextByKey.has(key) &&
+      !queuedLocalTextByKey.has(key) &&
+      !imeDeferredTextKeys.has(key) &&
+      synced.richKey === richKey,
+    );
   }
 
   function hasConflictingTextWrite(key: string, text: DraftTextIdentity): boolean {
@@ -916,16 +947,27 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     };
 
     let retiredRemoteText = false;
+    let protectedFallback = false;
     if (syncText) {
+      const syncedBefore = remoteDeviceId ? undefined : syncedTextByHostKey.get(revKey);
       const nextDoc = docFromDraftRecord(record);
       const nextRichKey = JSON.stringify(nextDoc ?? null);
-      rememberSyncedText(revKey, record.revision, record.text, nextRichKey);
       const confirmedText = { plain: record.text, richKey: nextRichKey };
       const confirmsLocalText = matchesDraftText(localText, confirmedText) &&
         (!remoteDeviceId || !hasConflictingTextWrite(key, confirmedText));
       const staged = !remoteDeviceId && captureLocalComposerDraftStaging(key, localText.text);
-      if ((!localText.pending && !staged) || confirmsLocalText) {
+      const restored = remoteDeviceId ? undefined : restoredHostFallbacks.get(key);
+      const restoredMatchesLocal = Boolean(restored && JSON.stringify(restored.text) === localText.richKey);
+      const restoredSuperseded = Boolean(
+        restored && record.updatedAt >= restored.updatedAt && (!staged || confirmsLocalText),
+      );
+      protectedFallback = restoredMatchesLocal && !restoredSuperseded;
+      if (!protectedFallback && ((!localText.pending && !staged) || confirmsLocalText)) {
         update.text = nextDoc;
+        if (restored && restoredMatchesLocal && restoredSuperseded) {
+          restoredHostFallbacks.delete(key);
+          if (!awaitingDraftOwnership(localKey)) retireHostPersistence(key, localKey, restored.updatedAt);
+        }
         if (remoteDeviceId && confirmsLocalText) {
           retiredRemoteText = retireConfirmedRemoteText(
             key, confirmedText, localText.hasPendingLocalTextTimer,
@@ -934,10 +976,29 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       } else {
         update.op = 'addAttachment';
       }
+      const wasUntouchedHost = isUntouchedHostText(key, syncedBefore, localText.richKey);
+      const appliedFromHost = Boolean(
+        !remoteDeviceId &&
+        update.text !== undefined &&
+        !localEdits.has(key) &&
+        !localText.pending &&
+        !inFlightTextByKey.has(key) &&
+        !queuedLocalTextByKey.has(key) &&
+        !imeDeferredTextKeys.has(key) &&
+        (localText.text === null || wasUntouchedHost || restoredSuperseded || localText.richKey !== nextRichKey),
+      );
+      rememberSyncedText(
+        revKey,
+        record.revision,
+        record.text,
+        nextRichKey,
+        undefined,
+        remoteDeviceId ? undefined : { updatedAt: record.updatedAt, applied: appliedFromHost },
+      );
     }
 
     adapter.applySyncedState(localKey, update);
-    if (!remoteDeviceId && !localText.pending && syncText && !captureLocalComposerDraftStaging(key, localText.text)) {
+    if (!remoteDeviceId && !localText.pending && syncText && !protectedFallback && !captureLocalComposerDraftStaging(key, localText.text)) {
       confirmedEdits.set(key, localEdits.get(key) ?? 0);
     }
     if (
@@ -1830,25 +1891,38 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const pending = awaitingDraftOwnership(sessionId);
       const clearedAt = pending ? undefined : listed?.clearedBySessionKey?.[sessionKey];
       const record = pending ? undefined : records.get(sessionKey);
+      const revKey = hostRevisionKey(key);
+      const synced = syncedTextByHostKey.get(revKey);
       const legacyOnly = failedLocalImports.get(key) === item;
       const plain = composerDocumentToPlainText(text);
-      const superseded = record && record.updatedAt >= updatedAt && (legacyOnly || recordMatchesText(record, {
-        plain, richKey: JSON.stringify(text),
-      }));
+      const richKey = JSON.stringify(text);
+      const supersededByRecord = Boolean(
+        record && record.updatedAt >= updatedAt && (legacyOnly || recordMatchesText(record, { plain, richKey })),
+      );
+      const supersededBySynced = Boolean(
+        !pending && synced?.fromHost && !synced.retained &&
+        synced.updatedAt !== undefined && synced.updatedAt >= updatedAt &&
+        (legacyOnly || (synced.plain === plain && synced.richKey === richKey)),
+      );
+      const superseded = supersededByRecord || supersededBySynced;
       if ((clearedAt !== undefined && clearedAt >= updatedAt) || superseded ||
           (listed && !pending && !record && !plain.trim())) {
         retireHostPersistence(key, sessionId, updatedAt);
-        if (record) restoredHostFallbacks.delete(key);
+        if (record || supersededBySynced) restoredHostFallbacks.delete(key);
         continue;
       }
       if (!plain.trim()) continue;
       if (!record && restoredHostFallbacks.has(key)) continue;
       const current = settledEditorSnapshot(sessionId);
-      if (!current || current.text || localEdits.has(key)) continue;
-      const consumed = consumedHostClearByRevKey.get(hostRevisionKey(key));
+      const untouchedHostText = Boolean(current?.text && isUntouchedHostText(key, synced, JSON.stringify(current.text)));
+      if (!current || (current.text && !untouchedHostText) || localEdits.has(key)) continue;
+      const consumed = consumedHostClearByRevKey.get(revKey);
       if (!pending && (consumed ? updatedAt <= consumed.clearedAt : clearEpochByKey.has(key))) continue;
       restoredHostFallbacks.set(key, item);
-      adapter.applySyncedState(sessionId, { op: 'hydrate', text });
+      if (synced?.fromHost) synced.fromHost = false;
+      if (JSON.stringify(current.text ?? null) !== richKey) {
+        adapter.applySyncedState(sessionId, { op: 'hydrate', text });
+      }
     }
   }
 
