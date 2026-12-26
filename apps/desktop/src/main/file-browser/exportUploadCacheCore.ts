@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export interface ReusableUploadRecord {
   key: string;
   size: number;
@@ -85,6 +87,8 @@ export interface ExportJobState {
   size: number;
   uploaded: number;
   mimeType?: string;
+  subscribers?: Set<string>;
+  abort?: () => void;
 }
 
 export interface ExportUploadJobDeps {
@@ -100,10 +104,10 @@ export interface ExportUploadJobDeps {
   skipCache?: boolean;
   jobs: Map<string, ExportJobState>;
   setTerminal: (transferId: string, job: ExportJobState) => void;
-  resolveCompat: (absPath: string) => Promise<{ absPath: string; size: number; mimeType: 'video/mp4' } | null>;
+  resolveCompat: (absPath: string, signal: AbortSignal) => Promise<{ absPath: string; size: number; mimeType: 'video/mp4' } | null>;
   upload: (
     absPath: string,
-    opts: { maxBytes?: number; contentType?: string; extHint?: string; assertCurrent?: () => void; onProgress: (uploadedBytes: number) => void },
+    opts: { maxBytes?: number; contentType?: string; extHint?: string; signal: AbortSignal; assertCurrent?: () => void; onProgress: (uploadedBytes: number) => void },
   ) => Promise<{ key: string; size: number; contentType: string }>;
   assertCurrent?: () => void;
   onError?: (transferId: string, err: unknown) => void;
@@ -112,8 +116,9 @@ export interface ExportUploadJobDeps {
 export function startCoordinatedExportJob(
   coordinator: ExportUploadCoordinator<ExportJobState>,
   deps: ExportUploadJobDeps,
-): { ok: true; transferId: string; size: number; mtimeMs: number } {
+): { ok: true; transferId: string; subscriptionId?: string; size: number; mtimeMs: number } {
   coordinator.syncOwner(deps.ownerScope);
+  const subscriptionId = randomUUID();
   const reusable = deps.reusable === true;
   if (deps.skipCache === true) coordinator.evictReusable(deps.reuseKey);
   if (reusable && deps.skipCache !== true) {
@@ -133,13 +138,25 @@ export function startCoordinatedExportJob(
     if (existingId) {
       const existing = deps.jobs.get(existingId);
       if (existing && existing.state === 'uploading') {
-        return { ok: true, transferId: existingId, size: existing.size, mtimeMs: deps.mtimeMs };
+        existing.subscribers?.add(subscriptionId);
+        return { ok: true, transferId: existingId, subscriptionId, size: existing.size, mtimeMs: deps.mtimeMs };
       }
       coordinator.clearInFlight(deps.dedupKey, existingId);
     }
   }
   const transferId = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const job: ExportJobState = { state: 'uploading', size: deps.initialSize, uploaded: 0 };
+  const controller = new AbortController();
+  const { signal } = controller;
+  const job: ExportJobState = {
+    state: 'uploading',
+    size: deps.initialSize,
+    uploaded: 0,
+    subscribers: new Set([subscriptionId]),
+    abort: () => {
+      if (reusable) coordinator.clearInFlight(deps.dedupKey, transferId);
+      controller.abort();
+    },
+  };
   deps.jobs.set(transferId, job);
   if (reusable) coordinator.trackInFlight(deps.dedupKey, transferId);
   void (async () => {
@@ -149,7 +166,8 @@ export function startCoordinatedExportJob(
     let extHint: string | undefined;
     let effectiveMaxBytes = deps.maxBytes;
     if (deps.videoCompat === 'mp4') {
-      const compat = await deps.resolveCompat(deps.realAbs).catch(() => null);
+      const compat = await deps.resolveCompat(deps.realAbs, signal).catch(() => null);
+      signal.throwIfAborted();
       deps.assertCurrent?.();
       if (compat) {
         uploadPath = compat.absPath;
@@ -166,6 +184,7 @@ export function startCoordinatedExportJob(
       ...(effectiveMaxBytes !== undefined ? { maxBytes: effectiveMaxBytes } : {}),
       ...(contentType ? { contentType } : {}),
       ...(extHint ? { extHint } : {}),
+      signal,
       ...(deps.assertCurrent ? { assertCurrent: deps.assertCurrent } : {}),
       onProgress: (uploadedBytes) => {
         const current = deps.jobs.get(transferId);
@@ -191,7 +210,7 @@ export function startCoordinatedExportJob(
     });
   })().catch((err) => {
     if (reusable) coordinator.clearInFlight(deps.dedupKey, transferId);
-    deps.onError?.(transferId, err);
+    if (!signal.aborted) deps.onError?.(transferId, err);
     const message = err instanceof Error ? err.message || err.name : String(err);
     deps.setTerminal(transferId, {
       state: 'error',
@@ -200,7 +219,17 @@ export function startCoordinatedExportJob(
       uploaded: 0,
     });
   });
-  return { ok: true, transferId, size: job.size, mtimeMs: deps.mtimeMs };
+  return { ok: true, transferId, subscriptionId, size: job.size, mtimeMs: deps.mtimeMs };
+}
+
+export function cancelCoordinatedExportJob(
+  jobs: Map<string, ExportJobState>,
+  transferId: string,
+  subscriptionId: string,
+): void {
+  const job = jobs.get(transferId);
+  if (!job?.subscribers) return;
+  if (job.subscribers.delete(subscriptionId) && job.subscribers.size === 0) job.abort?.();
 }
 
 export function createSingleFlightMap<T>() {
